@@ -166,15 +166,7 @@ impl PotentSulfurBlockEntity {
                 )
             {
                 player.add_effect(
-                    Effect {
-                        effect_type: &StatusEffect::NAUSEA,
-                        duration: NOXIOUS_GAS_EFFECT_DURATION,
-                        amplifier: 0,
-                        ambient: true,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    },
+                    Effect::new(&StatusEffect::NAUSEA, NOXIOUS_GAS_EFFECT_DURATION, 0).ambient(),
                     EffectCause::Block(EffectBlockCause::Contact),
                 );
             }
@@ -186,15 +178,7 @@ impl PotentSulfurBlockEntity {
                 && Self::is_affected_by_noxious_gas(world, living, source_center, max_dist_sq)
             {
                 living.add_effect(
-                    Effect {
-                        effect_type: &StatusEffect::NAUSEA,
-                        duration: NOXIOUS_GAS_EFFECT_DURATION,
-                        amplifier: 0,
-                        ambient: true,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    },
+                    Effect::new(&StatusEffect::NAUSEA, NOXIOUS_GAS_EFFECT_DURATION, 0).ambient(),
                     EffectCause::Block(EffectBlockCause::Contact),
                 );
             }

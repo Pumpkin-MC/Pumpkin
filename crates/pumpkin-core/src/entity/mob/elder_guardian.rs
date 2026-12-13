@@ -81,15 +81,7 @@ impl Mob for ElderGuardianEntity {
         }
 
         if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-            let mining_fatigue = Effect {
-                effect_type: &StatusEffect::MINING_FATIGUE,
-                duration: 6000,
-                amplifier: 2,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            };
+            let mining_fatigue = Effect::new(&StatusEffect::MINING_FATIGUE, 6000, 2);
             let players = add_effect_to_players_around(
                 &entity.world.load(),
                 Some(self),

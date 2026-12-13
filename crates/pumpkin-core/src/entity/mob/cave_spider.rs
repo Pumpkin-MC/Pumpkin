@@ -95,15 +95,7 @@ impl Mob for CaveSpiderEntity {
             };
             if duration > 0 {
                 living.add_effect_with_source(
-                    Effect {
-                        effect_type: &StatusEffect::POISON,
-                        duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    },
+                    Effect::new(&StatusEffect::POISON, duration, 0),
                     Some(self),
                     EffectCause::Mob(EffectMobCause::Attack),
                 );

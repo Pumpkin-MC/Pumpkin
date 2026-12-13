@@ -8,6 +8,7 @@ use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
+use crate::entity::attributes::ModifierSpec;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use pumpkin_data::{BlockStateId, attributes::Attributes};
 
@@ -55,8 +56,12 @@ use crate::entity::{
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
-const SPEED_BOOST: f64 = 0.15;
-const ENDERMAN_SPEED_BOOST_ID: &str = "minecraft:attacking";
+const ATTACKING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:attacking",
+    0.15,
+    ModifierOperation::Add,
+);
 
 pub const MAX_TELEPORT_RADIUS: i32 = 32;
 pub const MAX_TELEPORT_DIAMETER: i32 = 64;
@@ -293,17 +298,7 @@ impl EndermanEntity {
             // Use attribute modifier instead of direct speed arithmetic
             if !self.speed_boosted.swap(true, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-                let modifier = Modifier {
-                    id: ENDERMAN_SPEED_BOOST_ID.to_string(),
-                    amount: SPEED_BOOST,
-                    operation: ModifierOperation::Add,
-                };
-
-                living.add_attribute_modifier(
-                    &Attributes::MOVEMENT_SPEED,
-                    modifier,
-                    AttributeCause::Mob(AttributeMobCause::Behavior),
-                );
+                living.toggle_modifier(&ATTACKING_SPEED, true, AttributeCause::Mob(AttributeMobCause::Behavior));
 
                 crate::entity::attributes::send_attribute_updates_for_living(
                     living,
@@ -315,12 +310,7 @@ impl EndermanEntity {
             self.set_provoked(false);
             if self.speed_boosted.swap(false, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-
-                living.remove_attribute_modifier(
-                    &Attributes::MOVEMENT_SPEED,
-                    ENDERMAN_SPEED_BOOST_ID,
-                    AttributeCause::Mob(AttributeMobCause::Behavior),
-                );
+                living.toggle_modifier(&ATTACKING_SPEED, false, AttributeCause::Mob(AttributeMobCause::Behavior));
 
                 crate::entity::attributes::send_attribute_updates_for_living(
                     living,

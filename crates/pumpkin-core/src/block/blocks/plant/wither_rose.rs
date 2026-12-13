@@ -17,15 +17,7 @@ pub struct WitherRoseBlock;
 impl WitherRoseBlock {
     #[must_use]
     pub const fn bee_interaction_effect() -> pumpkin_data::potion::Effect {
-        pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::WITHER,
-            duration: 40,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: true,
-        }
+        pumpkin_data::potion::Effect::new(&StatusEffect::WITHER, 40, 0).blend()
     }
 }
 

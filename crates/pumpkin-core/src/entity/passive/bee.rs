@@ -567,15 +567,7 @@ impl Mob for BeeEntity {
             };
             if seconds > 0 {
                 target.add_effect_with_source(
-                    Effect {
-                        effect_type: &StatusEffect::POISON,
-                        duration: seconds * 20,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    },
+                    Effect::new(&StatusEffect::POISON, seconds * 20, 0),
                     Some(self),
                     EffectCause::Mob(EffectMobCause::Attack),
                 );

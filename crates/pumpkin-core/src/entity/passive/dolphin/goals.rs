@@ -290,15 +290,7 @@ impl DolphinSwimWithPlayerGoal {
             && let Some(player) = player.get_player()
         {
             player.add_effect_with_source(
-                Effect {
-                    effect_type: &StatusEffect::DOLPHINS_GRACE,
-                    duration: 100,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::DOLPHINS_GRACE, 100, 0),
                 source,
                 EffectCause::Mob(EffectMobCause::Dolphin),
             );

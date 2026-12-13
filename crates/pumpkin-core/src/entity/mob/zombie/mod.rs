@@ -10,7 +10,7 @@ use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::spear_use::SpearUseGoal;
 use crate::entity::ai::goal::wander_around::WanderAroundGoal;
 use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
 use crate::entity::mob::zombie::zombie_villager::ZombieVillagerEntity;
 use crate::entity::passive::chicken::ChickenEntity;
 use crate::entity::passive::villager::VillagerEntity;
@@ -55,8 +55,12 @@ const ZOMBIE_HUNTS: &[Hunt] = &[
     hunting::baby_turtles(5, true),
 ];
 
-const SPEED_MODIFIER_BABY_ID: &str = "minecraft:baby";
-const SPEED_MODIFIER_BABY: f64 = 0.5;
+const BABY_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:baby",
+    0.5,
+    ModifierOperation::MultiplyBase,
+);
 const REINFORCEMENT_CALLER_CHARGE_ID: &str = "minecraft:reinforcement_caller_charge";
 const REINFORCEMENT_CALLEE_CHARGE_ID: &str = "minecraft:reinforcement_callee_charge";
 const REINFORCEMENT_CHARGE: f64 = 0.05;
@@ -193,24 +197,9 @@ impl ZombieEntityBase {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::zombie::BABY, baby);
-        let living = &self.mob_entity.living_entity;
-        if baby {
-            living.add_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                Modifier {
-                    id: SPEED_MODIFIER_BABY_ID.to_string(),
-                    amount: SPEED_MODIFIER_BABY,
-                    operation: ModifierOperation::MultiplyBase,
-                },
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
-        } else {
-            living.remove_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                SPEED_MODIFIER_BABY_ID,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
-        }
+        self.mob_entity
+            .living_entity
+            .toggle_modifier(&BABY_SPEED, baby, AttributeCause::Mob(AttributeMobCause::Behavior));
     }
 
     #[must_use]

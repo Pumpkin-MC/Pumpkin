@@ -275,15 +275,7 @@ impl Mob for FrostbiteEntity {
         let hurt = self.entity.do_hurt_target(self, target);
         if hurt && let Some(living) = target.get_living_entity() {
             living.add_effect(
-                Effect {
-                    effect_type: &StatusEffect::FREEZING,
-                    duration: FREEZING_TICKS_ON_MELEE,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::FREEZING, FREEZING_TICKS_ON_MELEE, 0),
                 EffectCause::Mob(EffectMobCause::Attack),
             );
         }

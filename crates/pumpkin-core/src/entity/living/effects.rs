@@ -6,7 +6,6 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::Operation;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -23,7 +22,7 @@ use super::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
-    EffectAction, EffectCause, EffectItemCause, EntityPotionEffectEvent,
+    EffectAction, EffectCause, EntityPotionEffectEvent,
 };
 
 #[derive(Clone)]
@@ -465,11 +464,7 @@ impl LivingEntity {
     fn refresh_effect(&self, effect: &Effect, added: bool) {
         if !effect.effect_type.attribute_modifiers.is_empty() {
             for m in effect.effect_type.attribute_modifiers {
-                let op = match m.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                };
+                let op = ModifierOperation::from(m.operation);
                 let mod_inst = Modifier {
                     id: m.id.to_string(),
                     amount: m.base_value * (f64::from(effect.amplifier) + 1.),
@@ -965,19 +960,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plugins_can_cancel_and_change_every_effect_action() -> TestResult {
         use crate::plugin::api::events::EventPriority;
-        use crate::plugin::api::events::entity::{EffectAction, EntityPotionEffectEvent};
+        use crate::plugin::api::events::entity::{
+            EffectAction, EffectItemCause, EntityPotionEffectEvent,
+        };
         use pumpkin_data::dimension::Dimension;
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
-        let speed = |amplifier| Effect {
-            effect_type: &StatusEffect::SPEED,
-            duration: 200,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let speed = |amplifier| Effect::new(&StatusEffect::SPEED, 200, amplifier);
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -992,7 +981,7 @@ mod tests {
                         event.cancelled = true;
                     }
                     (EffectAction::Added, EffectCause::Item(EffectItemCause::Food)) => {
-                        event.amplifier = 3
+                        event.amplifier = 3;
                     }
                     _ => {}
                 }
@@ -1033,15 +1022,7 @@ mod tests {
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
         use pumpkin_nbt::compound::NbtCompound;
 
-        let regeneration = |duration, amplifier| Effect {
-            effect_type: &StatusEffect::REGENERATION,
-            duration,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let regeneration = |duration, amplifier| Effect::new(&StatusEffect::REGENERATION, duration, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let living = LivingEntity::new(Entity::new(
@@ -1094,15 +1075,7 @@ mod tests {
     async fn absorption_fills_up_to_its_own_new_max() -> TestResult {
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
-        let absorption = |amplifier| Effect {
-            effect_type: &StatusEffect::ABSORPTION,
-            duration: 2400,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let absorption = |amplifier| Effect::new(&StatusEffect::ABSORPTION, 2400, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let living = LivingEntity::new(Entity::new(
@@ -1128,15 +1101,7 @@ mod tests {
     async fn instant_and_absorption_effects_end_on_their_own_tick() -> TestResult {
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
-        let effect = |effect_type, duration| Effect {
-            effect_type,
-            duration,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let effect = |effect_type, duration| Effect::new(effect_type, duration, 0);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let living = LivingEntity::new(Entity::new(
@@ -1177,15 +1142,7 @@ mod tests {
 
     #[test]
     fn regeneration_particle_metadata_uses_vanilla_argb_color() {
-        let effect = Effect {
-            effect_type: &StatusEffect::REGENERATION,
-            duration: 200,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let effect = Effect::new(&StatusEffect::REGENERATION, 200, 0);
         let metadata = pumpkin_protocol::java::client::play::Metadata::new(
             tracked_data::living_entity::EFFECT_PARTICLES,
             EffectParticles(vec![EffectParticle::from_effect(&effect)]),

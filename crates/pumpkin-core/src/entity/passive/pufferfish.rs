@@ -104,15 +104,7 @@ impl PufferfishEntity {
     }
 
     const fn poison(state: i32) -> Effect {
-        Effect {
-            effect_type: &StatusEffect::POISON,
-            duration: POISON_TICKS_PER_STATE * state,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }
+        Effect::new(&StatusEffect::POISON, POISON_TICKS_PER_STATE * state, 0)
     }
 
     fn touch(&self, mob: &dyn EntityBase) {

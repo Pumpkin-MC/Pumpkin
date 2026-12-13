@@ -77,15 +77,7 @@ impl ApplyMobEffect {
         };
         let amplifier = (amp_f.round() as i32).max(0) as u8;
 
-        let effect = Effect {
-            effect_type: selected,
-            duration: ticks,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let effect = Effect::new(selected, ticks, amplifier);
 
         let target_player = world.get_player_by_id(entity.entity_id);
         if let Some(target_player) = target_player {

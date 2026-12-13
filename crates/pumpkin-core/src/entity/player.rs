@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -6039,15 +6039,7 @@ impl Player {
                     p.living_entity
                         .remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
                     p.set_raid_omen_position(pos);
-                    let effect = Effect {
-                        effect_type: &StatusEffect::RAID_OMEN,
-                        duration: 600,
-                        amplifier: bad_omen_amplifier,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: true,
-                    };
+                    let effect = Effect::new(&StatusEffect::RAID_OMEN, 600, bad_omen_amplifier).blend();
                     p.add_effect(effect, EffectCause::Omen);
                 }
                 world.play_sound(Sound::BlockBellResonate, SoundCategory::Neutral, &pos_f64);
@@ -6599,8 +6591,13 @@ impl Player {
                     .is_some_and(|c| c.matches_block(block)))
     }
 
-    /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
-    const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
+    /// The efficiency enchantment's `mining_efficiency` bonus; the amount depends on the level.
+    const EFFICIENCY_MINING: ModifierSpec = ModifierSpec::new(
+        &Attributes::MINING_EFFICIENCY,
+        "minecraft:enchantment.efficiency",
+        0.0,
+        ModifierOperation::Add,
+    );
 
     fn sync_mining_efficiency(&self) {
         let level = self
@@ -6614,23 +6611,11 @@ impl Player {
         {
             return;
         }
-        if level > 0 {
-            self.living_entity.add_attribute_modifier(
-                &Attributes::MINING_EFFICIENCY,
-                Modifier {
-                    id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
-                    amount: f64::from(level * level + 1),
-                    operation: ModifierOperation::Add,
-                },
-                AttributeCause::Item(AttributeItemCause::Enchantment),
-            );
-        } else {
-            self.living_entity.remove_attribute_modifier(
-                &Attributes::MINING_EFFICIENCY,
-                Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID,
-                AttributeCause::Item(AttributeItemCause::Enchantment),
-            );
-        }
+        self.living_entity.toggle_modifier_amount(
+            &Self::EFFICIENCY_MINING,
+            (level > 0).then(|| f64::from(level * level + 1)),
+            AttributeCause::Item(AttributeItemCause::Enchantment),
+        );
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.living_entity,
             vec![Attributes::MINING_EFFICIENCY],

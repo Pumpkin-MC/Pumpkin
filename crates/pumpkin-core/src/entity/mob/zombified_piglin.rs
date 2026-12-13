@@ -17,7 +17,7 @@ use crate::entity::ai::goal::wander_around::WanderAroundGoal;
 use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::util::goal_utils;
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
@@ -34,8 +34,12 @@ use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::entity::pig_zombie_anger::PigZombieAngerEvent;
 use crate::world::World;
 
-const SPEED_MODIFIER_ATTACKING_ID: &str = "minecraft:attacking";
-const SPEED_MODIFIER_ATTACKING: f64 = 0.05;
+const ATTACKING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:attacking",
+    0.05,
+    ModifierOperation::Add,
+);
 const FIRST_ANGER_SOUND_DELAY: std::ops::RangeInclusive<i32> = 0..=20;
 const ALERT_INTERVAL: std::ops::RangeInclusive<i32> = 80..=120;
 const LAVA_MALUS: f32 = 8.0;
@@ -107,22 +111,9 @@ impl ZombifiedPiglinEntity {
     fn update_attacking_speed(&self) {
         let living = &self.get_mob_entity().living_entity;
         let angry = self.is_angry();
-        if angry && !self.entity.is_baby() {
-            living.add_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                Modifier {
-                    id: SPEED_MODIFIER_ATTACKING_ID.to_string(),
-                    amount: SPEED_MODIFIER_ATTACKING,
-                    operation: ModifierOperation::Add,
-                },
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
-        } else if !angry {
-            living.remove_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                SPEED_MODIFIER_ATTACKING_ID,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
+        // An angry baby keeps whatever it had.
+        if !angry || !self.entity.is_baby() {
+            living.toggle_modifier(&ATTACKING_SPEED, angry, AttributeCause::Mob(AttributeMobCause::Behavior));
         }
     }
 }

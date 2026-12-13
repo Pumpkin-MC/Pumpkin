@@ -165,15 +165,7 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
         .map(|effect| effect.duration);
     if let Some(duration) = supporting_regeneration_duration(current) {
         player.add_effect_with_source(
-            Effect {
-                effect_type: &StatusEffect::REGENERATION,
-                duration,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            },
+            Effect::new(&StatusEffect::REGENERATION, duration, 0),
             source,
             EffectCause::Mob(EffectMobCause::Axolotl),
         );

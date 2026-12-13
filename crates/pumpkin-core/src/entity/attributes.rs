@@ -35,11 +35,67 @@ impl ModifierOperation {
     }
 }
 
+impl From<pumpkin_data::data_component_impl::Operation> for ModifierOperation {
+    fn from(operation: pumpkin_data::data_component_impl::Operation) -> Self {
+        use pumpkin_data::data_component_impl::Operation;
+        match operation {
+            Operation::AddValue => Self::Add,
+            Operation::AddMultipliedBase => Self::MultiplyBase,
+            Operation::AddMultipliedTotal => Self::MultiplyTotal,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
     pub id: String,
     pub amount: f64,
     pub operation: ModifierOperation,
+}
+
+/// A modifier with a fixed id that an entity switches on and off, e.g. sprinting speed.
+#[derive(Clone, Copy, Debug)]
+pub struct ModifierSpec {
+    pub attribute: &'static Attributes,
+    pub id: &'static str,
+    pub amount: f64,
+    pub operation: ModifierOperation,
+    /// Saved with the entity.
+    pub permanent: bool,
+}
+
+impl ModifierSpec {
+    #[must_use]
+    pub const fn new(
+        attribute: &'static Attributes,
+        id: &'static str,
+        amount: f64,
+        operation: ModifierOperation,
+    ) -> Self {
+        Self {
+            attribute,
+            id,
+            amount,
+            operation,
+            permanent: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn permanent(mut self) -> Self {
+        self.permanent = true;
+        self
+    }
+
+    /// The modifier with `amount` in place of the default one.
+    #[must_use]
+    pub fn modifier(&self, amount: f64) -> Modifier {
+        Modifier {
+            id: self.id.to_owned(),
+            amount,
+            operation: self.operation,
+        }
+    }
 }
 
 /// Per-entity attribute instance used at runtime.

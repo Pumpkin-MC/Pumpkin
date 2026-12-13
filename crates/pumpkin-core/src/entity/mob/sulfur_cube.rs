@@ -7,7 +7,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    BucketEntityDataImpl, DataComponentImpl, EquipmentSlot, Operation, SulfurCubeContentImpl,
+    BucketEntityDataImpl, DataComponentImpl, EquipmentSlot, SulfurCubeContentImpl,
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -202,14 +202,6 @@ fn is_food(stack: &ItemStack) -> bool {
     stack
         .item
         .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SULFUR_CUBE_FOOD)
-}
-
-const fn modifier_operation(operation: Operation) -> ModifierOperation {
-    match operation {
-        Operation::AddValue => ModifierOperation::Add,
-        Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-        Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-    }
 }
 
 pub struct SulfurCubeEntity {
@@ -450,7 +442,7 @@ impl SulfurCubeEntity {
                     Modifier {
                         id: modifier.id.to_string(),
                         amount: modifier.amount,
-                        operation: modifier_operation(modifier.operation),
+                        operation: ModifierOperation::from(modifier.operation),
                     },
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );

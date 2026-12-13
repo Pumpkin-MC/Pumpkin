@@ -196,15 +196,7 @@ fn finalize_spider_spawn(
 
     if let SpawnGroupData::SpiderEffects(Some(effect_type)) = &group_data {
         mob.living_entity.add_effect(
-            Effect {
-                effect_type,
-                duration: -1,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            },
+            Effect::new(effect_type, -1, 0),
             EffectCause::Mob(EffectMobCause::SpiderSpawn),
         );
     }

@@ -363,15 +363,7 @@ impl CommandExecutor for GlowExecutor {
                 Ok(0)
             },
             |raider_uuids| {
-                let effect = Effect {
-                    effect_type: &StatusEffect::GLOWING,
-                    duration: 1000,
-                    amplifier: 1,
-                    ambient: false,
-                    show_particles: false,
-                    show_icon: true,
-                    blend: true,
-                };
+                let effect = Effect::new(&StatusEffect::GLOWING, 1000, 1).without_particles().blend();
                 for raider_uuid in raider_uuids {
                     if let Some(e) = world.get_entity_by_uuid(raider_uuid)
                         && let Some(living) = e.get_living_entity()

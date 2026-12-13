@@ -2,15 +2,14 @@
 
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
-use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EquipmentSlot, Operation};
+use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 
 use super::LivingEntity;
 use crate::entity::EntityBase;
-use crate::entity::attributes::{AttributeInstance, Modifier, ModifierOperation};
+use crate::entity::attributes::{AttributeInstance, Modifier, ModifierOperation, ModifierSpec};
 use crate::plugin::api::events::entity::{
-    AttributeAction, AttributeCause, AttributeItemCause, AttributeMobCause,
-    EntityAttributeChangeEvent,
+    AttributeAction, AttributeCause, AttributeItemCause, EntityAttributeChangeEvent,
 };
 
 impl LivingEntity {
@@ -95,11 +94,7 @@ impl LivingEntity {
             if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
                 continue;
             }
-            let operation = match item_mod.operation {
-                Operation::AddValue => ModifierOperation::Add,
-                Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-            };
+            let operation = ModifierOperation::from(item_mod.operation);
             let modifier = Modifier {
                 id: item_mod.id.to_string(),
                 amount: item_mod.amount,
@@ -324,6 +319,29 @@ impl LivingEntity {
         true
     }
 
+    /// Adds `spec` when `enabled`, else removes it. `false` when a plugin cancels.
+    pub fn toggle_modifier(&self, spec: &ModifierSpec, enabled: bool, cause: AttributeCause) -> bool {
+        self.toggle_modifier_amount(spec, enabled.then_some(spec.amount), cause)
+    }
+
+    /// Adds `spec` with `amount`, or removes it for `None`. `false` when a plugin cancels.
+    pub fn toggle_modifier_amount(
+        &self,
+        spec: &ModifierSpec,
+        amount: Option<f64>,
+        cause: AttributeCause,
+    ) -> bool {
+        match amount {
+            Some(amount) => {
+                self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
+            }
+            None => {
+                self.remove_attribute_modifier(spec.attribute, spec.id, cause)
+                    || self.get_attribute_modifier(spec.attribute, spec.id).is_none()
+            }
+        }
+    }
+
     /// `false` when the attribute does not have it or a plugin cancels.
     pub fn remove_attribute_modifier(
         &self,
@@ -441,6 +459,7 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use crate::plugin::api::events::EventPriority;
+    use crate::plugin::api::events::entity::AttributeMobCause;
     use crate::plugin::{BoxFuture, EventRwHandler, Payload};
     use crate::server::Server;
 

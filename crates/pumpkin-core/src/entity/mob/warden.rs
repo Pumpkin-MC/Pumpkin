@@ -131,15 +131,7 @@ impl WardenEntity {
         source: Option<&dyn EntityBase>,
         radius: f64,
     ) {
-        let darkness = Effect {
-            effect_type: &StatusEffect::DARKNESS,
-            duration: DARKNESS_DURATION,
-            amplifier: 0,
-            ambient: false,
-            show_particles: false,
-            show_icon: false,
-            blend: false,
-        };
+        let darkness = Effect::new(&StatusEffect::DARKNESS, DARKNESS_DURATION, 0).hidden();
         add_effect_to_players_around(
             world,
             source,

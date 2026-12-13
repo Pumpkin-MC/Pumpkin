@@ -401,13 +401,5 @@ impl Goal for UseSpellGoal {
 }
 
 const fn spell_effect(effect_type: &'static StatusEffect, duration: i32) -> Effect {
-    Effect {
-        effect_type,
-        duration,
-        amplifier: 0,
-        ambient: false,
-        show_particles: true,
-        show_icon: true,
-        blend: false,
-    }
+    Effect::new(effect_type, duration, 0)
 }

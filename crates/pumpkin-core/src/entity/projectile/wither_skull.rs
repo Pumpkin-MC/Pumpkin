@@ -201,15 +201,7 @@ impl EntityBase for WitherSkullEntity {
                 && duration_seconds > 0
                 && let Some(living) = entity.get_living_entity()
             {
-                let effect = Effect {
-                    effect_type: &StatusEffect::WITHER,
-                    duration: 20 * duration_seconds,
-                    amplifier: 1,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: true,
-                };
+                let effect = Effect::new(&StatusEffect::WITHER, 20 * duration_seconds, 1).blend();
                 let effect_source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
                 if let Some(player) = entity.get_player() {
                     player.add_effect_with_source(

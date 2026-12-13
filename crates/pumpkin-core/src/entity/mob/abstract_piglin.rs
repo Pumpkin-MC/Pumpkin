@@ -122,15 +122,7 @@ pub fn finish_zombification(mob: &dyn Mob) {
         ConversionParams::single(true, true),
         |zombified| {
             zombified.get_mob_entity().living_entity.add_effect(
-                Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: NAUSEA_DURATION_TICKS,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::NAUSEA, NAUSEA_DURATION_TICKS, 0),
                 EffectCause::Mob(EffectMobCause::Conversion),
             );
         },

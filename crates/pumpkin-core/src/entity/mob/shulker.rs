@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::entity::ai::control::{Control, LookControlTrait};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
@@ -46,7 +46,13 @@ const PEEK_PER_TICK: f32 = 0.05;
 const MAX_TELEPORT_DISTANCE: i32 = 8;
 const OTHER_SHULKER_SCAN_RADIUS: f64 = 8.0;
 const OTHER_SHULKER_LIMIT: f32 = 5.0;
-const COVERED_ARMOR_MODIFIER_ID: &str = "minecraft:covered";
+const COVERED_ARMOR: ModifierSpec = ModifierSpec::new(
+    &Attributes::ARMOR,
+    "minecraft:covered",
+    20.0,
+    ModifierOperation::Add,
+)
+.permanent();
 const MAX_SCALE: f32 = 3.0;
 
 pub struct ShulkerEntity {
@@ -228,23 +234,7 @@ impl ShulkerEntity {
 
     pub fn set_raw_peek(&self, amount: u8) {
         let living = &self.mob_entity.living_entity;
-        if amount == 0 {
-            living.add_permanent_attribute_modifier(
-                &Attributes::ARMOR,
-                Modifier {
-                    id: COVERED_ARMOR_MODIFIER_ID.into(),
-                    amount: 20.0,
-                    operation: ModifierOperation::Add,
-                },
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
-        } else {
-            living.remove_attribute_modifier(
-                &Attributes::ARMOR,
-                COVERED_ARMOR_MODIFIER_ID,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
-        }
+        living.toggle_modifier(&COVERED_ARMOR, amount == 0, AttributeCause::Mob(AttributeMobCause::Behavior));
         self.play_entity_sound(
             if amount == 0 {
                 Sound::EntityShulkerClose

@@ -33,7 +33,7 @@ use crate::entity::ai::control::{Control, MoveControlTrait};
 use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::{
     Entity, EntityBase,
@@ -63,8 +63,12 @@ const ADULT_JUMP_HEIGHT: f64 = 1.5;
 const JUMP_DELAY_TICKS: i32 = 10;
 const PANIC_JUMP_DELAY_TICKS: i32 = 3;
 const JUMP_DURATION_IN_TICKS: i32 = 15;
-const EVIL_ATTACK_POWER_MODIFIER: &str = "minecraft:evil";
-const EVIL_ATTACK_POWER_INCREMENT: f64 = 5.0;
+const EVIL_ATTACK_POWER: ModifierSpec = ModifierSpec::new(
+    &Attributes::ATTACK_DAMAGE,
+    "minecraft:evil",
+    5.0,
+    ModifierOperation::Add,
+);
 const EVIL_ARMOR_VALUE: f64 = 8.0;
 const MORE_CARROTS_DELAY: i32 = 40;
 
@@ -204,15 +208,7 @@ impl RabbitEntity {
             let target_selector = &self.mob_entity.target_selector;
             target_selector.add_goal(1, Box::new(RevengeGoal::new(true).alerting_others()));
             hunting::apply(target_selector, &self.mob_entity, KILLER_BUNNY_HUNTS);
-            living.add_attribute_modifier(
-                &Attributes::ATTACK_DAMAGE,
-                Modifier {
-                    id: EVIL_ATTACK_POWER_MODIFIER.to_string(),
-                    amount: EVIL_ATTACK_POWER_INCREMENT,
-                    operation: ModifierOperation::Add,
-                },
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
+            living.toggle_modifier(&EVIL_ATTACK_POWER, true, AttributeCause::Mob(AttributeMobCause::Behavior));
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
                 entity.set_custom_name(TextComponent::translate(
@@ -221,11 +217,7 @@ impl RabbitEntity {
                 ));
             }
         } else {
-            living.remove_attribute_modifier(
-                &Attributes::ATTACK_DAMAGE,
-                EVIL_ATTACK_POWER_MODIFIER,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
+            living.toggle_modifier(&EVIL_ATTACK_POWER, false, AttributeCause::Mob(AttributeMobCause::Behavior));
         }
         crate::entity::attributes::send_attribute_updates_for_living(
             living,

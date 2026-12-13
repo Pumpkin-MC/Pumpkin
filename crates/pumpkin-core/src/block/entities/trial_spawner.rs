@@ -963,15 +963,7 @@ impl TrialSpawner {
                     let duration = 18000 * amplifier;
                     player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
                     player.add_effect(
-                        Effect {
-                            effect_type: &StatusEffect::TRIAL_OMEN,
-                            duration,
-                            amplifier: 0,
-                            ambient: false,
-                            show_particles: true,
-                            show_icon: true,
-                            blend: true,
-                        },
+                        Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),
                         EffectCause::Omen,
                     );
                 }

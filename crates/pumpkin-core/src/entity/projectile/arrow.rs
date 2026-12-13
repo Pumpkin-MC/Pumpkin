@@ -197,15 +197,7 @@ impl ArrowEntity {
     }
 
     const fn spectral_glowing_effect() -> pumpkin_data::potion::Effect {
-        pumpkin_data::potion::Effect {
-            effect_type: &pumpkin_data::effect::StatusEffect::GLOWING,
-            duration: 200,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }
+        pumpkin_data::potion::Effect::new(&pumpkin_data::effect::StatusEffect::GLOWING, 200, 0)
     }
 
     #[must_use]

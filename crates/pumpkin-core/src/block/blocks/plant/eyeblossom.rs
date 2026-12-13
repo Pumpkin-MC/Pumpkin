@@ -32,15 +32,7 @@ pub struct EyeblossomBlock;
 impl EyeblossomBlock {
     #[must_use]
     pub const fn bee_interaction_effect() -> pumpkin_data::potion::Effect {
-        pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::POISON,
-            duration: 25,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: true,
-        }
+        pumpkin_data::potion::Effect::new(&StatusEffect::POISON, 25, 0).blend()
     }
 }
 

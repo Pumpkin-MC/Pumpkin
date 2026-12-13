@@ -26,6 +26,7 @@ use super::{Entity, EntityBase, GearDamage};
 use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
+use crate::entity::attributes::ModifierSpec;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
@@ -4349,29 +4350,17 @@ const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
 
-pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
-pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
+pub const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:sprinting",
+    0.300_000_011_920_928_96,
+    ModifierOperation::MultiplyTotal,
+);
 
 impl LivingEntity {
     pub fn set_sprinting(&self, is_sprinting: bool) {
         self.entity.set_sprinting(is_sprinting);
-        if is_sprinting {
-            self.add_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                Modifier {
-                    id: SPEED_MODIFIER_SPRINTING_ID.to_string(),
-                    amount: SPEED_MODIFIER_SPRINTING_AMOUNT,
-                    operation: ModifierOperation::MultiplyTotal,
-                },
-                AttributeCause::Sprint,
-            );
-        } else {
-            self.remove_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                SPEED_MODIFIER_SPRINTING_ID,
-                AttributeCause::Sprint,
-            );
-        }
+        self.toggle_modifier(&SPRINTING_SPEED, is_sprinting, AttributeCause::Sprint);
         crate::entity::attributes::send_attribute_updates_for_living(
             self,
             vec![Attributes::MOVEMENT_SPEED],
@@ -4412,15 +4401,7 @@ impl LivingEntity {
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
             self.add_effect(
-                Effect {
-                    effect_type: &StatusEffect::BAD_OMEN,
-                    duration: 120_000,
-                    amplifier: ominous.amplifier.clamp(0, 4) as u8,
-                    ambient: false,
-                    show_particles: false,
-                    show_icon: true,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::BAD_OMEN, 120_000, ominous.amplifier.clamp(0, 4) as u8).without_particles(),
                 EffectCause::Item(EffectItemCause::Food),
             );
         }
@@ -4431,15 +4412,7 @@ impl LivingEntity {
             for entry in stew.effects.iter() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
                     self.add_effect(
-                        Effect {
-                            effect_type,
-                            duration: entry.duration,
-                            amplifier: 0,
-                            ambient: false,
-                            show_particles: true,
-                            show_icon: true,
-                            blend: false,
-                        },
+                        Effect::new(effect_type, entry.duration, 0),
                         EffectCause::Item(EffectItemCause::Food),
                     );
                 }
@@ -6098,15 +6071,7 @@ mod player_wall_tests {
         let mut after_resistance = Vec::new();
         for amplifier in [0, 1, 3, 4, 5, 50, 255] {
             living.add_effect(
-                Effect {
-                    effect_type: &StatusEffect::RESISTANCE,
-                    duration: 600,
-                    amplifier,
-                    ambient: false,
-                    show_particles: false,
-                    show_icon: false,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::RESISTANCE, 600, amplifier).hidden(),
                 crate::plugin::api::events::entity::EffectCause::Unknown,
             );
             after_resistance.push(living.get_damage_after_magic_absorb(
