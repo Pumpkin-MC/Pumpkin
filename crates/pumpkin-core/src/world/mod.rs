@@ -160,7 +160,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -322,6 +322,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
+    pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: std::sync::Mutex<Scoreboard>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -540,6 +541,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
+            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
@@ -3177,6 +3179,24 @@ impl World {
         })
     }
 
+    pub(crate) fn loaded_and_entity_can_stand_on_face(
+        &self,
+        pos: &BlockPos,
+        entity: &dyn EntityBase,
+        face: BlockDirection,
+    ) -> bool {
+        let Some(state) = self.get_block_state_if_loaded(pos) else {
+            return false;
+        };
+        if state.id.to_block() == &Block::POWDER_SNOW {
+            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
+                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
+            )
+        } else {
+            state.is_collision_face_full(face)
+        }
+    }
+
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
         self.is_space_empty(bounding_box)
             && self.no_entity_collision(Some(source), bounding_box)
@@ -3249,10 +3269,15 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty() {
+        if spawn_list.is_empty()
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_chunk(chunk_pos.x, chunk_pos.y)
+        {
             return;
         }
-        // TODO this.level.canSpawnEntitiesInChunk(chunkPos)
         spawn_for_chunk(
             self,
             chunk_pos,
@@ -5655,6 +5680,10 @@ impl World {
         self.entity_index
             .by_uuid(&self.entities.load_full(), id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+            .or_else(|| {
+                self.get_player_by_uuid(id)
+                    .map(|player| player as Arc<dyn EntityBase>)
+            })
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6755,25 +6784,8 @@ impl World {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
 
-        let mut event = BlockBreakEvent::new(
-            self.clone(),
-            cause.cloned(),
-            broken_block,
-            *position,
-            0,
-            !flags.contains(BlockFlags::SKIP_DROPS),
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if !self.fire_block_break_event(position, broken_block, cause, &mut flags) {
             return None;
-        }
-
-        if event.drop {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        } else {
-            flags.insert(BlockFlags::SKIP_DROPS);
         }
 
         let broken_block_state =
@@ -6813,29 +6825,75 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
-            (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            )
-        } else {
-            // Level.destroyBlock: the fluid's legacy block, air when empty.
-            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-                .1
-                .block_state_id;
-            (
-                self.set_block_state(position, replacement, flags),
-                replacement,
-            )
-        };
+        let (broken_state_id, new_state_id) =
+            self.replace_broken_block_state(position, flags, committed);
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if broken_state_id != new_state_id {
+            let actual_broken_block = Block::from_state_id(broken_state_id);
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                actual_broken_block,
+                cause,
+            );
+        }
 
         Some(broken_state_id)
+    }
+
+    fn replace_broken_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        flags: BlockFlags,
+        committed: Option<(BlockStateId, BlockStateId)>,
+    ) -> (BlockStateId, BlockStateId) {
+        if let Some((previous, replacement)) = committed {
+            return (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            );
+        }
+        // Level.destroyBlock: the fluid's legacy block, air when empty.
+        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+            .1
+            .block_state_id;
+        (
+            self.set_block_state(position, replacement, flags),
+            replacement,
+        )
+    }
+
+    fn fire_block_break_event(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        cause: Option<&Arc<Player>>,
+        flags: &mut BlockFlags,
+    ) -> bool {
+        let mut event = BlockBreakEvent::new(
+            self.clone(),
+            cause.cloned(),
+            broken_block,
+            *position,
+            0,
+            !flags.contains(BlockFlags::SKIP_DROPS),
+        );
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return false;
+        }
+        if event.drop {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        } else {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        true
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -7165,20 +7223,7 @@ impl World {
     }
 
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
-        let chunk_pos = position.chunk_position();
-        if let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) {
-            let id = chunk
-                .section
-                .get_rough_biome_absolute_y(
-                    (position.0.x & 15) as usize,
-                    position.0.y,
-                    (position.0.z & 15) as usize,
-                )
-                .unwrap_or(0);
-            Biome::from_id(id).unwrap_or(&Biome::PLAINS)
-        } else {
-            &Biome::PLAINS
-        }
+        self.level.try_get_biome(position).unwrap_or(&Biome::PLAINS)
     }
 
     pub fn schedule_block_tick(

@@ -154,6 +154,10 @@ impl AreaEffectCloudEntity {
 }
 
 impl EntityBase for AreaEffectCloudEntity {
+    fn ignores_piston_push(&self) -> bool {
+        true
+    }
+
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn init_data_tracker(&self) {

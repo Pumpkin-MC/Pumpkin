@@ -44,12 +44,7 @@ impl PatrolSpawner {
             Relaxed,
         );
 
-        let day = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_day();
-        if day < 5 || !world.is_bright_outside() {
+        if !world.is_bright_outside() {
             return;
         }
         if rng.random_range(0..5) != 0 {
@@ -146,11 +141,7 @@ impl PatrolSpawner {
             return false;
         }
 
-        let spawn_pos = Vector3::new(
-            f64::from(pos.0.x) + 0.5,
-            f64::from(pos.0.y),
-            f64::from(pos.0.z) + 0.5,
-        );
+        let spawn_pos = Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z));
         let pillager = from_type(&EntityType::PILLAGER, spawn_pos, world, Uuid::new_v4());
         if let Some(mob) = pillager.get_mob()
             && let Some(patrol) = mob.as_patrolling_monster()
