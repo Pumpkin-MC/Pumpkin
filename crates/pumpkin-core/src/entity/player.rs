@@ -1290,21 +1290,30 @@ impl Player {
         false
     }
 
+    fn broadcast_player_info(&self, flag: PlayerInfoFlags, action: PlayerAction<'_>) {
+        if let Some(server) = self.get_entity().get_server() {
+            server.broadcast_packet_all(&CPlayerInfoUpdate::new(
+                flag.bits(),
+                &[pumpkin_protocol::java::client::play::Player {
+                    uuid: self.gameprofile.id,
+                    actions: &[action],
+                }],
+            ));
+        }
+    }
+
     pub fn set_display_name(&self, display_name: Option<TextComponent>) {
         let mut guard = self
             .display_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = display_name;
-        // Update the tab list for everyone
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        let display_name = guard.clone();
+        drop(guard);
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(display_name.as_ref()),
+        );
     }
 
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
@@ -1320,52 +1329,43 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = name;
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        let name = guard.clone();
+        drop(guard);
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(name.as_ref()),
+        );
     }
 
     pub fn set_tab_list_order(&self, order: i32) {
         self.tab_list_order.store(order, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListOrder(VarInt(order))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LIST_PRIORITY,
+            PlayerAction::UpdateListOrder(VarInt(order)),
+        );
     }
 
     pub fn set_tab_list_latency(&self, latency: i32) {
         self.tab_list_latency.store(latency, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LATENCY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateLatency(VarInt(latency))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LATENCY,
+            PlayerAction::UpdateLatency(VarInt(latency)),
+        );
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
         self.tab_list_listed.store(listed, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LISTED.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListed(listed)],
-            }],
-        ));
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            world.broadcast_simulated_player_tab_list_visibility(self);
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LISTED,
+            PlayerAction::UpdateListed(listed),
+        );
+        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            && let Some(server) = self.get_entity().get_server()
+        {
+            let packet = self.bedrock_tab_list_update();
+            for world in server.worlds.load().iter() {
+                world.broadcast_bedrock_all(&packet);
+            }
         }
     }
 
@@ -6385,17 +6385,10 @@ impl Player {
             .entity
             .no_physics
             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
-        self.living_entity
-            .entity
-            .world
-            .load()
-            .broadcast_packet_all(&CPlayerInfoUpdate::new(
-                PlayerInfoFlags::UPDATE_GAME_MODE.bits(),
-                &[pumpkin_protocol::java::client::play::Player {
-                    uuid: self.gameprofile.id,
-                    actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
-                }],
-            ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_GAME_MODE,
+            PlayerAction::UpdateGameMode((gamemode as i32).into()),
+        );
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
@@ -9283,7 +9276,6 @@ pub struct ChatSession {
     pub public_key: Box<[u8]>,
     pub signature: Box<[u8]>,
     pub messages_sent: i32,
-    pub messages_received: i32,
     pub signature_cache: Vec<Box<[u8]>>,
 }
 
@@ -9307,7 +9299,6 @@ impl ChatSession {
             public_key,
             signature: key_signature,
             messages_sent: 0,
-            messages_received: 0,
             signature_cache: Vec::new(),
         }
     }
@@ -9325,35 +9316,6 @@ impl From<LastSeen> for Vec<Box<[u8]>> {
 impl AsRef<[Box<[u8]>]> for LastSeen {
     fn as_ref(&self) -> &[Box<[u8]>] {
         &self.0
-    }
-}
-
-impl LastSeen {
-    /// The sender's `last_seen` signatures are sent as ID's if the recipient has them in their cache.
-    /// Otherwise, the full signature is sent. (ID:0 indicates full signature is being sent)
-    pub fn indexed_for(&self, recipient: &Arc<Player>) -> Box<[PreviousMessage]> {
-        let mut indexed = Vec::new();
-        let cache = recipient
-            .signature_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for signature in &self.0 {
-            let index = cache.full_cache.iter().position(|s| s == signature);
-            if let Some(index) = index {
-                indexed.push(PreviousMessage {
-                    // Send ID reference to recipient's cache (index + 1 because 0 is reserved for full signature)
-                    id: VarInt(1 + index as i32),
-                    signature: None,
-                });
-            } else {
-                indexed.push(PreviousMessage {
-                    // Send ID as 0 for full signature
-                    id: VarInt(0),
-                    signature: Some(signature.clone()),
-                });
-            }
-        }
-        indexed.into_boxed_slice()
     }
 }
 
@@ -9468,6 +9430,7 @@ impl LastSeenMessagesValidator {
 }
 
 pub struct MessageCache {
+    pub(crate) next_chat_index: i32,
     /// max 128 cached message signatures. Most recent FIRST.
     /// Server should (when possible) reference indexes in this (recipient's) cache instead of sending full signatures in last seen.
     /// Must be 1:1 with client's signature cache.
@@ -9480,6 +9443,7 @@ pub struct MessageCache {
 impl Default for MessageCache {
     fn default() -> Self {
         Self {
+            next_chat_index: 0,
             full_cache: VecDeque::with_capacity(MAX_CACHED_SIGNATURES as usize),
             last_seen: LastSeen::default(),
             last_seen_validator: LastSeenMessagesValidator::default(),
@@ -9488,30 +9452,40 @@ impl Default for MessageCache {
 }
 
 impl MessageCache {
-    /// Not used for caching seen messages. Only for non-indexed signatures from senders.
-    pub fn cache_signatures(&mut self, signatures: &[Box<[u8]>]) {
-        for sig in signatures.iter().rev() {
-            if self.full_cache.contains(sig) {
-                continue;
-            }
-            // If the cache is maxed, and someone sends a signature older than the oldest in cache, ignore it
-            if self.full_cache.len() < MAX_CACHED_SIGNATURES as usize {
-                self.full_cache.push_back(sig.clone()); // Recipient never saw this message so it must be older than the oldest in cache
-            }
-        }
+    /// Cache references start at one. Zero means the full signature follows.
+    pub(crate) fn pack_signatures(&self, signatures: &[Box<[u8]>]) -> Box<[PreviousMessage]> {
+        signatures
+            .iter()
+            .map(|signature| {
+                let index = self.full_cache.iter().position(|s| s == signature);
+                index.map_or_else(
+                    || PreviousMessage {
+                        id: VarInt(0),
+                        signature: Some(signature.clone()),
+                    },
+                    |index| PreviousMessage {
+                        id: VarInt(1 + index as i32),
+                        signature: None,
+                    },
+                )
+            })
+            .collect()
     }
 
-    /// Adds a seen signature to `last_seen` and `full_cache`.
-    pub fn add_seen_signature(&mut self, signature: &[u8]) {
+    pub(crate) fn add_seen_signature(&mut self, signature: &[u8], history: &[Box<[u8]>]) {
         if self.last_seen.0.len() >= MAX_PREVIOUS_MESSAGES as usize {
             self.last_seen.0.remove(0);
         }
         self.last_seen.0.push(signature.into());
-        // This probably doesn't need to be a loop, but better safe than sorry
-        while self.full_cache.len() >= MAX_CACHED_SIGNATURES as usize {
-            self.full_cache.pop_back();
+
+        // The client promotes the whole batch, including previously cached signatures.
+        self.full_cache
+            .retain(|old| old.as_ref() != signature && !history.contains(old));
+        for previous in history {
+            self.full_cache.push_front(previous.clone());
         }
-        self.full_cache.push_front(signature.into()); // Since recipient saw this message it will be most recent in cache
+        self.full_cache.push_front(signature.into());
+        self.full_cache.truncate(MAX_CACHED_SIGNATURES as usize);
     }
 }
 
