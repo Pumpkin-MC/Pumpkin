@@ -25,10 +25,11 @@ impl MovingBlockData {
     /// The saved progress alone, without decoding the moved block state.
     #[must_use]
     pub fn saved_progress(nbt: &NbtCompound) -> f32 {
-        nbt.get_float(PROGRESS).unwrap_or(0.0)
+        nbt.get_numeric_float(PROGRESS).unwrap_or(0.0)
     }
 
-    /// Vanilla falls back to air, down, 0, not extending and not a source for missing fields.
+    /// Vanilla falls back to air, down, 0, not extending and not a source for missing fields,
+    /// and reads `facing` and `progress` from any numeric tag.
     #[must_use]
     pub fn read(nbt: &NbtCompound) -> Self {
         let moved_state = nbt
@@ -36,14 +37,14 @@ impl MovingBlockData {
             .and_then(BlockStateCodec::state_from_nbt)
             .map_or(Block::AIR.default_state, BlockState::from_id);
         let direction = nbt
-            .get_byte(FACING)
+            .get_numeric_byte(FACING)
             // Vanilla `Direction.from3DDataValue`.
             .and_then(|facing| BlockDirection::from_index((facing % 6).unsigned_abs()))
             .unwrap_or(BlockDirection::Down);
         Self {
             moved_state,
             direction,
-            progress: nbt.get_float(PROGRESS).unwrap_or(0.0),
+            progress: nbt.get_numeric_float(PROGRESS).unwrap_or(0.0),
             extending: nbt.get_bool(EXTENDING).unwrap_or(false),
             source: nbt.get_bool(SOURCE).unwrap_or(false),
         }
