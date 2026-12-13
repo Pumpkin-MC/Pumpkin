@@ -6058,8 +6058,8 @@ impl Player {
         self.send_health();
     }
 
-    pub fn set_max_health(&self, max_health: f32) {
-        self.living_entity.set_max_health(max_health);
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        self.living_entity.set_max_health(max_health, cause);
         self.send_health();
     }
 

@@ -120,6 +120,7 @@ impl PhantomEntity {
         self.mob_entity.living_entity.set_attribute_base(
             &Attributes::ATTACK_DAMAGE,
             f64::from(BASE_ATTACK_DAMAGE + size),
+            AttributeCause::Mob,
         );
     }
 

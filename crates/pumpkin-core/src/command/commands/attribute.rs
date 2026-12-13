@@ -147,7 +147,7 @@ impl CommandExecutor for BaseSetExecutor {
             ));
         }
 
-        living.set_attribute_base(&attribute, value);
+        living.set_attribute_base(&attribute, value, AttributeCause::Command);
         crate::entity::attributes::send_attribute_updates_for_living(
             living,
             vec![attribute.clone()],
@@ -194,7 +194,7 @@ impl CommandExecutor for BaseResetExecutor {
         }
 
         let default_val = attribute.default_value;
-        living.set_attribute_base(&attribute, default_val);
+        living.set_attribute_base(&attribute, default_val, AttributeCause::Command);
         crate::entity::attributes::send_attribute_updates_for_living(
             living,
             vec![attribute.clone()],

@@ -92,7 +92,7 @@ impl Mob for WitherSkeletonEntity {
         self.entity
             .mob_entity
             .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, SPAWN_ATTACK_DAMAGE);
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, SPAWN_ATTACK_DAMAGE, AttributeCause::Spawn);
         group_data
     }
 

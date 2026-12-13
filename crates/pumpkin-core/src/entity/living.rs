@@ -1132,9 +1132,11 @@ impl LivingEntity {
     }
 
     /// Sets the maximum health for this entity
-    pub fn set_max_health(&self, max_health: f32) {
-        // Update base attribute
-        self.set_attribute_base(&Attributes::MAX_HEALTH, max_health as f64);
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        if !self.set_attribute_base(&Attributes::MAX_HEALTH, f64::from(max_health), cause) {
+            return;
+        }
+        let max_health = self.get_max_health();
 
         // Broadcast the attribute change
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -4932,10 +4934,7 @@ mod tests {
         let living = shulker.get_living_entity().ok_or("missing living entity")?;
         living.entity.set_pos(seat);
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < seat.y);
         crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
@@ -4945,10 +4944,7 @@ mod tests {
         assert_eq!(living.entity.entity_dimension.load().width, 2.0);
         assert_eq!(living.entity.bounding_box.load().max.y, restored.y + 2.0);
 
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 10.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 10.0, AttributeCause::Unknown);
         living.update_scale();
         assert_eq!(living.entity.entity_dimension.load().width, 3.0);
         assert_eq!(
@@ -4964,10 +4960,7 @@ mod tests {
         world.spawn_entity(cow.clone());
         let living = cow.get_living_entity().ok_or("missing living entity")?;
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < 64.0);
         world.level.shutdown().await;
@@ -5292,10 +5285,10 @@ mod ai_step_tests {
                 .create_path(living, Vector3::new(8.0, 64.0, 0.0), 0)
                 .is_some_and(|path| path.can_reach())
         };
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, AttributeCause::Unknown);
         let initial = reaches_target();
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 16.0);
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 16.0, AttributeCause::Unknown);
+        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, AttributeCause::Unknown);
         living.refresh_dirty_attributes(&mob);
         let updated = reaches_target();
         world.level.shutdown().await;
@@ -5586,7 +5579,7 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4, AttributeCause::Unknown);
         living.entity.on_ground.store(true, Ordering::Relaxed);
         living.entity.set_has_no_gravity(true);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
@@ -5619,7 +5612,7 @@ mod ai_step_tests {
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1.0);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1.0, AttributeCause::Unknown);
         living.movement_input.store(Vector3::new(0.0, 0.25, 0.0));
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         world.set_block_state(
@@ -5651,7 +5644,7 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
+        living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8, AttributeCause::Unknown);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
         let mut control = FlyingMoveControl::new(20, true);
         control.set_wanted_position(0.0, 65.0, 8.0, 0.5);
@@ -5678,7 +5671,7 @@ mod ai_step_tests {
             &EntityType::DOLPHIN,
         ));
         let living = &dolphin.mob_entity.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4, AttributeCause::Unknown);
         living.entity.touching_water.store(true, Ordering::Relaxed);
         {
             let mut navigator = dolphin
@@ -5739,7 +5732,7 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0);
+        living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0, AttributeCause::Unknown);
         living.entity.set_has_no_gravity(true);
         living.entity.velocity.store(Vector3::new(1.0, 1.0, 1.0));
         living.travel_in_air(&mob);
@@ -5947,7 +5940,7 @@ mod player_wall_tests {
         assert_eq!(living.entity.pos.load(), position);
 
         // Bounciness 0.5 sends half of it back, sneaking suppresses that
-        living.set_attribute_base(&Attributes::BOUNCINESS, 0.5);
+        living.set_attribute_base(&Attributes::BOUNCINESS, 0.5, AttributeCause::Unknown);
         living.entity.velocity.store(Vector3::new(0.5, 0.0, 0.0));
         living.make_move(&living);
         assert_eq!(living.entity.velocity.load().x, -0.25);

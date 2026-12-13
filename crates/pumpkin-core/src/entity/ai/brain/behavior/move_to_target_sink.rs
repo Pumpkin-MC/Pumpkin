@@ -346,7 +346,7 @@ mod tests {
         let mob = flying_mob(world.clone());
         mob.0
             .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, AttributeCause::Unknown);
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
         brain.tick(&world, &mob, 7);
@@ -380,7 +380,7 @@ mod tests {
         ));
         mob.mob_entity
             .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, AttributeCause::Unknown);
         *mob.mob_entity
             .navigator
             .lock()

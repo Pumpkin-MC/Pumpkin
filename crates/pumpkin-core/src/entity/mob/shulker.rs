@@ -1274,10 +1274,7 @@ mod tests {
         living.entity.push_by(Vector3::new(1.0, 1.0, 1.0));
         assert_eq!(living.entity.velocity.load(), Vector3::default());
         assert!(shulker.is_collidable(None));
-        living.update_attribute(&Attributes::ARMOR, |attribute| {
-            attribute.base_value = 4.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::ARMOR, 4.0, AttributeCause::Unknown);
         shulker.set_raw_peek(0);
         shulker.set_raw_peek(0);
         assert_eq!(living.get_attribute_value(&Attributes::ARMOR), 24.0);

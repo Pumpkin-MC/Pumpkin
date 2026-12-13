@@ -210,7 +210,7 @@ impl AgeableMob for GoatEntity {
         };
         self.mob_entity
             .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, attack_damage);
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, attack_damage, AttributeCause::Mob);
     }
 }
 

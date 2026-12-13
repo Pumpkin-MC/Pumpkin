@@ -95,6 +95,7 @@ crate::impl_abstract_horse!(
             self.mob_entity.living_entity.set_attribute_base(
                 &Attributes::JUMP_STRENGTH,
                 generate_jump_strength(|| rng.random()),
+                AttributeCause::Spawn,
             );
         }
 

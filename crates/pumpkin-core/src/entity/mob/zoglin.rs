@@ -116,7 +116,7 @@ impl ZoglinEntity {
         if baby {
             self.mob_entity
                 .living_entity
-                .set_attribute_base(&Attributes::ATTACK_DAMAGE, Self::BABY_ATTACK_DAMAGE);
+                .set_attribute_base(&Attributes::ATTACK_DAMAGE, Self::BABY_ATTACK_DAMAGE, AttributeCause::Mob);
         }
     }
 }

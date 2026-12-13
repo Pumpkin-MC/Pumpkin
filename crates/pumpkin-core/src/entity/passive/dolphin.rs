@@ -483,7 +483,7 @@ mod tests {
         ));
         let living = &dolphin.mob_entity.living_entity;
         let entity = &living.entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1024.0);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1024.0, AttributeCause::Unknown);
         entity.touching_water.store(true, Ordering::Relaxed);
         entity
             .movement_multiplier

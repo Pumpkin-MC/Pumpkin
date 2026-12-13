@@ -181,7 +181,7 @@ impl AgeableMob for HoglinEntity {
         let damage = if self.is_baby() { 0.5 } else { 6.0 };
         self.mob_entity
             .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, damage);
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, damage, AttributeCause::Mob);
     }
 }
 

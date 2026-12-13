@@ -301,9 +301,9 @@ pub trait AbstractHorse: Animal + AgeableMob {
             f64::from(generate_speed(|| 0.0) as f32),
             f64::from(generate_speed(|| 1.0) as f32),
         );
-        baby.set_max_health(health as f32);
-        baby.set_attribute_base(&Attributes::JUMP_STRENGTH, jump);
-        baby.set_attribute_base(&Attributes::MOVEMENT_SPEED, speed);
+        baby.set_max_health(health as f32, AttributeCause::Breed);
+        baby.set_attribute_base(&Attributes::JUMP_STRENGTH, jump, AttributeCause::Breed);
+        baby.set_attribute_base(&Attributes::MOVEMENT_SPEED, speed, AttributeCause::Breed);
     }
 
     fn follow_mommy(&self)

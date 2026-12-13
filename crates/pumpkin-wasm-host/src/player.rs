@@ -2500,7 +2500,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         max_health: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        player.set_max_health(max_health);
+        player.set_max_health(max_health, AttributeCause::Plugin);
         Ok(())
     }
 

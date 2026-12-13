@@ -1701,7 +1701,7 @@ mod tests {
         zombie
             .get_mob_entity()
             .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0);
+            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0, AttributeCause::Unknown);
         let config = EntityIslandsConfig::default();
         let reports = (0..16)
             .map(|_| EntityReach::of(zombie.as_ref(), &config))

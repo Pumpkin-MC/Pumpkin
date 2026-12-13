@@ -478,9 +478,11 @@ impl LivingEntity {
                     amount: m.base_value * (f64::from(effect.amplifier) + 1.),
                     operation: op,
                 };
-                self.update_attribute(m.attribute, |inst| {
-                    inst.add_or_replace_permanent_modifier(mod_inst.clone());
-                });
+                self.add_permanent_attribute_modifier(
+                    m.attribute,
+                    mod_inst,
+                    AttributeCause::Effect,
+                );
             }
 
             let mut touched_attrs: Vec<pumpkin_data::attributes::Attributes> = Vec::new();
@@ -641,12 +643,7 @@ impl LivingEntity {
             let mut touched_attrs = Vec::new();
 
             for m in effect_type.attribute_modifiers {
-                let id = m.id.to_string();
-
-                // Clean local server state
-                self.update_attribute(m.attribute, |inst| {
-                    inst.remove_modifier(&id);
-                });
+                self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
 
                 // Track unique attributes for the packet update
                 if !touched_attrs
