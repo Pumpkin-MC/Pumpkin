@@ -462,6 +462,23 @@ impl Scoreboard {
         }
     }
 
+    /// Vanilla `Scoreboard.entityRemoved`: forgets the scores and team of a removed entity.
+    pub fn entity_removed(&mut self, target: &impl ScoreboardTarget, entity_name: &str) {
+        if self
+            .scores
+            .values()
+            .any(|scores| scores.contains_key(entity_name))
+        {
+            self.reset_scores_for_entity(target, entity_name);
+        }
+        if let Some(team) = self
+            .get_entity_team(entity_name)
+            .map(|team| team.name.clone())
+        {
+            self.remove_player_from_team(target, &team, entity_name);
+        }
+    }
+
     pub fn add_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
         if self.teams.contains_key(&team.name) {
             warn!("Tried to create Team which already exists, {}", team.name);

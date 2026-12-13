@@ -6328,6 +6328,13 @@ impl World {
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
+        if entity.get_player().is_none() {
+            let name = entity.get_scoreboard_name();
+            self.scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entity_removed(self, &name);
+        }
         true
     }
 
@@ -9911,6 +9918,57 @@ mod tests {
         let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
         assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
         reopened.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::{
+            math::vector3::Vector3,
+            text::{TextComponent, color::NamedColor},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        world.spawn_entity_non_save(cow.clone());
+        let name = cow.get_scoreboard_name();
+        let scoreboard = || {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        scoreboard().add_team(
+            &*world,
+            Team {
+                name: "red".to_string(),
+                display_name: TextComponent::text("red"),
+                options: 0,
+                nametag_visibility: NameTagVisibility::Always,
+                collision_rule: CollisionRule::Always,
+                color: NamedColor::Red,
+                player_prefix: TextComponent::empty(),
+                player_suffix: TextComponent::empty(),
+                players: vec![name.clone()],
+            },
+        );
+        scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+        world.remove_entity(cow.as_ref());
+        let in_team = scoreboard().get_entity_team(&name).is_some();
+        let score = scoreboard().get_score_value(&name, "points");
+        world.level.shutdown().await;
+        assert!(!in_team);
+        assert_eq!(score, None);
         Ok(())
     }
 
