@@ -185,6 +185,16 @@ impl NeutralMob for WolfEntity {
     fn get_neutral_data(&self) -> &NeutralData {
         &self.neutral_data
     }
+
+    fn set_anger_end_time(&self, end_time: i64) {
+        self.neutral_data
+            .anger_end_time
+            .store(end_time, Ordering::Relaxed);
+        self.get_entity().set_synced_data(
+            pumpkin_data::tracked_data::wolf::DATA_ANGER_END_TIME,
+            end_time,
+        );
+    }
 }
 
 impl Mob for WolfEntity {
@@ -380,6 +390,10 @@ impl Mob for WolfEntity {
         entity.set_synced_data(
             pumpkin_data::tracked_data::wolf::OWNER_UUID,
             self.get_owner(),
+        );
+        entity.set_synced_data(
+            pumpkin_data::tracked_data::wolf::DATA_ANGER_END_TIME,
+            self.get_anger_end_time(),
         );
     }
 
