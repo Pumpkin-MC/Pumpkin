@@ -173,6 +173,7 @@ pub struct BedrockClient {
     sub_clients: std::sync::Mutex<HashMap<SubClient, Arc<Self>>>,
     /// Sub-client UUIDs currently mid-teardown until their final save completes (main client only).
     saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
+    pending_actor_removals: std::sync::Mutex<HashSet<i32>>,
     pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
@@ -256,6 +257,7 @@ impl BedrockClient {
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
+            pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
@@ -320,6 +322,7 @@ impl BedrockClient {
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
+            pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
@@ -748,7 +751,13 @@ impl BedrockClient {
         self.player.store(Arc::new(None));
     }
 
-    fn is_current_protocol(&self) -> bool {
+    pub(crate) fn pending_actor_removals(&self) -> std::sync::MutexGuard<'_, HashSet<i32>> {
+        self.pending_actor_removals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_current_protocol(&self) -> bool {
         let protocol = self.protocol_version.load(Ordering::Relaxed);
         protocol == 0 || protocol == CURRENT_BEDROCK_MC_PROTOCOL
     }
@@ -951,12 +960,12 @@ impl BedrockClient {
         self.try_enqueue_packet_data_inner(packet_data, true, |_| true, |_| Some(()), |_| None)
     }
 
-    /// Validate after observers and hold the guard through enqueue. The validator receives
-    /// whether the translated primary survived the observers.
+    /// Validate after observers and hold the guard through enqueue. Only a native
+    /// primary can be refreshed here. Translated packets belong to the translator.
     pub(crate) fn try_enqueue_packet_data_filtering<T>(
         &self,
         packet_data: Bytes,
-        lock_if_current: impl FnOnce(bool) -> Option<T>,
+        lock_if_current: impl FnOnce(Option<&mut Bytes>) -> Option<T>,
         filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         self.try_enqueue_packet_data_inner(
@@ -990,7 +999,7 @@ impl BedrockClient {
         data: Bytes,
         lock_if_current: impl FnOnce() -> Option<T>,
         replaces_entry: impl Fn(&Bytes) -> bool,
-        mut filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
+        filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         // Foreign IDs are opaque. A translator can cancel ADD and send its replacement as an extra.
         self.try_enqueue_packet_data_inner(
@@ -1004,11 +1013,7 @@ impl BedrockClient {
                 }
             },
             |_| lock_if_current(),
-            |extra| {
-                (!replaces_entry(&extra))
-                    .then_some(extra)
-                    .and_then(&mut filter_stale)
-            },
+            filter_stale,
         )
     }
 
@@ -1044,14 +1049,14 @@ impl BedrockClient {
         packet_data: Bytes,
         observe: bool,
         accept_replacement: impl FnOnce(&[Bytes]) -> bool,
-        lock_if_current: impl FnOnce(bool) -> Option<T>,
+        lock_if_current: impl FnOnce(Option<&mut Bytes>) -> Option<T>,
         filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         if self.is_closed() {
             return false;
         }
-        let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
-        let Some(_guard) = lock_if_current(packet_data.is_some()) else {
+        let (mut packet_data, extras) = self.translate_outgoing(packet_data, observe);
+        let Some(_guard) = lock_if_current(packet_data.as_mut()) else {
             self.queue_extra_packets(super::stale_tracking_extras(
                 self.is_current_protocol(),
                 extras,
