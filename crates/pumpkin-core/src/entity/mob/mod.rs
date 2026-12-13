@@ -48,8 +48,8 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
-use pumpkin_util::random::{RandomGenerator, get_seed};
 use pumpkin_util::version::JavaMinecraftVersion;
 use rand::RngExt;
 use std::sync::atomic::Ordering::Relaxed;
@@ -1080,8 +1080,9 @@ impl MobEntity {
         pos: &BlockPos,
         is_thundering: bool,
     ) -> bool {
+        let mut rng = rand::rng();
         let sky_light = world.get_sky_light_level(pos);
-        if sky_light > rand::random_range(0..32) {
+        if sky_light > rng.random_range(0..32) {
             return false;
         }
 
@@ -1099,8 +1100,7 @@ impl MobEntity {
             world.get_max_local_raw_brightness(pos)
         };
 
-        // TODO
-        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rng.random()));
         brightness <= dimension.monster_spawn_light_level.get(&mut random) as u8
     }
 
