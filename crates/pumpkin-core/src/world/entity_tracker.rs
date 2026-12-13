@@ -84,7 +84,11 @@ enum BedrockUpdate {
     Hand(u8),
     Armor,
     Effect(i32),
-    Link { vehicle: i64, rider: i64 },
+    Link {
+        vehicle: i64,
+        rider: i64,
+        replacement_role: Option<u8>,
+    },
 }
 
 impl BedrockUpdate {
@@ -102,11 +106,16 @@ impl BedrockUpdate {
         }
         let id = packet.0 as i32;
         match self {
-            Self::Link { vehicle, rider } => {
+            Self::Link {
+                vehicle,
+                rider,
+                replacement_role,
+            } => {
                 id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == vehicle)
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == rider)
-                    && u8::read(&mut payload).is_ok_and(|kind| kind != 0)
+                    && u8::read(&mut payload)
+                        .is_ok_and(|kind| kind != 0 && Some(kind) != replacement_role)
             }
             // MobEquipment ends in the inventory container ID.
             Self::Hand(container) => {
@@ -1030,17 +1039,24 @@ impl TrackedEntity {
                             viewer,
                             client,
                             data,
-                            BedrockUpdate::Link {
-                                vehicle: i64::from(vehicle.entity_id),
-                                rider,
-                            },
                             &vehicle.passengers,
                             |passengers, primary| {
                                 let accepted = primary.is_some();
                                 let ids = passengers.iter().map(|p| p.get_entity().entity_id);
                                 observed =
                                     Self::rider_role(ids, rider).map(|current| (current, accepted));
-                                observed.is_some_and(|(current, _)| current == role)
+                                if observed.is_some_and(|(current, _)| current == role) {
+                                    return None;
+                                }
+                                // An accepted primary gets a retry. A cancelled one may
+                                // already have a replacement for the new seat.
+                                Some(BedrockUpdate::Link {
+                                    vehicle: i64::from(vehicle.entity_id),
+                                    rider,
+                                    replacement_role: observed.and_then(|(current, accepted)| {
+                                        (!accepted).then_some(current)
+                                    }),
+                                })
                             },
                         );
                         observed
@@ -1137,9 +1153,8 @@ impl TrackedEntity {
         viewer: &Arc<TrackingViewer>,
         client: &crate::net::bedrock::BedrockClient,
         data: Bytes,
-        update: BedrockUpdate,
         state: &Mutex<T>,
-        matches: impl FnOnce(&T, Option<&mut Bytes>) -> bool,
+        stale_update: impl FnOnce(&T, Option<&mut Bytes>) -> Option<BedrockUpdate>,
     ) {
         if self.lock_current_viewer(viewer).is_none() {
             return;
@@ -1159,12 +1174,13 @@ impl TrackedEntity {
                         continue;
                     }
                 };
-                // Hold through the enqueue of unrelated extras even on a state mismatch.
-                current.get_or_init(|| viewer_guard);
-                return matches(&state_guard, primary).then_some(state_guard);
+                let stale = stale_update(&state_guard, primary);
+                // Keep both guards through filtering and enqueue of replacement packets.
+                current.get_or_init(|| (viewer_guard, state_guard, stale));
+                return stale.is_none().then_some(());
             },
             |extra| {
-                let stale = if current.get().is_some() {
+                let stale = if let Some((_, _, Some(update))) = current.get() {
                     update.overlaps(self.entity_id, &extra)
                 } else {
                     self.is_bedrock_pairing_actor(&extra)
@@ -1192,14 +1208,16 @@ impl TrackedEntity {
                 viewer,
                 client,
                 data,
-                update,
                 &living.entity_equipment,
                 |current, _| {
-                    slots.iter().all(|slot| {
-                        let old = gear.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
-                        let new = current.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
-                        old.uid == new.uid && old.are_equal(new)
-                    })
+                    slots
+                        .iter()
+                        .any(|slot| {
+                            let old = gear.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
+                            let new = current.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
+                            old.uid != new.uid || !old.are_equal(new)
+                        })
+                        .then_some(update)
                 },
             );
         };
@@ -1252,14 +1270,14 @@ impl TrackedEntity {
                     viewer,
                     client,
                     data,
-                    BedrockUpdate::Effect(packet.effect_id.0),
                     &living.active_effects,
                     |active, primary| {
+                        let stale = Some(BedrockUpdate::Effect(packet.effect_id.0));
                         let Some(current) = active.get(effect.effect_type) else {
-                            return false;
+                            return stale;
                         };
                         if identity.strong_count() == 0 {
-                            return false;
+                            return stale;
                         }
                         // Ordinary ticking preserves identity but shortens the remaining duration.
                         if current.duration != effect.duration
@@ -1269,11 +1287,11 @@ impl TrackedEntity {
                             let mut refreshed = packet;
                             refreshed.effect_duration_ticks = VarInt(current.duration);
                             let Ok(bytes) = client.serialize_packet(&refreshed) else {
-                                return false;
+                                return stale;
                             };
                             *data = bytes;
                         }
-                        true
+                        None
                     },
                 );
             }
@@ -1282,12 +1300,18 @@ impl TrackedEntity {
 
     fn java_pairing_actor(mut payload: &[u8]) -> Option<i32> {
         use pumpkin_protocol::java::client::play::{
-            CRemoveMobEffect, CSpawnEntity, CUpdateMobEffect,
+            CRemoveMobEffect, CSpawnEntity, CTeleportEntity, CUpdateMobEffect,
         };
 
         let id = payload.get_var_int().ok()?.0;
         if [
             CSpawnEntity::to_id(CURRENT_MC_VERSION),
+            CUpdateEntityPos::to_id(CURRENT_MC_VERSION),
+            CUpdateEntityPosRot::to_id(CURRENT_MC_VERSION),
+            CUpdateEntityRot::to_id(CURRENT_MC_VERSION),
+            CEntityPositionSync::to_id(CURRENT_MC_VERSION),
+            CTeleportEntity::to_id(CURRENT_MC_VERSION),
+            CMoveMinecartAlongTrack::to_id(CURRENT_MC_VERSION),
             CSetEntityMetadata::to_id(CURRENT_MC_VERSION),
             CHeadRot::to_id(CURRENT_MC_VERSION),
             CEntityVelocity::to_id(CURRENT_MC_VERSION),
@@ -1938,6 +1962,24 @@ mod tests {
     }
 
     #[test]
+    fn stale_tracking_drops_only_the_departing_actors_movement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let movement = |id| {
+            JavaClient::serialize_packet_for_version(
+                &CUpdateEntityPos::new(VarInt(id), Vector3::new(1, 0, 0), false),
+                CURRENT_MC_VERSION,
+            )
+        };
+        let other = movement(301)?;
+        assert!(TrackedEntity::filter_java_pairing_extra(300, movement(300)?).is_none());
+        assert_eq!(
+            TrackedEntity::filter_java_pairing_extra(300, other.clone()),
+            Some(other)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn dismount_changes_the_remaining_riders_role() {
         let role = |ids: &[i32]| TrackedEntity::rider_role(ids.iter().copied(), 2);
         assert_eq!(role(&[1, 2]), Some(2));
@@ -1963,9 +2005,11 @@ mod tests {
         let update = BedrockUpdate::Link {
             vehicle: 3,
             rider: 2,
+            replacement_role: role(&[2]),
         };
         let id = pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID as u8;
         assert!(update.overlaps(3, &[id, 6, 4, 2]));
+        assert!(!update.overlaps(3, &[id, 6, 4, 1]));
         assert!(!update.overlaps(3, &[id, 6, 4, 0]));
         assert!(!update.overlaps(3, &[id, 6, 2, 1]));
     }
