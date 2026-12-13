@@ -295,10 +295,6 @@ impl HostLivingEntity for PluginHostState {
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
             living.set_attribute_base(attribute, value, AttributeCause::Plugin);
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
         }
         Ok(())
     }
@@ -318,10 +314,6 @@ impl HostLivingEntity for PluginHostState {
                 operation: from_wit_modifier_op(modifier.operation),
             };
             living.add_attribute_modifier(attribute, internal_mod, AttributeCause::Plugin);
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
         }
         Ok(())
     }
@@ -336,10 +328,6 @@ impl HostLivingEntity for PluginHostState {
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
             living.remove_attribute_modifier(attribute, &id, AttributeCause::Plugin);
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
         }
         Ok(())
     }
@@ -376,14 +364,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            {
-                let mut map = living.attributes.write_ignore_poison();
-                map.remove(&attribute.id);
-            };
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+            living.reset_attribute(attribute);
         }
         Ok(())
     }

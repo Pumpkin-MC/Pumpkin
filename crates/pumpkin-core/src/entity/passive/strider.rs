@@ -223,10 +223,6 @@ impl StriderEntity {
             suffocating,
             AttributeCause::Mob(AttributeMobCause::Behavior),
         );
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.mob_entity.living_entity,
-            vec![Attributes::MOVEMENT_SPEED],
-        );
     }
 
     fn update_suffocating(&self) {

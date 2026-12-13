@@ -151,10 +151,6 @@ impl CommandExecutor for BaseSetExecutor {
         if !living.set_attribute_base(&attribute, value, AttributeCause::Command) {
             return Ok(0);
         }
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![attribute.clone()],
-        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -200,10 +196,6 @@ impl CommandExecutor for BaseResetExecutor {
         if !living.set_attribute_base(&attribute, default_val, AttributeCause::Command) {
             return Ok(0);
         }
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![attribute.clone()],
-        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -270,10 +262,6 @@ impl CommandExecutor for ModifierAddExecutor {
             return Ok(0);
         }
 
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![attribute.clone()],
-        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -329,10 +317,6 @@ impl CommandExecutor for ModifierRemoveExecutor {
             return Ok(0);
         }
 
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![attribute.clone()],
-        );
 
         context.source.send_feedback(
             TextComponent::translate_cross(

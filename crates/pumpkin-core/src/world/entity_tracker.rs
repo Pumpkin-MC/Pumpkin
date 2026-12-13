@@ -247,7 +247,7 @@ impl TrackedEntity {
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
                 entity.last_sent_pos.store(entity.pos.load());
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.send_minecart_steps(entity, steps, tick, rot_changed, world);
@@ -262,7 +262,7 @@ impl TrackedEntity {
                 if let Some(sync) = sync {
                     self.send_move(entity, sync, yaw, pitch, world);
                 }
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 if let Some(sync) = sync {
                     if sync.sends_position() {
                         entity.last_sent_pos.store(pos);
@@ -352,7 +352,7 @@ impl TrackedEntity {
         rot_changed: bool,
         world: &World,
     ) {
-        entity.send_dirty_entity_data();
+        self.send_dirty_data(entity);
         let pos = entity.pos.load();
         let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
         let id = VarInt(self.entity_id);
@@ -732,6 +732,14 @@ impl TrackedEntity {
                 effective_range,
                 chunk_changed,
             );
+        }
+    }
+
+    /// Vanilla `sendDirtyEntityData`: changed entity data, then changed attributes.
+    fn send_dirty_data(&self, entity: &Entity) {
+        entity.send_dirty_entity_data();
+        if let Some(living) = self.entity.get_living_entity() {
+            living.send_dirty_attributes();
         }
     }
 
@@ -1921,8 +1929,8 @@ impl EntityTracker {
         tracked_entities.par_iter().for_each(|tracked| {
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+            } else {
+                tracked.send_dirty_data(tracked.entity.get_entity());
             }
         });
     }

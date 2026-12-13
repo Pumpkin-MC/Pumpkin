@@ -7,7 +7,16 @@ use pumpkin_data::item_stack::ItemStack;
 
 use super::LivingEntity;
 use crate::entity::EntityBase;
-use crate::entity::attributes::{AttributeInstance, Modifier, ModifierOperation, ModifierSpec};
+use std::sync::atomic::Ordering;
+
+use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
+use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
+
+use crate::entity::attributes::{
+    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_update_packets,
+};
+use crate::entity::player::Player;
+use crate::net::ClientPlatform;
 use crate::plugin::api::events::entity::{
     AttributeAction, AttributeCause, AttributeItemCause, EntityAttributeChangeEvent,
 };
@@ -24,9 +33,6 @@ impl LivingEntity {
         let mut touched = Vec::new();
         for (slot, stack) in equipment {
             self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
-        }
-        if !touched.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched);
         }
     }
 
@@ -171,6 +177,80 @@ impl LivingEntity {
                 mob.get_mob_entity().on_attribute_updated(attribute);
             }
         }
+    }
+
+    /// Vanilla `ServerEntity.sendDirtyEntityData` for attributes: sends the ones changed since
+    /// the last call to the entity's viewers and, for a player, to itself.
+    pub fn send_dirty_attributes(&self) {
+        let changed: Vec<&'static Attributes> = self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, instance)| instance.synced.swap(false, Ordering::Relaxed))
+            .filter_map(|(id, _)| attributes_by_id(*id))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let world = self.entity.world.load();
+        let tracked = world.entity_tracker.get_tracked_entity(self.entity.entity_id);
+        if let Some(tracked) = &tracked {
+            let player = tracked.entity.get_player();
+            if player.is_none() && !tracked.has_viewers() {
+                return;
+            }
+            let (java, bedrock) = attribute_update_packets(self, &changed);
+            if let Some(java) = &java {
+                tracked.send_to_tracking_players(java, &world);
+            }
+            if let Some(bedrock) = &bedrock {
+                tracked.send_to_tracking_players_bedrock(bedrock, &world);
+            }
+            if let Some(player) = player {
+                send_to_self(player, java.as_ref(), bedrock.as_ref());
+            }
+        } else if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+            let (java, bedrock) = attribute_update_packets(self, &changed);
+            send_to_self(&player, java.as_ref(), bedrock.as_ref());
+        }
+    }
+
+    /// Drops every modifier and restores the entity type's base value.
+    pub fn reset_attribute(&self, attribute: &Attributes) {
+        self.attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&attribute.id);
+        let base = self.get_attribute_base(attribute);
+        self.attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(attribute.id, AttributeInstance::new(base));
+    }
+
+    /// Queues every attribute for the next sync, for a client that dropped them.
+    pub fn sync_all_attributes(&self) {
+        for instance in self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            instance.synced.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Vanilla `getSyncableAttributes`, for a player that starts seeing this entity.
+    pub fn pairing_attributes_packet(&self) -> Option<JeUpdateAttributes> {
+        let all: Vec<&'static Attributes> = self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .filter_map(|id| attributes_by_id(*id))
+            .collect();
+        attribute_update_packets(self, &all).0
     }
 
     /// Returns the computed value for `attribute` using the local instance, falling back
@@ -413,6 +493,28 @@ impl LivingEntity {
             map.insert(attribute.id, ai);
         }
         true
+    }
+}
+
+fn send_to_self(
+    player: &Player,
+    java: Option<&JeUpdateAttributes>,
+    bedrock: Option<&BeUpdateAttributes>,
+) {
+    match player.client.as_ref() {
+        ClientPlatform::Java(client) => {
+            if let Some(java) = java {
+                client.try_send_packet(java);
+            }
+        }
+        ClientPlatform::Bedrock(client) => {
+            if let Some(bedrock) = bedrock
+                && let Ok(data) = client.serialize_packet(bedrock)
+            {
+                player.client.try_enqueue_packet_data(data);
+            }
+        }
+        ClientPlatform::SimulatedPlayer(_) => {}
     }
 }
 

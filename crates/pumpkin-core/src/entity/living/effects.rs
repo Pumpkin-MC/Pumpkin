@@ -501,7 +501,6 @@ impl LivingEntity {
             let touches_max_absorption = touched_attrs
                 .iter()
                 .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_ABSORPTION.id);
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
 
             if touches_max_health {
                 let max_health = self.get_max_health();
@@ -658,10 +657,6 @@ impl LivingEntity {
                 }
             }
 
-            // Sync the clean state to the client
-            if !touched_attrs.is_empty() {
-                crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
-            }
         }
 
         // If absorption effect removed, clear current absorption amount and notify clients

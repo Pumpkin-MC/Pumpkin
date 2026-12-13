@@ -227,10 +227,6 @@ impl RabbitEntity {
                 AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![Attributes::ARMOR],
-        );
 
         self.variant.store(variant.id(), Ordering::Relaxed);
         self.get_entity().set_synced_data(

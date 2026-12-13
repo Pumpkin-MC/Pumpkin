@@ -455,12 +455,6 @@ impl SulfurCubeEntity {
             }
         }
 
-        if !touched.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(
-                &self.mob_entity.living_entity,
-                touched,
-            );
-        }
 
         self.run_location_based_effects(matching_archetypes(current).filter(|archetype| {
             !matching_archetypes(previous).any(|old| std::ptr::eq(old, *archetype))

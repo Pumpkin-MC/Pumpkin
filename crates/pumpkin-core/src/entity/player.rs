@@ -6147,12 +6147,6 @@ impl Player {
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
         self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
-        );
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
@@ -6609,10 +6603,6 @@ impl Player {
             &Self::EFFICIENCY_MINING,
             (level > 0).then(|| f64::from(level * level + 1)),
             AttributeCause::Item(AttributeItemCause::Enchantment),
-        );
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::MINING_EFFICIENCY],
         );
     }
 

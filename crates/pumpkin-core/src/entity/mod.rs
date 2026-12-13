@@ -1048,6 +1048,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 send(meta_data);
             }
         }
+        if let Some(attributes) = self
+            .get_living_entity()
+            .and_then(LivingEntity::pairing_attributes_packet)
+            && let Ok(data) = client.serialize_packet(&attributes)
+        {
+            send(data);
+        }
         let holder = entity
             .get_leash_holder()
             .map(|holder| holder.get_entity().entity_id);

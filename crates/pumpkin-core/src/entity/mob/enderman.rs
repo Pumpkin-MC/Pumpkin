@@ -303,10 +303,6 @@ impl EndermanEntity {
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
 
-                crate::entity::attributes::send_attribute_updates_for_living(
-                    living,
-                    vec![Attributes::MOVEMENT_SPEED],
-                );
             }
         } else {
             self.set_creepy(false);
@@ -319,10 +315,6 @@ impl EndermanEntity {
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
 
-                crate::entity::attributes::send_attribute_updates_for_living(
-                    living,
-                    vec![Attributes::MOVEMENT_SPEED],
-                );
             }
         }
     }

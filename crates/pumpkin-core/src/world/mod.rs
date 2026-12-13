@@ -4940,6 +4940,8 @@ impl World {
         // it dropped its entity data; push it again or things like the second skin layer
         // stay hidden until the next change.
         player.get_entity().refresh_synced_data();
+        // It dropped the attributes as well.
+        player.living_entity.sync_all_attributes();
 
         chunker::update_position(player);
         // Update commands

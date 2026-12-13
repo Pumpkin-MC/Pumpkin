@@ -1,3 +1,5 @@
+use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
+use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 use crate::entity::living::{LivingEntity, attributes_by_id};
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
@@ -108,6 +110,8 @@ pub struct AttributeInstance {
     pub dirty: AtomicBool,
     /// Vanilla `AttributeMap.attributesToUpdate` membership, drained by the owner's tick.
     pub updated: AtomicBool,
+    /// Vanilla `AttributeMap.attributesToSync` membership, drained by the entity tracker.
+    pub synced: AtomicBool,
 }
 
 impl AttributeInstance {
@@ -120,6 +124,8 @@ impl AttributeInstance {
             cached_value: AtomicU64::new(base_value.to_bits()),
             dirty: AtomicBool::new(true),
             updated: AtomicBool::new(false),
+            // A new instance is unknown to clients, like vanilla's `replaceFrom`.
+            synced: AtomicBool::new(true),
         }
     }
 
@@ -127,6 +133,7 @@ impl AttributeInstance {
     pub fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
         self.updated.store(true, Ordering::Relaxed);
+        self.synced.store(true, Ordering::Relaxed);
     }
 
     fn calculate_raw_value(&self) -> f64 {
@@ -291,26 +298,24 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
-/// Send updates for multiple attributes in a single packet for the given living entity.
-pub fn send_attribute_updates_for_living(
+/// The update packets for `attributes`: Java gets the client-syncable ones, Bedrock the ones
+/// it has a name for. `None` for an edition with nothing to send.
+pub fn attribute_update_packets(
     living: &crate::entity::living::LivingEntity,
-    attributes: Vec<Attributes>,
-) {
-    use pumpkin_protocol::bedrock::client::update_attributes::{
-        AttributeData as BeAttribute, CUpdateAttributes as BePacket,
-    };
+    attributes: &[&Attributes],
+) -> (Option<JeUpdateAttributes>, Option<BeUpdateAttributes>) {
+    use pumpkin_protocol::bedrock::client::update_attributes::AttributeData as BeAttribute;
     use pumpkin_protocol::codec::var_int::VarInt;
     use pumpkin_protocol::codec::var_ulong::VarULong;
     use pumpkin_protocol::java::client::play::AttributeModifier as JeAttrMod;
-    use pumpkin_protocol::java::client::play::CUpdateAttributes as JePacket;
     use pumpkin_protocol::java::client::play::Property as JeProperty;
 
     let mut je_properties: Vec<JeProperty> = Vec::with_capacity(attributes.len());
     let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
 
-    for attribute in attributes {
-        let base_value = living.get_attribute_base(&attribute);
-        let effective_value = living.get_attribute_value(&attribute);
+    for &attribute in attributes {
+        let base_value = living.get_attribute_base(attribute);
+        let effective_value = living.get_attribute_value(attribute);
 
         if attribute.client_syncable {
             // Pull modifiers for this attribute
@@ -369,33 +374,14 @@ pub fn send_attribute_updates_for_living(
         be_attributes.push(be_attribute);
     }
 
-    let world = living.entity.world.load();
-    match (!je_properties.is_empty(), !be_attributes.is_empty()) {
-        (false, false) => {}
-        (true, false) => {
-            let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
-            world.broadcast_packet_all(&je_packet);
-        }
-        (false, true) => {
-            let runtime_id = living.entity.entity_id as u64;
-            let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
-                attribute_list: be_attributes,
-                tick: VarULong(0),
-            };
-            world.broadcast_bedrock_all(&be_packet);
-        }
-        (true, true) => {
-            let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
-            let runtime_id = living.entity.entity_id as u64;
-            let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
-                attribute_list: be_attributes,
-                tick: VarULong(0),
-            };
-            world.broadcast_editioned(&je_packet, &be_packet);
-        }
-    }
+    let java = (!je_properties.is_empty())
+        .then(|| JeUpdateAttributes::new(living.entity.entity_id.into(), je_properties));
+    let bedrock = (!be_attributes.is_empty()).then(|| BeUpdateAttributes {
+        target_runtime_id: VarULong(living.entity.entity_id as u64),
+        attribute_list: be_attributes,
+        tick: VarULong(0),
+    });
+    (java, bedrock)
 }
 
 impl Clone for AttributeInstance {
@@ -407,6 +393,7 @@ impl Clone for AttributeInstance {
             cached_value: AtomicU64::new(self.cached_value.load(Ordering::Relaxed)),
             dirty: AtomicBool::new(self.dirty.load(Ordering::Relaxed)),
             updated: AtomicBool::new(self.updated.load(Ordering::Relaxed)),
+            synced: AtomicBool::new(self.synced.load(Ordering::Relaxed)),
         }
     }
 }

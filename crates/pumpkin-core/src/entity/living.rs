@@ -1140,11 +1140,6 @@ impl LivingEntity {
         }
         let max_health = self.get_max_health();
 
-        // Broadcast the attribute change
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_HEALTH],
-        );
 
         // Clamp current health to new max if needed and send metadata update
         let current_health = self.health.load();
@@ -1170,12 +1165,6 @@ impl LivingEntity {
         // Set local state
         self.absorption.store(new_abs);
 
-        // Broadcast attribute update for max_absorption so clients receive
-        // the updated absorption value via the attribute packet.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_ABSORPTION],
-        );
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {
@@ -4385,10 +4374,6 @@ impl LivingEntity {
     pub fn set_sprinting(&self, is_sprinting: bool) {
         self.entity.set_sprinting(is_sprinting);
         self.toggle_modifier(&SPRINTING_SPEED, is_sprinting, AttributeCause::Sprint);
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MOVEMENT_SPEED],
-        );
     }
 
     #[must_use]
