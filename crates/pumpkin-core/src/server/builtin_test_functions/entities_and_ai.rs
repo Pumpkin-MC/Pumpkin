@@ -121,6 +121,27 @@ pub(super) async fn test_hoglin_breeding(test: GameTestContext) -> GameTestResul
     let player = world
         .get_player_by_name(feeder.name())
         .ok_or_else(|| GameTestError::World("Simulated player not in world".to_string()))?;
+    let far_pos = test.absolute_vec(Vector3::new(
+        1.5,
+        f64::from(EntityType::HOGLIN.category.despawn_distance) + 2.0,
+        3.5,
+    ));
+    let wild = HoglinEntity::new(Entity::new(world.clone(), far_pos, &EntityType::HOGLIN));
+    wild.mob_entity.check_despawn(wild.as_ref());
+    test.assert_true(
+        wild.get_entity().is_removed(),
+        "A wild hoglin did not despawn",
+    )?;
+
+    let fed = HoglinEntity::new(Entity::new(world.clone(), far_pos, &EntityType::HOGLIN));
+    let mut food = ItemStack::new(1, &Item::CRIMSON_FUNGUS);
+    test.assert_true(
+        EntityBase::interact(fed.as_ref(), &player, &mut food) && food.is_empty(),
+        "A hoglin did not eat crimson fungus",
+    )?;
+    fed.mob_entity.check_despawn(fed.as_ref());
+    test.assert_true(!fed.get_entity().is_removed(), "A fed hoglin despawned")?;
+
     let parents = [3.0, 4.75].map(|x| {
         HoglinEntity::new(Entity::new(
             world.clone(),

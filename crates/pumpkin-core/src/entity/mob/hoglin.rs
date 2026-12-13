@@ -230,6 +230,10 @@ impl Mob for HoglinEntity {
         Some(self)
     }
 
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        true
+    }
+
     fn mob_interact(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
         if !self.animal_interact(player, stack) {
             return false;
