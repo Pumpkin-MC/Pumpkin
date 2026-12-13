@@ -661,6 +661,7 @@ pub struct BlockState {
     pub hardness: f32,
     /// Indices into the global shapes array for collision shape segments.
     pub collision_shapes: Vec<u16>,
+    pub visual_shapes: Vec<u16>,
     /// Indices into the global shapes array for outline (selection) shape segments.
     pub outline_shapes: Vec<u16>,
     /// Opacity value for light propagation, if non-full.
@@ -1401,6 +1402,7 @@ pub fn build() -> TokenStream {
     let mut spawn_floor_predicate_arms = Vec::new();
     let mut suffocation_predicate_arms = Vec::new();
 
+    let mut visual_overrides = BTreeMap::<Vec<u16>, Vec<u16>>::new();
     let mut raw_id_from_state_id_array = Vec::new();
     let mut type_from_raw_id_array = Vec::new();
     let mut flat_states = Vec::new();
@@ -1550,6 +1552,12 @@ pub fn build() -> TokenStream {
         });
 
         for (i, state) in block.states.iter().enumerate() {
+            if state.visual_shapes != state.collision_shapes {
+                visual_overrides
+                    .entry(state.visual_shapes.clone())
+                    .or_default()
+                    .push(state.id.0);
+            }
             if state.has_random_ticks() {
                 let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
                 random_tick_states.push(state_id);
@@ -1676,6 +1684,9 @@ pub fn build() -> TokenStream {
         .iter()
         .map(|entity_type| LitStr::new(entity_type, Span::call_site()));
 
+    let visual_arms = visual_overrides.iter().map(|(shapes, states)| {
+        quote! { #(#states)|* => &[#(#shapes),*], }
+    });
     let raw_id_from_state_id_ordered = fill_array(raw_id_from_state_id_array);
     let max_state_id = raw_id_from_state_id_ordered.len();
     let raw_id_from_state_id = quote! { #(#raw_id_from_state_id_ordered),* };
@@ -1877,6 +1888,13 @@ pub fn build() -> TokenStream {
         }
 
         impl BlockState {
+            pub(crate) fn visual_shapes(&self) -> &'static [u16] {
+                match self.id.as_u16() {
+                    #(#visual_arms)*
+                    _ => self.collision_shapes,
+                }
+            }
+
             const STATE_ID_TO_BEDROCK: &[u32] = &[
                 #block_state_to_bedrock_t
             ];

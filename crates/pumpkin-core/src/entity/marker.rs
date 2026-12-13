@@ -25,6 +25,10 @@ impl MarkerEntity {
 }
 
 impl EntityBase for MarkerEntity {
+    fn ignores_piston_push(&self) -> bool {
+        true
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         let data = self
             .data
@@ -72,7 +76,11 @@ impl EntityBase for MarkerEntity {
         false
     }
 
-    fn is_immune_to_explosion(&self) -> bool {
+    fn ignore_explosion(
+        &self,
+        _explosion: &crate::world::Explosion<'_>,
+        _world: &crate::world::World,
+    ) -> bool {
         true
     }
 

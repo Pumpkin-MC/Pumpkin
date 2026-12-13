@@ -131,7 +131,7 @@ pub struct LivingEntity {
     last_damage_attacker: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
 
-    /// The entity ID of the entity this living entity last attacked.
+    /// The entity ID of the living entity this one last hurt, 0 when there is none.
     pub last_attacking_id: AtomicI32,
     /// The tick at which this entity last attacked something (entity age).
     pub last_attack_time: AtomicI32,
@@ -617,6 +617,16 @@ impl LivingEntity {
             .store(self.entity.tick_count.load(Relaxed), Relaxed);
     }
 
+    /// Remembers `target` as the last mob this entity hurt, or none when it is not living.
+    pub fn set_last_hurt_mob(&self, target: &dyn EntityBase) {
+        let target_id = target
+            .get_living_entity()
+            .map_or(0, |living| living.entity.entity_id);
+        self.last_attacking_id.store(target_id, Relaxed);
+        self.last_attack_time
+            .store(self.entity.tick_count.load(Relaxed), Relaxed);
+    }
+
     fn tick_last_hurt_by_mob(&self) {
         if self.last_hurt_by_mob.load().is_none() {
             return;
@@ -650,8 +660,24 @@ impl LivingEntity {
     }
 
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
-        let uuid = self.last_hurt_by_player.load()?;
-        self.entity.world.load().get_player_by_uuid(uuid)
+        self.resolve_credited_player(self.last_hurt_by_player.load()?)
+    }
+
+    fn resolve_credited_player(&self, uuid: Uuid) -> Option<Arc<crate::entity::player::Player>> {
+        let world = self.entity.world.load();
+        world
+            .get_player_by_uuid(uuid)
+            .or_else(|| world.server.upgrade()?.get_player_by_uuid(uuid))
+    }
+
+    /// The tick can reach the credited player, including in another dimension.
+    pub(crate) fn player_kill_credit_id(&self) -> Option<i32> {
+        let uuid = self
+            .last_hurt_by_player
+            .load()
+            .or_else(|| self.last_hurt_by_mob.load().map(|attacker| attacker.uuid))?;
+        self.resolve_credited_player(uuid)
+            .map(|player| player.get_entity().entity_id)
     }
 
     /// Returns the entity that should receive kill credit for this entity's death.
@@ -659,17 +685,17 @@ impl LivingEntity {
     /// 1. Prioritize `last_hurt_by_player`, which is forgotten 100 ticks after the hit.
     /// 2. Then `last_hurt_by_mob`, which is cleared 100 ticks after the hit.
     pub fn get_kill_credit(&self) -> Option<Arc<dyn EntityBase>> {
-        if self.last_hurt_by_player.load().is_some() {
+        if let Some(uuid) = self.last_hurt_by_player.load() {
             return self
-                .get_last_hurt_by_player()
+                .resolve_credited_player(uuid)
                 .map(|player| player as Arc<dyn EntityBase>);
         }
 
-        if let Some(mob) = self.get_last_hurt_by_mob() {
-            return Some(mob);
-        }
-
-        None
+        self.get_last_hurt_by_mob().or_else(|| {
+            let attacker = self.last_hurt_by_mob.load()?;
+            self.resolve_credited_player(attacker.uuid)
+                .map(|player| player as Arc<dyn EntityBase>)
+        })
     }
 
     /// Triggers location-based enchantment effects (e.g. Frost Walker) when the entity's block position changes.
@@ -1488,6 +1514,19 @@ impl LivingEntity {
             removal_time.store(20 * (30 - count), Relaxed);
         }
         removal_time.fetch_sub(1, Relaxed) - 1 <= 0
+    }
+
+    fn update_scale(&self) {
+        let scale = self.get_attribute_value(&Attributes::SCALE) as f32;
+        let scale = self
+            .entity
+            .behavior
+            .as_ref()
+            .map_or(scale, |behavior| behavior.sanitize_scale(scale));
+        if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
+            self.entity.scale.store(scale);
+            self.entity.refresh_dimensions();
+        }
     }
 
     /// Returns the computed value for `attribute` using the local instance, falling back
@@ -3090,7 +3129,7 @@ impl LivingEntity {
             let kill_credit = self.get_kill_credit();
             let killer = cause.or(source);
 
-            self.update_death_stats(&*dyn_self, kill_credit.as_deref());
+            self.update_death_stats(&*dyn_self, kill_credit.as_deref(), damage_type, source);
 
             self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
             let perished = killer
@@ -3307,7 +3346,15 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(&self, dyn_self: &dyn EntityBase, cause: Option<&dyn EntityBase>) {
+    fn update_death_stats(
+        &self,
+        dyn_self: &dyn EntityBase,
+        cause: Option<&dyn EntityBase>,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+    ) {
+        use crate::entity::player::advancement::trigger::AdvancementTrigger;
+
         if let Some(victim_player) = dyn_self.get_player() {
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
@@ -3329,7 +3376,10 @@ impl LivingEntity {
             }
         }
 
-        if let Some(killer_player) = cause.and_then(|c| c.get_player()) {
+        // Admit the entire kill before statistic listeners can remove the player.
+        if let Some(killer_player) = cause.and_then(|c| c.get_player())
+            && let Some(pending) = killer_player.begin_kill_credit()
+        {
             killer_player.increment_stat(
                 StatisticCategory::Killed,
                 self.entity.entity_type.id as i32,
@@ -3348,38 +3398,31 @@ impl LivingEntity {
                     1,
                 );
 
-                let resource_name = self.entity.entity_type.resource_name;
-                let criterion_key = format!("minecraft:{resource_name}");
-                killer_player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
-                        entity_type_resource: criterion_key,
-                    },
-                );
-
-                if resource_name == "skeleton" {
-                    let distance_sq = killer_player
-                        .position()
-                        .squared_distance_to_vec(&self.entity.pos.load());
-                    if distance_sq >= 2500.0 {
-                        killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::SniperDuel);
+                // Worlds tick concurrently. Apply remote rewards on the player's own tick.
+                let credit = |trigger| {
+                    if Arc::ptr_eq(&killer_player.world(), &self.entity.world.load()) {
+                        killer_player.credit_kill(&pending, trigger);
+                    } else {
+                        pending.push(trigger);
                     }
-                }
-
+                };
+                let resource_name = self.entity.entity_type.resource_name;
+                let distance = killer_player.position() - self.entity.pos.load();
+                credit(AdvancementTrigger::PlayerKilledEntity {
+                    entity_type_resource: format!("minecraft:{resource_name}"),
+                    horizontal_distance: distance.horizontal_length(),
+                    absolute_distance: distance.length(),
+                    damage_type,
+                    direct_entity_type: source
+                        .map(|entity| entity.get_entity().entity_type.resource_name),
+                });
                 if resource_name == "phantom" {
-                    killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::TwoBirdsOneArrow);
+                    credit(AdvancementTrigger::TwoBirdsOneArrow);
                 }
-
-                let held_item = killer_player.inventory().held_item();
-                let is_crossbow = held_item.item.registry_key == "crossbow";
-                if is_crossbow {
-                    killer_player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::Arbalistic,
-                    );
+                if killer_player.inventory().held_item().item.registry_key == "crossbow" {
+                    credit(AdvancementTrigger::Arbalistic);
                 }
-
-                killer_player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::KillMobNearSculkCatalyst,
-                );
+                credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
     }
@@ -3860,6 +3903,51 @@ impl LivingEntity {
             );
         }
         true
+    }
+
+    /// Checks that `slot` still holds `expected` and damages it when `amount > 0`.
+    /// Updates `expected` to the resulting stack and returns `false` if the slot no longer
+    /// matches `expected`, broke, or is now empty.
+    pub fn damage_equipped_item_matching(
+        &self,
+        world: &crate::world::World,
+        slot: &EquipmentSlot,
+        expected: &mut ItemStack,
+        amount: i32,
+    ) -> bool {
+        let (matched, result, updated) = {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut stack = equipment.get(slot);
+            if stack.is_empty() || !stack.are_items_and_components_equal(expected) {
+                (false, DamageResult::Untouched, stack)
+            } else if amount <= 0 {
+                (true, DamageResult::Untouched, stack)
+            } else {
+                let result = stack.damage_item(amount);
+                if result != DamageResult::Untouched {
+                    equipment.put(slot, stack.clone());
+                }
+                (true, result, stack)
+            }
+        };
+        if !matched {
+            return false;
+        }
+        if result != DamageResult::Untouched {
+            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
+            if result == DamageResult::Broken {
+                world.send_entity_status(
+                    &self.entity,
+                    super::equipment_break_status(slot),
+                    ActorEventID::None,
+                );
+            }
+        }
+        *expected = updated;
+        result != DamageResult::Broken && !expected.is_empty()
     }
 
     pub fn held_item(&self, caller: &dyn EntityBase) -> ItemStack {
@@ -4509,6 +4597,10 @@ impl LivingEntity {
             amount = by_block_event.damage;
         }
 
+        if let Some(mob) = caller.get_mob() {
+            mob.on_damage_attempt(damage_type, cause);
+        }
+
         let world = self.entity.world.load();
         let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
 
@@ -4929,14 +5021,7 @@ impl EntityBase for LivingEntity {
         // post-friction motion together with the new position.
 
         // Vanilla `LivingEntity.onAttributeUpdated(SCALE)`: resize when the attribute moves.
-        let raw_scale = self.get_attribute_value(&Attributes::SCALE) as f32;
-        let scale = caller
-            .get_mob()
-            .map_or(raw_scale, |mob| mob.sanitize_scale(raw_scale));
-        if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
-            self.entity.scale.store(scale);
-            self.entity.refresh_dimensions();
-        }
+        self.update_scale();
 
         let pre_tick_pos = self.entity.last_pos.load();
         self.entity.tick(caller, server);
@@ -5863,57 +5948,6 @@ mod consumable_effect_tests {
         assert_eq!(random_teleport_coordinate(10.0, 16.0, 1.0), 18.0);
     }
 }
-/// Returns `true` if `damage_type` is in `#minecraft:bypasses_armor` (1.21.11).
-/// These sources bypass armor entirely (fall, drown, freeze, etc.).
-pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool {
-    // Bitmask lookup: O(1) with two instructions (shift + AND), no array scan.
-    // DamageType IDs can exceed 31; use u64 for sufficient range.
-    // TODO: Make data-driven once the data pack system can handle it without performance regressions.
-    // Compile-time assertions: ensure all bypassing types fit in u64 bitmask.
-    const _: () = assert!(
-        DamageType::FALL.id < 64
-            && DamageType::FLY_INTO_WALL.id < 64
-            && DamageType::ON_FIRE.id < 64
-            && DamageType::IN_WALL.id < 64
-            && DamageType::CRAMMING.id < 64
-            && DamageType::DROWN.id < 64
-            && DamageType::GENERIC.id < 64
-            && DamageType::WITHER.id < 64
-            && DamageType::DRAGON_BREATH.id < 64
-            && DamageType::STARVE.id < 64
-            && DamageType::ENDER_PEARL.id < 64
-            && DamageType::FREEZE.id < 64
-            && DamageType::STALAGMITE.id < 64
-            && DamageType::MAGIC.id < 64
-            && DamageType::INDIRECT_MAGIC.id < 64
-            && DamageType::OUT_OF_WORLD.id < 64
-            && DamageType::GENERIC_KILL.id < 64
-            && DamageType::SONIC_BOOM.id < 64
-            && DamageType::OUTSIDE_BORDER.id < 64,
-        "One or more bypass DamageType IDs exceed u64 bitmask width (>= 64)"
-    );
-    const BYPASS_MASK: u64 = (1u64 << DamageType::FALL.id)
-        | (1u64 << DamageType::FLY_INTO_WALL.id)
-        | (1u64 << DamageType::ON_FIRE.id)
-        | (1u64 << DamageType::IN_WALL.id)
-        | (1u64 << DamageType::CRAMMING.id)
-        | (1u64 << DamageType::DROWN.id)
-        | (1u64 << DamageType::GENERIC.id)
-        | (1u64 << DamageType::WITHER.id)
-        | (1u64 << DamageType::DRAGON_BREATH.id)
-        | (1u64 << DamageType::STARVE.id)
-        | (1u64 << DamageType::ENDER_PEARL.id)
-        | (1u64 << DamageType::FREEZE.id)
-        | (1u64 << DamageType::STALAGMITE.id)
-        | (1u64 << DamageType::MAGIC.id)
-        | (1u64 << DamageType::INDIRECT_MAGIC.id)
-        | (1u64 << DamageType::OUT_OF_WORLD.id)
-        | (1u64 << DamageType::GENERIC_KILL.id)
-        | (1u64 << DamageType::SONIC_BOOM.id)
-        | (1u64 << DamageType::OUTSIDE_BORDER.id);
-    (damage_type.id < 64) && ((BYPASS_MASK >> damage_type.id) & 1 == 1)
-}
-
 pub(crate) fn prevents_armor_change(stack: &ItemStack) -> bool {
     stack
         .get_data_component::<EnchantmentsImpl>()
@@ -5975,68 +6009,119 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[tokio::test]
+    async fn mounted_shulker_scale_relocates_until_rider_position_is_restored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use crate::entity::mob::shulker::ShulkerEntity;
+        use crate::entity::passive::cow::CowEntity;
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let seat = Vector3::new(0.5, 64.25, 0.5);
+        let shulker = ShulkerEntity::new(Entity::new(world.clone(), seat, &EntityType::SHULKER));
+        world.spawn_entity(shulker.clone());
+        let vehicle = Arc::new(Entity::new(world.clone(), seat, &EntityType::COW));
+        world.spawn_entity(vehicle.clone());
+        vehicle.add_passenger_silently(vehicle.clone(), shulker.clone());
+        let living = shulker.get_living_entity().ok_or("missing living entity")?;
+        living.entity.set_pos(seat);
+        living.entity.first_tick.store(false, Relaxed);
+        living.update_attribute(&Attributes::SCALE, |attribute| {
+            attribute.base_value = 2.0;
+            attribute.mark_dirty();
+        });
+        living.update_scale();
+        assert!(living.entity.pos.load().y < seat.y);
+        crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
+        let restored = living.entity.pos.load();
+        crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
+        assert_eq!(living.entity.pos.load(), restored);
+        assert_eq!(living.entity.entity_dimension.load().width, 2.0);
+        assert_eq!(living.entity.bounding_box.load().max.y, restored.y + 2.0);
 
-    // ── bypasses_armor_durability ─────────────────────────────────────
+        living.update_attribute(&Attributes::SCALE, |attribute| {
+            attribute.base_value = 10.0;
+            attribute.mark_dirty();
+        });
+        living.update_scale();
+        assert_eq!(living.entity.entity_dimension.load().width, 3.0);
+        assert_eq!(
+            living.entity.bounding_box.load().max.x - living.entity.bounding_box.load().min.x,
+            3.0
+        );
 
-    /// Every member of `minecraft:bypasses_armor` (1.21.11) must return `true`.
-    #[test]
-    fn bypasses_armor_durability_returns_true_for_tag_members() {
-        // Exact contents of the minecraft:bypasses_armor tag in 1.21.11.
-        let bypassing: &[DamageType] = &[
-            DamageType::ON_FIRE,
-            DamageType::IN_WALL,
-            DamageType::CRAMMING,
-            DamageType::DROWN,
-            DamageType::FLY_INTO_WALL,
-            DamageType::GENERIC,
-            DamageType::WITHER,
-            DamageType::DRAGON_BREATH,
-            DamageType::STARVE,
-            DamageType::FALL,
-            DamageType::ENDER_PEARL,
-            DamageType::FREEZE,
-            DamageType::STALAGMITE,
-            DamageType::MAGIC,
-            DamageType::INDIRECT_MAGIC,
-            DamageType::OUT_OF_WORLD,
-            DamageType::GENERIC_KILL,
-            DamageType::SONIC_BOOM,
-            DamageType::OUTSIDE_BORDER,
-        ];
-        for dt in bypassing {
-            assert!(
-                bypasses_armor_durability(dt),
-                "{} should bypass armor durability",
-                dt.message_id
-            );
-        }
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(10.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        world.spawn_entity(cow.clone());
+        let living = cow.get_living_entity().ok_or("missing living entity")?;
+        living.entity.first_tick.store(false, Relaxed);
+        living.update_attribute(&Attributes::SCALE, |attribute| {
+            attribute.base_value = 2.0;
+            attribute.mark_dirty();
+        });
+        living.update_scale();
+        assert!(living.entity.pos.load().y < 64.0);
+        world.level.shutdown().await;
+        Ok(())
     }
 
-    /// Physical/combat damage types must NOT bypass armor durability.
-    #[test]
-    fn bypasses_armor_durability_returns_false_for_physical_sources() {
-        let physical: &[DamageType] = &[
-            DamageType::MOB_ATTACK,
-            DamageType::PLAYER_ATTACK,
-            DamageType::ARROW,
-            DamageType::CACTUS,
-            DamageType::SWEET_BERRY_BUSH,
-            DamageType::LAVA,
-            DamageType::EXPLOSION,
-            DamageType::PLAYER_EXPLOSION,
-            DamageType::LIGHTNING_BOLT,
-            DamageType::FIREBALL,
-            DamageType::THORNS,
-            DamageType::TRIDENT,
-        ];
-        for dt in physical {
-            assert!(
-                !bypasses_armor_durability(dt),
-                "{} should NOT bypass armor durability",
-                dt.message_id
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_blowback_reward_runs_on_the_players_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, r#type::from_type};
+        use pumpkin_data::{Advancement, dimension::Dimension};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Blowback")?;
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        let remote_folder = tempfile::tempdir()?;
+        let remote =
+            test_support::world_in_dimension(&remote_folder, Dimension::THE_NETHER.clone());
+        let spawn = |kind| {
+            from_type(
+                kind,
+                Vector3::new(0.5, 64.0, 0.5),
+                &remote,
+                uuid::Uuid::new_v4(),
+            )
+        };
+        let breeze = spawn(&EntityType::BREEZE);
+        let charge = spawn(&EntityType::BREEZE_WIND_CHARGE);
+        breeze
+            .get_living_entity()
+            .ok_or("missing Breeze")?
+            .update_death_stats(
+                breeze.as_ref(),
+                Some(player.as_ref()),
+                DamageType::WIND_CHARGE,
+                Some(charge.as_ref()),
             );
-        }
+        let blowback = Advancement::ADVENTURE_BLOWBACK;
+        assert!(!player.has_advancement(blowback));
+        player.add_experience_points(3);
+        player.tick(&server);
+        assert!(player.has_advancement(blowback));
+        assert_eq!(
+            (player.get_experience_level(), player.get_total_experience()),
+            pumpkin_util::math::experience::total_to_level_and_points(
+                blowback.reward.experience + 3
+            )
+        );
+        remote.level.shutdown().await;
+        server.stop();
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]
