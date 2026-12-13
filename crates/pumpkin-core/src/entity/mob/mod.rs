@@ -2566,6 +2566,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
+    /// See [`EntityBase::push`].
+    fn mob_push(&self, entity: &dyn EntityBase) {
+        crate::entity::push_entity(self, entity);
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2699,6 +2704,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_bucketable(&self) -> Option<&dyn crate::entity::bucketable::Bucketable> {
+        None
+    }
+
+    fn as_cube_mob(&self) -> Option<&dyn cube_mob::CubeMob> {
         None
     }
 
@@ -3392,6 +3401,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_support_quad_leash_as_holder()
     }
 
+    fn push(&self, entity: &dyn EntityBase) {
+        self.mob_push(entity);
+    }
+
     fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
         self.mob_can_add_passenger(passenger)
     }
@@ -3705,6 +3718,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         if let Some(neutral) = self.as_neutral() {
             neutral.write_anger_nbt(nbt);
         }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::write_cube_mob_nbt(cube, nbt);
+        }
         self.mob_write_nbt(nbt);
     }
 
@@ -3725,6 +3741,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if let Some(neutral) = self.as_neutral() {
             neutral.read_anger_nbt(nbt);
+        }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::read_cube_mob_nbt(cube, nbt);
         }
         self.mob_read_nbt(nbt);
     }

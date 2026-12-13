@@ -1,43 +1,63 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use pumpkin_data::{attributes::Attributes, sound::Sound};
 
 use crate::entity::{
     Entity, EntityBase,
     custom_sound::CustomSound,
-    mob::{Mob, MobEntity, slime::SlimeEntity},
+    mob::{
+        Mob, MobEntity,
+        cube_mob::{self, CubeMob, CubeMobData},
+        slime::SlimeEntity,
+        spawn::{EntitySpawnReason, SpawnGroupData},
+    },
 };
+use crate::world::World;
 
 pub struct MagmaCubeEntity {
-    pub slime: Arc<SlimeEntity>,
+    slime: SlimeEntity,
 }
 
 impl MagmaCubeEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
-        let slime = SlimeEntity::new(entity);
-        let size = slime.get_size();
-        {
-            let mut attributes = slime
-                .get_mob_entity()
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(speed) = attributes.get_mut(&Attributes::MOVEMENT_SPEED.id) {
-                speed.base_value = 0.2;
-                speed.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(damage) = attributes.get_mut(&Attributes::ATTACK_DAMAGE.id) {
-                damage.base_value = (size + 2) as f64;
-                damage.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(armor) = attributes.get_mut(&Attributes::ARMOR.id) {
-                armor.base_value = (size * 3) as f64;
-                armor.dirty.store(true, Ordering::Relaxed);
-            }
+        let magma_cube = Arc::new(Self {
+            slime: SlimeEntity::without_goals(entity),
+        });
+        cube_mob::register_hostile_cube_goals(&magma_cube);
+        magma_cube
+    }
+}
+
+impl CubeMob for MagmaCubeEntity {
+    fn cube_data(&self) -> &CubeMobData {
+        self.slime.cube_data()
+    }
+
+    fn get_jump_sound(&self) -> Sound {
+        Sound::EntityMagmaCubeJump
+    }
+
+    fn get_squish_sound(&self) -> Sound {
+        if self.is_tiny() {
+            Sound::EntityMagmaCubeSquishSmall
+        } else {
+            Sound::EntityMagmaCubeSquish
         }
-        Arc::new(Self { slime })
+    }
+
+    fn set_size(&self, size: i32, update_health: bool) {
+        let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
+        let living = &self.get_mob_entity().living_entity;
+        living.set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
+        living.set_attribute_base(&Attributes::ARMOR, f64::from(actual_size * 3));
+    }
+
+    fn can_deal_damage(&self) -> bool {
+        self.is_effective_ai()
+    }
+
+    fn get_attack_damage(&self) -> f32 {
+        self.slime.get_attack_damage() + 2.0
     }
 }
 
@@ -57,6 +77,9 @@ impl CustomSound for MagmaCubeEntity {
         } else {
             Sound::EntityMagmaCubeHurt
         })
+    }
+    fn sound_volume(&self) -> f32 {
+        self.get_sound_volume()
     }
 }
 
@@ -89,12 +112,33 @@ impl Mob for MagmaCubeEntity {
         self.slime.mob_metadata()
     }
 
-    fn mob_tick(&self, caller: &dyn EntityBase) {
-        self.slime.mob_tick(caller);
+    fn as_cube_mob(&self) -> Option<&dyn CubeMob> {
+        Some(self)
+    }
+
+    fn get_max_look_pitch_change(&self) -> f32 {
+        0.0
+    }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        _reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        cube_mob::finalize_hostile_cube_spawn(self, world, group_data)
+    }
+
+    fn on_jump_from_ground(&self) {
+        cube_mob::jump_from_ground(self);
     }
 
     fn post_tick(&self) {
-        self.slime.post_tick();
+        cube_mob::tick_cube_mob(self);
+    }
+
+    fn on_removed(&self) {
+        cube_mob::split_on_removal(self);
     }
 
     fn mob_receives_player_touch(&self) -> bool {
@@ -102,6 +146,10 @@ impl Mob for MagmaCubeEntity {
     }
 
     fn mob_player_collision(&self, player: &Arc<crate::entity::player::Player>) {
-        self.slime.deal_damage(player);
+        cube_mob::player_touch(self, player.as_ref());
+    }
+
+    fn mob_push(&self, entity: &dyn EntityBase) {
+        cube_mob::push(self, entity);
     }
 }

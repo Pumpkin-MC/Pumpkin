@@ -254,6 +254,44 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
     }
 }
 
+/// The default [`EntityBase::push`], for overrides that extend it.
+pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityBase) {
+    // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
+    if this.get_living_entity().is_some() && this.get_entity().pose.load() == EntityPose::Sleeping {
+        return;
+    }
+
+    let self_entity = this.get_entity();
+    let other_entity = entity.get_entity();
+
+    if self_entity.no_physics.load(Ordering::Relaxed)
+        || other_entity.no_physics.load(Ordering::Relaxed)
+    {
+        return;
+    }
+
+    if this.is_passenger_of_same_vehicle(entity) {
+        return;
+    }
+
+    let Some(push) = velocity_transfer::entity_push(
+        &velocity_transfer::Motion::of(self_entity),
+        &velocity_transfer::Motion::of(other_entity),
+    ) else {
+        return;
+    };
+
+    if !self_entity.has_passengers() && this.is_pushable() {
+        self_entity.push_by(push * -1.0);
+    }
+
+    // A Java client runs only the other side's `pushEntities` on its player, so
+    // the pusher's own half stays off the Bedrock impulse
+    if !other_entity.has_passengers() && entity.is_pushable() {
+        other_entity.push_back_by(push);
+    }
+}
+
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
@@ -288,6 +326,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
+        if let Some(cube) = self.get_mob().and_then(mob::Mob::as_cube_mob) {
+            mob::cube_mob::read_cube_mob_size(cube, nbt);
+        }
         if let Some(living) = self.get_living_entity() {
             living.read_living_nbt_non_mut(nbt);
         }
@@ -1238,42 +1279,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn push(&self, entity: &dyn EntityBase) {
-        // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
-        if self.get_living_entity().is_some()
-            && self.get_entity().pose.load() == EntityPose::Sleeping
-        {
-            return;
-        }
-
-        let self_entity = self.get_entity();
-        let other_entity = entity.get_entity();
-
-        if self_entity.no_physics.load(Ordering::Relaxed)
-            || other_entity.no_physics.load(Ordering::Relaxed)
-        {
-            return;
-        }
-
-        if self.is_passenger_of_same_vehicle(entity) {
-            return;
-        }
-
-        let Some(push) = velocity_transfer::entity_push(
-            &velocity_transfer::Motion::of(self_entity),
-            &velocity_transfer::Motion::of(other_entity),
-        ) else {
-            return;
-        };
-
-        if !self_entity.has_passengers() && self.is_pushable() {
-            self_entity.push_by(push * -1.0);
-        }
-
-        // A Java client runs only the other side's `pushEntities` on its player, so
-        // the pusher's own half stays off the Bedrock impulse
-        if !other_entity.has_passengers() && entity.is_pushable() {
-            other_entity.push_back_by(push);
-        }
+        push_entity(self, entity);
     }
 
     fn on_hit(&self, _hit: crate::entity::projectile::ProjectileHit) {}
@@ -4896,6 +4902,13 @@ impl Entity {
         let Some(this) = self.world.load().get_entity_by_id(self.entity_id) else {
             return false;
         };
+        // Vanilla `AbstractCubeMob.refreshDimensions`: cubes grow in place.
+        if this
+            .get_mob()
+            .is_some_and(|mob| mob.as_cube_mob().is_some())
+        {
+            return false;
+        }
         self.fudge_position_after_size_change_of(this.as_ref(), previous)
     }
 
@@ -7124,7 +7137,7 @@ impl Entity {
         }
     }
 
-    fn join_team(&self, team_name: &str) {
+    pub(crate) fn join_team(&self, team_name: &str) {
         if self.entity_type == &EntityType::PLAYER {
             return;
         }

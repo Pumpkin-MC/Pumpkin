@@ -75,6 +75,9 @@ pub fn split_on_death(
         return;
     };
     convert_common(from, to, ConversionParams::single(false, false));
+    if let Some(team) = from.get_team_name() {
+        to.get_entity().join_team(&team);
+    }
     after_conversion(to);
     world.spawn_entity(converted);
 }
