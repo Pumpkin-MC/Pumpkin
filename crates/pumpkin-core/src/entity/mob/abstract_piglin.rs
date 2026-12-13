@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use pumpkin_data::effect::StatusEffect;
@@ -131,7 +131,7 @@ pub fn finish_zombification(mob: &dyn Mob) {
                     show_icon: true,
                     blend: false,
                 },
-                EffectCause::Conversion,
+                EffectCause::Mob(EffectMobCause::Conversion),
             );
         },
     );

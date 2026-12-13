@@ -2,7 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::{MemoryStatus, types};
 use crate::entity::living::LivingEntity;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::HorizontalFacing;
@@ -188,7 +188,7 @@ impl BellBlockEntity {
             if self.is_raider_within_range(entity.as_ref(), Self::SEARCH_RADIUS)
                 && let Some(living) = entity.get_living_entity()
             {
-                living.add_effect(effect.clone(), EffectCause::Bell);
+                living.add_effect(effect.clone(), EffectCause::Block(EffectBlockCause::Bell));
             }
         }
     }

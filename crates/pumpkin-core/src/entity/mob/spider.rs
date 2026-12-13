@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -205,7 +205,7 @@ fn finalize_spider_spawn(
                 show_icon: true,
                 blend: false,
             },
-            EffectCause::SpiderSpawn,
+            EffectCause::Mob(EffectMobCause::SpiderSpawn),
         );
     }
     group_data

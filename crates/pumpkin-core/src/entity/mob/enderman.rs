@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -302,7 +302,7 @@ impl EndermanEntity {
                 living.add_attribute_modifier(
                     &Attributes::MOVEMENT_SPEED,
                     modifier,
-                    AttributeCause::Mob,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
 
                 crate::entity::attributes::send_attribute_updates_for_living(
@@ -319,7 +319,7 @@ impl EndermanEntity {
                 living.remove_attribute_modifier(
                     &Attributes::MOVEMENT_SPEED,
                     ENDERMAN_SPEED_BOOST_ID,
-                    AttributeCause::Mob,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
 
                 crate::entity::attributes::send_attribute_updates_for_living(

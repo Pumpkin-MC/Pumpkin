@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -193,7 +193,7 @@ impl RabbitEntity {
     pub fn set_variant(&self, variant: RabbitVariant) {
         let living = &self.mob_entity.living_entity;
         if variant == RabbitVariant::Evil {
-            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE, AttributeCause::Mob);
+            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE, AttributeCause::Mob(AttributeMobCause::Behavior));
             self.mob_entity
                 .goals_selector
                 .add_goal(4, Box::new(MeleeAttackGoal::new(ATTACK_SPEED_MOD, true)));
@@ -207,7 +207,7 @@ impl RabbitEntity {
                     amount: EVIL_ATTACK_POWER_INCREMENT,
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
@@ -220,7 +220,7 @@ impl RabbitEntity {
             living.remove_attribute_modifier(
                 &Attributes::ATTACK_DAMAGE,
                 EVIL_ATTACK_POWER_MODIFIER,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
         crate::entity::attributes::send_attribute_updates_for_living(

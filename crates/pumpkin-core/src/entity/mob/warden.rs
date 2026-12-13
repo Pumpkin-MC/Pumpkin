@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicI32, Ordering},
@@ -147,7 +147,7 @@ impl WardenEntity {
             radius,
             &darkness,
             DARKNESS_DISPLAY_LIMIT,
-            EffectCause::MobArea,
+            EffectCause::Mob(EffectMobCause::Area),
         );
     }
 }

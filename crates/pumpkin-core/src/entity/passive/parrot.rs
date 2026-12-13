@@ -1,5 +1,5 @@
 mod shoulder;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 use crossbeam::atomic::AtomicCell;
@@ -180,7 +180,7 @@ impl ParrotEntity {
                 show_icon: true,
                 blend: true,
             },
-            EffectCause::Food,
+            EffectCause::Item(EffectItemCause::Food),
         );
 
         // Damage handling re-checks invulnerability, including vanilla's

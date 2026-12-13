@@ -21,7 +21,7 @@ use crate::entity::{
     ai::goal::look_at_entity::LookAtEntityGoal,
     ai::target_match::TargetMatch,
 };
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_spawn_position_ok;
@@ -202,13 +202,13 @@ impl ZombieEntityBase {
                     amount: SPEED_MODIFIER_BABY,
                     operation: ModifierOperation::MultiplyBase,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         } else {
             living.remove_attribute_modifier(
                 &Attributes::MOVEMENT_SPEED,
                 SPEED_MODIFIER_BABY_ID,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
     }
@@ -359,7 +359,7 @@ impl ZombieEntityBase {
         living.set_attribute_base(
             &Attributes::SPAWN_REINFORCEMENTS,
             reinforcements_chance,
-            AttributeCause::Spawn,
+            AttributeCause::Mob(AttributeMobCause::Spawn),
         );
         let knockback_bonus = rng.random::<f64>() * f64::from(0.05f32);
         living.add_permanent_attribute_modifier(
@@ -369,7 +369,7 @@ impl ZombieEntityBase {
                 amount: knockback_bonus,
                 operation: ModifierOperation::Add,
             },
-            AttributeCause::Spawn,
+            AttributeCause::Mob(AttributeMobCause::Spawn),
         );
         let follow_range_modifier = rng.random::<f64>() * 1.5 * f64::from(difficulty_modifier);
         if follow_range_modifier > 1.0 {
@@ -380,7 +380,7 @@ impl ZombieEntityBase {
                     amount: follow_range_modifier,
                     operation: ModifierOperation::MultiplyTotal,
                 },
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
         }
 
@@ -393,7 +393,7 @@ impl ZombieEntityBase {
                     amount: reinforcement_bonus,
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
             let health_bonus = rng.random::<f64>() * 3.0 + 1.0;
             living.add_permanent_attribute_modifier(
@@ -403,7 +403,7 @@ impl ZombieEntityBase {
                     amount: health_bonus,
                     operation: ModifierOperation::MultiplyTotal,
                 },
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
             if !matches!(
                 reason,
@@ -561,7 +561,7 @@ impl ZombieEntityBase {
                     amount: existing - REINFORCEMENT_CHARGE,
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
             reinforcement_mob
                 .get_mob_entity()
@@ -573,7 +573,7 @@ impl ZombieEntityBase {
                         amount: -f64::from(REINFORCEMENT_CHARGE as f32),
                         operation: ModifierOperation::Add,
                     },
-                    AttributeCause::Mob,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
             break;
         }

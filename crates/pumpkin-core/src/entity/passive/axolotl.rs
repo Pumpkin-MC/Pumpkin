@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -175,10 +175,10 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
                 blend: false,
             },
             source,
-            EffectCause::Axolotl,
+            EffectCause::Mob(EffectMobCause::Axolotl),
         );
     }
-    player.remove_effect(&StatusEffect::MINING_FATIGUE, EffectCause::Axolotl);
+    player.remove_effect(&StatusEffect::MINING_FATIGUE, EffectCause::Mob(EffectMobCause::Axolotl));
 }
 
 pub struct AxolotlEntity {

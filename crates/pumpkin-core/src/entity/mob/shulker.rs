@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -236,13 +236,13 @@ impl ShulkerEntity {
                     amount: 20.0,
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         } else {
             living.remove_attribute_modifier(
                 &Attributes::ARMOR,
                 COVERED_ARMOR_MODIFIER_ID,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
         self.play_entity_sound(

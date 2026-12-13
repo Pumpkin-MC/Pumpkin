@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -411,7 +411,7 @@ impl SulfurCubeEntity {
                 self.mob_entity.living_entity.remove_attribute_modifier(
                     modifier.attribute,
                     modifier.id,
-                    AttributeCause::Mob,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
                 if !touched
                     .iter()
@@ -452,7 +452,7 @@ impl SulfurCubeEntity {
                         amount: modifier.amount,
                         operation: modifier_operation(modifier.operation),
                     },
-                    AttributeCause::Mob,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
                 if !touched
                     .iter()

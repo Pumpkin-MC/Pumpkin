@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -125,13 +125,13 @@ impl PiglinEntity {
                     amount: SPEED_MODIFIER_BABY,
                     operation: ModifierOperation::MultiplyBase,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         } else {
             living.remove_attribute_modifier(
                 &Attributes::MOVEMENT_SPEED,
                 SPEED_MODIFIER_BABY_ID,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
     }

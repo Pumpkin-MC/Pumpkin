@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -350,7 +350,7 @@ impl Behavior for PlayDead {
                 show_icon: true,
                 blend: false,
             },
-            EffectCause::Axolotl,
+            EffectCause::Mob(EffectMobCause::Axolotl),
         );
     }
 

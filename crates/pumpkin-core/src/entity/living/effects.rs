@@ -23,7 +23,7 @@ use super::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
-    EffectAction, EffectCause, EntityPotionEffectEvent,
+    EffectAction, EffectCause, EffectItemCause, EntityPotionEffectEvent,
 };
 
 #[derive(Clone)]
@@ -985,10 +985,10 @@ mod tests {
             std::sync::Arc::new(Listener(|event: &mut EntityPotionEffectEvent| {
                 match (event.action, event.cause) {
                     (EffectAction::Added, EffectCause::Command)
-                    | (EffectAction::Removed | EffectAction::Cleared, EffectCause::Milk) => {
+                    | (EffectAction::Removed | EffectAction::Cleared, EffectCause::Item(EffectItemCause::Milk)) => {
                         event.cancelled = true;
                     }
-                    (EffectAction::Added, EffectCause::Food) => event.amplifier = 3,
+                    (EffectAction::Added, EffectCause::Item(EffectItemCause::Food)) => event.amplifier = 3,
                     _ => {}
                 }
             })),
@@ -1004,14 +1004,14 @@ mod tests {
         assert!(!living.add_effect(speed(0), EffectCause::Command));
         assert!(!living.has_effect(&StatusEffect::SPEED));
 
-        assert!(living.add_effect(speed(0), EffectCause::Food));
+        assert!(living.add_effect(speed(0), EffectCause::Item(EffectItemCause::Food)));
         let amplifier = living
             .get_effect(&StatusEffect::SPEED)
             .map(|effect| effect.amplifier);
         assert_eq!(amplifier, Some(3));
 
-        assert!(!living.remove_effect(&StatusEffect::SPEED, EffectCause::Milk));
-        assert!(!living.remove_all_effects(EffectCause::Milk));
+        assert!(!living.remove_effect(&StatusEffect::SPEED, EffectCause::Item(EffectItemCause::Milk)));
+        assert!(!living.remove_all_effects(EffectCause::Item(EffectItemCause::Milk)));
         assert!(living.has_effect(&StatusEffect::SPEED));
 
         assert!(living.remove_effect(&StatusEffect::SPEED, EffectCause::Command));

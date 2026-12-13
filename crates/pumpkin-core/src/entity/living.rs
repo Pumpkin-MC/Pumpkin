@@ -1,5 +1,5 @@
 use crate::plugin::api::events::entity::AttributeCause;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
@@ -2709,7 +2709,7 @@ impl LivingEntity {
             self.apply_consume_effects_slice(
                 caller,
                 &death_protection.death_effects,
-                EffectCause::Totem,
+                EffectCause::Item(EffectItemCause::Totem),
             );
             self.entity.world.load().send_entity_status(
                 &self.entity,
@@ -4421,7 +4421,7 @@ impl LivingEntity {
                     show_icon: true,
                     blend: false,
                 },
-                EffectCause::Food,
+                EffectCause::Item(EffectItemCause::Food),
             );
         }
 
@@ -4440,7 +4440,7 @@ impl LivingEntity {
                             show_icon: true,
                             blend: false,
                         },
-                        EffectCause::Food,
+                        EffectCause::Item(EffectItemCause::Food),
                     );
                 }
             }
@@ -4537,7 +4537,7 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects, EffectCause::Food);
+        self.apply_consume_effects_slice(caller, &consumable.effects, EffectCause::Item(EffectItemCause::Food));
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
@@ -4580,8 +4580,8 @@ impl LivingEntity {
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes(if cause == EffectCause::Food {
-                        EffectCause::Milk
+                    self.reset_effects_and_attributes(if cause == EffectCause::Item(EffectItemCause::Food) {
+                        EffectCause::Item(EffectItemCause::Milk)
                     } else {
                         cause
                     });

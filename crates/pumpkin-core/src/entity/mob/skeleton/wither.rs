@@ -1,5 +1,5 @@
-use crate::plugin::api::events::entity::AttributeCause;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
@@ -93,7 +93,7 @@ impl Mob for WitherSkeletonEntity {
         self.entity.mob_entity.living_entity.set_attribute_base(
             &Attributes::ATTACK_DAMAGE,
             SPAWN_ATTACK_DAMAGE,
-            AttributeCause::Spawn,
+            AttributeCause::Mob(AttributeMobCause::Spawn),
         );
         group_data
     }
@@ -111,7 +111,7 @@ impl Mob for WitherSkeletonEntity {
                     blend: false,
                 },
                 Some(self),
-                EffectCause::Attack,
+                EffectCause::Mob(EffectMobCause::Attack),
             );
         }
     }

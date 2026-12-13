@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -115,13 +115,13 @@ impl ZombifiedPiglinEntity {
                     amount: SPEED_MODIFIER_ATTACKING,
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         } else if !angry {
             living.remove_attribute_modifier(
                 &Attributes::MOVEMENT_SPEED,
                 SPEED_MODIFIER_ATTACKING_ID,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
     }

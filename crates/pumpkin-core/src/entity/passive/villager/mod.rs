@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -1385,7 +1385,7 @@ impl VillagerEntity {
                     show_icon: true,
                     blend: false,
                 },
-                EffectCause::VillagerTrade,
+                EffectCause::Mob(EffectMobCause::VillagerTrade),
             );
         }
 

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -105,7 +105,7 @@ impl Mob for CaveSpiderEntity {
                         blend: false,
                     },
                     Some(self),
-                    EffectCause::Attack,
+                    EffectCause::Mob(EffectMobCause::Attack),
                 );
             }
         }

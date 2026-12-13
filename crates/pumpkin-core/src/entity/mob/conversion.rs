@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -152,7 +152,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
         .cloned()
         .collect();
     for effect in effects {
-        to_living.add_effect(effect, EffectCause::Conversion);
+        to_living.add_effect(effect, EffectCause::Mob(EffectMobCause::Conversion));
     }
 
     if from_living.is_baby() {

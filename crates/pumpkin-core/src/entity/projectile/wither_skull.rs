@@ -1,5 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::entity::boss::wither::WitherEntity;
@@ -212,9 +212,9 @@ impl EntityBase for WitherSkullEntity {
                 };
                 let effect_source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
                 if let Some(player) = entity.get_player() {
-                    player.add_effect_with_source(effect, effect_source, EffectCause::Attack);
+                    player.add_effect_with_source(effect, effect_source, EffectCause::Mob(EffectMobCause::Attack));
                 } else {
-                    living.add_effect_with_source(effect, Some(effect_source), EffectCause::Attack);
+                    living.add_effect_with_source(effect, Some(effect_source), EffectCause::Mob(EffectMobCause::Attack));
                 }
             }
         }

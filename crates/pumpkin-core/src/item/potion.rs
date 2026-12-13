@@ -1,5 +1,5 @@
 use crate::entity::living::{EffectSource, LivingEntity};
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectPotionCause};
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
 
@@ -34,10 +34,10 @@ impl PotionApplicationSource {
 
     const fn cause(self) -> EffectCause {
         match self {
-            Self::Drink => EffectCause::PotionDrink,
-            Self::Splash => EffectCause::PotionSplash,
-            Self::AreaEffectCloud => EffectCause::AreaEffectCloud,
-            Self::Arrow => EffectCause::Arrow,
+            Self::Drink => EffectCause::Potion(EffectPotionCause::Drink),
+            Self::Splash => EffectCause::Potion(EffectPotionCause::Splash),
+            Self::AreaEffectCloud => EffectCause::Potion(EffectPotionCause::AreaEffectCloud),
+            Self::Arrow => EffectCause::Potion(EffectPotionCause::Arrow),
         }
     }
 }

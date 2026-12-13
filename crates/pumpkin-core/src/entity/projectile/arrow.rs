@@ -1,6 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::projectile::owner::ProjectileOwner;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectPotionCause};
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -779,7 +779,7 @@ impl ArrowEntity {
             living.add_effect_with_source(
                 Self::spectral_glowing_effect(),
                 Some(source),
-                EffectCause::Arrow,
+                EffectCause::Potion(EffectPotionCause::Arrow),
             );
         }
     }

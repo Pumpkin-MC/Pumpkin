@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use std::sync::Arc;
 
 use pumpkin_data::{
@@ -109,7 +109,7 @@ impl BlockBehaviour for EyeblossomBlock {
             && let Some(living_entity) = args.entity.get_living_entity()
             && !living_entity.has_effect(&StatusEffect::POISON)
         {
-            living_entity.add_effect(Self::bee_interaction_effect(), EffectCause::Block);
+            living_entity.add_effect(Self::bee_interaction_effect(), EffectCause::Block(EffectBlockCause::Contact));
         }
     }
 }

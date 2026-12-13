@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::BlockState;
@@ -117,12 +117,12 @@ crate::impl_abstract_horse!(
             living.set_attribute_base(
                 &Attributes::JUMP_STRENGTH,
                 generate_zombie_horse_jump_strength(|| rng.random()),
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
             living.set_attribute_base(
                 &Attributes::MOVEMENT_SPEED,
                 generate_zombie_horse_speed(|| rng.random()),
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
         }
     },

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -223,13 +223,13 @@ impl StriderEntity {
                     amount: SUFFOCATING_MODIFIER_AMOUNT,
                     operation: ModifierOperation::MultiplyBase,
                 },
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         } else {
             living.remove_attribute_modifier(
                 &Attributes::MOVEMENT_SPEED,
                 SUFFOCATING_MODIFIER_ID,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
         crate::entity::attributes::send_attribute_updates_for_living(

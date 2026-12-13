@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -284,7 +284,7 @@ impl Mob for FrostbiteEntity {
                     show_icon: true,
                     blend: false,
                 },
-                EffectCause::Attack,
+                EffectCause::Mob(EffectMobCause::Attack),
             );
         }
         hurt

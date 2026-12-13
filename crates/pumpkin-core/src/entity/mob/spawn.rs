@@ -1,6 +1,6 @@
 //! Vanilla `Mob.finalizeSpawn`: the step run on freshly created mobs before they enter the world.
 
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 
 use pumpkin_data::attributes::Attributes;
@@ -191,7 +191,7 @@ impl MobEntity {
                     amount: 0.114_85 * f64::from(rng.random::<f32>() - rng.random::<f32>()),
                     operation: ModifierOperation::MultiplyBase,
                 },
-                AttributeCause::Spawn,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
             );
         }
         self.set_left_handed(rng.random::<f32>() < 0.05);

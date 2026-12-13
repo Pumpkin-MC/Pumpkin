@@ -13,57 +13,81 @@ pub enum EffectAction {
     Cleared,
 }
 
-/// Why the effect changes.
+/// Why the effect changes, grouped by where it comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectCause {
-    /// Standing in a lingering potion cloud.
-    AreaEffectCloud,
-    /// Hit by a tipped or spectral arrow.
-    Arrow,
-    /// A mob's attack, sting or bullet.
-    Attack,
-    /// An axolotl playing dead or rewarding its helper.
-    Axolotl,
-    Beacon,
-    /// A bell revealing raiders.
-    Bell,
-    /// Touching a block, e.g. a wither rose, eyeblossom or noxious gas.
-    Block,
+    Potion(EffectPotionCause),
+    Item(EffectItemCause),
+    Block(EffectBlockCause),
+    Mob(EffectMobCause),
     Command,
-    Conduit,
-    /// A mob converting or being cured.
-    Conversion,
+    /// Effects removed on death.
     Death,
-    /// A dolphin's grace.
-    Dolphin,
     /// An enchantment effect.
     Enchantment,
     /// The effect ran out.
     Expiration,
-    /// Eating or drinking something that is not a potion.
-    Food,
-    /// An illusioner's spell.
-    Illusion,
-    /// Drinking milk.
-    Milk,
-    /// A mob's area effect, e.g. elder guardian fatigue or warden darkness.
-    MobArea,
-    /// A nautilus' breath.
-    Nautilus,
     /// Bad omen turning into a raid or trial omen.
     Omen,
     Plugin,
-    PotionDrink,
-    PotionSplash,
     /// Hero of the village after a won raid.
     Raid,
-    /// Effects a spider spawns with.
-    SpiderSpawn,
+    Unknown,
+}
+
+/// A potion reaching the entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectPotionCause {
+    Drink,
+    Splash,
+    /// Standing in a lingering potion cloud.
+    AreaEffectCloud,
+    /// Hit by a tipped or spectral arrow.
+    Arrow,
+}
+
+/// An item being used up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectItemCause {
+    /// Eating or drinking something that is not a potion.
+    Food,
+    Milk,
     /// A totem of undying.
     Totem,
+}
+
+/// A block or block entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectBlockCause {
+    Beacon,
+    /// A bell revealing raiders.
+    Bell,
+    Conduit,
+    /// Touching a block, e.g. a wither rose, eyeblossom or noxious gas.
+    Contact,
+}
+
+/// Another mob, or the entity's own mob behaviour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectMobCause {
+    /// An attack, sting or bullet.
+    Attack,
+    /// An area effect, e.g. elder guardian fatigue or warden darkness.
+    Area,
+    /// An axolotl playing dead or rewarding its helper.
+    Axolotl,
+    /// A mob converting or being cured.
+    Conversion,
+    /// A dolphin's grace.
+    Dolphin,
+    /// An illusioner's spell.
+    Illusion,
+    /// A nautilus' breath.
+    Nautilus,
+    /// Effects a spider spawns with.
+    SpiderSpawn,
     /// A villager levelling up after a trade.
     VillagerTrade,
-    Unknown,
 }
 
 /// Fired before a status effect is added, changed or removed.

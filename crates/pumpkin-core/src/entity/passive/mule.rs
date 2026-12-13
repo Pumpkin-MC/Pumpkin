@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 
 use pumpkin_data::BlockState;
@@ -56,7 +56,7 @@ crate::impl_abstract_horse!(MuleEntity, {
         let mut rng = self.get_random();
         self.mob_entity.living_entity.set_max_health(
             generate_max_health(|bound| rng.random_range(0..bound)),
-            AttributeCause::Spawn,
+            AttributeCause::Mob(AttributeMobCause::Spawn),
         );
     }
 

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -118,7 +118,7 @@ impl ZoglinEntity {
             self.mob_entity.living_entity.set_attribute_base(
                 &Attributes::ATTACK_DAMAGE,
                 Self::BABY_ATTACK_DAMAGE,
-                AttributeCause::Mob,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
             );
         }
     }

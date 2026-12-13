@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -313,7 +313,7 @@ impl WitchEntity {
                 amount: SPEED_MODIFIER_DRINKING_AMOUNT,
                 operation: ModifierOperation::Add,
             },
-            AttributeCause::Mob,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 
@@ -354,7 +354,7 @@ impl WitchEntity {
         living.remove_attribute_modifier(
             &Attributes::MOVEMENT_SPEED,
             SPEED_MODIFIER_DRINKING_ID,
-            AttributeCause::Mob,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 }

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::borrow::Cow;
 use std::sync::{
     Arc,
@@ -212,7 +212,7 @@ impl AgeableMob for GoatEntity {
         self.mob_entity.living_entity.set_attribute_base(
             &Attributes::ATTACK_DAMAGE,
             attack_damage,
-            AttributeCause::Mob,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
         );
     }
 }

@@ -7,7 +7,7 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeItemCause};
 use crate::plugin::api::events::entity::EffectCause;
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -6622,13 +6622,13 @@ impl Player {
                     amount: f64::from(level * level + 1),
                     operation: ModifierOperation::Add,
                 },
-                AttributeCause::Enchantment,
+                AttributeCause::Item(AttributeItemCause::Enchantment),
             );
         } else {
             self.living_entity.remove_attribute_modifier(
                 &Attributes::MINING_EFFICIENCY,
                 Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID,
-                AttributeCause::Enchantment,
+                AttributeCause::Item(AttributeItemCause::Enchantment),
             );
         }
         crate::entity::attributes::send_attribute_updates_for_living(

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
@@ -97,7 +97,7 @@ impl Mob for ElderGuardianEntity {
                 EFFECT_RADIUS,
                 &mining_fatigue,
                 EFFECT_INTERVAL,
-                EffectCause::MobArea,
+                EffectCause::Mob(EffectMobCause::Area),
             );
             let packet = CGameEvent::new(
                 GameEvent::PlayElderGuardianMobAppearance,

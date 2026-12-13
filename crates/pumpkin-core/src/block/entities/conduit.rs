@@ -1,5 +1,5 @@
 use super::BlockEntity;
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
@@ -124,7 +124,7 @@ impl ConduitBlockEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    EffectCause::Conduit,
+                    EffectCause::Block(EffectBlockCause::Conduit),
                 );
             }
         }

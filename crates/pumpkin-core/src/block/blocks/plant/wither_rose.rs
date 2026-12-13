@@ -1,5 +1,5 @@
 use crate::block::{GetStateForNeighborUpdateArgs, blocks::plant::PlantBlockBase};
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::{
     damage::DamageType,
@@ -42,7 +42,7 @@ impl BlockBehaviour for WitherRoseBlock {
                 && living_entity.entity.entity_type != &EntityType::WITHER_SKELETON
                 && args.entity.damage(args.entity, 1.0, DamageType::WITHER)
             {
-                living_entity.add_effect(Self::bee_interaction_effect(), EffectCause::Block);
+                living_entity.add_effect(Self::bee_interaction_effect(), EffectCause::Block(EffectBlockCause::Contact));
             }
         }
     }

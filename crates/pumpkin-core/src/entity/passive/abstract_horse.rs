@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering::Relaxed},
@@ -302,9 +302,9 @@ pub trait AbstractHorse: Animal + AgeableMob {
             f64::from(generate_speed(|| 0.0) as f32),
             f64::from(generate_speed(|| 1.0) as f32),
         );
-        baby.set_max_health(health as f32, AttributeCause::Breed);
-        baby.set_attribute_base(&Attributes::JUMP_STRENGTH, jump, AttributeCause::Breed);
-        baby.set_attribute_base(&Attributes::MOVEMENT_SPEED, speed, AttributeCause::Breed);
+        baby.set_max_health(health as f32, AttributeCause::Mob(AttributeMobCause::Breed));
+        baby.set_attribute_base(&Attributes::JUMP_STRENGTH, jump, AttributeCause::Mob(AttributeMobCause::Breed));
+        baby.set_attribute_base(&Attributes::MOVEMENT_SPEED, speed, AttributeCause::Mob(AttributeMobCause::Breed));
     }
 
     fn follow_mommy(&self)

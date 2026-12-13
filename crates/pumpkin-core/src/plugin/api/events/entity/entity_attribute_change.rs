@@ -14,26 +14,38 @@ pub enum AttributeAction {
     RemoveModifier,
 }
 
-/// Why the attribute changes.
+/// Why the attribute changes, grouped by where it comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttributeCause {
-    /// A foal inheriting its parents' stats.
-    Breed,
+    Item(AttributeItemCause),
+    Mob(AttributeMobCause),
     Command,
     /// A status effect starting or ending.
     Effect,
-    /// An enchantment, e.g. efficiency on the held tool.
-    Enchantment,
-    /// An item put on or taken off.
-    Equipment,
-    /// A mob's own behaviour, e.g. an angry enderman or a drinking witch.
-    Mob,
     Plugin,
-    /// Random stats or bonuses rolled when a mob spawns.
-    Spawn,
     /// Starting or stopping to sprint.
     Sprint,
     Unknown,
+}
+
+/// An item the entity wears or holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeItemCause {
+    /// An item put on or taken off.
+    Equipment,
+    /// An enchantment, e.g. efficiency on the held tool.
+    Enchantment,
+}
+
+/// The mob's own stats or behaviour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeMobCause {
+    /// Behaviour, e.g. an angry enderman or a drinking witch.
+    Behavior,
+    /// A foal inheriting its parents' stats.
+    Breed,
+    /// Random stats or bonuses rolled when a mob spawns.
+    Spawn,
 }
 
 /// Fired before an attribute's base value or one of its modifiers changes.

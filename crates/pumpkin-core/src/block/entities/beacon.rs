@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use pumpkin_data::data_component_impl::IDSetContent;
 use pumpkin_data::tag::Taggable;
 use std::any::Any;
@@ -215,7 +215,7 @@ impl BeaconBlockEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    EffectCause::Beacon,
+                    EffectCause::Block(EffectBlockCause::Beacon),
                 );
             }
 
@@ -233,7 +233,7 @@ impl BeaconBlockEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    EffectCause::Beacon,
+                    EffectCause::Block(EffectBlockCause::Beacon),
                 );
             }
         }

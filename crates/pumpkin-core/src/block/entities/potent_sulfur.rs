@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
@@ -175,7 +175,7 @@ impl PotentSulfurBlockEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    EffectCause::Block,
+                    EffectCause::Block(EffectBlockCause::Contact),
                 );
             }
         }
@@ -195,7 +195,7 @@ impl PotentSulfurBlockEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    EffectCause::Block,
+                    EffectCause::Block(EffectBlockCause::Contact),
                 );
             }
         }

@@ -1,6 +1,6 @@
 pub(super) mod ai;
 
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -145,7 +145,7 @@ pub(super) fn tick_abstract_nautilus(
                     show_icon: true,
                     blend: true,
                 },
-                EffectCause::Nautilus,
+                EffectCause::Mob(EffectMobCause::Nautilus),
             );
         }
     }

@@ -1,5 +1,5 @@
 use crate::entity::projectile::owner::{EntityReference, ProjectileOwner};
-use crate::plugin::api::events::entity::EffectCause;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use pumpkin_data::BlockDirection;
 use pumpkin_nbt::compound::NbtCompound;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -396,7 +396,7 @@ impl EntityBase for ShulkerBulletEntity {
                             blend: false,
                         },
                         Some(source),
-                        EffectCause::Attack,
+                        EffectCause::Mob(EffectMobCause::Attack),
                     );
                 }
             }
