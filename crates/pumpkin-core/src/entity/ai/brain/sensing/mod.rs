@@ -9,6 +9,7 @@ use super::{BrainTick, VisibilityContext};
 pub mod adult;
 pub mod armadillo_scare_detected;
 pub mod axolotl_attackables;
+mod breeze_attackables;
 pub mod dummy;
 pub mod frog_attackables;
 pub mod golem;
@@ -58,6 +59,7 @@ pub enum SensorType {
     AxolotlAttackables,
     ArmadilloScareDetected,
     PiglinSpecific,
+    BreezeAttackEntity,
 }
 
 impl SensorType {
@@ -84,6 +86,7 @@ impl SensorType {
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
             Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
             Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
+            Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
         }
     }
 
@@ -106,7 +109,8 @@ impl SensorType {
             | Self::VillagerBabies
             | Self::VillagerHostiles
             | Self::AxolotlAttackables
-            | Self::PiglinSpecific => DEFAULT_SCAN_RATE,
+            | Self::PiglinSpecific
+            | Self::BreezeAttackEntity => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
@@ -137,6 +141,7 @@ impl SensorType {
                 Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
             }
             Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
+            Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
         }
     }
 

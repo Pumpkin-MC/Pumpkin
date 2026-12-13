@@ -9,7 +9,7 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
     world::{
-        World,
+        Explosion, World,
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
     },
 };
@@ -486,9 +486,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         true
     }
 
-    /// Whether the entity is immune from explosion knockback and damage
-    fn is_immune_to_explosion(&self) -> bool {
+    /// Whether this explosion skips both damage and knockback for the entity.
+    fn ignore_explosion(&self, _explosion: &Explosion<'_>, _world: &World) -> bool {
         false
+    }
+
+    /// Prevents stale motion from being shown after a chunk's saved entity becomes live.
+    fn clear_motion_on_chunk_load(&self) {
+        self.get_entity().velocity.store(Vector3::default());
     }
 
     fn get_gravity(&self) -> f64 {
@@ -5040,7 +5045,11 @@ impl Entity {
     }
 
     pub fn set_pose(&self, pose: EntityPose) {
-        if self.pose.load() == pose {
+        self.set_pose_if(pose, || true);
+    }
+
+    fn set_pose_if(&self, pose: EntityPose, current: impl Fn() -> bool) {
+        if self.pose.load() == pose || !current() {
             return;
         }
 
@@ -5051,7 +5060,7 @@ impl Entity {
             );
         if let Some(server) = self.world.load().server.upgrade() {
             pose_event = server.plugin_manager.fire_blocking(&server, pose_event);
-            if pose_event.cancelled {
+            if pose_event.cancelled || !current() {
                 return;
             }
         }
