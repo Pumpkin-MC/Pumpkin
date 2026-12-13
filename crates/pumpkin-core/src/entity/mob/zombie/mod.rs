@@ -192,18 +192,24 @@ impl ZombieEntityBase {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::zombie::BABY, baby);
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.remove_modifier(SPEED_MODIFIER_BABY_ID);
-                if baby {
-                    speed.add_or_replace_modifier(Modifier {
-                        id: SPEED_MODIFIER_BABY_ID.to_string(),
-                        amount: SPEED_MODIFIER_BABY,
-                        operation: ModifierOperation::MultiplyBase,
-                    });
-                }
-            });
+        let living = &self.mob_entity.living_entity;
+        if baby {
+            living.add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
+                    id: SPEED_MODIFIER_BABY_ID.to_string(),
+                    amount: SPEED_MODIFIER_BABY,
+                    operation: ModifierOperation::MultiplyBase,
+                },
+                AttributeCause::Mob,
+            );
+        } else {
+            living.remove_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                SPEED_MODIFIER_BABY_ID,
+                AttributeCause::Mob,
+            );
+        }
     }
 
     #[must_use]
@@ -349,43 +355,55 @@ impl ZombieEntityBase {
         } else {
             rng.random::<f64>() * f64::from(0.1f32)
         };
-        living.set_attribute_base(&Attributes::SPAWN_REINFORCEMENTS, reinforcements_chance);
+        living.set_attribute_base(
+            &Attributes::SPAWN_REINFORCEMENTS,
+            reinforcements_chance,
+            AttributeCause::Spawn,
+        );
         let knockback_bonus = rng.random::<f64>() * f64::from(0.05f32);
-        living.update_attribute(&Attributes::KNOCKBACK_RESISTANCE, |attribute| {
-            attribute.add_or_replace_permanent_modifier(Modifier {
+        living.add_permanent_attribute_modifier(
+            &Attributes::KNOCKBACK_RESISTANCE,
+            Modifier {
                 id: RANDOM_SPAWN_BONUS_ID.to_string(),
                 amount: knockback_bonus,
                 operation: ModifierOperation::Add,
-            });
-        });
+            },
+            AttributeCause::Spawn,
+        );
         let follow_range_modifier = rng.random::<f64>() * 1.5 * f64::from(difficulty_modifier);
         if follow_range_modifier > 1.0 {
-            living.update_attribute(&Attributes::FOLLOW_RANGE, |attribute| {
-                attribute.add_or_replace_permanent_modifier(Modifier {
+            living.add_permanent_attribute_modifier(
+                &Attributes::FOLLOW_RANGE,
+                Modifier {
                     id: ZOMBIE_RANDOM_SPAWN_BONUS_ID.to_string(),
                     amount: follow_range_modifier,
                     operation: ModifierOperation::MultiplyTotal,
-                });
-            });
+                },
+                AttributeCause::Spawn,
+            );
         }
 
         if rng.random::<f32>() < difficulty_modifier * ZOMBIE_LEADER_CHANCE {
             let reinforcement_bonus = rng.random::<f64>() * 0.25 + 0.5;
-            living.update_attribute(&Attributes::SPAWN_REINFORCEMENTS, |attribute| {
-                attribute.add_or_replace_permanent_modifier(Modifier {
+            living.add_permanent_attribute_modifier(
+                &Attributes::SPAWN_REINFORCEMENTS,
+                Modifier {
                     id: LEADER_ZOMBIE_BONUS_ID.to_string(),
                     amount: reinforcement_bonus,
                     operation: ModifierOperation::Add,
-                });
-            });
+                },
+                AttributeCause::Spawn,
+            );
             let health_bonus = rng.random::<f64>() * 3.0 + 1.0;
-            living.update_attribute(&Attributes::MAX_HEALTH, |attribute| {
-                attribute.add_or_replace_permanent_modifier(Modifier {
+            living.add_permanent_attribute_modifier(
+                &Attributes::MAX_HEALTH,
+                Modifier {
                     id: LEADER_ZOMBIE_BONUS_ID.to_string(),
                     amount: health_bonus,
                     operation: ModifierOperation::MultiplyTotal,
-                });
-            });
+                },
+                AttributeCause::Spawn,
+            );
             if !matches!(
                 reason,
                 EntitySpawnReason::Conversion
@@ -528,32 +546,34 @@ impl ZombieEntityBase {
                 None,
             );
             world.spawn_entity(reinforcement.clone());
-            self.mob_entity.living_entity.update_attribute(
+            let living = &self.mob_entity.living_entity;
+            let existing = living
+                .get_attribute_modifier(
+                    &Attributes::SPAWN_REINFORCEMENTS,
+                    REINFORCEMENT_CALLER_CHARGE_ID,
+                )
+                .map_or(0.0, |(amount, _)| amount);
+            living.add_permanent_attribute_modifier(
                 &Attributes::SPAWN_REINFORCEMENTS,
-                |attribute| {
-                    let existing = attribute
-                        .modifiers
-                        .iter()
-                        .find(|modifier| modifier.id == REINFORCEMENT_CALLER_CHARGE_ID)
-                        .map_or(0.0, |modifier| modifier.amount);
-                    attribute.remove_modifier(REINFORCEMENT_CALLER_CHARGE_ID);
-                    attribute.add_or_replace_permanent_modifier(Modifier {
-                        id: REINFORCEMENT_CALLER_CHARGE_ID.to_string(),
-                        amount: existing - REINFORCEMENT_CHARGE,
-                        operation: ModifierOperation::Add,
-                    });
+                Modifier {
+                    id: REINFORCEMENT_CALLER_CHARGE_ID.to_string(),
+                    amount: existing - REINFORCEMENT_CHARGE,
+                    operation: ModifierOperation::Add,
                 },
+                AttributeCause::Mob,
             );
             reinforcement_mob
                 .get_mob_entity()
                 .living_entity
-                .update_attribute(&Attributes::SPAWN_REINFORCEMENTS, |attribute| {
-                    attribute.add_or_replace_permanent_modifier(Modifier {
+                .add_permanent_attribute_modifier(
+                    &Attributes::SPAWN_REINFORCEMENTS,
+                    Modifier {
                         id: REINFORCEMENT_CALLEE_CHARGE_ID.to_string(),
                         amount: -f64::from(REINFORCEMENT_CHARGE as f32),
                         operation: ModifierOperation::Add,
-                    });
-                });
+                    },
+                    AttributeCause::Mob,
+                );
             break;
         }
     }

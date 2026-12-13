@@ -171,25 +171,27 @@ impl MobEntity {
     /// Vanilla `Mob.finalizeSpawn`: random follow range bonus and left-handedness.
     pub fn finalize_spawn_base(&self) {
         let mut rng = rand::rng();
+        let living = &self.living_entity;
+        let has_follow_range = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&Attributes::FOLLOW_RANGE.id);
+        if has_follow_range
+            && living
+                .get_attribute_modifier(&Attributes::FOLLOW_RANGE, RANDOM_SPAWN_BONUS_ID)
+                .is_none()
         {
-            let mut attributes = self
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(follow_range) = attributes.get_mut(&Attributes::FOLLOW_RANGE.id)
-                && !follow_range
-                    .modifiers
-                    .iter()
-                    .any(|modifier| modifier.id == RANDOM_SPAWN_BONUS_ID)
-            {
-                follow_range.add_or_replace_permanent_modifier(Modifier {
+            living.add_permanent_attribute_modifier(
+                &Attributes::FOLLOW_RANGE,
+                Modifier {
                     id: RANDOM_SPAWN_BONUS_ID.to_string(),
                     // Triangle distribution around 0.
                     amount: 0.114_85 * f64::from(rng.random::<f32>() - rng.random::<f32>()),
                     operation: ModifierOperation::MultiplyBase,
-                });
-            }
+                },
+                AttributeCause::Spawn,
+            );
         }
         self.set_left_handed(rng.random::<f32>() < 0.05);
     }

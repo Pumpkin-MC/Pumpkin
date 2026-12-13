@@ -297,9 +297,7 @@ impl Mob for RavagerEntity {
             current_speed + (goal_speed - current_speed) * 0.1
         };
         if target_speed != current_speed {
-            living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.base_value = target_speed;
-            });
+            living.set_attribute_base(&Attributes::MOVEMENT_SPEED, target_speed, AttributeCause::Mob);
         }
 
         let entity = &living.entity;

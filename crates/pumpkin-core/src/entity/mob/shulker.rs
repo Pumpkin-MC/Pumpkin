@@ -227,16 +227,23 @@ impl ShulkerEntity {
 
     pub fn set_raw_peek(&self, amount: u8) {
         let living = &self.mob_entity.living_entity;
-        living.update_attribute(&Attributes::ARMOR, |attribute| {
-            attribute.remove_modifier(COVERED_ARMOR_MODIFIER_ID);
-            if amount == 0 {
-                attribute.add_or_replace_permanent_modifier(Modifier {
+        if amount == 0 {
+            living.add_permanent_attribute_modifier(
+                &Attributes::ARMOR,
+                Modifier {
                     id: COVERED_ARMOR_MODIFIER_ID.into(),
                     amount: 20.0,
                     operation: ModifierOperation::Add,
-                });
-            }
-        });
+                },
+                AttributeCause::Mob,
+            );
+        } else {
+            living.remove_attribute_modifier(
+                &Attributes::ARMOR,
+                COVERED_ARMOR_MODIFIER_ID,
+                AttributeCause::Mob,
+            );
+        }
         self.play_entity_sound(
             if amount == 0 {
                 Sound::EntityShulkerClose

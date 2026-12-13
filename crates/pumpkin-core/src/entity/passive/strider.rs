@@ -213,19 +213,24 @@ impl StriderEntity {
             pumpkin_data::tracked_data::strider::DATA_SUFFOCATING,
             suffocating,
         );
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |inst| {
-                if suffocating {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: SUFFOCATING_MODIFIER_ID.to_string(),
-                        amount: SUFFOCATING_MODIFIER_AMOUNT,
-                        operation: ModifierOperation::MultiplyBase,
-                    });
-                } else {
-                    inst.remove_modifier(SUFFOCATING_MODIFIER_ID);
-                }
-            });
+        let living = &self.mob_entity.living_entity;
+        if suffocating {
+            living.add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
+                    id: SUFFOCATING_MODIFIER_ID.to_string(),
+                    amount: SUFFOCATING_MODIFIER_AMOUNT,
+                    operation: ModifierOperation::MultiplyBase,
+                },
+                AttributeCause::Mob,
+            );
+        } else {
+            living.remove_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                SUFFOCATING_MODIFIER_ID,
+                AttributeCause::Mob,
+            );
+        }
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.mob_entity.living_entity,
             vec![Attributes::MOVEMENT_SPEED],

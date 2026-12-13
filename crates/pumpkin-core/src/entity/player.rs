@@ -6612,18 +6612,23 @@ impl Player {
         {
             return;
         }
-        self.living_entity
-            .update_attribute(&Attributes::MINING_EFFICIENCY, |inst| {
-                if level > 0 {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
-                        amount: f64::from(level * level + 1),
-                        operation: ModifierOperation::Add,
-                    });
-                } else {
-                    inst.remove_modifier(Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID);
-                }
-            });
+        if level > 0 {
+            self.living_entity.add_attribute_modifier(
+                &Attributes::MINING_EFFICIENCY,
+                Modifier {
+                    id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
+                    amount: f64::from(level * level + 1),
+                    operation: ModifierOperation::Add,
+                },
+                AttributeCause::Enchantment,
+            );
+        } else {
+            self.living_entity.remove_attribute_modifier(
+                &Attributes::MINING_EFFICIENCY,
+                Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID,
+                AttributeCause::Enchantment,
+            );
+        }
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.living_entity,
             vec![Attributes::MINING_EFFICIENCY],

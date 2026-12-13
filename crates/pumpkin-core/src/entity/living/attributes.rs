@@ -8,66 +8,11 @@ use pumpkin_data::item_stack::ItemStack;
 use super::LivingEntity;
 use crate::entity::EntityBase;
 use crate::entity::attributes::{AttributeInstance, Modifier, ModifierOperation};
+use crate::plugin::api::events::entity::{
+    AttributeAction, AttributeCause, EntityAttributeChangeEvent,
+};
 
 impl LivingEntity {
-    /// Applies the held item's attack attribute modifiers to this entity's
-    /// attribute map and sends the changed attributes to clients. Without this
-    /// the client never sees the reduced attack speed and does not show the
-    /// crosshair attack indicator.
-    pub(super) fn update_weapon_attributes(&self, stack: &ItemStack) {
-        let component = stack.get_data_component::<AttributeModifiersImpl>();
-
-        // Single pass over the item's modifiers, split by attribute.
-        let mut speed_modifiers: Vec<Modifier> = Vec::new();
-        let mut damage_modifiers: Vec<Modifier> = Vec::new();
-        for modifier in component
-            .into_iter()
-            .flat_map(|c| c.attribute_modifiers.iter())
-        {
-            let target = if modifier.r#type == &Attributes::ATTACK_SPEED {
-                &mut speed_modifiers
-            } else if modifier.r#type == &Attributes::ATTACK_DAMAGE {
-                &mut damage_modifiers
-            } else {
-                continue;
-            };
-            target.push(Modifier {
-                id: modifier.id.to_string(),
-                amount: modifier.amount,
-                operation: match modifier.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                },
-            });
-        }
-
-        let mut changed: Vec<Attributes> = Vec::new();
-        {
-            let mut attributes = self
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (attribute, modifiers) in [
-                (Attributes::ATTACK_SPEED, speed_modifiers),
-                (Attributes::ATTACK_DAMAGE, damage_modifiers),
-            ] {
-                let instance = attributes
-                    .entry(attribute.id)
-                    .or_insert_with(|| AttributeInstance::new(attribute.default_value));
-                if instance.modifiers == modifiers {
-                    continue;
-                }
-                instance.modifiers = modifiers;
-                instance.mark_dirty();
-                changed.push(attribute);
-            }
-        }
-        if !changed.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, changed);
-        }
-    }
-
     /// Applies item `attribute_modifiers` for the given slots and notifies clients.
     ///
     /// The local HUD armor bar is driven by `minecraft:armor` / `minecraft:armor_toughness`
@@ -124,22 +69,24 @@ impl LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.remove(slot).unwrap_or_default()
         };
+        // A removal a plugin cancels stays tracked, so the next change can still take it off.
+        let mut applied = Vec::new();
         for (attr_id, modifier_id) in previous {
             if let Some(attr) = attributes_by_id(attr_id) {
-                self.update_attribute(attr, |inst| inst.remove_modifier(&modifier_id));
-                push_unique_attribute(touched, attr);
+                if self.remove_attribute_modifier(attr, &modifier_id, AttributeCause::Equipment) {
+                    push_unique_attribute(touched, attr);
+                } else if self.get_attribute_modifier(attr, &modifier_id).is_some() {
+                    applied.push((attr_id, modifier_id));
+                }
             }
         }
 
-        if stack.is_empty() {
-            return;
-        }
-        let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() else {
-            return;
+        let modifiers = if stack.is_empty() {
+            None
+        } else {
+            stack.get_data_component::<AttributeModifiersImpl>()
         };
-
-        let mut applied = Vec::new();
-        for item_mod in modifiers.attribute_modifiers.iter() {
+        for item_mod in modifiers.iter().flat_map(|m| m.attribute_modifiers.iter()) {
             if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
                 continue;
             }
@@ -148,15 +95,15 @@ impl LivingEntity {
                 Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
                 Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
             };
-            self.update_attribute(item_mod.r#type, |inst| {
-                inst.add_or_replace_modifier(Modifier {
-                    id: item_mod.id.to_string(),
-                    amount: item_mod.amount,
-                    operation,
-                });
-            });
-            applied.push((item_mod.r#type.id, item_mod.id.to_string()));
-            push_unique_attribute(touched, item_mod.r#type);
+            let modifier = Modifier {
+                id: item_mod.id.to_string(),
+                amount: item_mod.amount,
+                operation,
+            };
+            if self.add_attribute_modifier(item_mod.r#type, modifier, AttributeCause::Equipment) {
+                applied.push((item_mod.r#type.id, item_mod.id.to_string()));
+                push_unique_attribute(touched, item_mod.r#type);
+            }
         }
 
         if !applied.is_empty() {
@@ -255,9 +202,165 @@ impl LivingEntity {
             .map_or(attribute.default_value, |a| a.1)
     }
 
-    /// Update or insert the base value for an attribute on this entity.
-    /// If the attribute doesn't exist locally yet, it will be inserted.
-    pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
+    /// Asks plugins about an attribute change: `None` when cancelled, else the value to use.
+    fn attribute_event(
+        &self,
+        attribute: &Attributes,
+        action: AttributeAction,
+        cause: AttributeCause,
+        value: f64,
+        modifier: Option<(&str, ModifierOperation)>,
+        old_value: Option<f64>,
+    ) -> Option<f64> {
+        let unchanged = Some(value);
+        let Some(server) = self.entity.world.load().server.upgrade() else {
+            return unchanged;
+        };
+        if !server
+            .plugin_manager
+            .has_handlers::<EntityAttributeChangeEvent>()
+        {
+            return unchanged;
+        }
+        let Some(attribute) = attributes_by_id(attribute.id) else {
+            return unchanged;
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            EntityAttributeChangeEvent::new(
+                self.entity.entity_id,
+                attribute,
+                action,
+                cause,
+                value,
+                modifier.map(|(id, _)| id.to_owned()),
+                modifier.map(|(_, operation)| operation),
+                old_value,
+            ),
+        );
+        (!event.cancelled).then_some(event.value)
+    }
+
+    /// Amount and operation of the modifier `id`, if the attribute has it.
+    pub fn get_attribute_modifier(&self, attribute: &Attributes, id: &str) -> Option<(f64, ModifierOperation)> {
+        self.attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&attribute.id)?
+            .modifiers
+            .iter()
+            .find(|modifier| modifier.id == id)
+            .map(|modifier| (modifier.amount, modifier.operation))
+    }
+
+    /// Adds `modifier`, replacing one with the same id. `false` when a plugin cancels.
+    pub fn add_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> bool {
+        self.add_modifier_as(attribute, modifier, false, cause)
+    }
+
+    /// Like [`Self::add_attribute_modifier`], and saved with the entity.
+    pub fn add_permanent_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> bool {
+        self.add_modifier_as(attribute, modifier, true, cause)
+    }
+
+    fn add_modifier_as(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        permanent: bool,
+        cause: AttributeCause,
+    ) -> bool {
+        let old = self.get_attribute_modifier(attribute, &modifier.id);
+        // Re-adding the same modifier changes nothing, so plugins are not asked.
+        let unchanged = old.is_some_and(|(amount, operation)| {
+            amount.to_bits() == modifier.amount.to_bits() && operation == modifier.operation
+        });
+        let amount = if unchanged {
+            modifier.amount
+        } else {
+            let Some(amount) = self.attribute_event(
+                attribute,
+                AttributeAction::AddModifier,
+                cause,
+                modifier.amount,
+                Some((&modifier.id, modifier.operation)),
+                old.map(|(amount, _)| amount),
+            ) else {
+                return false;
+            };
+            amount
+        };
+        let modifier = Modifier { amount, ..modifier };
+        self.update_attribute(attribute, |inst| {
+            if permanent {
+                inst.add_or_replace_permanent_modifier(modifier);
+            } else {
+                inst.add_or_replace_modifier(modifier);
+            }
+        });
+        true
+    }
+
+    /// `false` when the attribute does not have it or a plugin cancels.
+    pub fn remove_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        cause: AttributeCause,
+    ) -> bool {
+        let Some((amount, operation)) = self.get_attribute_modifier(attribute, id) else {
+            return false;
+        };
+        if self
+            .attribute_event(
+                attribute,
+                AttributeAction::RemoveModifier,
+                cause,
+                amount,
+                Some((id, operation)),
+                Some(amount),
+            )
+            .is_none()
+        {
+            return false;
+        }
+        self.update_attribute(attribute, |inst| inst.remove_modifier(id));
+        true
+    }
+
+    /// Sets the base value, inserting the attribute if needed. `false` when a plugin cancels.
+    pub fn set_attribute_base(
+        &self,
+        attribute: &Attributes,
+        new_base: f64,
+        cause: AttributeCause,
+    ) -> bool {
+        let old = self.get_attribute_base(attribute);
+        let new_base = if old.to_bits() == new_base.to_bits() {
+            new_base
+        } else {
+            let Some(value) = self.attribute_event(
+                attribute,
+                AttributeAction::SetBase,
+                cause,
+                new_base,
+                None,
+                Some(old),
+            ) else {
+                return false;
+            };
+            value
+        };
         let mut map = self
             .attributes
             .write()
@@ -270,6 +373,7 @@ impl LivingEntity {
             ai.mark_dirty();
             map.insert(attribute.id, ai);
         }
+        true
     }
 }
 

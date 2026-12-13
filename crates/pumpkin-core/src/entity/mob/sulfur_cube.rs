@@ -407,11 +407,11 @@ impl SulfurCubeEntity {
         let mut touched = Vec::new();
         for archetype in matching_archetypes(previous) {
             for modifier in archetype.attribute_modifiers {
-                self.mob_entity
-                    .living_entity
-                    .update_attribute(modifier.attribute, |instance| {
-                        instance.remove_modifier(modifier.id);
-                    });
+                self.mob_entity.living_entity.remove_attribute_modifier(
+                    modifier.attribute,
+                    modifier.id,
+                    AttributeCause::Mob,
+                );
                 if !touched
                     .iter()
                     .any(|attr: &Attributes| attr.id == modifier.attribute.id)
@@ -444,15 +444,15 @@ impl SulfurCubeEntity {
 
         for archetype in matching_archetypes(current) {
             for modifier in archetype.attribute_modifiers {
-                self.mob_entity
-                    .living_entity
-                    .update_attribute(modifier.attribute, |instance| {
-                        instance.add_or_replace_modifier(Modifier {
-                            id: modifier.id.to_string(),
-                            amount: modifier.amount,
-                            operation: modifier_operation(modifier.operation),
-                        });
-                    });
+                self.mob_entity.living_entity.add_attribute_modifier(
+                    modifier.attribute,
+                    Modifier {
+                        id: modifier.id.to_string(),
+                        amount: modifier.amount,
+                        operation: modifier_operation(modifier.operation),
+                    },
+                    AttributeCause::Mob,
+                );
                 if !touched
                     .iter()
                     .any(|attr: &Attributes| attr.id == modifier.attribute.id)

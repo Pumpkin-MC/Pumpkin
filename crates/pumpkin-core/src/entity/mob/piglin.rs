@@ -115,18 +115,24 @@ impl PiglinEntity {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::piglin::DATA_BABY_ID, baby);
-        self.mob_entity
-            .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.remove_modifier(SPEED_MODIFIER_BABY_ID);
-                if baby {
-                    speed.add_or_replace_modifier(Modifier {
-                        id: SPEED_MODIFIER_BABY_ID.to_string(),
-                        amount: SPEED_MODIFIER_BABY,
-                        operation: ModifierOperation::MultiplyBase,
-                    });
-                }
-            });
+        let living = &self.mob_entity.living_entity;
+        if baby {
+            living.add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
+                    id: SPEED_MODIFIER_BABY_ID.to_string(),
+                    amount: SPEED_MODIFIER_BABY,
+                    operation: ModifierOperation::MultiplyBase,
+                },
+                AttributeCause::Mob,
+            );
+        } else {
+            living.remove_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                SPEED_MODIFIER_BABY_ID,
+                AttributeCause::Mob,
+            );
+        }
     }
 
     #[must_use]

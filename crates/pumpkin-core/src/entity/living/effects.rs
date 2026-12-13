@@ -56,21 +56,7 @@ impl MetadataSerializer for EffectParticles {
 
 impl EffectParticle {
     fn from_effect(effect: &Effect) -> Self {
-        let own_particle = [
-            (&StatusEffect::FREEZING, Particle::Freezing),
-            (&StatusEffect::INFESTED, Particle::Infested),
-            (&StatusEffect::OOZING, Particle::ItemSlime),
-            (&StatusEffect::WEAVING, Particle::ItemCobweb),
-            (&StatusEffect::WIND_CHARGED, Particle::SmallGust),
-            (&StatusEffect::TRIAL_OMEN, Particle::TrialOmen),
-            (&StatusEffect::RAID_OMEN, Particle::RaidOmen),
-        ]
-        .into_iter()
-        .find_map(|(effect_type, particle)| {
-            (effect.effect_type == effect_type).then_some(particle)
-        });
-
-        own_particle.map_or_else(
+        effect.effect_type.particle.map_or_else(
             || Self {
                 particle_id: VarInt(Particle::EntityEffect as i32),
                 color: Some(

@@ -307,14 +307,15 @@ impl WitchEntity {
 
         self.mob_entity
             .living_entity
-            .update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
-                speed.add_or_replace_modifier(Modifier {
+            .add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
                     id: SPEED_MODIFIER_DRINKING_ID.to_string(),
                     amount: SPEED_MODIFIER_DRINKING_AMOUNT,
                     operation: ModifierOperation::Add,
-                });
-            });
+                },
+                AttributeCause::Mob,
+            );
     }
 
     fn finish_drinking(&self) {
@@ -351,9 +352,11 @@ impl WitchEntity {
                 source_entity: Some(self),
             },
         );
-        living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);
-        });
+        living.remove_attribute_modifier(
+            &Attributes::MOVEMENT_SPEED,
+            SPEED_MODIFIER_DRINKING_ID,
+            AttributeCause::Mob,
+        );
     }
 }
 

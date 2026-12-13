@@ -192,20 +192,22 @@ impl RabbitEntity {
     pub fn set_variant(&self, variant: RabbitVariant) {
         let living = &self.mob_entity.living_entity;
         if variant == RabbitVariant::Evil {
-            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE);
+            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE, AttributeCause::Mob);
             self.mob_entity
                 .goals_selector
                 .add_goal(4, Box::new(MeleeAttackGoal::new(ATTACK_SPEED_MOD, true)));
             let target_selector = &self.mob_entity.target_selector;
             target_selector.add_goal(1, Box::new(RevengeGoal::new(true).alerting_others()));
             hunting::apply(target_selector, &self.mob_entity, KILLER_BUNNY_HUNTS);
-            living.update_attribute(&Attributes::ATTACK_DAMAGE, |inst| {
-                inst.add_or_replace_modifier(Modifier {
+            living.add_attribute_modifier(
+                &Attributes::ATTACK_DAMAGE,
+                Modifier {
                     id: EVIL_ATTACK_POWER_MODIFIER.to_string(),
                     amount: EVIL_ATTACK_POWER_INCREMENT,
                     operation: ModifierOperation::Add,
-                });
-            });
+                },
+                AttributeCause::Mob,
+            );
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
                 entity.set_custom_name(TextComponent::translate(
@@ -214,9 +216,11 @@ impl RabbitEntity {
                 ));
             }
         } else {
-            living.update_attribute(&Attributes::ATTACK_DAMAGE, |inst| {
-                inst.remove_modifier(EVIL_ATTACK_POWER_MODIFIER);
-            });
+            living.remove_attribute_modifier(
+                &Attributes::ATTACK_DAMAGE,
+                EVIL_ATTACK_POWER_MODIFIER,
+                AttributeCause::Mob,
+            );
         }
         crate::entity::attributes::send_attribute_updates_for_living(
             living,

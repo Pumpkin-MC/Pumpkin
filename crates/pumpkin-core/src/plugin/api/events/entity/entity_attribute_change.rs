@@ -1,0 +1,86 @@
+use pumpkin_data::attributes::Attributes;
+use pumpkin_macros::{Event, cancellable};
+
+use crate::entity::attributes::ModifierOperation;
+
+/// What changes on the attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeAction {
+    /// The base value changes.
+    SetBase,
+    /// A modifier is added, or replaces one with the same id.
+    AddModifier,
+    /// A modifier is taken away.
+    RemoveModifier,
+}
+
+/// Why the attribute changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeCause {
+    /// A foal inheriting its parents' stats.
+    Breed,
+    Command,
+    /// A status effect starting or ending.
+    Effect,
+    /// An enchantment, e.g. efficiency on the held tool.
+    Enchantment,
+    /// An item put on or taken off.
+    Equipment,
+    /// A mob's own behaviour, e.g. an angry enderman or a drinking witch.
+    Mob,
+    Plugin,
+    /// Random stats or bonuses rolled when a mob spawns.
+    Spawn,
+    /// Starting or stopping to sprint.
+    Sprint,
+    Unknown,
+}
+
+/// Fired before an attribute's base value or one of its modifiers changes.
+///
+/// Cancelling keeps the attribute as it is. `value` is the new base value, or the
+/// modifier's amount; it may be changed for `SetBase` and `AddModifier`.
+#[cancellable]
+#[derive(Event, Clone)]
+pub struct EntityAttributeChangeEvent {
+    /// The ID of the entity.
+    pub entity_id: i32,
+    pub attribute: &'static Attributes,
+    pub action: AttributeAction,
+    pub cause: AttributeCause,
+    /// The new base value, or the modifier's amount.
+    pub value: f64,
+    /// The modifier's id, for modifier actions.
+    pub modifier_id: Option<String>,
+    /// The modifier's operation, for modifier actions.
+    pub operation: Option<ModifierOperation>,
+    /// The base value before, or the amount of the modifier being replaced or removed.
+    pub old_value: Option<f64>,
+}
+
+impl EntityAttributeChangeEvent {
+    #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "one field each")]
+    pub const fn new(
+        entity_id: i32,
+        attribute: &'static Attributes,
+        action: AttributeAction,
+        cause: AttributeCause,
+        value: f64,
+        modifier_id: Option<String>,
+        operation: Option<ModifierOperation>,
+        old_value: Option<f64>,
+    ) -> Self {
+        Self {
+            entity_id,
+            attribute,
+            action,
+            cause,
+            value,
+            modifier_id,
+            operation,
+            old_value,
+            cancelled: false,
+        }
+    }
+}

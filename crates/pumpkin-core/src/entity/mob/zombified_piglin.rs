@@ -106,21 +106,23 @@ impl ZombifiedPiglinEntity {
     fn update_attacking_speed(&self) {
         let living = &self.get_mob_entity().living_entity;
         let angry = self.is_angry();
-        living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            let has_modifier = speed
-                .modifiers
-                .iter()
-                .any(|modifier| modifier.id == SPEED_MODIFIER_ATTACKING_ID);
-            if angry && !self.entity.is_baby() && !has_modifier {
-                speed.add_or_replace_modifier(Modifier {
+        if angry && !self.entity.is_baby() {
+            living.add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
                     id: SPEED_MODIFIER_ATTACKING_ID.to_string(),
                     amount: SPEED_MODIFIER_ATTACKING,
                     operation: ModifierOperation::Add,
-                });
-            } else if !angry && has_modifier {
-                speed.remove_modifier(SPEED_MODIFIER_ATTACKING_ID);
-            }
-        });
+                },
+                AttributeCause::Mob,
+            );
+        } else if !angry {
+            living.remove_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                SPEED_MODIFIER_ATTACKING_ID,
+                AttributeCause::Mob,
+            );
+        }
     }
 }
 

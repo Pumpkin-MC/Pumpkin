@@ -681,9 +681,6 @@ impl LivingEntity {
 
         let mut armor_changed = false;
         for (slot, stack) in equipment {
-            if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
-            }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
                     pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
@@ -4351,16 +4348,23 @@ pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
 impl LivingEntity {
     pub fn set_sprinting(&self, is_sprinting: bool) {
         self.entity.set_sprinting(is_sprinting);
-        self.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            speed.remove_modifier(SPEED_MODIFIER_SPRINTING_ID);
-            if is_sprinting {
-                speed.add_or_replace_modifier(Modifier {
+        if is_sprinting {
+            self.add_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                Modifier {
                     id: SPEED_MODIFIER_SPRINTING_ID.to_string(),
                     amount: SPEED_MODIFIER_SPRINTING_AMOUNT,
                     operation: ModifierOperation::MultiplyTotal,
-                });
-            }
-        });
+                },
+                AttributeCause::Sprint,
+            );
+        } else {
+            self.remove_attribute_modifier(
+                &Attributes::MOVEMENT_SPEED,
+                SPEED_MODIFIER_SPRINTING_ID,
+                AttributeCause::Sprint,
+            );
+        }
         crate::entity::attributes::send_attribute_updates_for_living(
             self,
             vec![Attributes::MOVEMENT_SPEED],
