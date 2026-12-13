@@ -7,6 +7,7 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::EffectCause;
 use core::f32;
 use std::collections::{HashMap, VecDeque};

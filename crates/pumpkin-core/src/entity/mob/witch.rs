@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 

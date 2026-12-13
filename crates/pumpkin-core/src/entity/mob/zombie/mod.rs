@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use super::conversion::{ConversionParams, ConversionTracker, convert_to};
 use super::equipment::RegionalDifficulty;
 use super::spawn::{EntitySpawnReason, RANDOM_SPAWN_BONUS_ID, SpawnGroupData, finalize_spawn};

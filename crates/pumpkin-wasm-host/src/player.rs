@@ -1,3 +1,4 @@
+use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_core::plugin::api::events::entity::EffectCause;
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;

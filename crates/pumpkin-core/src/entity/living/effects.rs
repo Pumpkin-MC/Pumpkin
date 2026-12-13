@@ -1,5 +1,6 @@
 //! Status effects on a living entity: adding, merging, ticking, syncing and saving them.
 
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 

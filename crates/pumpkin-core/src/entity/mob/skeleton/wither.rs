@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::item_stack::ItemStack;

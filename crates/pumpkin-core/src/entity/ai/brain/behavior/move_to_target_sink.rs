@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 

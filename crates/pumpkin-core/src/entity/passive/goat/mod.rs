@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::borrow::Cow;
 use std::sync::{
     Arc,

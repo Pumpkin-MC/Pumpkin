@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::f32::consts::PI;
 use std::sync::{
     Arc,

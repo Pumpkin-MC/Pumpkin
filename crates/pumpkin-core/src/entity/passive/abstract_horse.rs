@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering::Relaxed},

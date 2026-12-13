@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};

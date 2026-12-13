@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use super::{
     Entity, EntityBase, GearDamage, LeashTick, ai::pathfinder::Navigator, living::LivingEntity,
 };

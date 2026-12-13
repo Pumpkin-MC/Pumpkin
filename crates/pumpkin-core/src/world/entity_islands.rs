@@ -1,6 +1,7 @@
 //! Splits a tick's entities into islands that touch disjoint state. Each island ticks in list
 //! order on its own thread, which gives the same result as ticking the whole list in order.
 
+use crate::plugin::api::events::entity::AttributeCause;
 use std::collections::VecDeque;
 
 #[cfg(debug_assertions)]

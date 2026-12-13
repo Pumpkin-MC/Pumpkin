@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::Arc;
 
 use pumpkin_data::BlockState;

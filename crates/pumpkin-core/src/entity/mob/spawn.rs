@@ -1,5 +1,6 @@
 //! Vanilla `Mob.finalizeSpawn`: the step run on freshly created mobs before they enter the world.
 
+use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::Arc;
 
 use pumpkin_data::attributes::Attributes;
