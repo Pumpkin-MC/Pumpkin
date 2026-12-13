@@ -4235,7 +4235,7 @@ impl LivingEntity {
         // Vanilla LivingEntity.readAdditionalSaveData defaults to the mob's own max health,
         // not a flat 20; a hoglin (40 max) or iron golem (100 max) with no saved Health would
         // otherwise be silently reset to 20 here.
-        self.health.store(
+        self.set_health(
             nbt.get_numeric_float("Health")
                 .unwrap_or_else(|| self.get_max_health()),
         );
@@ -6037,6 +6037,23 @@ mod tests {
                 dt.message_id
             );
         }
+    }
+
+    #[tokio::test]
+    async fn saved_health_is_limited_to_the_maximum() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let cow = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::COW,
+        ));
+        let mut nbt = NbtCompound::new();
+        nbt.put_float("Health", 100.0);
+        cow.read_living_nbt_non_mut(&nbt);
+        world.level.shutdown().await;
+        assert_eq!(cow.health.load(), cow.get_max_health());
+        Ok(())
     }
 
     #[test]
