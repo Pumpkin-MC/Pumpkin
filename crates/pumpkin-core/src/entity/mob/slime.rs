@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::tag::{Taggable, WorldgenBiome};
 use pumpkin_util::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -69,13 +69,16 @@ impl SlimeEntity {
         let mut rng = rand::rng();
         if world
             .get_biome(pos)
-            .has_tag(&tag::WorldgenBiome::MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS)
+            .has_tag(&WorldgenBiome::MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS)
             && pos.0.y > 50
             && pos.0.y < 70
-            && rng.random::<f32>() < world.world().surface_slime_spawn_chance(pos)
-            && world.get_max_local_raw_brightness(pos) <= rng.random_range(0..8)
         {
-            return MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+            let surface_slime_spawn_chance = world.world().surface_slime_spawn_chance(pos);
+            if rng.random::<f32>() < surface_slime_spawn_chance
+                && world.get_max_local_raw_brightness(pos) <= rng.random_range(0..8)
+            {
+                return MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+            }
         }
 
         let chunk_pos = pos.chunk_position();

@@ -76,6 +76,7 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
     pub seed: Seed,
+    biome_zoom_seed: i64,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
     pub chunk_save_hook: ArcSwap<Option<Weak<dyn ChunkSaveHook>>>,
     pub level_folder: Arc<LevelFolder>,
@@ -313,6 +314,7 @@ impl Level {
 
         let level_ref = Arc::new(Self {
             seed,
+            biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
@@ -965,8 +967,8 @@ impl Level {
     }
 
     #[must_use]
-    pub fn biome_zoom_seed(&self) -> i64 {
-        crate::biome::hash_seed(self.seed.0)
+    pub const fn biome_zoom_seed(&self) -> i64 {
+        self.biome_zoom_seed
     }
 
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
@@ -1071,6 +1073,47 @@ impl Level {
             )
         });
         Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+    }
+
+    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let origin = position.chunk_position();
+        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        let min_y = chunk.section.min_y;
+        let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        let quart = crate::generation::biome::get_biome_blend_unclamped(
+            self.biome_zoom_seed,
+            position.0.x,
+            position.0.y.clamp(min_y, max_y),
+            position.0.z,
+        );
+        let target = Vector2::new(quart.x >> 2, quart.z >> 2);
+        if target != origin
+            && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
+        {
+            return Biome::from_id(
+                neighbor
+                    .section
+                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
+            );
+        }
+
+        // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
+        let x = origin.x << 2;
+        let z = origin.y << 2;
+        Biome::from_id(chunk.section.get_noise_biome_quart(
+            quart.x.clamp(x, x + 3),
+            quart.y,
+            quart.z.clamp(z, z + 3),
+        )?)
+    }
+
+    /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
+    /// falling back to `THE_VOID` when unloaded.
+    #[must_use]
+    pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
+        self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
     }
 
     pub fn with_structure_spawn_bounds<R>(

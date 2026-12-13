@@ -48,8 +48,8 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
-use pumpkin_util::random::{RandomGenerator, get_seed};
 use pumpkin_util::version::JavaMinecraftVersion;
 use rand::RngExt;
 use std::sync::atomic::Ordering::Relaxed;
@@ -57,6 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
+pub mod abstract_piglin;
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -1002,6 +1003,7 @@ impl MobEntity {
             if !self.living_entity.entity.is_removed()
                 && let Some(brain) = slot.as_mut()
             {
+                brain.attack_target_is_plugin_override = target.is_some();
                 brain.set_optional(types::ATTACK_TARGET, target);
             }
         } else {
@@ -1080,8 +1082,9 @@ impl MobEntity {
         pos: &BlockPos,
         is_thundering: bool,
     ) -> bool {
+        let mut rng = rand::rng();
         let sky_light = world.get_sky_light_level(pos);
-        if sky_light > rand::random_range(0..32) {
+        if sky_light > rng.random_range(0..32) {
             return false;
         }
 
@@ -1099,8 +1102,7 @@ impl MobEntity {
             world.get_max_local_raw_brightness(pos)
         };
 
-        // TODO
-        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rng.random()));
         brightness <= dimension.monster_spawn_light_level.get(&mut random) as u8
     }
 
@@ -1235,12 +1237,7 @@ impl MobEntity {
                 DamageType::MOB_ATTACK,
             );
 
-            self.living_entity
-                .last_attacking_id
-                .store(target.get_entity().entity_id, Relaxed);
-            self.living_entity
-                .last_attack_time
-                .store(self.living_entity.entity.tick_count.load(Relaxed), Relaxed);
+            self.living_entity.set_last_hurt_mob(target);
         }
 
         damaged
@@ -1567,7 +1564,7 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !stack.is_empty() && mob.wants_to_pick_up(&stack) {
+        if !stack.is_empty() && mob.wants_to_pick_up(&stack, None) {
             mob.pick_up_item(item);
         }
     }
@@ -1676,13 +1673,20 @@ impl MobEntity {
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
         let spawns = mob.audited_spawn_distance();
-        let horizontal = velocity.x.hypot(velocity.z) + acceleration + fluid_push + spawns;
+        let horizontal = velocity.x.hypot(velocity.z)
+            + acceleration
+            + fluid_push
+            + spawns
+            + super::COLLISION_QUERY_MARGIN;
         let vertical = velocity.y.abs()
             + living.get_jump_velocity(1.0)
             + living.get_attribute_value(&Attributes::GRAVITY)
             + SURFACE_UPWARD_ACCELERATION
             + fluid_push
-            + spawns;
+            + spawns
+            // Collision scans include the step-up box, even if no step is taken.
+            + f64::from(Entity::max_up_step(mob))
+            + super::COLLISION_QUERY_MARGIN;
 
         let mut links = entity_islands::links_of(mob);
         links.extend(goals.links);
@@ -2353,7 +2357,11 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 
@@ -2841,6 +2849,19 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    fn as_hoglin(&self) -> Option<&crate::entity::mob::hoglin::HoglinEntity> {
+        None
+    }
+
+    fn as_piglin(&self) -> Option<&crate::entity::mob::piglin::PiglinEntity> {
+        None
+    }
+
+    /// Resolves the actual mount target before riding starts (e.g., baby piglin stacking).
+    fn resolve_ride_target(&self, vehicle: Arc<dyn EntityBase>) -> Arc<dyn EntityBase> {
+        vehicle
+    }
+
     /// Vanilla `Mob.finalizeSpawn`, run before the mob enters the world on spawns that
     /// vanilla finalizes. Overrides call `finalize_spawn_base` first. Riders queued with
     /// `add_pending_rider` are added by the world together with the mob.
@@ -3292,6 +3313,14 @@ pub trait Mob: EntityBase + Send + Sync {
     }
     fn mob_set_sound_variant_name(&self, _name: &str) {}
 
+    fn mob_can_push(&self) -> bool {
+        true
+    }
+
+    fn mob_on_started_riding(&self) {}
+
+    fn mob_on_stopped_riding(&self) {}
+
     fn mob_is_pushable(&self) -> bool {
         self.get_mob_entity()
             .living_entity
@@ -3375,6 +3404,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn get_mob(&self) -> Option<&dyn Mob> {
         Some(self)
+    }
+
+    fn on_started_riding(&self) {
+        self.mob_on_started_riding();
+    }
+
+    fn on_stopped_riding(&self) {
+        self.mob_on_stopped_riding();
     }
 
     fn is_pushable(&self) -> bool {
@@ -4348,6 +4385,40 @@ mod lifecycle_tests {
     };
 
     struct ControlProbe(Controls, Arc<AtomicBool>);
+
+    #[tokio::test]
+    async fn audited_reach_covers_entity_collisions_at_an_increased_step_height()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::COW,
+        ));
+        cow.get_mob_entity().living_entity.update_attribute(
+            &Attributes::STEP_HEIGHT,
+            |attribute| {
+                attribute.base_value = 10.0;
+                attribute.mark_dirty();
+            },
+        );
+        let shulker = super::shulker::ShulkerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 74.0, 0.5),
+            &EntityType::SHULKER,
+        ));
+        let reach = cow
+            .get_mob_entity()
+            .audited_reach(cow.as_ref())
+            .ok_or("missing audited reach")?;
+        let body = reach
+            .bounding_box
+            .expand(reach.motion.0, reach.motion.1, reach.motion.0);
+        assert!(body.intersects(&shulker.get_entity().bounding_box.load()));
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn audited_reach_covers_a_route_after_the_mob_grows_up()

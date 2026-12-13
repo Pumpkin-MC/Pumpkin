@@ -98,7 +98,9 @@ impl WanderingTraderSpawner {
             return false;
         }
 
-        let trader = Self::spawn_mob(world, &EntityType::WANDERING_TRADER, spawn_pos);
+        let Some(trader) = Self::spawn_mob(world, &EntityType::WANDERING_TRADER, spawn_pos) else {
+            return false;
+        };
         for _ in 0..2 {
             Self::try_to_spawn_llama_for(world, &trader);
         }
@@ -129,15 +131,16 @@ impl WanderingTraderSpawner {
         else {
             return;
         };
-        let llama = Self::spawn_mob(world, &EntityType::TRADER_LLAMA, spawn_pos);
-        llama.get_entity().attach_leash(trader);
+        if let Some(llama) = Self::spawn_mob(world, &EntityType::TRADER_LLAMA, spawn_pos) {
+            llama.get_entity().attach_leash(trader);
+        }
     }
 
     fn spawn_mob(
         world: &Arc<World>,
         entity_type: &'static EntityType,
         pos: BlockPos,
-    ) -> Arc<dyn EntityBase> {
+    ) -> Option<Arc<dyn EntityBase>> {
         let spawn_pos = Vector3::new(
             f64::from(pos.0.x) + 0.5,
             f64::from(pos.0.y),
@@ -147,8 +150,7 @@ impl WanderingTraderSpawner {
         let yaw = rand::rng().random::<f32>() * 360.0;
         entity.get_entity().set_rotation(yaw, 0.0);
         finalize_spawn(&entity, world, EntitySpawnReason::Event, None);
-        world.spawn_entity(entity.clone());
-        entity
+        world.spawn_entity(entity.clone()).then_some(entity)
     }
 
     fn find_spawn_position_near(

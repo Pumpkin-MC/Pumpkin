@@ -58,46 +58,52 @@ pub struct VillageSiege {
 
 impl VillageSiege {
     pub fn tick(&self, world: &Arc<World>, spawn_enemies: bool) {
-        let mut siege = self
-            .siege
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if world.is_bright_outside() || !spawn_enemies {
-            siege.state = SiegeState::SiegeDone;
-            siege.is_set_up = false;
-            return;
-        }
-        if !world.dimension.has_fixed_time
-            && world
-                .get_time_of_day()
-                .rem_euclid(i64::from(DayTimeline::PERIOD_TICKS))
-                == i64::from(DayTimeline::ROLL_VILLAGE_SIEGE_TIME_MARKER)
-        {
-            siege.state = if rand::random_range(0..SIEGE_CHANCE) == 0 {
-                SiegeState::SiegeTonight
-            } else {
-                SiegeState::SiegeDone
-            };
-        }
-        if siege.state == SiegeState::SiegeDone {
-            return;
-        }
-        if !siege.is_set_up {
-            if !try_to_setup_siege(world, &mut siege) {
+        let spawn_pos = {
+            let mut siege = self
+                .siege
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if world.is_bright_outside() || !spawn_enemies {
+                siege.state = SiegeState::SiegeDone;
+                siege.is_set_up = false;
                 return;
             }
-            siege.is_set_up = true;
-        }
-        if siege.next_spawn_time > 0 {
-            siege.next_spawn_time -= 1;
-            return;
-        }
-        siege.next_spawn_time = SPAWN_INTERVAL;
-        if siege.zombies_to_spawn > 0 {
-            try_spawn(world, siege.spawn_pos);
-            siege.zombies_to_spawn -= 1;
-        } else {
-            siege.state = SiegeState::SiegeDone;
+            if !world.dimension.has_fixed_time
+                && world
+                    .get_time_of_day()
+                    .rem_euclid(i64::from(DayTimeline::PERIOD_TICKS))
+                    == i64::from(DayTimeline::ROLL_VILLAGE_SIEGE_TIME_MARKER)
+            {
+                siege.state = if rand::random_range(0..SIEGE_CHANCE) == 0 {
+                    SiegeState::SiegeTonight
+                } else {
+                    SiegeState::SiegeDone
+                };
+            }
+            if siege.state == SiegeState::SiegeDone {
+                return;
+            }
+            if !siege.is_set_up {
+                if !try_to_setup_siege(world, &mut siege) {
+                    return;
+                }
+                siege.is_set_up = true;
+            }
+            if siege.next_spawn_time > 0 {
+                siege.next_spawn_time -= 1;
+                return;
+            }
+            siege.next_spawn_time = SPAWN_INTERVAL;
+            if siege.zombies_to_spawn > 0 {
+                siege.zombies_to_spawn -= 1;
+                Some(siege.spawn_pos)
+            } else {
+                siege.state = SiegeState::SiegeDone;
+                None
+            }
+        };
+        if let Some(spawn_pos) = spawn_pos {
+            try_spawn(world, spawn_pos);
         }
     }
 }
@@ -156,7 +162,7 @@ fn find_random_spawn_pos(world: &Arc<World>, pos: BlockPos) -> Option<Vector3<f6
     for _ in 0..SPAWN_POS_ATTEMPTS {
         let x = pos.0.x + rng.random_range(0..SPAWN_POS_SPREAD) - SPAWN_POS_SPREAD / 2;
         let z = pos.0.z + rng.random_range(0..SPAWN_POS_SPREAD) - SPAWN_POS_SPREAD / 2;
-        let y = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z);
+        let y = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
         let offset = BlockPos::new(x, y, z);
         if world.is_village(&offset)
             && MobEntity::check_monster_spawn_rules(
