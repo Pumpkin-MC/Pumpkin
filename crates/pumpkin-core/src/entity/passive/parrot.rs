@@ -1,4 +1,5 @@
 mod shoulder;
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 use crossbeam::atomic::AtomicCell;
@@ -179,7 +180,7 @@ impl ParrotEntity {
                 show_particles: true,
                 show_icon: true,
                 blend: true,
-            });
+            }, EffectCause::Food);
 
         // Damage handling re-checks invulnerability, including vanilla's
         // creative-player bypass. An invulnerable parrot fed by a survival

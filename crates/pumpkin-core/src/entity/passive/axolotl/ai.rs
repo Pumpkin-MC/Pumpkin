@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -347,7 +348,7 @@ impl Behavior for PlayDead {
             show_particles: true,
             show_icon: true,
             blend: false,
-        });
+        }, EffectCause::Axolotl);
     }
 
     fn debug_name(&self) -> &'static str {

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -835,7 +836,7 @@ impl Raid {
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone());
+                            player.add_effect(effect.clone(), EffectCause::Raid);
                             player.increment_stat(
                                 pumpkin_data::statistic::StatisticCategory::Custom,
                                 pumpkin_data::statistic::CustomStatistic::RaidWin as i32,

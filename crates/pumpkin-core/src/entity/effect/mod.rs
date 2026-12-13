@@ -29,6 +29,7 @@ use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
 use crate::entity::{NBTStorage, NBTStorageInit};
+use crate::plugin::api::events::entity::EffectCause;
 use crate::world::World;
 
 pub trait MobEffect: Send + Sync {
@@ -122,6 +123,7 @@ pub fn add_effect_to_players_around(
     radius: f64,
     effect: &Effect,
     display_limit: i32,
+    cause: EffectCause,
 ) -> Vec<Arc<Player>> {
     let players: Vec<_> = world
         .get_nearby_players(position, radius)
@@ -146,7 +148,7 @@ pub fn add_effect_to_players_around(
     for player in &players {
         player
             .living_entity
-            .add_effect_with_source(effect.clone(), source);
+            .add_effect_with_source(effect.clone(), source, cause);
     }
     players
 }

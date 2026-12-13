@@ -760,11 +760,66 @@ interface event {
         cancelled: bool
     }
 
+    /// What happens to the effect.
+    enum effect-action {
+        /// The entity did not have the effect yet.
+        added,
+        /// An existing effect is upgraded, refreshed or replaced by a queued weaker one.
+        changed,
+        /// A single effect is taken away.
+        removed,
+        /// Every effect is taken away at once, e.g. milk, death or totem.
+        cleared,
+    }
+
+    /// Why the effect changes.
+    enum effect-cause {
+        area-effect-cloud,
+        arrow,
+        attack,
+        axolotl,
+        beacon,
+        bell,
+        block,
+        command,
+        conduit,
+        conversion,
+        death,
+        dolphin,
+        enchantment,
+        expiration,
+        food,
+        illusion,
+        milk,
+        mob-area,
+        nautilus,
+        omen,
+        plugin,
+        potion-drink,
+        potion-splash,
+        raid,
+        spider-spawn,
+        totem,
+        villager-trade,
+        unknown,
+    }
+
+    /// Fired before a status effect is added, changed or removed.
+    ///
+    /// Cancelling keeps the current state. For `added` and `changed`, `duration` and `amplifier`
+    /// may be changed; for `removed` and `cleared` they show the effect being removed.
+    /// Cancelling an `expiration` keeps the effect, and the event fires again next tick.
     record entity-potion-effect-event {
         entity-id: s32,
         effect-name: string,
+        /// Duration in ticks, -1 for infinite.
         duration: s32,
         amplifier: u8,
+        action: effect-action,
+        cause: effect-cause,
+        /// The effect the entity has now, if any.
+        old-duration: option<s32>,
+        old-amplifier: option<u8>,
         cancelled: bool
     }
 

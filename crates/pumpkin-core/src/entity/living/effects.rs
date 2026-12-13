@@ -21,6 +21,9 @@ use tracing::warn;
 
 use super::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::plugin::api::events::entity::entity_potion_effect::{
+    EffectAction, EffectCause, EntityPotionEffectEvent,
+};
 use crate::entity::{EntityBase, NBTStorage, NBTStorageInit};
 
 #[derive(Clone)]
@@ -160,7 +163,8 @@ const fn tick_down_duration(effect: &mut Effect) {
 }
 
 impl LivingEntity {
-    pub fn remove_all_effects(&self) -> bool {
+    /// Removes every effect; plugins can keep single ones.
+    pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
         let effects: Vec<_> = self
             .active_effects
             .lock()
@@ -171,12 +175,47 @@ impl LivingEntity {
 
         let mut succeeded = false;
         for effect in effects {
-            if self.remove_effect(effect) {
+            if self.remove_effect_as(effect, EffectAction::Cleared, cause) {
                 succeeded = true;
             }
         }
 
         succeeded
+    }
+
+    /// Asks plugins about an effect change: `None` when cancelled, else the duration and
+    /// amplifier to use.
+    fn effect_event(
+        &self,
+        effect: &Effect,
+        old: Option<&Effect>,
+        action: EffectAction,
+        cause: EffectCause,
+    ) -> Option<(i32, u8)> {
+        let unchanged = Some((effect.duration, effect.amplifier));
+        let Some(server) = self.entity.world.load().server.upgrade() else {
+            return unchanged;
+        };
+        if !server
+            .plugin_manager
+            .has_handlers::<EntityPotionEffectEvent>()
+        {
+            return unchanged;
+        }
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            EntityPotionEffectEvent::new(
+                self.entity.entity_id,
+                effect.effect_type.translation_key.to_string(),
+                effect.duration,
+                effect.amplifier,
+                action,
+                cause,
+                old.map(|old| old.duration),
+                old.map(|old| old.amplifier),
+            ),
+        );
+        (!event.cancelled).then_some((event.duration, event.amplifier))
     }
 
     /// Undead: healing hurts them, harming heals them.
@@ -232,19 +271,9 @@ impl LivingEntity {
         true
     }
 
-    pub fn reset_effects_and_attributes(&self) {
-        // Clear active effects and reset modified attributes
-        let effects_to_remove: Vec<_> = {
-            let lock = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.keys().copied().collect()
-        };
-
-        for effect_type in effects_to_remove {
-            self.remove_effect(effect_type);
-        }
+    /// Clears every effect, and with them the attribute modifiers they added.
+    pub fn reset_effects_and_attributes(&self, cause: EffectCause) {
+        self.remove_all_effects(cause);
     }
 
     // canBeAffected
@@ -285,11 +314,16 @@ impl LivingEntity {
             .any(|(status, tag)| effect.effect_type == *status && entity_type.has_tag(tag))
     }
 
-    pub fn add_effect(&self, effect: Effect) -> bool {
-        self.add_effect_with_source(effect, None)
+    pub fn add_effect(&self, effect: Effect, cause: EffectCause) -> bool {
+        self.add_effect_with_source(effect, None, cause)
     }
 
-    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
+    pub fn add_effect_with_source(
+        &self,
+        effect: Effect,
+        source: Option<&dyn EntityBase>,
+        cause: EffectCause,
+    ) -> bool {
         // The wither and the ender dragon refuse every effect.
         let entity_type = self.entity.entity_type;
         if entity_type == &EntityType::WITHER
@@ -299,19 +333,21 @@ impl LivingEntity {
             return false;
         }
 
-        let mut effect_event =
-            crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent::new(
-                self.entity.entity_id,
-                effect.effect_type.translation_key.to_string(),
-                effect.duration,
-                effect.amplifier,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
-        }
-        if effect_event.cancelled {
+        let old = self.get_effect(effect.effect_type);
+        let action = if old.is_some() {
+            EffectAction::Changed
+        } else {
+            EffectAction::Added
+        };
+        let Some((duration, amplifier)) = self.effect_event(&effect, old.as_ref(), action, cause)
+        else {
             return false;
-        }
+        };
+        let effect = Effect {
+            duration,
+            amplifier,
+            ..effect
+        };
 
         let effect_type = effect.effect_type;
         let amplifier = effect.amplifier;
@@ -566,8 +602,24 @@ impl LivingEntity {
         }
     }
 
-    pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
-        // Remove the effect
+    pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
+        self.remove_effect_as(effect_type, EffectAction::Removed, cause)
+    }
+
+    fn remove_effect_as(
+        &self,
+        effect_type: &'static StatusEffect,
+        action: EffectAction,
+        cause: EffectCause,
+    ) -> bool {
+        if let Some(current) = self.get_effect(effect_type)
+            && self
+                .effect_event(&current, Some(&current), action, cause)
+                .is_none()
+        {
+            return false;
+        }
+
         let succeeded = {
             let mut active = self
                 .active_effects
@@ -700,16 +752,55 @@ impl LivingEntity {
             };
 
             if expired_before_tick {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
                 continue;
             }
 
             if let Some(mob_effect) = mob_effect
                 && !mob_effect.apply_effect_tick(self, amplifier)
             {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
                 continue;
             }
+
+            // The run-out effect and the queued one that takes over.
+            let takeover = {
+                let mut effects = self
+                    .active_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut hidden_effects = self
+                    .hidden_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(effect) = effects.get_mut(&effect_type) else {
+                    continue;
+                };
+                tick_down_duration(effect);
+                let mut takeover = None;
+                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
+                    hidden.iter_mut().for_each(tick_down_duration);
+                    if effect.duration == 0
+                        && let Some(next) = hidden.first()
+                    {
+                        takeover = Some((effect.clone(), next.clone()));
+                    }
+                    if hidden.is_empty() {
+                        hidden_effects.remove(&effect_type);
+                    }
+                }
+                takeover
+            };
+
+            // Asked outside the locks; a cancelled takeover drops the queue and lets it expire.
+            let approved = takeover.and_then(|(current, next)| {
+                self.effect_event(
+                    &next,
+                    Some(&current),
+                    EffectAction::Changed,
+                    EffectCause::Expiration,
+                )
+            });
 
             let mut downgraded = None;
             let mut resent = None;
@@ -726,13 +817,21 @@ impl LivingEntity {
                 let Some(effect) = effects.get_mut(&effect_type) else {
                     continue;
                 };
-                tick_down_duration(effect);
-                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
-                    hidden.iter_mut().for_each(tick_down_duration);
-                    if effect.duration == 0 && !hidden.is_empty() {
+                if effect.duration == 0
+                    && let Some(hidden) = hidden_effects.get_mut(&effect_type)
+                {
+                    if let Some((duration, amplifier)) = approved
+                        && !hidden.is_empty()
+                    {
                         self.invalidate_pairing_effect(effect_type);
-                        *effect = hidden.remove(0);
+                        *effect = Effect {
+                            duration,
+                            amplifier,
+                            ..hidden.remove(0)
+                        };
                         downgraded = Some(effect.clone());
+                    } else {
+                        hidden.clear();
                     }
                     if hidden.is_empty() {
                         hidden_effects.remove(&effect_type);
@@ -755,7 +854,7 @@ impl LivingEntity {
                 effects_changed = true;
             }
             if expired {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
             }
         }
 
@@ -872,9 +971,9 @@ mod tests {
             &EntityType::PIG,
         ));
 
-        assert!(living.add_effect(regeneration(200, 1)));
+        assert!(living.add_effect(regeneration(200, 1), EffectCause::Unknown));
         // The weaker effect only queues behind the active one, so nothing visibly changes.
-        assert!(!living.add_effect(regeneration(300, 0)));
+        assert!(!living.add_effect(regeneration(300, 0), EffectCause::Unknown));
         let active = living.get_effect(&StatusEffect::REGENERATION);
         assert_eq!(
             active.map(|effect| (effect.amplifier, effect.duration)),
@@ -933,12 +1032,12 @@ mod tests {
             &EntityType::PIG,
         ));
 
-        living.add_effect(absorption(0));
+        living.add_effect(absorption(0), EffectCause::Unknown);
         let first = living.get_absorption();
-        living.add_effect(absorption(3));
+        living.add_effect(absorption(3), EffectCause::Unknown);
         let upgraded = living.get_absorption();
         living.absorption.store(2.0);
-        living.add_effect(absorption(0));
+        living.add_effect(absorption(0), EffectCause::Unknown);
         let topped_up = living.get_absorption();
         world.level.shutdown().await;
 
@@ -968,7 +1067,7 @@ mod tests {
         ));
         living.health.store(5.0);
 
-        living.add_effect(effect(&StatusEffect::INSTANT_HEALTH, 1));
+        living.add_effect(effect(&StatusEffect::INSTANT_HEALTH, 1), EffectCause::Unknown);
         let before_tick = (
             living.health.load(),
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
@@ -979,7 +1078,7 @@ mod tests {
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
         );
 
-        living.add_effect(effect(&StatusEffect::ABSORPTION, 2400));
+        living.add_effect(effect(&StatusEffect::ABSORPTION, 2400), EffectCause::Unknown);
         living.set_absorption(0.0);
         living.tick_effects();
         let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);

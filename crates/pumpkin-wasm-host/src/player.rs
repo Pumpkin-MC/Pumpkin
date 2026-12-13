@@ -1,3 +1,4 @@
+use pumpkin_core::plugin::api::events::entity::EffectCause;
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
@@ -1841,14 +1842,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         if let Some(status_effect) =
             pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
         {
-            player.remove_effect(status_effect);
+            player.remove_effect(status_effect, EffectCause::Plugin);
         }
         Ok(())
     }
 
     fn clear_effects(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        player.remove_all_effects();
+        player.remove_all_effects(EffectCause::Plugin);
         Ok(())
     }
 
@@ -3568,7 +3569,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         };
 
         run_blocking(accessor, move || {
-            player.add_effect(effect);
+            player.add_effect(effect, EffectCause::Plugin);
         })
         .await
     }

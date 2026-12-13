@@ -1,4 +1,5 @@
 use crate::entity::living::{EffectSource, LivingEntity};
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
 
@@ -8,8 +9,8 @@ pub struct PotionContents;
 /// Source context for applying potion effects (affects scaling rules).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PotionApplicationSource {
-    /// Normal application (drinking / splash)
-    Normal,
+    Drink,
+    Splash,
     /// `AreaEffectCloud` application (shorter durations and weaker instant potency)
     AreaEffectCloud,
     Arrow,
@@ -20,14 +21,23 @@ impl PotionApplicationSource {
         match self {
             Self::AreaEffectCloud => Some(scale * 0.5),
             Self::Arrow => None,
-            Self::Normal => Some(scale),
+            Self::Drink | Self::Splash => Some(scale),
         }
     }
 
     const fn duration_scale(self, scale: f32) -> f32 {
         match self {
             Self::AreaEffectCloud => scale * 0.25,
-            Self::Arrow | Self::Normal => scale,
+            Self::Arrow | Self::Drink | Self::Splash => scale,
+        }
+    }
+
+    const fn cause(self) -> EffectCause {
+        match self {
+            Self::Drink => EffectCause::PotionDrink,
+            Self::Splash => EffectCause::PotionSplash,
+            Self::AreaEffectCloud => EffectCause::AreaEffectCloud,
+            Self::Arrow => EffectCause::Arrow,
         }
     }
 }
@@ -117,7 +127,7 @@ impl PotionContents {
                     show_icon,
                     blend: false,
                 };
-                target.add_effect_with_source(eff, entity_source);
+                target.add_effect_with_source(eff, entity_source, source.cause());
             }
         }
     }

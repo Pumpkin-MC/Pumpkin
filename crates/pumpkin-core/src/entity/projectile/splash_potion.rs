@@ -396,7 +396,7 @@ impl EntityBase for SplashPotionEntity {
                     living,
                     effects.clone(),
                     scale,
-                    crate::item::potion::PotionApplicationSource::Normal,
+                    crate::item::potion::PotionApplicationSource::Splash,
                     Some(crate::entity::living::EffectSource {
                         direct: self,
                         owner: owner.as_deref(),

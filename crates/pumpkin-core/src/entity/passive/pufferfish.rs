@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering::Relaxed},
@@ -129,7 +130,7 @@ impl PufferfishEntity {
             Some(self),
         ) {
             if let Some(living) = mob.get_living_entity() {
-                living.add_effect(Self::poison(state));
+                living.add_effect(Self::poison(state), EffectCause::Attack);
             }
             self.play_entity_sound(Sound::EntityPufferFishSting, 1.0, 1.0);
         }
@@ -214,7 +215,7 @@ impl Mob for PufferfishEntity {
                     0.0,
                 ));
             }
-            player.add_effect_with_source(Self::poison(state), this);
+            player.add_effect_with_source(Self::poison(state), this, EffectCause::Attack);
         }
     }
 

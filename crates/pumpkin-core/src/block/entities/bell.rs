@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use crate::block::entities::BlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::{MemoryStatus, types};
@@ -187,7 +188,7 @@ impl BellBlockEntity {
             if self.is_raider_within_range(entity.as_ref(), Self::SEARCH_RADIUS)
                 && let Some(living) = entity.get_living_entity()
             {
-                living.add_effect(effect.clone());
+                living.add_effect(effect.clone(), EffectCause::Bell);
             }
         }
     }

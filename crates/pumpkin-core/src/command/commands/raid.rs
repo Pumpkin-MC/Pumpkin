@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -375,7 +376,7 @@ impl CommandExecutor for GlowExecutor {
                     if let Some(e) = world.get_entity_by_uuid(raider_uuid)
                         && let Some(living) = e.get_living_entity()
                     {
-                        living.add_effect(effect.clone());
+                        living.add_effect(effect.clone(), EffectCause::Command);
                     }
                 }
                 Ok(1)

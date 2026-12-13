@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -1382,7 +1383,7 @@ impl VillagerEntity {
                 show_particles: true,
                 show_icon: true,
                 blend: false,
-            });
+            }, EffectCause::VillagerTrade);
         }
 
         let last_traded_player = self

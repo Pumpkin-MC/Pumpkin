@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering::Relaxed},
@@ -380,7 +381,7 @@ impl Goal for UseSpellGoal {
                 // The Java client renders and moves the four images of the invisible entity.
                 mob.get_mob_entity()
                     .living_entity
-                    .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200));
+                    .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200), EffectCause::Illusion);
             }
             Spell::Blindness { .. } => {
                 if let Some(target) = mob.get_mob_entity().get_target()
@@ -388,7 +389,7 @@ impl Goal for UseSpellGoal {
                 {
                     living.add_effect_with_source(
                         spell_effect(&StatusEffect::BLINDNESS, 400),
-                        Some(mob),
+                        Some(mob), EffectCause::Illusion,
                     );
                 }
             }

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use crate::block::blocks::bubble_column;
 use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::Arc;
@@ -775,7 +776,7 @@ impl ArrowEntity {
             Some(source),
         );
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
-            living.add_effect_with_source(Self::spectral_glowing_effect(), Some(source));
+            living.add_effect_with_source(Self::spectral_glowing_effect(), Some(source), EffectCause::Arrow);
         }
     }
 

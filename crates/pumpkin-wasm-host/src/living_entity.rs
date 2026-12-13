@@ -1,3 +1,4 @@
+use pumpkin_core::plugin::api::events::entity::EffectCause;
 use super::{AccessorExt, run_blocking};
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use crate::{LockIgnorePoison, RwLockIgnorePoison};
@@ -389,7 +390,7 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            living.reset_effects_and_attributes(EffectCause::Plugin);
         }
         Ok(())
     }
@@ -474,7 +475,7 @@ impl HostLivingEntity for PluginHostState {
         };
         Ok(entity
             .get_living_entity()
-            .is_some_and(|living| living.remove_effect(status_effect)))
+            .is_some_and(|living| living.remove_effect(status_effect, EffectCause::Plugin)))
     }
 
     fn has_effect(
@@ -649,7 +650,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
             blend: false,
         };
         if let Some(living) = entity.get_living_entity() {
-            living.add_effect(effect);
+            living.add_effect(effect, EffectCause::Plugin);
         }
         Ok(())
     }
@@ -660,7 +661,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let entity = accessor.get_res(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            living.reset_effects_and_attributes(EffectCause::Plugin);
         }
         Ok(())
     }

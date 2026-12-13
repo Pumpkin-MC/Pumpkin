@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -205,7 +206,7 @@ impl ZombieVillagerEntity {
         self.conversion_starter.store(starter);
         self.conversion_time.store(ticks, Ordering::Relaxed);
         self.set_converting(true);
-        living.remove_effect(&StatusEffect::WEAKNESS);
+        living.remove_effect(&StatusEffect::WEAKNESS, EffectCause::Conversion);
         living.add_effect(Effect {
             effect_type: &StatusEffect::STRENGTH,
             duration: ticks,
@@ -215,7 +216,7 @@ impl ZombieVillagerEntity {
             show_particles: true,
             show_icon: true,
             blend: false,
-        });
+        }, EffectCause::Conversion);
         entity.world.load().send_entity_status(
             entity,
             EntityStatus::ZombieConverting,
@@ -338,7 +339,7 @@ impl ZombieVillagerEntity {
                     show_particles: true,
                     show_icon: true,
                     blend: false,
-                });
+                }, EffectCause::Conversion);
                 if !entity.is_silent() {
                     world.sync_world_event(
                         WorldEvent::SoundZombieConverted,

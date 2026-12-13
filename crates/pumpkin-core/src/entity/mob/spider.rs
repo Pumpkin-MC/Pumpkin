@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -202,7 +203,7 @@ fn finalize_spider_spawn(
             show_particles: true,
             show_icon: true,
             blend: false,
-        });
+        }, EffectCause::SpiderSpawn);
     }
     group_data
 }

@@ -67,6 +67,7 @@ use crate::{
         SheepRegrowWoolEvent as SheepRegrowWoolEventData, SlimeSplitEvent as SlimeSplitEventData,
         SpawnerSpawnEvent as SpawnerSpawnEventData,
         StriderTemperatureChangeEvent as StriderTemperatureChangeEventData,
+        EffectAction as WitEffectAction, EffectCause as WitEffectCause,
         TargetReason as WitTargetReason, TrialSpawnerSpawnEvent as TrialSpawnerSpawnEventData,
         VillagerAcquireTradeEvent as VillagerAcquireTradeEventData,
         VillagerCareerChangeEvent as VillagerCareerChangeEventData,
@@ -101,7 +102,7 @@ use pumpkin_core::plugin::entity::{
     entity_portal_enter::EntityPortalEnterEvent,
     entity_portal_exit::EntityPortalExitEvent,
     entity_pose_change::EntityPoseChangeEvent,
-    entity_potion_effect::EntityPotionEffectEvent,
+    entity_potion_effect::{EffectAction, EffectCause, EntityPotionEffectEvent},
     entity_regain_health::EntityRegainHealthEvent,
     entity_remove::EntityRemoveEvent,
     entity_spawn::EntitySpawnEvent,
@@ -602,6 +603,90 @@ impl ToFromWasmEvent
             reason: from_wit_target_reason(data.reason),
             cancelled: data.cancelled,
         }
+    }
+}
+
+const fn to_wit_effect_action(value: EffectAction) -> WitEffectAction {
+    match value {
+        EffectAction::Added => WitEffectAction::Added,
+        EffectAction::Changed => WitEffectAction::Changed,
+        EffectAction::Removed => WitEffectAction::Removed,
+        EffectAction::Cleared => WitEffectAction::Cleared,
+    }
+}
+
+const fn from_wit_effect_action(value: WitEffectAction) -> EffectAction {
+    match value {
+        WitEffectAction::Added => EffectAction::Added,
+        WitEffectAction::Changed => EffectAction::Changed,
+        WitEffectAction::Removed => EffectAction::Removed,
+        WitEffectAction::Cleared => EffectAction::Cleared,
+    }
+}
+
+const fn to_wit_effect_cause(value: EffectCause) -> WitEffectCause {
+    match value {
+        EffectCause::AreaEffectCloud => WitEffectCause::AreaEffectCloud,
+        EffectCause::Arrow => WitEffectCause::Arrow,
+        EffectCause::Attack => WitEffectCause::Attack,
+        EffectCause::Axolotl => WitEffectCause::Axolotl,
+        EffectCause::Beacon => WitEffectCause::Beacon,
+        EffectCause::Bell => WitEffectCause::Bell,
+        EffectCause::Block => WitEffectCause::Block,
+        EffectCause::Command => WitEffectCause::Command,
+        EffectCause::Conduit => WitEffectCause::Conduit,
+        EffectCause::Conversion => WitEffectCause::Conversion,
+        EffectCause::Death => WitEffectCause::Death,
+        EffectCause::Dolphin => WitEffectCause::Dolphin,
+        EffectCause::Enchantment => WitEffectCause::Enchantment,
+        EffectCause::Expiration => WitEffectCause::Expiration,
+        EffectCause::Food => WitEffectCause::Food,
+        EffectCause::Illusion => WitEffectCause::Illusion,
+        EffectCause::Milk => WitEffectCause::Milk,
+        EffectCause::MobArea => WitEffectCause::MobArea,
+        EffectCause::Nautilus => WitEffectCause::Nautilus,
+        EffectCause::Omen => WitEffectCause::Omen,
+        EffectCause::Plugin => WitEffectCause::Plugin,
+        EffectCause::PotionDrink => WitEffectCause::PotionDrink,
+        EffectCause::PotionSplash => WitEffectCause::PotionSplash,
+        EffectCause::Raid => WitEffectCause::Raid,
+        EffectCause::SpiderSpawn => WitEffectCause::SpiderSpawn,
+        EffectCause::Totem => WitEffectCause::Totem,
+        EffectCause::VillagerTrade => WitEffectCause::VillagerTrade,
+        EffectCause::Unknown => WitEffectCause::Unknown,
+    }
+}
+
+const fn from_wit_effect_cause(value: WitEffectCause) -> EffectCause {
+    match value {
+        WitEffectCause::AreaEffectCloud => EffectCause::AreaEffectCloud,
+        WitEffectCause::Arrow => EffectCause::Arrow,
+        WitEffectCause::Attack => EffectCause::Attack,
+        WitEffectCause::Axolotl => EffectCause::Axolotl,
+        WitEffectCause::Beacon => EffectCause::Beacon,
+        WitEffectCause::Bell => EffectCause::Bell,
+        WitEffectCause::Block => EffectCause::Block,
+        WitEffectCause::Command => EffectCause::Command,
+        WitEffectCause::Conduit => EffectCause::Conduit,
+        WitEffectCause::Conversion => EffectCause::Conversion,
+        WitEffectCause::Death => EffectCause::Death,
+        WitEffectCause::Dolphin => EffectCause::Dolphin,
+        WitEffectCause::Enchantment => EffectCause::Enchantment,
+        WitEffectCause::Expiration => EffectCause::Expiration,
+        WitEffectCause::Food => EffectCause::Food,
+        WitEffectCause::Illusion => EffectCause::Illusion,
+        WitEffectCause::Milk => EffectCause::Milk,
+        WitEffectCause::MobArea => EffectCause::MobArea,
+        WitEffectCause::Nautilus => EffectCause::Nautilus,
+        WitEffectCause::Omen => EffectCause::Omen,
+        WitEffectCause::Plugin => EffectCause::Plugin,
+        WitEffectCause::PotionDrink => EffectCause::PotionDrink,
+        WitEffectCause::PotionSplash => EffectCause::PotionSplash,
+        WitEffectCause::Raid => EffectCause::Raid,
+        WitEffectCause::SpiderSpawn => EffectCause::SpiderSpawn,
+        WitEffectCause::Totem => EffectCause::Totem,
+        WitEffectCause::VillagerTrade => EffectCause::VillagerTrade,
+        WitEffectCause::Unknown => EffectCause::Unknown,
     }
 }
 
@@ -1108,6 +1193,10 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
             effect_name: self.effect_name.clone(),
             duration: self.duration,
             amplifier: self.amplifier,
+            action: to_wit_effect_action(self.action),
+            cause: to_wit_effect_cause(self.cause),
+            old_duration: self.old_duration,
+            old_amplifier: self.old_amplifier,
             cancelled: self.cancelled,
         }
     }
@@ -1125,6 +1214,10 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
             effect_name: data.effect_name,
             duration: data.duration,
             amplifier: data.amplifier,
+            action: from_wit_effect_action(data.action),
+            cause: from_wit_effect_cause(data.cause),
+            old_duration: data.old_duration,
+            old_amplifier: data.old_amplifier,
             cancelled: data.cancelled,
         }
     }

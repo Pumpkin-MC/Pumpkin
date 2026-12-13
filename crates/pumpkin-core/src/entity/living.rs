@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
@@ -2407,7 +2408,7 @@ impl LivingEntity {
                 }
             }
 
-            self.reset_effects_and_attributes();
+            self.reset_effects_and_attributes(EffectCause::Death);
         }
     }
 
@@ -2705,7 +2706,7 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects);
+            self.apply_consume_effects_slice(caller, &death_protection.death_effects, EffectCause::Totem);
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -3172,7 +3173,7 @@ impl LivingEntity {
         self.entity
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
-        self.reset_effects_and_attributes();
+        self.reset_effects_and_attributes(EffectCause::Death);
 
         // Fresh damage cooldown, as on a new vanilla player
         self.hurt_cooldown.store(0, Relaxed);
@@ -4390,7 +4391,7 @@ impl LivingEntity {
                 self,
                 effects,
                 1.0,
-                crate::item::potion::PotionApplicationSource::Normal,
+                crate::item::potion::PotionApplicationSource::Drink,
                 None,
                 None,
             );
@@ -4407,7 +4408,7 @@ impl LivingEntity {
                 show_particles: false,
                 show_icon: true,
                 blend: false,
-            });
+            }, EffectCause::Food);
         }
 
         if let Some(stew) = item
@@ -4423,7 +4424,7 @@ impl LivingEntity {
                         show_particles: true,
                         show_icon: true,
                         blend: false,
-                    });
+                    }, EffectCause::Food);
                 }
             }
         }
@@ -4519,11 +4520,17 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects);
+        self.apply_consume_effects_slice(caller, &consumable.effects, EffectCause::Food);
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    fn apply_consume_effects_slice(&self, caller: &dyn EntityBase, effects: &[ConsumeEffect]) {
+    /// `cause` is `Food` for consumables (milk clears as `Milk`) and `Totem` for death protection.
+    fn apply_consume_effects_slice(
+        &self,
+        caller: &dyn EntityBase,
+        effects: &[ConsumeEffect],
+        cause: EffectCause,
+    ) {
         for consume_effect in effects {
             match consume_effect {
                 ConsumeEffect::ApplyEffects((effects, probability)) => {
@@ -4549,16 +4556,20 @@ impl LivingEntity {
                             show_particles: effect.show_particles,
                             show_icon: effect.show_icon,
                             blend: false,
-                        });
+                        }, cause);
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes();
+                    self.reset_effects_and_attributes(if cause == EffectCause::Food {
+                        EffectCause::Milk
+                    } else {
+                        cause
+                    });
                 }
                 ConsumeEffect::RemoveEffects(idset) => {
                     if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
                         for effect_type in ids.iter() {
-                            self.remove_effect(effect_type);
+                            self.remove_effect(effect_type, cause);
                         }
                     }
                 }
@@ -6041,7 +6052,7 @@ mod player_wall_tests {
                 show_particles: false,
                 show_icon: false,
                 blend: false,
-            });
+            }, crate::plugin::api::events::entity::EffectCause::Unknown);
             after_resistance.push(living.get_damage_after_magic_absorb(
                 10.0,
                 &DamageType::MOB_ATTACK,

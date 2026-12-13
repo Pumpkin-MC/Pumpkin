@@ -602,7 +602,7 @@ mod tests {
             show_particles: true,
             show_icon: true,
             blend: false,
-        });
+        }, crate::plugin::api::events::entity::EffectCause::Unknown);
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),
@@ -616,7 +616,7 @@ mod tests {
             show_particles: true,
             show_icon: true,
             blend: false,
-        });
+        }, crate::plugin::api::events::entity::EffectCause::Unknown);
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),

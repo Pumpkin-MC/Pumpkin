@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::{Arc, Weak, atomic::Ordering::Relaxed};
 
 use pumpkin_data::{
@@ -298,7 +299,7 @@ impl DolphinSwimWithPlayerGoal {
                     show_icon: true,
                     blend: false,
                 },
-                source,
+                source, EffectCause::Dolphin,
             );
         }
     }

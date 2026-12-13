@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -211,9 +212,9 @@ impl EntityBase for WitherSkullEntity {
                 };
                 let effect_source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
                 if let Some(player) = entity.get_player() {
-                    player.add_effect_with_source(effect, effect_source);
+                    player.add_effect_with_source(effect, effect_source, EffectCause::Attack);
                 } else {
-                    living.add_effect_with_source(effect, Some(effect_source));
+                    living.add_effect_with_source(effect, Some(effect_source), EffectCause::Attack);
                 }
             }
         }

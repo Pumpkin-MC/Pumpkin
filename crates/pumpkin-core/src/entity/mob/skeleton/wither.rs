@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
@@ -107,7 +108,7 @@ impl Mob for WitherSkeletonEntity {
                     show_icon: true,
                     blend: false,
                 },
-                Some(self),
+                Some(self), EffectCause::Attack,
             );
         }
     }

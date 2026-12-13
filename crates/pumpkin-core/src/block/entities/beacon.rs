@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::data_component_impl::IDSetContent;
 use pumpkin_data::tag::Taggable;
 use std::any::Any;
@@ -212,7 +213,7 @@ impl BeaconBlockEntity {
                     show_particles: true,
                     show_icon: true,
                     blend: false,
-                });
+                }, EffectCause::Beacon);
             }
 
             if levels >= 4
@@ -227,7 +228,7 @@ impl BeaconBlockEntity {
                     show_particles: true,
                     show_icon: true,
                     blend: false,
-                });
+                }, EffectCause::Beacon);
             }
         }
     }

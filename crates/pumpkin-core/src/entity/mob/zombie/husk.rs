@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::BlockState;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
@@ -131,7 +132,7 @@ impl Mob for HuskEntity {
                     show_icon: true,
                     blend: false,
                 },
-                Some(self),
+                Some(self), EffectCause::Attack,
             );
         }
         true

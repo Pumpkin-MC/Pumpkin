@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use super::BlockEntity;
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
@@ -121,7 +122,7 @@ impl ConduitBlockEntity {
                     show_particles: true,
                     show_icon: true,
                     blend: false,
-                });
+                }, EffectCause::Conduit);
             }
         }
     }
