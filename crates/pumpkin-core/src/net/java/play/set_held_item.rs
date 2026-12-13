@@ -21,6 +21,16 @@ impl JavaClient {
             return;
         }
 
+        let uses_main_hand = *player
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == Some(Hand::Right);
+        if slot != previous_slot && uses_main_hand {
+            player.living_entity.clear_active_hand();
+        }
+
         let inv = player.inventory();
         inv.set_selected_slot(slot);
         let stack = inv.held_item();
