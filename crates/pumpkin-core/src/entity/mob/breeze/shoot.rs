@@ -8,7 +8,7 @@ use pumpkin_data::{
 };
 use pumpkin_util::math::vector3::Vector3;
 
-use super::look_from_eyes;
+use super::{BreezeEntity, look_from_eyes};
 use crate::entity::{
     Entity, EntityBase,
     ai::brain::{
@@ -93,7 +93,7 @@ impl Behavior for Shoot {
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        tick.set_pose(EntityPose::Shooting);
+        BreezeEntity::begin_pose(tick, EntityPose::Shooting);
         tick.defer_with_update(
             |_| (),
             |tick, ()| {
@@ -139,7 +139,7 @@ impl Behavior for Shoot {
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
         if tick.mob.get_entity().pose.load() == EntityPose::Shooting {
-            tick.set_pose(EntityPose::Standing);
+            BreezeEntity::finish_pose(tick, EntityPose::Shooting);
         }
         tick.state
             .set_with_expiry(types::BREEZE_SHOOT_COOLDOWN, (), SHOOT_COOLDOWN_TICKS);
@@ -266,12 +266,7 @@ mod tests {
                 };
                 // Registry sound holders use the sound ID plus one on the wire.
                 if id.0 == i32::from(Sound::EntityBreezeInhale as u16) + 1 {
-                    assert_eq!(self.pose_vetoes.load(Relaxed), 1);
-                    assert!(
-                        self.breeze
-                            .mob_entity
-                            .brain_has_memory_value(types::BREEZE_SHOOT_CHARGING.id())
-                    );
+                    // The writer can run while the Brain is locked. Check its state after the marker.
                     self.inhales.fetch_add(1, Relaxed);
                 } else if id.0 == i32::from(Sound::EntityBreezeShoot as u16) + 1 {
                     self.shots.fetch_add(1, Relaxed);

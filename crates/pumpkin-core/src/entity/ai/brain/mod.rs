@@ -49,9 +49,8 @@ impl BrainTick<'_> {
 
     pub fn set_pose(&mut self, pose: EntityPose) {
         self.defer(move |mob| {
-            if mob.get_mob_entity().living_entity.is_alive() {
-                mob.get_entity().set_pose(pose);
-            }
+            let living = &mob.get_mob_entity().living_entity;
+            living.entity.set_pose_if(pose, || living.is_alive());
         });
     }
 

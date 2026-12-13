@@ -178,11 +178,17 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        let to_finish = {
-            let Ok(mut adv) = self.advancements.try_lock() else {
-                return;
-            };
+        if let Ok(adv) = self.advancements.try_lock() {
+            Self::evaluate_criteria(adv, trigger_type, predicate_matcher);
+        }
+    }
 
+    fn evaluate_criteria(
+        mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger_type: &str,
+        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+    ) {
+        let to_finish = {
             let Some(listeners) = adv.active_listeners.get(trigger_type) else {
                 return;
             };
@@ -216,6 +222,7 @@ impl Player {
             awards
         };
 
+        drop(adv);
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
         }
@@ -236,6 +243,74 @@ impl Player {
                         source.is_some_and(|source| expected_source.matches_entity(source, origin))
                     })
             }
+            CriterionConditions::Custom { .. } => true,
+            _ => false,
+        });
+    }
+
+    pub(in crate::entity) fn begin_kill_credit(
+        &self,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, crate::entity::player::PendingKills>> {
+        let pending = self.pending_kills.try_read().ok()?;
+        (!self.living_entity.entity.is_removed()).then_some(pending)
+    }
+
+    pub(in crate::entity) fn credit_kill(
+        &self,
+        pending: &crate::entity::player::PendingKills,
+        trigger: AdvancementTrigger,
+    ) {
+        if let Some(adv) = self.try_kill_advancements() {
+            Self::award_kill(adv, &trigger);
+        } else {
+            pending.push(trigger);
+        }
+    }
+
+    fn try_kill_advancements(&self) -> Option<std::sync::MutexGuard<'_, PlayerAdvancement>> {
+        match self.advancements.try_lock() {
+            Ok(adv) => Some(adv),
+            Err(std::sync::TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(in crate::entity::player) fn retry_pending_kills(&self) {
+        let Ok(pending) = self.pending_kills.try_read() else {
+            return;
+        };
+        for _ in 0..pending.len() {
+            let Some(adv) = self.try_kill_advancements() else {
+                break;
+            };
+            if let Some(trigger) = pending.pop() {
+                Self::award_kill(adv, &trigger);
+            }
+        }
+    }
+
+    pub(in crate::entity::player) fn award_kill(
+        adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger: &AdvancementTrigger,
+    ) {
+        let AdvancementTrigger::PlayerKilledEntity {
+            ref entity_type_resource,
+            horizontal_distance,
+            absolute_distance,
+            damage_type,
+            direct_entity_type,
+        } = *trigger
+        else {
+            return;
+        };
+        Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
+            CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
+                entity_type_resource,
+                horizontal_distance,
+                absolute_distance,
+                damage_type,
+                direct_entity_type,
+            ),
             CriterionConditions::Custom { .. } => true,
             _ => false,
         });
@@ -342,24 +417,10 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::PlayerKilledEntity {
-                entity_type_resource,
-                horizontal_distance,
-                absolute_distance,
-                damage_type,
-                direct_entity_type,
-            } => {
-                self.trigger_criterion_event("minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
-                        &entity_type_resource,
-                        horizontal_distance,
-                        absolute_distance,
-                        damage_type,
-                        direct_entity_type,
-                    ),
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+            AdvancementTrigger::PlayerKilledEntity { .. } => {
+                if let Some(pending) = self.begin_kill_credit() {
+                    self.credit_kill(&pending, trigger);
+                }
             }
 
             AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
@@ -1016,4 +1077,61 @@ impl Player {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{Advancement, dimension::Dimension};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    for disconnect in [false, true] {
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
+        let blowback = Advancement::ADVENTURE_BLOWBACK;
+        {
+            let mut adv = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            adv.set_player(&player);
+            player.trigger_advancement(AdvancementTrigger::PlayerKilledEntity {
+                entity_type_resource: "minecraft:breeze".into(),
+                horizontal_distance: 3.0,
+                absolute_distance: 3.0,
+                damage_type: DamageType::WIND_CHARGE,
+                direct_entity_type: Some("breeze_wind_charge"),
+            });
+            player.retry_pending_kills();
+            assert_eq!(player.pending_kills.try_read()?.len(), 1);
+        }
+        assert!(!player.has_advancement(blowback));
+        if disconnect {
+            // A plugin can remove the player from inside an award callback.
+            let permit = player.pending_kills.try_read()?;
+            tokio::time::timeout(std::time::Duration::from_secs(3), player.remove()).await?;
+            drop(permit);
+            player.save_on_disconnect(&server).await;
+            let mut saved = server
+                .advancement_manager
+                .clone()
+                .new_player_advancement(player.gameprofile.id);
+            saved.load()?;
+            assert!(saved.progress.get_mut_or_start_progress(blowback).is_done());
+        } else {
+            player.tick(&server);
+        }
+        assert!(player.pending_kills.try_read()?.is_empty());
+        assert!(player.has_advancement(blowback));
+        assert_eq!(
+            (player.get_experience_level(), player.get_total_experience()),
+            pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
+        );
+    }
+    server.stop();
+    server.shutdown().await;
+    Ok(())
 }

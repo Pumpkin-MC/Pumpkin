@@ -230,6 +230,14 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
                 .target_id
                 .and_then(|id| world.get_entity_by_id(id))
                 .filter(|entity| entity.get_living_entity().is_some());
+            if mob.brain_attack_target_filter.is_some()
+                && event.target_id.is_some()
+                && target
+                    .as_ref()
+                    .is_none_or(|t| !mob.accepts_target(t.as_ref()))
+            {
+                return Err(());
+            }
         }
     }
     Ok(target)
@@ -995,6 +1003,12 @@ impl MobEntity {
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.brain_attack_target_filter.is_some() {
+            if target
+                .as_ref()
+                .is_some_and(|target| !self.accepts_target(target.as_ref()))
+            {
+                return;
+            }
             let mut slot = self
                 .brain
                 .lock()
@@ -1017,12 +1031,20 @@ impl MobEntity {
     /// Call outside the Brain lock.
     pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
         let target = self.stored_target()?;
-        (EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
-            && self.living_entity.can_attack(target.as_ref())
-            && self
-                .brain_attack_target_filter
-                .is_none_or(|filter| filter(target.get_entity().entity_type)))
-        .then_some(target)
+        self.accepts_target(target.as_ref()).then_some(target)
+    }
+
+    fn accepts_target(&self, target: &dyn EntityBase) -> bool {
+        EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
+            && self.living_entity.can_attack(target)
+            && self.brain_attack_target_filter.is_none_or(|filter| {
+                filter(target.get_entity().entity_type)
+                    && target.get_player().is_none_or(Player::is_valid_mob_target)
+                    && Arc::ptr_eq(
+                        &self.living_entity.entity.world.load(),
+                        &target.get_entity().world.load(),
+                    )
+            })
     }
 
     /// Reads the target before eligibility filtering. Call outside the Brain lock.

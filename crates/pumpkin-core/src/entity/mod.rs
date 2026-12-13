@@ -4982,7 +4982,11 @@ impl Entity {
     }
 
     pub fn set_pose(&self, pose: EntityPose) {
-        if self.pose.load() == pose {
+        self.set_pose_if(pose, || true);
+    }
+
+    fn set_pose_if(&self, pose: EntityPose, current: impl Fn() -> bool) {
+        if self.pose.load() == pose || !current() {
             return;
         }
 
@@ -4993,7 +4997,7 @@ impl Entity {
             );
         if let Some(server) = self.world.load().server.upgrade() {
             pose_event = server.plugin_manager.fire_blocking(&server, pose_event);
-            if pose_event.cancelled {
+            if pose_event.cancelled || !current() {
                 return;
             }
         }

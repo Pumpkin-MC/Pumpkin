@@ -4,14 +4,19 @@ mod shoot;
 
 use std::sync::{Arc, Mutex};
 
-use pumpkin_data::{damage::DamageType, entity::EntityType, sound::Sound};
+use crossbeam::atomic::AtomicCell;
+use pumpkin_data::{
+    damage::DamageType,
+    entity::{EntityPose, EntityType},
+    sound::Sound,
+};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{get_seed, legacy_rand::LegacyRand};
 
 use crate::entity::{
     Entity, EntityBase,
     ai::{
-        brain::{Brain, memory::PackedMemories},
+        brain::{Brain, BrainTick, memory::PackedMemories},
         pathfinder::node::PathType,
     },
     mob::{Mob, MobEntity},
@@ -33,6 +38,8 @@ fn look_from_eyes(entity: &Entity, target: Vector3<f64>) {
 pub struct BreezeEntity {
     pub mob_entity: MobEntity,
     movement_random: Mutex<LegacyRand>,
+    pose_generation: AtomicCell<u64>,
+    pending_pose_cleanup: AtomicCell<Option<EntityPose>>,
 }
 
 impl BreezeEntity {
@@ -47,10 +54,45 @@ impl BreezeEntity {
         navigator.set_pathfinding_malus(PathType::DamageFire, -1.0);
         let breeze = Arc::new(Self {
             mob_entity,
+            pose_generation: AtomicCell::new(0),
+            pending_pose_cleanup: AtomicCell::new(None),
             movement_random: Mutex::new(LegacyRand::from_seed(get_seed())),
         });
         breeze.mob_entity.with_brain(breeze.as_ref(), |_| {});
         breeze
+    }
+
+    fn begin_pose(tick: &mut BrainTick<'_>, pose: EntityPose) {
+        // A new action can take ownership of the same pose during a Standing event.
+        if let Some(breeze) = tick.mob.cast_any().downcast_ref::<Self>() {
+            breeze.pose_generation.fetch_add(1);
+            if breeze.pending_pose_cleanup.load() == Some(pose) {
+                breeze.pending_pose_cleanup.take();
+            }
+        }
+        tick.set_pose(pose);
+    }
+
+    fn finish_pose(tick: &mut BrainTick<'_>, pose: EntityPose) {
+        tick.defer(move |mob| {
+            if let Some(breeze) = mob.cast_any().downcast_ref::<Self>() {
+                breeze.restore_standing(pose);
+            }
+        });
+    }
+
+    fn restore_standing(&self, expected: EntityPose) {
+        let living = &self.mob_entity.living_entity;
+        let generation = self.pose_generation.load();
+        let current = || {
+            living.is_alive()
+                && living.entity.pose.load() == expected
+                && self.pose_generation.load() == generation
+        };
+        living.entity.set_pose_if(EntityPose::Standing, current);
+        if current() {
+            self.pending_pose_cleanup.store(Some(expected));
+        }
     }
 
     fn with_movement_random<T>(&self, sample: impl FnOnce(&mut LegacyRand) -> T) -> T {
@@ -72,6 +114,9 @@ impl Mob for BreezeEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        if let Some(pose) = self.pending_pose_cleanup.take() {
+            self.restore_standing(pose);
+        }
         self.mob_entity.tick_brain(self);
         self.mob_entity
             .with_brain(self, |brain| ai::update_activity(brain));
@@ -231,8 +276,10 @@ mod tests {
             uuid::Uuid::new_v4(),
         );
         mob.set_target(Some(cow));
-        assert!(mob.brain_has_memory_value(types::ATTACK_TARGET.id()));
-        assert!(mob.get_target().is_none());
+        assert!(
+            mob.get_target()
+                .is_some_and(|current| Arc::ptr_eq(&current, &target))
+        );
 
         mob.set_target(None);
         assert!(!mob.brain_has_memory_value(types::ATTACK_TARGET.id()));

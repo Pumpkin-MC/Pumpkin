@@ -26,6 +26,7 @@ use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
 use crossbeam::channel::Receiver;
 use crossbeam::queue::SegQueue;
+type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
@@ -775,6 +776,7 @@ pub struct Player {
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
+    pending_kills: tokio::sync::RwLock<PendingKills>,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1007,6 +1009,7 @@ impl Player {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
             config: ArcSwap::new(Arc::new(config)),
+            pending_kills: tokio::sync::RwLock::default(),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1535,6 +1538,78 @@ impl Player {
             },
             None,
         )
+    }
+
+    async fn disconnect_simulated(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        background_kick: bool,
+    ) -> Result<(), String> {
+        // Only a separate kick task can wait. A synchronous disconnect may
+        // itself be requested by a statistic or reward callback.
+        let pending = if !self.client.should_persist_player_data() {
+            None
+        } else if background_kick {
+            Some(self.pending_kills.write().await)
+        } else {
+            Some(
+                self.pending_kills
+                    .try_write()
+                    .map_err(|_| "Cannot disconnect during kill credit".to_owned())?,
+            )
+        };
+        if !self
+            .world()
+            .get_player_by_uuid(self.gameprofile.id)
+            .is_some_and(|current| Arc::ptr_eq(&current, self))
+        {
+            return Ok(());
+        }
+        self.remove().await;
+        let kills = pending.map(|mut queue| std::mem::take(&mut *queue));
+        server.remove_player(self);
+        if let Some(kills) = kills {
+            self.save_with_kills(server, kills).await?;
+        }
+        Ok(())
+    }
+
+    // The connection task waits for in-flight rewards. A reward callback
+    // can itself remove the player and must never wait for its own read permit.
+    pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
+        let pending = std::mem::take(&mut *self.pending_kills.write().await);
+        if let Err(error) = self.save_with_kills(server, pending).await {
+            tracing::error!("Failed to save player on disconnect: {error}");
+        }
+    }
+
+    async fn save_with_kills(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        pending: PendingKills,
+    ) -> Result<(), String> {
+        let player = self.clone();
+        let storage = server.clone();
+        let save = server.runtime.spawn_blocking(move || {
+            while let Some(trigger) = pending.pop() {
+                let adv = player
+                    .advancements
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Self::award_kill(adv, &trigger);
+            }
+            storage.player_data_storage.handle_player_leave(&player)
+        });
+        let data = save
+            .await
+            .map_err(|e| format!("Player disconnect task failed: {e}"))?
+            .map_err(|e| format!("Failed to save player data: {e}"));
+        let advancements = server
+            .advancement_manager
+            .save_player(self)
+            .await
+            .map_err(|e| format!("Failed to save player advancements: {e}"));
+        data.and(advancements)
     }
 
     /// Removes the [`Player`] out of the current [`World`].
@@ -3603,7 +3678,11 @@ impl Player {
         }
 
         // Statistics updates
-        if let Ok(mut stats) = self.stats.try_lock() {
+        {
+            let mut stats = self
+                .stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
             stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
             if !self.living_entity.dead.load(Ordering::Relaxed)
@@ -3853,6 +3932,7 @@ impl Player {
         self.tick_fall_flying();
         // Vanilla updates pose in PlayerEntity#tick after super.tick().
         self.update_player_pose();
+        self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             self.trigger_advancement(
@@ -4563,15 +4643,18 @@ impl Player {
         } else {
             amount
         };
-        if let Ok(mut stats) = self.stats.try_lock() {
-            stats.increment(category, stat, final_amount);
-        }
+        // A one-time increment can arrive during this player's tick in another world.
+        self.stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .increment(category, stat, final_amount);
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
-        if let Ok(mut stats) = self.stats.try_lock() {
-            stats.set(category, stat, value);
-        }
+        self.stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set(category, stat, value);
     }
 
     pub fn get_stat(&self, category: statistics::StatisticCategory, stat: i32) -> i32 {
@@ -5653,8 +5736,7 @@ impl Player {
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
                 let server_clone = server.clone();
                 server.spawn_task(async move {
-                    if let Err(error) = server_clone.disconnect_simulated_player(&player_arc).await
-                    {
+                    if let Err(error) = player_arc.disconnect_simulated(&server_clone, true).await {
                         warn!("{error}");
                     }
                 });

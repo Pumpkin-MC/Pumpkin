@@ -3374,7 +3374,10 @@ impl LivingEntity {
             }
         }
 
-        if let Some(killer_player) = cause.and_then(|c| c.get_player()) {
+        // Admit the entire kill before statistic listeners can remove the player.
+        if let Some(killer_player) = cause.and_then(|c| c.get_player())
+            && let Some(pending) = killer_player.begin_kill_credit()
+        {
             killer_player.increment_stat(
                 StatisticCategory::Killed,
                 self.entity.entity_type.id as i32,
@@ -3396,7 +3399,7 @@ impl LivingEntity {
                 let resource_name = self.entity.entity_type.resource_name;
                 let criterion_key = format!("minecraft:{resource_name}");
                 let distance = killer_player.position() - self.entity.pos.load();
-                killer_player.trigger_advancement(
+                killer_player.credit_kill(&pending,
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
                         entity_type_resource: criterion_key,
                         horizontal_distance: distance.horizontal_length(),

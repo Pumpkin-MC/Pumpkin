@@ -275,18 +275,28 @@ impl Behavior for LongJump {
             tick.state
                 .set_with_expiry(types::BREEZE_JUMP_INHALING, (), INHALING_DURATION_TICKS);
         }
-        tick.set_pose(EntityPose::Inhaling);
-        let target = tick.state.get(types::BREEZE_JUMP_TARGET).copied();
-        tick.defer(move |breeze| {
-            let entity = breeze.get_entity();
-            let world = entity.world.load();
-            let position = entity.pos.load();
-            world.play_sound(Sound::EntityBreezeCharge, breeze.sound_source(), &position);
-            world.play_bedrock_actor_sound("charge", &position, BEDROCK_ACTOR);
-            if let Some(target) = target {
-                look_from_eyes(entity, target.to_centered_f64());
-            }
-        });
+        BreezeEntity::begin_pose(tick, EntityPose::Inhaling);
+        tick.defer_with_update(
+            |_| (),
+            |tick, ()| {
+                // ShootWhenStuck checks both jump memories later in this same tick.
+                if tick.mob.get_entity().pose.load() != EntityPose::Inhaling {
+                    Self::clear_jump_memories(tick.state);
+                    return;
+                }
+                let target = tick.state.get(types::BREEZE_JUMP_TARGET).copied();
+                tick.defer(move |breeze| {
+                    let entity = breeze.get_entity();
+                    let world = entity.world.load();
+                    let position = entity.pos.load();
+                    world.play_sound(Sound::EntityBreezeCharge, breeze.sound_source(), &position);
+                    world.play_bedrock_actor_sound("charge", &position, BEDROCK_ACTOR);
+                    if let Some(target) = target {
+                        look_from_eyes(entity, target.to_centered_f64());
+                    }
+                });
+            },
+        );
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
@@ -354,11 +364,9 @@ impl Behavior for LongJump {
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
         self.took_off = false;
-        if matches!(
-            tick.mob.get_entity().pose.load(),
-            EntityPose::LongJumping | EntityPose::Inhaling
-        ) {
-            tick.set_pose(EntityPose::Standing);
+        let pose = tick.mob.get_entity().pose.load();
+        if matches!(pose, EntityPose::LongJumping | EntityPose::Inhaling) {
+            BreezeEntity::finish_pose(tick, pose);
         }
         // An interrupted jump may never land.
         tick.mob
@@ -449,7 +457,7 @@ struct SlideToTargetSink(MoveToTargetSink);
 impl SlideToTargetSink {
     fn begin_sliding(tick: &mut BrainTick<'_>) {
         tick.defer(|breeze| breeze.play_entity_sound(Sound::EntityBreezeSlide, 1.0, 1.0));
-        tick.set_pose(EntityPose::Sliding);
+        BreezeEntity::begin_pose(tick, EntityPose::Sliding);
     }
 }
 
@@ -487,10 +495,15 @@ impl Behavior for SlideToTargetSink {
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, timed_out: bool) {
         self.0.stop(tick, timed_out);
-        tick.set_pose(EntityPose::Standing);
-        if tick.state.has_memory_value(types::ATTACK_TARGET.id()) {
-            tick.state.set_with_expiry(types::BREEZE_SHOOT, (), 60);
-        }
+        BreezeEntity::finish_pose(tick, EntityPose::Sliding);
+        tick.defer_with_update(
+            |_| (),
+            |tick, ()| {
+                if tick.state.has_memory_value(types::ATTACK_TARGET.id()) {
+                    tick.state.set_with_expiry(types::BREEZE_SHOOT, (), 60);
+                }
+            },
+        );
     }
 
     fn debug_name(&self) -> &'static str {
@@ -532,8 +545,7 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async {
                 if event.entity_id == self.entity_id && event.pose.parse() == Ok(self.pose as u8) {
-                    self.attempts.fetch_add(1, Relaxed);
-                    event.cancelled = true;
+                    event.cancelled = self.attempts.fetch_add(1, Relaxed) == 0;
                 }
             })
         }
@@ -554,7 +566,6 @@ mod tests {
                 if event.entity_id == self.breeze.get_entity().entity_id
                     && event.pose.parse() == Ok(EntityPose::LongJumping as u8)
                 {
-                    event.cancelled = true;
                     self.breeze
                         .damage(self.breeze.as_ref(), f32::MAX, DamageType::GENERIC_KILL);
                     self.death_velocity
@@ -644,13 +655,15 @@ mod tests {
         body.with_brain(breeze.as_ref(), |brain| {
             assert_eq!(brain.time_until_expiry(types::BREEZE_SHOOT.id()), Some(60));
         });
+        breeze.custom_server_ai_step(breeze.as_ref());
+        assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
         server.stop();
         server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn expired_long_jump_restores_friction_even_when_standing_is_vetoed()
+    async fn expired_long_jump_recovers_after_a_standing_veto()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -681,28 +694,39 @@ mod tests {
         let mut jump = Timed::new(LongJump::default());
         let duration = jump.inner().max_duration();
         jump.start_at(world.get_world_age() - i64::from(duration) - 1, duration);
-        let mut brain = Brain::default();
-        brain.add_activity(ActivityData::with_priority_start(
-            Activity::Idle,
-            0,
-            vec![Box::new(jump)],
-        ));
-        body.set_brain(brain);
+        body.with_brain(breeze.as_ref(), |brain| {
+            brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 64, 0));
+            brain.add_activity(ActivityData::with_priority_start(
+                Activity::Idle,
+                0,
+                vec![Box::new(jump)],
+            ));
+        });
         body.tick_brain(breeze.as_ref());
         assert!(!living.discard_friction.load(Relaxed));
         assert_eq!(observer.attempts.load(Relaxed), 1);
         assert_eq!(living.entity.pose.load(), EntityPose::LongJumping);
+        living.entity.on_ground.store(true, Relaxed);
+        let target = from_type(
+            &EntityType::IRON_GOLEM,
+            Vector3::new(3.0, 64.0, 0.0),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        body.with_brain(breeze.as_ref(), |brain| {
+            brain.set(types::ATTACK_TARGET, target);
+            super::super::ai::update_activity(brain);
+        });
         breeze.custom_server_ai_step(breeze.as_ref());
-        assert_eq!(observer.attempts.load(Relaxed), 1);
-        assert_eq!(living.entity.pose.load(), EntityPose::LongJumping);
-        assert!(!body.brain_has_memory_value(types::BREEZE_SHOOT.id()));
+        assert!(body.brain_has_memory_value(types::WALK_TARGET.id()));
+        assert_eq!(observer.attempts.load(Relaxed), 2);
         server.stop();
         server.shutdown().await;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn slide_sees_the_pose_after_the_jump_charge_is_vetoed()
+    async fn vetoed_jump_charge_allows_sliding_or_shooting_in_water()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -733,22 +757,34 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-        let mut brain = Brain::default();
-        brain.add_activity(ActivityData::with_priority_start(
-            Activity::Idle,
-            0,
-            vec![long_jump(), slide()],
-        ));
-        brain.set(types::ATTACK_TARGET, target);
-        brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 300, 0));
-        body.set_brain(brain);
-        assert!(!body.brain_has_memory_value(types::WALK_TARGET.id()));
-
-        body.tick_brain(breeze.as_ref());
-
-        assert_eq!(observer.attempts.load(Relaxed), 1);
-        assert_eq!(entity.pose.load(), EntityPose::Standing);
-        assert!(body.brain_has_memory_value(types::WALK_TARGET.id()));
+        for in_water in [false, true] {
+            entity.touching_water.store(in_water, Relaxed);
+            observer.attempts.store(0, Relaxed);
+            let mut brain = Brain::default();
+            brain.add_activity(ActivityData::with_priority_start(
+                Activity::Idle,
+                0,
+                vec![
+                    long_jump(),
+                    super::super::shoot::shoot_when_stuck(),
+                    slide(),
+                ],
+            ));
+            brain.set(types::ATTACK_TARGET, target.clone());
+            brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 300, 0));
+            body.set_brain(brain);
+            body.tick_brain(breeze.as_ref());
+            assert_eq!(observer.attempts.load(Relaxed), 1);
+            assert_eq!(entity.pose.load(), EntityPose::Standing);
+            assert_eq!(
+                body.brain_has_memory_value(types::WALK_TARGET.id()),
+                !in_water
+            );
+            assert_eq!(
+                body.brain_has_memory_value(types::BREEZE_SHOOT.id()),
+                in_water
+            );
+        }
         server.stop();
         server.shutdown().await;
         Ok(())
