@@ -1062,36 +1062,6 @@ impl Server {
         Ok(Arc::new(SimulatedPlayer::new(player, Arc::downgrade(self))))
     }
 
-    pub(crate) async fn disconnect_simulated_player(
-        self: &Arc<Self>,
-        player: &Arc<Player>,
-    ) -> Result<(), String> {
-        if !player
-            .world()
-            .get_player_by_uuid(player.gameprofile.id)
-            .is_some_and(|current| Arc::ptr_eq(&current, player))
-        {
-            return Ok(());
-        }
-        player.remove().await;
-        self.remove_player(player);
-        if !player.client.should_persist_player_data() {
-            return Ok(());
-        }
-
-        let save_player = player.clone();
-        let server = self.clone();
-        self.runtime
-            .spawn_blocking(move || server.player_data_storage.handle_player_leave(&save_player))
-            .await
-            .map_err(|error| format!("Failed to save simulated player: {error}"))?
-            .map_err(|error| format!("Failed to save simulated player data: {error}"))?;
-        self.advancement_manager
-            .save_player(player)
-            .await
-            .map_err(|error| format!("Failed to save simulated player advancements: {error}"))
-    }
-
     pub fn remove_player(&self, player: &Player) {
         if self.telemetry_config.enabled {
             self.telemetry_sessions.record_leave(player);

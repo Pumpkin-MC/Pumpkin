@@ -65,6 +65,7 @@ mod frog_variant;
 mod game_event;
 mod game_rules;
 mod game_version;
+mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
@@ -191,6 +192,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (infested_blocks::build, "infested_blocks.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),

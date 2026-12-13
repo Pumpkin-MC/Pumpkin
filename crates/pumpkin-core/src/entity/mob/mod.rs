@@ -165,7 +165,7 @@ pub struct MobEntity {
     pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Opt-in species initialize their brain before exposing the mob.
-    pub(in crate::entity) use_brain_attack_target: bool,
+    pub(in crate::entity) brain_attack_target_filter: Option<fn(&EntityType) -> bool>,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
     pub sensing: std::sync::Mutex<Sensing>,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
@@ -231,6 +231,15 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
                 .target_id
                 .and_then(|id| world.get_entity_by_id(id))
                 .filter(|entity| entity.get_living_entity().is_some());
+        }
+        // A listener can invalidate the proposed target without changing its ID.
+        if mob.brain_attack_target_filter.is_some()
+            && event.target_id.is_some()
+            && target
+                .as_ref()
+                .is_none_or(|t| !mob.accepts_target(t.as_ref()))
+        {
+            return Err(());
         }
     }
     Ok(target)
@@ -364,7 +373,7 @@ impl MobEntity {
             navigator: std::sync::Mutex::new(Navigator::default()),
             pending_navigation_updates: crossbeam::queue::SegQueue::new(),
             target: std::sync::Mutex::new(None),
-            use_brain_attack_target: false,
+            brain_attack_target_filter: None,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
             sensing: std::sync::Mutex::new(Sensing::default()),
             move_control: std::sync::Mutex::new(Box::new(MoveControl::default())),
@@ -995,7 +1004,13 @@ impl MobEntity {
 
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        if self.use_brain_attack_target {
+        if self.brain_attack_target_filter.is_some() {
+            if target
+                .as_ref()
+                .is_some_and(|target| !self.accepts_target(target.as_ref()))
+            {
+                return;
+            }
             let mut slot = self
                 .brain
                 .lock()
@@ -1019,14 +1034,25 @@ impl MobEntity {
     /// Call outside the Brain lock.
     pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
         let target = self.stored_target()?;
-        (EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
-            && self.living_entity.can_attack(target.as_ref()))
-        .then_some(target)
+        self.accepts_target(target.as_ref()).then_some(target)
+    }
+
+    fn accepts_target(&self, target: &dyn EntityBase) -> bool {
+        EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
+            && self.living_entity.can_attack(target)
+            && self.brain_attack_target_filter.is_none_or(|filter| {
+                filter(target.get_entity().entity_type)
+                    && target.get_player().is_none_or(Player::is_valid_mob_target)
+                    && Arc::ptr_eq(
+                        &self.living_entity.entity.world.load(),
+                        &target.get_entity().world.load(),
+                    )
+            })
     }
 
     /// Reads the target before eligibility filtering. Call outside the Brain lock.
     pub(crate) fn stored_target(&self) -> Option<Arc<dyn EntityBase>> {
-        if self.use_brain_attack_target {
+        if self.brain_attack_target_filter.is_some() {
             self.brain
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2502,6 +2528,9 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    /// Called after the damage events accept a hit, before shields and the hurt cooldown.
+    fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {}
+
     fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {}
 
     fn on_damage_with_context(
@@ -3038,7 +3067,7 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Returns `false` when a plugin cancelled the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        let previous = if mob.use_brain_attack_target {
+        let previous = if mob.brain_attack_target_filter.is_some() {
             mob.stored_target()
         } else {
             mob.get_target()
@@ -3968,7 +3997,7 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::ZOMBIE,
         ));
-        body.use_brain_attack_target = true;
+        body.brain_attack_target_filter = Some(|_| true);
         let actor = Arc::new(BrainMob(body));
         let candidate = zombie(&world, 64.0);
         let candidate_id = candidate.get_entity().entity_id;

@@ -247,6 +247,14 @@ impl ArmorStandEntity {
 }
 
 impl EntityBase for ArmorStandEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        self.is_invisible() || !explosion.should_affect_blocklike_entities(world)
+    }
+
     fn ignores_piston_push(&self) -> bool {
         self.is_marker()
     }

@@ -201,11 +201,10 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
         let world = world.clone();
         let mut spawner = TrialSpawner::default();
         spawner.data.next_spawn_data = Some(SpawnData::from_nbt(&spawn_data));
-        let next_spawn_data = SpawnData::from_nbt(&spawn_data);
         async move {
             let slime = spawner
                 .spawn_mob(&world, spawner_pos)
-                .and_then(|uuid| world.get_entity_by_uuid(uuid))
+                .map(|spawn| spawn.entity)
                 .ok_or_else(|| GameTestError::World("No slime was spawned".to_string()))?;
             test.assert_true(
                 cube(slime.as_ref())?.get_size() == 2,
@@ -217,13 +216,12 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
                     .is_some_and(|mob| mob.get_mob_entity().is_no_ai()),
                 "The slime lost the rest of the spawn data",
             )?;
-            // Out of the way, so that only the UUID can stop the second spawn.
+            // Out of the way, so that only the UUID can stop all of the later spawns.
             slime
                 .get_entity()
                 .set_pos(test.absolute_vec(Vector3::new(4.5, 5.0, 4.5)));
-            spawner.data.next_spawn_data = Some(next_spawn_data);
             test.assert_true(
-                spawner.spawn_mob(&world, spawner_pos).is_none(),
+                (0..100).all(|_| spawner.spawn_mob(&world, spawner_pos).is_none()),
                 "A slime with a UUID in use counted as spawned",
             )
         }
