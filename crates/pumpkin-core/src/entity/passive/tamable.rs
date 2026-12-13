@@ -177,7 +177,7 @@ pub trait TamableAnimal: Animal {
             .get_data_component::<FoodImpl>()
             .map_or(default_heal, |food| healing_factor * food.nutrition as f32);
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-        self.get_mob_entity().living_entity.heal(heal);
+        self.get_mob_entity().living_entity.heal_naturally(heal);
         self.play_eating_sound();
     }
 

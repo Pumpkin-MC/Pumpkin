@@ -234,7 +234,7 @@ mod tests {
     use crate::entity::{
         ai::{
             brain::{Brain, activity::ActivityData},
-            test_support::{java_sound_recipient, server},
+            test_support::{java_sound_recipient, server, wait_for_java_packets},
         },
         passive::iron_golem::IronGolemEntity,
     };
@@ -313,7 +313,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
+        let (player, mut peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
         let position = player.get_entity().pos.load();
         let target_position = position.add_raw(8.0, 0.0, 0.0);
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
@@ -362,6 +362,7 @@ mod tests {
             body.set_brain(brain);
             body.tick_brain(breeze.as_ref());
 
+            wait_for_java_packets(&player, &mut peer).await?;
             assert_eq!(observer.attempts.load(Relaxed), attempts);
             assert_eq!(sounds.shots.load(Relaxed), attempts);
             body.with_brain(breeze.as_ref(), |brain| {
@@ -419,7 +420,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
+        let (player, mut peer) = java_sound_recipient(&server, &world, "BreezeTest")?;
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),
             player.get_entity().pos.load(),
@@ -475,6 +476,7 @@ mod tests {
         };
         tick(0);
         tick(1);
+        wait_for_java_packets(&player, &mut peer).await?;
         assert_eq!(sounds.pose_vetoes.load(Relaxed), 1);
         assert_eq!(sounds.inhales.load(Relaxed), 1);
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
@@ -501,6 +503,7 @@ mod tests {
         }
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
         assert_eq!(count_charges(), 1);
+        wait_for_java_packets(&player, &mut peer).await?;
         assert_eq!(sounds.inhales.load(Relaxed), 1);
         assert_eq!(sounds.shots.load(Relaxed), 1);
         breeze.mob_entity.with_brain(breeze.as_ref(), |brain| {

@@ -508,8 +508,6 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
-    use pumpkin_data::packet::clientbound::play::SOUND;
-    use pumpkin_protocol::ser::NetworkReadExt;
 
     use super::*;
     use crate::entity::ai::{
@@ -518,7 +516,7 @@ mod tests {
     };
     use crate::entity::{EntityBase, mob::Mob, r#type::from_type};
     use crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent;
-    use crate::plugin::{EventPriority, EventRwHandler, server::packet::PacketSentEvent};
+    use crate::plugin::{EventPriority, EventRwHandler};
     use crate::server::Server;
 
     struct VetoPose {
@@ -542,25 +540,22 @@ mod tests {
         }
     }
 
-    struct KillOnJumpSound {
+    struct KillOnJumpPose {
         breeze: Arc<BreezeEntity>,
         death_velocity: OnceLock<Vector3<f64>>,
     }
 
-    impl EventRwHandler<PacketSentEvent> for KillOnJumpSound {
+    impl EventRwHandler<EntityPoseChangeEvent> for KillOnJumpPose {
         fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
-            event: &'a mut PacketSentEvent,
+            event: &'a mut EntityPoseChangeEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async {
-                if event.packet_id == SOUND.0
-                    && event
-                        .payload
-                        .as_ref()
-                        .get_var_int()
-                        .is_ok_and(|id| id.0 == i32::from(Sound::EntityBreezeJump as u16) + 1)
+                if event.entity_id == self.breeze.get_entity().entity_id
+                    && event.pose.parse() == Ok(EntityPose::LongJumping as u8)
                 {
+                    event.cancelled = true;
                     self.breeze
                         .damage(self.breeze.as_ref(), f32::MAX, DamageType::GENERIC_KILL);
                     self.death_velocity
@@ -579,7 +574,7 @@ mod tests {
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
         let other = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
         let target = Entity::new(world.clone(), position, &EntityType::IRON_GOLEM);
-        target.head_yaw.store(0.0);
+        target.head_yaw.store(37.0);
         breeze.with_movement_random(|random| {
             *random = pumpkin_util::random::legacy_rand::LegacyRand::from_seed(26);
         });
@@ -587,11 +582,11 @@ mod tests {
             *random = pumpkin_util::random::legacy_rand::LegacyRand::from_seed(93);
         });
 
-        // Java 26.3's BreezeUtil calculation with the two legacy random sources interleaved.
+        // Java 26.4's BreezeUtil calculation with the two legacy random sources interleaved.
         for (breeze, x, z) in [
-            (&breeze, 7.524_081_344_914_464, -1.805_914_356_706_594_5),
-            (&other, 5.433_498_017_023_055, -1.729_926_241_146_770_8),
-            (&breeze, 1.065_079_664_289_896_8, -4.009_766_138_940_904),
+            (&breeze, 7.095_719_931_077_497, 3.086_079_938_650_925_7),
+            (&other, 5.380_415_895_775_599, 1.888_563_709_837_853_8),
+            (&breeze, 3.263_835_287_025_586, -2.561_249_377_812_487),
         ] {
             let point =
                 breeze.with_movement_random(|random| random_point_behind_target(&target, random));
@@ -823,25 +818,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_jump_sound_listener_can_kill_the_breeze_before_takeoff()
+    async fn a_jump_pose_listener_can_kill_the_breeze_before_takeoff()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) =
-            test_support::java_sound_recipient(&server, &world, "BreezeJumpTest")?;
-        let position = player.get_entity().pos.load();
-        let position = Vector3::new(position.x.floor() + 0.5, 300.0, position.z.floor() + 0.5);
+        let position = Vector3::new(0.5, 300.0, 0.5);
         let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
         world.add_entity_silent(breeze.clone());
         breeze.get_entity().set_pose(EntityPose::Inhaling);
-        let listener = Arc::new(KillOnJumpSound {
+        let listener = Arc::new(KillOnJumpPose {
             breeze: breeze.clone(),
             death_velocity: OnceLock::new(),
         });
         server
             .plugin_manager
-            .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+            .register_blocking::<EntityPoseChangeEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
         let body = &breeze.mob_entity;
         let mut brain = Brain::default();
         let mut jump = Timed::new(LongJump::default());

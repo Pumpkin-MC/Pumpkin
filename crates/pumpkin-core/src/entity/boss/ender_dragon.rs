@@ -464,7 +464,7 @@ impl EnderDragonEntity {
 
         let entity = &self.mob_entity.living_entity.entity;
         let mut vel = entity.velocity.load();
-        vel.y += ydd * 0.01;
+        vel.y += ydd * 0.1;
         entity.velocity.store(vel);
 
         let yaw = entity.yaw.load();
@@ -866,6 +866,10 @@ impl EnderDragonEntity {
 
 impl Mob for EnderDragonEntity {
     fn is_monster_class(&self) -> bool {
+        false
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
         false
     }
 

@@ -13,6 +13,8 @@ use crate::{
     world::World,
 };
 
+const DELAY_TAG: &str = "Delay";
+
 #[derive(Clone, Copy)]
 pub(crate) struct SpawnerParams {
     pub delay: i32,
@@ -26,7 +28,7 @@ pub(crate) struct SpawnerParams {
 }
 
 pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
-    nbt.put_short("Delay", params.delay as i16);
+    nbt.put_short(DELAY_TAG, params.delay as i16);
     nbt.put_short("MinSpawnDelay", params.min_delay as i16);
     nbt.put_short("MaxSpawnDelay", params.max_delay as i16);
     nbt.put_short("SpawnCount", params.spawn_count as i16);
@@ -51,7 +53,7 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
             .or_else(|| nbt.get_byte(name).map(i32::from))
     };
 
-    let delay = get_num("Delay").unwrap_or(MobSpawnerBlockEntity::DEFAULT_DELAY);
+    let delay = get_num(DELAY_TAG).unwrap_or(MobSpawnerBlockEntity::DEFAULT_DELAY);
     let min_delay =
         get_num("MinSpawnDelay").unwrap_or(MobSpawnerBlockEntity::DEFAULT_MIN_SPAWN_DELAY);
     let max_delay =
@@ -267,6 +269,13 @@ impl MobSpawnerBlockEntity {
     pub const DEFAULT_SPAWN_RANGE: i32 = 4;
     pub const DEFAULT_MAX_NEARBY_ENTITIES: i32 = 6;
     pub const DEFAULT_REQUIRED_PLAYER_RANGE: i32 = 16;
+
+    pub(crate) fn delay_changed(&self, saved: &NbtCompound) -> bool {
+        i32::from(self.delay.load(Ordering::Relaxed) as i16)
+            != saved
+                .get_numeric_int(DELAY_TAG)
+                .unwrap_or(Self::DEFAULT_DELAY)
+    }
 
     #[must_use]
     pub const fn new(position: BlockPos, entity_type: Option<&'static EntityType>) -> Self {

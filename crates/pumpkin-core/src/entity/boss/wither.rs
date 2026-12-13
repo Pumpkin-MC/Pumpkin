@@ -442,7 +442,7 @@ impl WitherEntity {
 
             self.set_invulnerable_ticks(new_count);
             if tick_count % 10 == 0 {
-                self.mob_entity.living_entity.heal(10.0);
+                self.mob_entity.living_entity.heal_naturally(10.0);
             }
         } else {
             let living = &self.mob_entity.living_entity;
@@ -575,7 +575,7 @@ impl WitherEntity {
             }
 
             if tick_count % 20 == 0 {
-                living.heal(1.0);
+                living.heal_naturally(1.0);
             }
             let max_health = living.get_max_health();
             let health = living.health.load();
@@ -595,6 +595,10 @@ impl Mob for WitherEntity {
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
         false
     }
 
@@ -648,8 +652,10 @@ impl Mob for WitherEntity {
             if self.is_powered()
                 && (src_type == &EntityType::ARROW
                     || src_type == &EntityType::SPECTRAL_ARROW
+                    || src_type == &EntityType::TRIDENT
                     || src_type == &EntityType::WIND_CHARGE
-                    || src_type == &EntityType::BREEZE_WIND_CHARGE)
+                    || src_type == &EntityType::BREEZE_WIND_CHARGE
+                    || src_type == &EntityType::ICE_BALL)
             {
                 return false;
             }

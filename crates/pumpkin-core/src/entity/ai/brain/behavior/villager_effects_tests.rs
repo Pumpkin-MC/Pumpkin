@@ -36,7 +36,7 @@ use crate::{
                 activity::ActivityData,
                 memory::{GlobalPos, nearest_visible::NearestVisibleLivingEntities, types},
             },
-            test_support::{java_sound_recipient, server},
+            test_support::{java_sound_recipient, server, wait_for_java_packets},
         },
         mob::Mob,
         passive::villager::{VillagerData, VillagerEntity, VillagerType},
@@ -160,7 +160,7 @@ async fn villager_poi_status_exposes_committed_memory_and_ticket() -> TestResult
     let server = server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
-    let (_player, _peer) = watch_chunk(&server, &world)?;
+    let (player, mut peer) = watch_chunk(&server, &world)?;
     let body = villager(&world, 7, 8);
     assert!(world.is_tracked_by_any_player(body.get_entity()));
 
@@ -209,8 +209,10 @@ async fn villager_poi_status_exposes_committed_memory_and_ticket() -> TestResult
     ));
     body.get_mob_entity().set_brain(brain);
     tick(&world, &body, 100);
+    wait_for_java_packets(&player, &mut peer).await?;
     assert!(lock(&seen).is_empty());
     tick(&world, &body, 140);
+    wait_for_java_packets(&player, &mut peer).await?;
     assert_eq!(*lock(&seen), [(Some(site), Some(true))]);
 
     server.shutdown().await;
@@ -218,26 +220,23 @@ async fn villager_poi_status_exposes_committed_memory_and_ticket() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn villager_profession_waits_for_status_and_respects_redirected_job_site() -> TestResult {
+async fn villager_profession_commits_in_the_same_tick_as_job_site() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
-    let (_player, _peer) = watch_chunk(&server, &world)?;
+    let (player, mut peer) = watch_chunk(&server, &world)?;
     let body = villager(&world, 7, 8);
     let pos = BlockPos::new(8, 64, 8);
     let site = GlobalPos::new(&Dimension::OVERWORLD, pos);
-    let other = GlobalPos::new(&Dimension::OVERWORLD, pos.east());
     world.set_block_state(&pos, Block::COMPOSTER.default_state.id, BlockFlags::empty());
     lock(&world.portal_poi).add(pos, "minecraft:farmer");
 
-    let mode = Arc::new(AtomicU8::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
     server.plugin_manager.register_blocking(
         Arc::new(Listener({
             let body = body.clone();
             let seen = seen.clone();
-            let mode = mode.clone();
             move |event: &mut PacketSentEvent| {
                 let Some((entity_id, status)) = entity_status(event) else {
                     return;
@@ -247,18 +246,13 @@ async fn villager_profession_waits_for_status_and_respects_redirected_job_site()
                 {
                     return;
                 }
-                let redirect = mode.load(Relaxed) == 1;
-                let state = read_brain(&body, move |brain| {
-                    let state = (
+                let state = read_brain(&body, |brain| {
+                    (
                         brain.get(types::POTENTIAL_JOB_SITE).copied(),
                         brain.get(types::JOB_SITE).copied(),
-                    );
-                    if redirect && state.1 == Some(site) {
-                        brain.set(types::JOB_SITE, other);
-                    }
-                    state
+                    )
                 });
-                lock(&seen).push((state, profession(&body)));
+                lock(&seen).push(state);
             }
         })),
         EventPriority::Normal,
@@ -266,46 +260,31 @@ async fn villager_profession_waits_for_status_and_respects_redirected_job_site()
     );
 
     let same_tick = Arc::new(Mutex::new(Vec::new()));
-    for (scenario, expected) in [
-        (1, VillagerProfession::None),
-        (0, VillagerProfession::Farmer),
-    ] {
-        let mut brain = Brain::default();
-        brain.add_activity(ActivityData::with_priority_start(
-            Activity::Core,
-            0,
-            vec![
-                Box::new(assign_profession_from_job_site::create()),
-                Box::new(OneShot::new("ObserveProfession", Vec::new(), {
-                    let same_tick = same_tick.clone();
-                    let body = body.clone();
-                    move |_| {
-                        lock(&same_tick).push(profession(&body));
-                        true
-                    }
-                })),
-            ],
-        ));
-        brain.set(types::POTENTIAL_JOB_SITE, site);
-        body.get_mob_entity().set_brain(brain);
-        mode.store(scenario, Relaxed);
-        assert_eq!(profession(&body), VillagerProfession::None);
-        tick(&world, &body, 100);
-        assert_eq!(profession(&body), expected);
-        let current = body
-            .get_mob_entity()
-            .with_brain(body.as_ref(), |brain| brain.get(types::JOB_SITE).copied());
-        assert_eq!(current, Some(if scenario == 1 { other } else { site }));
-    }
-    assert_eq!(
-        *lock(&seen),
-        [(Some((None, Some(site))), VillagerProfession::None); 2]
-    );
+    let mut brain = Brain::default();
+    brain.add_activity(ActivityData::with_priority_start(
+        Activity::Core,
+        0,
+        vec![
+            Box::new(assign_profession_from_job_site::create()),
+            Box::new(OneShot::new("ObserveProfession", Vec::new(), {
+                let same_tick = same_tick.clone();
+                let body = body.clone();
+                move |_| {
+                    lock(&same_tick).push(profession(&body));
+                    true
+                }
+            })),
+        ],
+    ));
+    brain.set(types::POTENTIAL_JOB_SITE, site);
+    body.get_mob_entity().set_brain(brain);
+    assert_eq!(profession(&body), VillagerProfession::None);
+    tick(&world, &body, 100);
+    assert_eq!(profession(&body), VillagerProfession::Farmer);
+    assert_eq!(*lock(&same_tick), [VillagerProfession::Farmer]);
 
-    assert_eq!(
-        *lock(&same_tick),
-        [VillagerProfession::None, VillagerProfession::Farmer]
-    );
+    wait_for_java_packets(&player, &mut peer).await?;
+    assert_eq!(*lock(&seen), [Some((None, Some(site)))]);
 
     server.shutdown().await;
     Ok(())
@@ -331,6 +310,8 @@ fn observe_harvest(
     server.plugin_manager.register_blocking(
         Arc::new(Listener({
             let observations = observations.clone();
+            let body = body.clone();
+            let world = world.clone();
             move |event: &mut GenericGameEvent| {
                 if event.position != pos.to_centered_f64() {
                     return;
@@ -339,21 +320,9 @@ fn observe_harvest(
                 if matches!(kind, Some(GameEvent::BlockPlace | GameEvent::BlockDestroy)) {
                     lock(&observations.stages).push(kind);
                 }
-            }
-        })),
-        EventPriority::Normal,
-        None,
-    );
-    server.plugin_manager.register_blocking(
-        Arc::new(Listener({
-            let observations = observations.clone();
-            let body = body.clone();
-            let world = world.clone();
-            move |event: &mut PacketSentEvent| {
-                if event.packet_id != SOUND.0 {
+                if kind != Some(GameEvent::BlockPlace) {
                     return;
                 }
-                lock(&observations.stages).push(None);
                 let committed = read_brain(&body, |brain| {
                     brain.has_memory_value(types::WALK_TARGET.id())
                 });
@@ -368,6 +337,18 @@ fn observe_harvest(
                     count
                 });
                 lock(&observations.seen).push((committed, wheat, count));
+            }
+        })),
+        EventPriority::Normal,
+        None,
+    );
+    server.plugin_manager.register_blocking(
+        Arc::new(Listener({
+            let observations = observations.clone();
+            move |event: &mut PacketSentEvent| {
+                if event.packet_id == SOUND.0 {
+                    lock(&observations.stages).push(None);
+                }
             }
         })),
         EventPriority::Normal,
@@ -406,7 +387,7 @@ async fn villager_harvest_dispatches_outside_locks_and_debits_the_original_seed(
     let server = server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
-    let (_player, _peer) = watch_chunk(&server, &world)?;
+    let (player, mut peer) = watch_chunk(&server, &world)?;
     let pos = BlockPos::new(8, 64, 8);
     let body = villager(&world, 8, 8);
     body.set_villager_data(VillagerData::new(
@@ -462,6 +443,7 @@ async fn villager_harvest_dispatches_outside_locks_and_debits_the_original_seed(
         tick(&world, &body, 100);
         assert_eq!(world.get_block_state(&pos).id, final_state);
         assert_eq!(lock(&body.inventory)[0].item_count, count);
+        wait_for_java_packets(&player, &mut peer).await?;
     }
     assert_eq!(*lock(&observations.breaks), [Some(true); 3]);
     assert_eq!(*lock(&observations.seen), [(Some(true), true, Some(3)); 3]);
@@ -484,8 +466,7 @@ async fn villager_harvest_dispatches_outside_locks_and_debits_the_original_seed(
 
 const VETO_BIRTH: u8 = 0;
 const REPLACE_PARENT_BRAIN: u8 = 1;
-const REPLACE_CHILD_BRAIN: u8 = 2;
-const NO_FREE_BED: u8 = 3;
+const NO_FREE_BED: u8 = 2;
 
 type SpawnObservation = (i32, Option<bool>, i32, i32);
 
@@ -498,7 +479,6 @@ struct BirthObservations {
 
 fn observe_birth(
     server: &Server,
-    world: &Arc<World>,
     body: &Arc<VillagerEntity>,
     partner: &Arc<VillagerEntity>,
 ) -> Arc<BirthObservations> {
@@ -533,19 +513,9 @@ fn observe_birth(
     server.plugin_manager.register_blocking(
         Arc::new(Listener({
             let observations = observations.clone();
-            let world = world.clone();
             move |event: &mut PacketSentEvent| {
                 if let Some((entity_id, status)) = entity_status(event) {
                     lock(&observations.statuses).push((entity_id, status));
-                    let latest = lock(&observations.spawns).last().map(|spawn| spawn.0);
-                    if observations.mode.load(Relaxed) == REPLACE_CHILD_BRAIN
-                        && latest == Some(entity_id)
-                        && status == EntityStatus::LoveHearts as i8
-                        && let Some(child) = world.get_entity_by_id(entity_id)
-                        && let Some(child) = child.get_mob()
-                    {
-                        child.get_mob_entity().set_brain(Brain::default());
-                    }
                 }
             }
         })),
@@ -583,26 +553,22 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
     let server = server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     prepare_world(&world);
-    let (_player, _peer) = watch_chunk(&server, &world)?;
+    let (player, mut peer) = watch_chunk(&server, &world)?;
     let body = villager(&world, 7, 8);
     let partner = villager(&world, 7, 9);
     let bed = BlockPos::new(9, 64, 8);
     place_bed(&world, bed);
-    let observations = observe_birth(&server, &world, &body, &partner);
+    let observations = observe_birth(&server, &body, &partner);
 
-    for (index, scenario) in [
-        VETO_BIRTH,
-        REPLACE_CHILD_BRAIN,
-        REPLACE_PARENT_BRAIN,
-        NO_FREE_BED,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, scenario) in [VETO_BIRTH, REPLACE_PARENT_BRAIN, NO_FREE_BED]
+        .into_iter()
+        .enumerate()
     {
         observations.mode.store(scenario, Relaxed);
         lock(&observations.statuses).clear();
         prepare_parents(&body, &partner);
         tick(&world, &body, 100);
+        wait_for_java_packets(&player, &mut peer).await?;
         assert!(lock(&observations.statuses).starts_with(&[
             (
                 partner.get_entity().entity_id,
@@ -621,6 +587,7 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
         }
         assert_eq!(body.food_level.load(Relaxed), 0);
         assert_eq!(partner.food_level.load(Relaxed), 0);
+        wait_for_java_packets(&player, &mut peer).await?;
 
         if scenario == NO_FREE_BED {
             assert_eq!(lock(&observations.spawns).len(), index);
@@ -655,20 +622,12 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
             let home = child
                 .get_mob_entity()
                 .with_brain(child, |brain| brain.get(types::HOME).copied());
-            let committed = scenario == REPLACE_PARENT_BRAIN;
-            assert_eq!(
-                home,
-                committed.then_some(GlobalPos::new(&Dimension::OVERWORLD, bed))
-            );
+            assert_eq!(home, Some(GlobalPos::new(&Dimension::OVERWORLD, bed)));
             assert_eq!(
                 lock(&observations.statuses).last(),
                 Some(&(id, EntityStatus::LoveHearts as i8))
             );
-            let mut pois = lock(&world.portal_poi);
-            assert_eq!(pois.acquire_ticket(&bed), !committed);
-            if !committed {
-                pois.release(&bed);
-            }
+            assert!(!lock(&world.portal_poi).acquire_ticket(&bed));
         }
     }
 

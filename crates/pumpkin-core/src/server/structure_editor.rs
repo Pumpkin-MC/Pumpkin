@@ -179,7 +179,7 @@ impl Drop for CaptureTickets<'_> {
     }
 }
 
-/// Captures a loaded world region in the 26.3 structure template format.
+/// Captures a loaded world region in the 26.4 structure template format.
 #[expect(
     clippy::too_many_lines,
     reason = "structure capture writes blocks, block entities, and entities"

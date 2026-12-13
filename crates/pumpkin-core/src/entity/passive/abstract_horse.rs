@@ -518,7 +518,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         let equip_sound = equipped
             .get_data_component::<EquippableImpl>()
-            .map(|equippable| equippable.equip_sound.clone());
+            .and_then(|equippable| equippable.equip_sound.clone());
         self.get_mob_entity()
             .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, equipped);
         let entity = self.get_entity();
@@ -931,6 +931,7 @@ pub fn cause_fall_damage(
     caller: &dyn EntityBase,
     fall_distance: f64,
     damage_modifier: f32,
+    damage_type: DamageType,
 ) -> bool {
     if fall_distance > 1.0 {
         let sound = if mob.as_ageable().is_some_and(AgeableMob::is_baby) {
@@ -945,10 +946,10 @@ pub fn cause_fall_damage(
         return false;
     }
     let living = &mob.get_mob_entity().living_entity;
-    living.damage(caller, damage as f32, DamageType::FALL);
+    living.damage(caller, damage as f32, damage_type);
     living
         .entity
-        .propagate_fall_to_passengers(fall_distance, damage_modifier);
+        .propagate_fall_to_passengers(fall_distance, damage_modifier, damage_type);
     living.play_block_fall_sound(caller);
     true
 }
@@ -1102,10 +1103,8 @@ pub fn player_jump_pending_scale(jump_amount: i32) -> f32 {
 }
 
 fn is_wood_sound_type(sound_type: &SoundType) -> bool {
-    matches!(
-        sound_type.name,
-        "WOOD" | "NETHER_WOOD" | "STEM" | "CHERRY_WOOD" | "BAMBOO_WOOD"
-    )
+    tag::get_tag_values(tag::RegistryKey::BlockSoundSet, "minecraft:sounds_wooden")
+        .is_some_and(|sets| sets.contains(&sound_type.name))
 }
 
 /// The path is dropped on purpose; only the navigator target is kept, so the foal heads for
@@ -1346,12 +1345,14 @@ macro_rules! abstract_horse_mob_hooks {
             caller: &dyn $crate::entity::EntityBase,
             fall_distance: f64,
             damage_modifier: f32,
+            damage_type: pumpkin_data::damage::DamageType,
         ) -> bool {
             $crate::entity::passive::abstract_horse::cause_fall_damage(
                 self,
                 caller,
                 fall_distance,
                 damage_modifier,
+                damage_type,
             )
         }
 
@@ -1429,25 +1430,26 @@ macro_rules! abstract_horse_mob_hooks {
     };
 }
 
-pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> bool {
-    fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> bool {
+pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound> {
+    fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> Option<Sound> {
         if !horse.get_entity().is_alive()
             || !horse.is_tamed()
             || !horse.can_carry_chest()
             || horse.has_chest()
         {
-            return false;
+            return None;
         }
         horse.set_chest(true);
         horse.create_inventory();
-        true
+        Some(horse.get_chest_equip_sound())
     }
 
     let any = entity.cast_any();
     any.downcast_ref::<crate::entity::passive::donkey::DonkeyEntity>()
-        .is_some_and(equip_if_eligible)
-        || any
-            .downcast_ref::<crate::entity::passive::mule::MuleEntity>()
-            .is_some_and(equip_if_eligible)
-        || crate::entity::passive::llama::as_llama(entity).is_some_and(equip_if_eligible)
+        .and_then(equip_if_eligible)
+        .or_else(|| {
+            any.downcast_ref::<crate::entity::passive::mule::MuleEntity>()
+                .and_then(equip_if_eligible)
+        })
+        .or_else(|| crate::entity::passive::llama::as_llama(entity).and_then(equip_if_eligible))
 }
