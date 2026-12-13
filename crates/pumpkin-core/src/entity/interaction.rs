@@ -136,6 +136,10 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn ignores_piston_push(&self) -> bool {
+        true
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_float(
             "width",
