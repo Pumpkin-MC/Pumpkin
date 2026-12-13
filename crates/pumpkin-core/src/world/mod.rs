@@ -1,3 +1,4 @@
+use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -6734,7 +6735,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None)
+        self.break_block_inner(position, cause, flags, None, None)
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -6744,11 +6745,12 @@ impl World {
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
+        breaker: Option<&dyn EntityBase>,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected))
+        self.break_block_inner(position, None, flags, Some(expected), breaker)
     }
 
     fn break_block_inner(
@@ -6757,6 +6759,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
         expected: Option<BlockStateId>,
+        breaker: Option<&dyn EntityBase>,
     ) -> Option<BlockStateId> {
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
@@ -6775,15 +6778,6 @@ impl World {
         }
 
         let mut flags = flags;
-        if flags.contains(BlockFlags::SKIP_DROPS)
-            && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && self
-                .get_block_entity(position)
-                .is_some_and(|entity| entity.drops_for_creative_player())
-        {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        }
-
         if !self.fire_block_break_event(position, broken_block, cause, &mut flags) {
             return None;
         }
@@ -6797,7 +6791,33 @@ impl World {
                 cause,
             );
 
-        let committed = if let Some(expected) = expected {
+        let infested = broken_block.id.host_by_infested().is_some();
+        let tool = cause.map(|player| player.inventory().held_item());
+        let drops = !flags.contains(BlockFlags::SKIP_DROPS);
+        let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
+        let params = loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.clone().filter(|item| !item.is_empty()),
+            block_state: Some(broken_block_state),
+            position: Some(if breaker.is_some() {
+                position.to_centered_f64()
+            } else {
+                position.to_f64()
+            }),
+            this_entity: breaker,
+            killed_by_player: Some(cause.is_some()),
+            ..Default::default()
+        };
+        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
+        let rolled = (infested && cause.is_none() && drops)
+            .then(|| crate::block::roll_loot(self, broken_block, &params));
+        // Publish the removal before a drop listener can replace the air.
+        let removed = if infested {
+            Some(self.remove_infested_block(position, broken_block_state.id, flags)?)
+        } else {
+            None
+        };
+        let committed = if let Some(expected) = expected.filter(|_| !infested) {
             let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
             let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
             Some((previous, replacement))
@@ -6805,17 +6825,10 @@ impl World {
             None
         };
 
-        let tool = cause.map(|player| player.inventory().held_item());
-        if !flags.contains(BlockFlags::SKIP_DROPS) {
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.clone().filter(|item| !item.is_empty()),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                killed_by_player: Some(cause.is_some()),
-                ..Default::default()
-            };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+        if drops {
+            let items =
+                rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params));
+            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
         }
 
         let block_entity = cause
@@ -6826,7 +6839,11 @@ impl World {
                     .map(|entity| (player, entity))
             });
         let (broken_state_id, new_state_id) =
-            self.replace_broken_block_state(position, flags, committed);
+            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        if release {
+            let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
+            InfestedBlock::spawn_after_break(self, position, spawn_tool);
+        }
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
@@ -6843,6 +6860,18 @@ impl World {
         }
 
         Some(broken_state_id)
+    }
+
+    fn remove_infested_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<(BlockStateId, BlockStateId)> {
+        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+        let previous =
+            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
+        Some((previous, replacement))
     }
 
     fn replace_broken_block_state(
@@ -6874,6 +6903,15 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: &mut BlockFlags,
     ) -> bool {
+        if flags.contains(BlockFlags::SKIP_DROPS)
+            && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
+            && self
+                .get_block_entity(position)
+                .is_some_and(|entity| entity.drops_for_creative_player())
+        {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        }
+
         let mut event = BlockBreakEvent::new(
             self.clone(),
             cause.cloned(),
@@ -6989,29 +7027,44 @@ impl World {
             return false;
         }
 
+        let infested = broken_block.id.host_by_infested().is_some();
         let can_harvest = !broken_block_state.tool_required()
             || tool
                 .as_ref()
                 .is_none_or(|stack| stack.is_correct_for_drops(broken_block));
+        let claims_drops = !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest;
+        // Copied first: the loot context below takes `tool`.
+        let spawn_tool = (infested && claims_drops)
+            .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
-        if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.filter(|item| !item.is_empty()),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                ..Default::default()
+        let params = loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.filter(|item| !item.is_empty()),
+            block_state: Some(broken_block_state),
+            position: Some(position.to_f64()),
+            ..Default::default()
+        };
+        let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
+        flags.insert(BlockFlags::SKIP_DROPS);
+        let removed = if infested {
+            let Some(change) = self.remove_infested_block(position, broken_block_state.id, flags)
+            else {
+                return false;
             };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+            Some(change)
+        } else {
+            None
+        };
+
+        if let Some(items) = items {
+            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
         }
 
-        flags.insert(BlockFlags::SKIP_DROPS);
-        // Level.destroyBlock: the fluid's legacy block, air when empty
-        let new_state_id = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-
-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
+        let (broken_state_id, new_state_id) =
+            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
+        if let Some(spawn_tool) = spawn_tool {
+            InfestedBlock::spawn_after_break(self, position, &spawn_tool);
+        }
         let broken_block = Block::from_state_id(broken_state_id);
         if trigger_effect && !broken_block.is_air() && broken_state_id != new_state_id {
             let je_packet = CWorldEvent::new(
@@ -8000,7 +8053,7 @@ impl World {
                         break_flags.insert(BlockFlags::SKIP_DROPS);
                     }
                 }
-                self.break_block_if_state(block_pos, block_state_id, break_flags);
+                self.break_block_if_state(block_pos, block_state_id, break_flags, None);
             } else {
                 self.set_block_state(block_pos, new_state_id, flags);
             }
