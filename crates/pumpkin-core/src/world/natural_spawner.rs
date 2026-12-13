@@ -700,8 +700,8 @@ pub fn spawn_mobs_for_chunk_generation(
                     let check_pos = BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32);
 
                     let spawn_bb = entity_type.get_spawn_bounding_box(fx, f64::from(pos.0.y), fz);
+                    // WorldGenRegion has no live entities in its collision query.
                     if !region.is_space_empty(spawn_bb)
-                        || !world.no_entity_collision(None, spawn_bb)
                         || !check_spawn_rules(
                             entity_type,
                             &region,
@@ -998,7 +998,7 @@ pub fn is_right_distance_to_player_and_spawn_point(
                 .worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_block(pos.0.x, pos.0.z))
+                .contains_chunk(chunk_x, chunk_z))
 }
 
 fn structure_spawn_override_at(
@@ -1354,6 +1354,26 @@ mod tests {
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),
             1
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pack_crossing_into_a_neighbor_requires_the_whole_chunk_inside_the_border()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(96, 64, 0);
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
+        let allowed = || {
+            is_right_distance_to_player_and_spawn_point(&world, &pos, &Vector2::new(5, 0), 625.0)
+        };
+
+        world.worldborder.lock().map_err(|_| "border")?.new_diameter = 200.0;
+        assert!(!allowed());
+        world.worldborder.lock().map_err(|_| "border")?.new_diameter = 224.0;
+        assert!(allowed());
         world.level.shutdown().await;
         Ok(())
     }

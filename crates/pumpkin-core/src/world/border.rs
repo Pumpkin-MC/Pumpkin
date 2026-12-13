@@ -247,11 +247,7 @@ impl Worldborder {
         let min_z = f64::from(chunk_z << 4);
         let max_x = f64::from((chunk_x << 4) + 15);
         let max_z = f64::from((chunk_z << 4) + 15);
-        let half = self.new_diameter / 2.0;
-        max_x >= self.center_x - half
-            && min_x < self.center_x + half
-            && max_z >= self.center_z - half
-            && min_z < self.center_z + half
+        self.contains(min_x, min_z) && self.contains(max_x, max_z)
     }
 
     #[must_use]
@@ -355,5 +351,10 @@ mod tests {
         assert!(border.contains_chunk(-1, -1));
         assert!(!border.contains_chunk(1, 0));
         assert!(!border.contains_chunk(-2, 0));
+
+        let border = centered_border(200.0); // [-100, 100)
+        assert!(border.contains_chunk(5, -6));
+        assert!(!border.contains_chunk(6, 0)); // X = 96..=111
+        assert!(!border.contains_chunk(0, -7)); // Z = -112..=-97
     }
 }
