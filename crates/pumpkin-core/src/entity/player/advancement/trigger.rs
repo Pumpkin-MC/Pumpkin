@@ -1092,7 +1092,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
     for disconnect in [false, true] {
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
         let blowback = Advancement::ADVENTURE_BLOWBACK;
-        {
+        let pending_count = {
             let mut adv = player
                 .advancements
                 .lock()
@@ -1106,8 +1106,9 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
                 direct_entity_type: Some("breeze_wind_charge"),
             });
             player.retry_pending_kills();
-            assert_eq!(player.pending_kills.try_read()?.len(), 1);
-        }
+            player.pending_kills.try_read()?.len()
+        };
+        assert_eq!(pending_count, 1);
         assert!(!player.has_advancement(blowback));
         if disconnect {
             // A plugin can remove the player from inside an award callback.
