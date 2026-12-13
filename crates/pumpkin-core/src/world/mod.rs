@@ -2584,7 +2584,7 @@ impl World {
             // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                let mut cleaned_chunks = self.level.clean_memory();
+                let mut cleaned_chunks = self.entity_chunks_to_clean();
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
@@ -6326,14 +6326,43 @@ impl World {
         true
     }
 
+    pub(crate) fn entity_chunks_to_clean(&self) -> Vec<Vector2<i32>> {
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut chunks = self.level.clean_memory();
+        chunks.retain(|pos| !active.contains(pos));
+        // Worldgen can spawn mobs before their entity chunk has ever been loaded.
+        let mut missing = FxHashSet::default();
+        for entity in self.entities.load().iter() {
+            let pos = saved_chunk_pos(entity.as_ref());
+            if !active.contains(&pos)
+                && !self.level.is_chunk_loaded(&pos)
+                && self.level.get_entity_chunk_sync(&pos).is_none()
+                && !self.level.is_chunk_retained(&pos)
+            {
+                missing.insert(pos);
+            }
+        }
+        chunks.extend(missing);
+        chunks
+    }
+
     pub async fn remove_entities_in_chunks(
-        &self,
+        self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
-            .filter(|pos| !self.level.is_chunk_retained(pos))
+            .filter(|pos| !active.contains(pos) && !self.level.is_chunk_retained(pos))
             .collect();
         if chunks_set.is_empty() {
             return;
@@ -6375,6 +6404,13 @@ impl World {
         }
 
         for chunk_pos in &chunks_set {
+            // A watcher may have activated the chunk while its entities were being saved.
+            if self.level.is_chunk_watched(chunk_pos) {
+                if let Some(chunk) = self.level.get_entity_chunk_sync(chunk_pos) {
+                    self.activate_entity_chunk(&chunk);
+                }
+                continue;
+            }
             self.level.read_chunk_sync(chunk_pos, |chunk| {
                 self.sync_block_entities_to_chunk(chunk, true);
             });
@@ -9833,6 +9869,86 @@ mod tests {
         assert!(cow.mob_entity.is_no_ai());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(352.5, 64.0, -43.5),
+            &EntityType::COW,
+        ));
+        let pos = cow.get_entity().chunk_pos.load();
+        let uuid = cow.get_entity().entity_uuid;
+        world.spawn_entity_non_save(cow);
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            std::sync::Arc::new(std::iter::once(pos).collect());
+        assert!(world.entity_chunks_to_clean().is_empty());
+        world.remove_entities_in_chunks([pos]).await;
+        assert_eq!(world.entities.load().len(), 1);
+        *world.active_chunks.write().map_err(|_| "active chunks")? = std::sync::Arc::default();
+
+        let chunks = world.entity_chunks_to_clean();
+        world.remove_entities_in_chunks(&chunks).await;
+        world.level.clean_entity_chunks(&chunks);
+        assert!(world.entities.load().is_empty());
+        world.level.shutdown().await;
+
+        let reopened = test_world(&folder);
+        let chunk = reopened.level.get_entity_chunk(pos).await;
+        let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
+        assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
+        reopened.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watching_during_entity_unload_restores_mobs_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let pos = cow.get_entity().chunk_pos.load();
+        let uuid = cow.get_entity().entity_uuid;
+        world.spawn_entity_non_save(cow);
+
+        // Pause the unload at the first read of the uncached entity chunk.
+        let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
+        assert!(futures::poll!(&mut unload).is_pending());
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.level.spawn_entity_generation(pos);
+        let chunk = world
+            .level
+            .get_entity_chunk_sync(&pos)
+            .ok_or("missing chunk")?;
+        world.activate_entity_chunk(&chunk);
+        unload.await;
+
+        assert!(
+            matches!(&world.entities.load()[..], [entity] if entity.get_entity().entity_uuid == uuid)
+        );
+        assert!(world.activate_entity_chunk(&chunk).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn repeated_entity_unload_preserves_saved_records()
     -> Result<(), Box<dyn std::error::Error>> {
