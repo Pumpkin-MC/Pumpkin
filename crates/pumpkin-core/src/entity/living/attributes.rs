@@ -420,3 +420,84 @@ pub const fn attribute_modifier_slot_matches(
         AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    use super::*;
+    use crate::entity::Entity;
+    use crate::plugin::api::events::EventPriority;
+    use crate::plugin::{BoxFuture, EventRwHandler, Payload};
+    use crate::server::Server;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Listener<F>(F);
+
+    impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
+        fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plugins_can_cancel_and_change_every_attribute_action() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(|event: &mut EntityAttributeChangeEvent| {
+                match (event.action, event.cause) {
+                    (
+                        AttributeAction::AddModifier | AttributeAction::RemoveModifier,
+                        AttributeCause::Mob,
+                    ) => {
+                        event.cancelled = true;
+                    }
+                    (AttributeAction::SetBase, AttributeCause::Command) => event.value = 7.0,
+                    (AttributeAction::AddModifier, AttributeCause::Plugin) => event.value = 0.5,
+                    _ => {}
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIG,
+        ));
+        let modifier = || Modifier {
+            id: "test:boost".to_owned(),
+            amount: 0.1,
+            operation: ModifierOperation::Add,
+        };
+        let speed = &Attributes::MOVEMENT_SPEED;
+
+        assert!(!living.add_attribute_modifier(speed, modifier(), AttributeCause::Mob));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
+
+        assert!(living.add_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
+        assert_eq!(
+            living.get_attribute_modifier(speed, "test:boost"),
+            Some((0.5, ModifierOperation::Add))
+        );
+        assert!(!living.remove_attribute_modifier(speed, "test:boost", AttributeCause::Mob));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_some());
+        assert!(living.remove_attribute_modifier(speed, "test:boost", AttributeCause::Plugin));
+        assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
+
+        assert!(living.set_attribute_base(&Attributes::MAX_HEALTH, 20.0, AttributeCause::Command));
+        assert_eq!(
+            living.get_attribute_base(&Attributes::MAX_HEALTH).to_bits(),
+            7.0_f64.to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+}

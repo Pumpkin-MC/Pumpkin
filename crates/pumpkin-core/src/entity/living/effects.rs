@@ -948,6 +948,78 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    struct Listener<F>(F);
+
+    impl<E: crate::plugin::Payload, F: Fn(&mut E) + Send + Sync> crate::plugin::EventRwHandler<E>
+        for Listener<F>
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a std::sync::Arc<crate::server::Server>,
+            event: &'a mut E,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plugins_can_cancel_and_change_every_effect_action() -> TestResult {
+        use crate::plugin::api::events::EventPriority;
+        use crate::plugin::api::events::entity::{EffectAction, EntityPotionEffectEvent};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::{effect::StatusEffect, potion::Effect};
+
+        let speed = |amplifier| Effect {
+            effect_type: &StatusEffect::SPEED,
+            duration: 200,
+            amplifier,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server.plugin_manager.register_blocking(
+            std::sync::Arc::new(Listener(|event: &mut EntityPotionEffectEvent| {
+                match (event.action, event.cause) {
+                    (EffectAction::Added, EffectCause::Command)
+                    | (EffectAction::Removed | EffectAction::Cleared, EffectCause::Milk) => {
+                        event.cancelled = true;
+                    }
+                    (EffectAction::Added, EffectCause::Food) => event.amplifier = 3,
+                    _ => {}
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIG,
+        ));
+
+        assert!(!living.add_effect(speed(0), EffectCause::Command));
+        assert!(!living.has_effect(&StatusEffect::SPEED));
+
+        assert!(living.add_effect(speed(0), EffectCause::Food));
+        let amplifier = living
+            .get_effect(&StatusEffect::SPEED)
+            .map(|effect| effect.amplifier);
+        assert_eq!(amplifier, Some(3));
+
+        assert!(!living.remove_effect(&StatusEffect::SPEED, EffectCause::Milk));
+        assert!(!living.remove_all_effects(EffectCause::Milk));
+        assert!(living.has_effect(&StatusEffect::SPEED));
+
+        assert!(living.remove_effect(&StatusEffect::SPEED, EffectCause::Command));
+        assert!(!living.has_effect(&StatusEffect::SPEED));
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn weaker_longer_effect_takes_over_when_the_stronger_one_runs_out() -> TestResult {
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
