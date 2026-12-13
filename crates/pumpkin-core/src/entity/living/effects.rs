@@ -315,7 +315,7 @@ impl LivingEntity {
 
     pub fn add_effect_with_source(
         &self,
-        effect: Effect,
+        mut effect: Effect,
         source: Option<&dyn EntityBase>,
         cause: EffectCause,
     ) -> bool {
@@ -339,11 +339,8 @@ impl LivingEntity {
         else {
             return false;
         };
-        let effect = Effect {
-            duration,
-            amplifier,
-            ..effect
-        };
+        effect.duration = duration;
+        effect.amplifier = amplifier;
 
         let effect_type = effect.effect_type;
         let amplifier = effect.amplifier;
@@ -756,104 +753,112 @@ impl LivingEntity {
                 continue;
             }
 
-            // The run-out effect and the queued one that takes over.
-            let takeover = {
-                let mut effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(effect) = effects.get_mut(&effect_type) else {
-                    continue;
-                };
-                tick_down_duration(effect);
-                let mut takeover = None;
-                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
-                    hidden.iter_mut().for_each(tick_down_duration);
-                    if effect.duration == 0
-                        && let Some(next) = hidden.first()
-                    {
-                        takeover = Some((effect.clone(), next.clone()));
-                    }
-                    if hidden.is_empty() {
-                        hidden_effects.remove(&effect_type);
-                    }
-                }
-                takeover
-            };
-
-            // Asked outside the locks; a cancelled takeover drops the queue and lets it expire.
-            let approved = takeover.and_then(|(current, next)| {
-                self.effect_event(
-                    &next,
-                    Some(&current),
-                    EffectAction::Changed,
-                    EffectCause::Expiration,
-                )
-            });
-
-            let mut downgraded = None;
-            let mut resent = None;
-            let mut expired = false;
-            {
-                let mut effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(effect) = effects.get_mut(&effect_type) else {
-                    continue;
-                };
-                if effect.duration == 0
-                    && let Some(hidden) = hidden_effects.get_mut(&effect_type)
-                {
-                    if let Some((duration, amplifier)) = approved
-                        && !hidden.is_empty()
-                    {
-                        self.invalidate_pairing_effect(effect_type);
-                        *effect = Effect {
-                            duration,
-                            amplifier,
-                            ..hidden.remove(0)
-                        };
-                        downgraded = Some(effect.clone());
-                    } else {
-                        hidden.clear();
-                    }
-                    if hidden.is_empty() {
-                        hidden_effects.remove(&effect_type);
-                    }
-                }
-                if !has_remaining_duration(effect) {
-                    expired = true;
-                } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
-                    resent = Some(effect.clone());
-                }
-            }
-
-            if let Some(effect) = &downgraded {
-                self.refresh_effect(effect, false);
-                self.sync_effect_particles();
-                effects_changed = true;
-            }
-            if let Some(effect) = &resent {
-                self.send_effect_to_self_and_passengers(effect);
-                effects_changed = true;
-            }
-            if expired {
-                self.remove_effect(effect_type, EffectCause::Expiration);
-            }
+            effects_changed |= self.count_down_effect(effect_type);
         }
 
         if effects_changed {
             self.trigger_effects_changed(None);
         }
+    }
+
+    /// Counts one effect down a tick, letting a queued weaker one take over when it runs out.
+    /// `true` when clients were sent an update.
+    fn count_down_effect(&self, effect_type: &'static StatusEffect) -> bool {
+        let mut changed = false;
+        // The run-out effect and the queued one that takes over.
+        let takeover = {
+            let mut effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut hidden_effects = self
+                .hidden_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(effect) = effects.get_mut(&effect_type) else {
+                return false;
+            };
+            tick_down_duration(effect);
+            let mut takeover = None;
+            if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
+                hidden.iter_mut().for_each(tick_down_duration);
+                if effect.duration == 0
+                    && let Some(next) = hidden.first()
+                {
+                    takeover = Some((effect.clone(), next.clone()));
+                }
+                if hidden.is_empty() {
+                    hidden_effects.remove(&effect_type);
+                }
+            }
+            takeover
+        };
+
+        // Asked outside the locks; a cancelled takeover drops the queue and lets it expire.
+        let approved = takeover.and_then(|(current, next)| {
+            self.effect_event(
+                &next,
+                Some(&current),
+                EffectAction::Changed,
+                EffectCause::Expiration,
+            )
+        });
+
+        let mut downgraded = None;
+        let mut resent = None;
+        let mut expired = false;
+        {
+            let mut effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut hidden_effects = self
+                .hidden_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(effect) = effects.get_mut(&effect_type) else {
+                return false;
+            };
+            if effect.duration == 0
+                && let Some(hidden) = hidden_effects.get_mut(&effect_type)
+            {
+                if let Some((duration, amplifier)) = approved
+                    && !hidden.is_empty()
+                {
+                    self.invalidate_pairing_effect(effect_type);
+                    *effect = Effect {
+                        duration,
+                        amplifier,
+                        ..hidden.remove(0)
+                    };
+                    downgraded = Some(effect.clone());
+                } else {
+                    hidden.clear();
+                }
+                if hidden.is_empty() {
+                    hidden_effects.remove(&effect_type);
+                }
+            }
+            if !has_remaining_duration(effect) {
+                expired = true;
+            } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
+                resent = Some(effect.clone());
+            }
+        }
+
+        if let Some(effect) = &downgraded {
+            self.refresh_effect(effect, false);
+            self.sync_effect_particles();
+            changed = true;
+        }
+        if let Some(effect) = &resent {
+            self.send_effect_to_self_and_passengers(effect);
+            changed = true;
+        }
+        if expired {
+            self.remove_effect(effect_type, EffectCause::Expiration);
+        }
+        changed
     }
 
     pub(super) fn read_effects_nbt(&self, nbt: &NbtCompound) {
