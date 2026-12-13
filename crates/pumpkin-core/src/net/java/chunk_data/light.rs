@@ -40,13 +40,13 @@ pub(super) fn write_chunk_light(
     chunk: &ChunkData,
     has_skylight: bool,
     write: &mut impl Write,
-    version: &JavaMinecraftVersion,
+    version: JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
     let light = chunk
         .light_engine
         .lock()
         .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
-    light_data::<&[u8]>(&light, has_skylight).write(write, version)
+    light_data::<&[u8]>(&light, has_skylight).write(write, &version)
 }
 
 // Standalone updates own their arrays. Chunk packets borrow them for the duration of the write.
@@ -229,17 +229,18 @@ mod tests {
     fn chunk_light_matches_update_with_and_without_skylight()
     -> Result<(), Box<dyn std::error::Error>> {
         let chunk = ChunkData::empty(0, 0);
-        {
-            let mut light = chunk.light_engine.lock().unwrap();
-            // The section above the world is bit 64, in the second mask word.
-            light.sky_light = vec![LightContainer::Empty(0); 63].into_boxed_slice();
-            light.block_light =
-                vec![LightContainer::new_filled(6), LightContainer::Empty(9)].into_boxed_slice();
-        }
+        let mut light = chunk.light_engine.lock().unwrap();
+        // Dark up to the last section, which is open: its array is bit 64, in the second mask word.
+        let mut sky = vec![LightContainer::Empty(0); 64];
+        sky[63] = LightContainer::Empty(15);
+        light.sky_light = sky.into_boxed_slice();
+        light.block_light =
+            vec![LightContainer::new_filled(6), LightContainer::Empty(9)].into_boxed_slice();
+        drop(light);
         let version = JavaMinecraftVersion::V_26_4;
         for has_skylight in [false, true] {
             let mut bytes = Vec::new();
-            write_chunk_light(&chunk, has_skylight, &mut bytes, &version)?;
+            write_chunk_light(&chunk, has_skylight, &mut bytes, version)?;
             // 26.4 bitsets are length-prefixed little-endian bytes.
             if has_skylight {
                 assert!(bytes.starts_with(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 1]));

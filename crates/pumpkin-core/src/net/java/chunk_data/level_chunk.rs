@@ -140,7 +140,7 @@ impl ClientPacket for CChunkData<'_> {
         }
 
         // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
-        light::write_chunk_light(chunk, self.has_skylight, &mut write, version)
+        light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
     }
 }
 
