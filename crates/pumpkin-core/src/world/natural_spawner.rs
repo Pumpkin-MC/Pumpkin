@@ -1182,8 +1182,17 @@ pub fn is_spawn_position_ok(
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
             if is_valid_spawn_below {
-                is_valid_empty_spawn_block(world.as_ref(), cur, entity_type)
-                    && is_valid_empty_spawn_block(world.as_ref(), up, entity_type)
+                is_valid_empty_spawn_block(
+                    world.as_ref(),
+                    cur,
+                    Fluid::of_block_state(cur.id),
+                    entity_type,
+                ) && is_valid_empty_spawn_block(
+                    world.as_ref(),
+                    up,
+                    Fluid::of_block_state(up.id),
+                    entity_type,
+                )
             } else {
                 false
             }
@@ -1234,8 +1243,17 @@ pub fn is_spawn_position_ok_cache(
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
             if is_valid_spawn_below {
-                is_valid_empty_spawn_block(world, state, entity_type)
-                    && is_valid_empty_spawn_block(world, up, entity_type)
+                is_valid_empty_spawn_block(
+                    world,
+                    state,
+                    Fluid::of_block_state(state.id),
+                    entity_type,
+                ) && is_valid_empty_spawn_block(
+                    world,
+                    up,
+                    Fluid::of_block_state(up.id),
+                    entity_type,
+                )
             } else {
                 false
             }
@@ -1248,6 +1266,7 @@ pub fn is_spawn_position_ok_cache(
 pub fn is_valid_empty_spawn_block(
     level: &dyn SpawnRuleLevel,
     state: &'static BlockState,
+    fluid: &'static Fluid,
     entity_type: &'static EntityType,
 ) -> bool {
     if state.is_full_cube() {
@@ -1257,7 +1276,7 @@ pub fn is_valid_empty_spawn_block(
     if level.world().block_registry.is_signal_source(block, state) {
         return false;
     }
-    if state.is_liquid() {
+    if fluid.id != Fluid::EMPTY.id {
         return false;
     }
     if block.has_tag(&MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE) {
