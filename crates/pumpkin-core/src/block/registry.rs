@@ -1711,12 +1711,7 @@ mod replacement_tests {
 
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing test world")?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let clicked = pos.south();
         world
@@ -1739,19 +1734,11 @@ mod replacement_tests {
         player.set_permission_level(PermissionLvl::Four)?;
         assert_eq!(world.get_block(&pos), &Block::AIR);
         assert!(world.get_existing_block_entity(&pos).is_none());
-        player
-            .player()
-            .inventory()
-            .set_stack_in_hand(Hand::Right, barrel_item());
+        let hand = player.player().inventory();
+        hand.set_stack_in_hand(Hand::Right, barrel_item());
         player.use_block(&clicked, Hand::Right)?;
         assert_eq!(world.get_block(&pos), &Block::BARREL);
-        assert!(
-            player
-                .player()
-                .inventory()
-                .get_stack_in_hand(Hand::Right)
-                .is_empty()
-        );
+        assert!(hand.get_stack_in_hand(Hand::Right).is_empty());
         let configured = world
             .get_existing_block_entity(&pos)
             .ok_or("missing configured barrel")?;
@@ -1770,7 +1757,7 @@ mod replacement_tests {
             Block::STONE.default_state.id,
             BlockFlags::NOTIFY_ALL,
         );
-        player.player().inventory().set_stack_in_hand(
+        hand.set_stack_in_hand(
             Hand::Right,
             pumpkin_data::item_stack::ItemStack::new(1, &Item::OAK_SIGN),
         );

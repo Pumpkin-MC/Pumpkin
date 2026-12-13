@@ -795,7 +795,28 @@ impl ChunkSections {
     }
 }
 
+#[must_use]
+pub fn block_entity_type_name(state_id: BlockStateId) -> Option<&'static str> {
+    use pumpkin_data::tag::{self, Taggable};
+
+    let (block, state) = BlockState::from_id_with_block(state_id);
+    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+        .get(usize::from(state.block_entity_type))
+        .copied()
+        // Beds have a Bedrock block actor even without a Java block entity type.
+        .or_else(|| {
+            (block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS))
+                .then_some("bed")
+        })
+}
+
 impl ChunkData {
+    #[must_use]
+    pub fn contains_block_position(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk_position();
+        chunk.x == self.x && chunk.y == self.z && self.section.contains_absolute_y(pos.0.y)
+    }
+
     /// Finds candidate positions for the one-time repair of older chunk saves.
     #[must_use]
     pub fn legacy_block_entity_positions(&self) -> Option<Vec<BlockPos>> {
@@ -805,7 +826,7 @@ impl ChunkData {
 
         let origin_x = section_coords::section_to_block(self.x);
         let origin_z = section_coords::section_to_block(self.z);
-        let is_block_entity = |state: BlockStateId| state.to_state().block_entity_type != u16::MAX;
+        let is_block_entity = |state| block_entity_type_name(state).is_some();
         let sections = self
             .section
             .block_sections
@@ -1178,8 +1199,6 @@ pub enum ChunkParsingError {
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
     ErrorSerializingChunk(pumpkin_nbt::Error),
-    #[error("Block entity count {count} exceeds maximum {limit}")]
-    TooManyBlockEntities { count: usize, limit: usize },
 }
 
 #[cfg(test)]

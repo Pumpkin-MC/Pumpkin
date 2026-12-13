@@ -118,23 +118,15 @@ mod tests {
                 packet.write_packet_data(&mut buf, &version).is_ok(),
                 "Failed to serialize populated chunk data for version {version:?}"
             );
-            let mut bed = pumpkin_nbt::compound::NbtCompound::new();
-            bed.put_string("id", "minecraft:bed".into());
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(pumpkin_util::math::position::BlockPos::new(2, 64, 2), bed);
-            let mut unknown = pumpkin_nbt::compound::NbtCompound::new();
-            unknown.put_string("id", "plugin:furnace".into());
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(
-                    pumpkin_util::math::position::BlockPos::new(3, 64, 3),
-                    unknown,
-                );
+            for (x, id) in [(2, "minecraft:bed"), (3, "plugin:furnace")] {
+                let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                nbt.put_string("id", id.into());
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(pumpkin_util::math::position::BlockPos::new(x, 64, x), nbt);
+            }
             let mut with_bed = Vec::new();
             assert!(packet.write_packet_data(&mut with_bed, &version).is_ok());
             assert_eq!(buf, with_bed, "Bedrock actors must not reach Java clients");

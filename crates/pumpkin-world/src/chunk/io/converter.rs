@@ -13,7 +13,7 @@ use thiserror::Error;
 use tracing::warn;
 
 use crate::chunk::{
-    ChunkData, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
+    ChunkData, ChunkReadingError, ChunkWritingError,
     format::{
         anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE},
         legacy,
@@ -29,8 +29,6 @@ pub enum ChunkConversionError {
     Read(#[from] ChunkReadingError),
     #[error("Failed writing target chunk: {0}")]
     Write(#[from] ChunkWritingError),
-    #[error(transparent)]
-    Serialize(#[from] ChunkSerializingError),
     #[error("I/O error during conversion: {0}")]
     Io(#[from] std::io::Error),
     #[error("Chunk saved by unknown data version {0}")]
@@ -107,13 +105,13 @@ fn transcode_payload(
     payload: Bytes,
     chunk_pos: Vector2<i32>,
     dst_format: RegionFormat,
-) -> Result<Bytes, ChunkConversionError> {
+) -> Result<Bytes, ChunkReadingError> {
     match dst_format {
         RegionFormat::Pump => {
             if !payload.starts_with(&PUMP_CHUNK_MAGIC)
                 && let Ok(chunk) = ChunkData::internal_from_bytes(&payload, chunk_pos)
             {
-                return Ok(chunk.internal_to_pump_bytes()?);
+                return Ok(chunk.internal_to_pump_bytes());
             }
         }
         RegionFormat::Anvil | RegionFormat::Linear => {
@@ -382,7 +380,7 @@ fn upgrade_pump_region(
             .map_err(ChunkReadingError::ParsingError)?;
         upgraded.push((
             index,
-            PumpFile::encode_chunk(chunk.internal_to_pump_bytes()?, &())?,
+            PumpFile::encode_chunk(chunk.internal_to_pump_bytes(), &())?,
         ));
         progress.chunks_upgraded.fetch_add(1, Ordering::Relaxed);
     }
@@ -601,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn convert_world_upgrades_26_3_pump_chunks() -> Result<(), ChunkSerializingError> {
+    fn convert_world_upgrades_26_3_pump_chunks() {
         use pumpkin_data::{Block, BlockStateId};
 
         let dir = TempDir::new().unwrap();
@@ -612,7 +610,7 @@ mod tests {
         let chunk = ChunkData::empty_sync(0, 0);
         let cactus_26_3 = BlockStateId::new_or_air(8599);
         chunk.section.set_block_absolute_y(1, 64, 1, cactus_26_3);
-        let mut payload = chunk.internal_to_pump_bytes()?.to_vec();
+        let mut payload = chunk.internal_to_pump_bytes().to_vec();
         payload[5..9].copy_from_slice(&5023i32.to_be_bytes());
 
         let path = region_dir.join(PumpFile::file_name(coords));
@@ -638,10 +636,9 @@ mod tests {
 
         let stats = convert_world(dir.path(), &ChunkConfig::Pump, true).unwrap();
         assert_eq!(stats.chunks_converted, 0);
-        Ok(())
     }
 
-    fn write_pump_world(data_versions: &[i32]) -> Result<TempDir, ChunkSerializingError> {
+    fn write_pump_world(data_versions: &[i32]) -> TempDir {
         let dir = TempDir::new().unwrap();
         let region_dir = dir.path().join("region");
         std::fs::create_dir_all(&region_dir).unwrap();
@@ -650,7 +647,7 @@ mod tests {
             PumpFile::open(&region_dir.join(PumpFile::file_name(coords)), coords).unwrap();
         for (index, version) in data_versions.iter().enumerate() {
             let mut payload = ChunkData::empty_sync(index as i32, 0)
-                .internal_to_pump_bytes()?
+                .internal_to_pump_bytes()
                 .to_vec();
             payload[5..9].copy_from_slice(&version.to_be_bytes());
             pump.stage_chunk(
@@ -659,12 +656,12 @@ mod tests {
             );
         }
         pump.flush(true).unwrap();
-        Ok(dir)
+        dir
     }
 
     #[test]
-    fn counts_pump_chunks_by_data_version() -> Result<(), ChunkSerializingError> {
-        let dir = write_pump_world(&[5023, 5023, WORLD_VERSION])?;
+    fn counts_pump_chunks_by_data_version() {
+        let dir = write_pump_world(&[5023, 5023, WORLD_VERSION]);
         let files = pump_region_files(dir.path()).unwrap();
         let progress = UpgradeProgress::default();
         let versions = pump_chunk_versions(&files, &progress).unwrap();
@@ -682,12 +679,11 @@ mod tests {
             versions.into_iter().collect::<Vec<_>>(),
             vec![(WORLD_VERSION, 3)]
         );
-        Ok(())
     }
 
     #[test]
-    fn refuses_to_upgrade_unknown_data_versions() -> Result<(), ChunkSerializingError> {
-        let dir = write_pump_world(&[5023, 4903])?;
+    fn refuses_to_upgrade_unknown_data_versions() {
+        let dir = write_pump_world(&[5023, 4903]);
         let files = pump_region_files(dir.path()).unwrap();
         assert!(matches!(
             upgrade_pump_files(&files, &UpgradeProgress::default()),
@@ -698,7 +694,6 @@ mod tests {
             versions.into_iter().collect::<Vec<_>>(),
             vec![(4903, 1), (5023, 1)]
         );
-        Ok(())
     }
 
     #[test]

@@ -361,10 +361,10 @@ impl BlockBehaviour for CommandBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let Some(command_entity) = args
-            .block_entity
-            .and_then(|entity| entity.as_any().downcast_ref::<CommandBlockEntity>())
-        else {
+        let Some(entity) = args.block_entity else {
+            return;
+        };
+        let Some(command_entity) = entity.as_any().downcast_ref::<CommandBlockEntity>() else {
             return;
         };
         let send_command_feedback = args
@@ -390,6 +390,7 @@ impl BlockBehaviour for CommandBlock {
                 block_receives_redstone_power(args.world, args.position),
             );
         }
+        args.world.sync_block_entity(entity);
     }
 
     fn get_comparator_output(&self, args: crate::block::GetComparatorOutputArgs<'_>) -> Option<u8> {

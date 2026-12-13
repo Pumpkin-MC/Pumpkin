@@ -83,7 +83,7 @@ impl SingleChunkDataSerializer for ChunkData {
 
     #[inline]
     fn to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        self.internal_to_pump_bytes()
+        Ok(self.internal_to_pump_bytes())
     }
 
     #[inline]
@@ -880,7 +880,7 @@ impl ChunkData {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
+    pub fn internal_to_pump_bytes(&self) -> Bytes {
         const PUMP_CHUNK_VERSION: u8 = 2;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
@@ -890,12 +890,13 @@ impl ChunkData {
                 .pending_block_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let count = entities_guard.len();
-            let limit = pump_block_entity_limit(self.section.count);
-            if count > limit {
-                return Err(ChunkSerializingError::TooManyBlockEntities { count, limit });
-            }
-            entities_guard.values().cloned().collect::<Vec<_>>()
+            // Conversion precedes activation. Restrict unique keys to the stored volume
+            // so stale records cannot push a chunk over the Pump reader's limit.
+            entities_guard
+                .iter()
+                .filter(|(pos, _)| self.contains_block_position(**pos))
+                .map(|(_, nbt)| nbt.clone())
+                .collect::<Vec<_>>()
         };
 
         let light_lock = self
@@ -1064,7 +1065,7 @@ impl ChunkData {
             out.extend_from_slice(&bytes);
         }
 
-        Ok(out.into())
+        out.into()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1752,13 +1753,14 @@ mod tests {
 
     #[test]
     fn legacy_block_entity_recovery_marker_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering::Relaxed;
         let chunk_pos = Vector2::new(2, -3);
         let original = ChunkData::empty(chunk_pos.x, chunk_pos.y);
-        original.set_block_absolute_y(3, 80, 11, Block::CHEST.default_state.id);
+
         original
             .section
             .block_entity_records_checked
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+            .store(false, Relaxed);
 
         original
             .preserved_tags
@@ -1766,49 +1768,36 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .put_int("FixtureRootTag", 42);
 
-        for serialize in [ChunkData::to_bytes, ChunkData::to_pump_bytes] {
-            let decoded = ChunkData::from_bytes(&serialize(&original)?, chunk_pos)?;
-            assert_eq!(
-                decoded.legacy_block_entity_positions(),
-                Some(vec![BlockPos::new(35, 80, -37)])
-            );
-            decoded.finish_block_entity_recovery();
-            let checked = ChunkData::from_bytes(&serialize(&decoded)?, chunk_pos)?;
-            assert_eq!(checked.legacy_block_entity_positions(), None);
-            assert_eq!(
-                checked
-                    .preserved_tags
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_int("FixtureRootTag"),
-                Some(42)
-            );
+        for state in [&Block::AIR, &Block::CHEST] {
+            original.set_block_absolute_y(3, 80, 11, state.default_state.id);
+            let expected = if state == &Block::AIR {
+                vec![]
+            } else {
+                vec![BlockPos::new(35, 80, -37)]
+            };
+            for serialize in [ChunkData::to_bytes, ChunkData::to_pump_bytes] {
+                let decoded = ChunkData::from_bytes(&serialize(&original)?, chunk_pos)?;
+                assert_eq!(
+                    decoded.legacy_block_entity_positions(),
+                    Some(expected.clone())
+                );
+                assert!(!decoded.dirty.load(Relaxed));
+                decoded.finish_block_entity_recovery();
+                assert!(decoded.dirty.load(Relaxed));
+                let checked = ChunkData::from_bytes(&serialize(&decoded)?, chunk_pos)?;
+                assert_eq!(checked.legacy_block_entity_positions(), None);
+                checked.finish_block_entity_recovery();
+                assert!(!checked.dirty.load(Relaxed));
+                assert_eq!(
+                    checked
+                        .preserved_tags
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_int("FixtureRootTag"),
+                    Some(42)
+                );
+            }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn empty_legacy_recovery_marks_chunk_dirty_for_save() -> Result<(), Box<dyn std::error::Error>>
-    {
-        use std::sync::atomic::Ordering;
-
-        let pos = Vector2::new(2, -3);
-        let original = ChunkData::empty(pos.x, pos.y);
-        original
-            .section
-            .block_entity_records_checked
-            .store(false, Ordering::Relaxed);
-        let decoded = ChunkData::from_bytes(&original.to_pump_bytes()?, pos)?;
-        assert_eq!(decoded.legacy_block_entity_positions(), Some(Vec::new()));
-        assert!(!decoded.dirty.load(Ordering::Relaxed));
-
-        decoded.finish_block_entity_recovery();
-        assert!(decoded.dirty.swap(false, Ordering::Relaxed));
-        let reloaded = ChunkData::from_bytes(&decoded.to_pump_bytes()?, pos)?;
-        assert_eq!(reloaded.legacy_block_entity_positions(), None);
-
-        reloaded.finish_block_entity_recovery();
-        assert!(!reloaded.dirty.load(Ordering::Relaxed));
         Ok(())
     }
 
@@ -2086,8 +2075,7 @@ mod tests {
     }
 
     #[test]
-    fn pump_format_reads_v1_and_rejects_future_versions() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn pump_format_reads_v1_and_rejects_future_versions() {
         // Uniform 15 is flagged, so a v1 file from before the bump depends on reading it.
         let chunk = chunk_with_sky(|index| match index {
             0 => LightContainer::new_filled(12),
@@ -2095,7 +2083,7 @@ mod tests {
             _ => LightContainer::Empty(15),
         });
         let before = sky_levels(&chunk);
-        let v2_bytes = chunk.internal_to_pump_bytes()?;
+        let v2_bytes = chunk.internal_to_pump_bytes();
         assert_eq!(v2_bytes[4], 2);
 
         let mut v1_bytes = v2_bytes.to_vec();
@@ -2107,11 +2095,10 @@ mod tests {
         let mut v3_bytes = v2_bytes.to_vec();
         v3_bytes[4] = 3;
         assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
-        Ok(())
     }
 
     #[test]
-    fn pump_format_persists_cached_sky_light_height() -> Result<(), Box<dyn std::error::Error>> {
+    fn pump_format_persists_cached_sky_light_height() {
         let chunk = chunk_with_sky(|_| LightContainer::Empty(15));
         let _ = crate::lighting::SkyLightHeightMigration::get(&chunk);
         chunk
@@ -2122,7 +2109,7 @@ mod tests {
             .clear();
         let height = crate::lighting::SkyLightHeightMigration::get(&chunk);
 
-        let bytes = chunk.internal_to_pump_bytes()?;
+        let bytes = chunk.internal_to_pump_bytes();
         let reloaded =
             ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("reads v2");
         assert!(crate::lighting::SkyLightHeightMigration::fast_load_flag(
@@ -2132,7 +2119,6 @@ mod tests {
             crate::lighting::SkyLightHeightMigration::get(&reloaded),
             height
         );
-        Ok(())
     }
 
     #[test]

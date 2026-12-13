@@ -1405,7 +1405,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<Option<BlockEntityType>> {
         let world_provider = self.get(&world)?.clone();
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        let block_entity = world_provider.get_block_entity(&internal_pos);
+        let block_entity = world_provider.get_existing_block_entity(&internal_pos);
 
         block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity(be))
     }
@@ -1418,7 +1418,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?.clone();
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
 
-        let mut nbt = if let Some(entity) = world_ref.get_block_entity(&internal_pos) {
+        let mut nbt = if let Some(entity) = world_ref.get_existing_block_entity(&internal_pos) {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_internal(&mut nbt);
             nbt
@@ -2411,7 +2411,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         };
         let absolute_pos =
             BlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
-        let block_entity = world.get_block_entity(&absolute_pos);
+        let block_entity = world.get_existing_block_entity(&absolute_pos);
 
         block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity(be))
     }
@@ -3242,6 +3242,8 @@ mod tests {
     #[tokio::test]
     async fn wit_restore_rejects_incompatible_nbt_without_activating_saved_entities()
     -> wasmtime::Result<()> {
+        use pumpkin::plugin::world::{HostChunk, HostWorld};
+
         let (world, chunk, folder) = restore_test_world();
         let stone = BlockPos::new(8, 64, 8);
         let barrel = BlockPos::new(9, 64, 8);
@@ -3270,8 +3272,18 @@ mod tests {
                 world.get_registered_block_entity(&position).is_some(),
             )
         });
+        let borrow_world = || Resource::new_borrow(world_resource.rep());
+        let pos = WitBlockPos { x: 9, y: 64, z: 8 };
+        let saved = HostWorld::get_block_entity(&mut host, borrow_world(), pos)?;
+        HostWorld::remove_block_entity(&mut host, borrow_world(), pos)?;
+        let entity = HostWorld::get_block_entity(&mut host, borrow_world(), pos)?;
+        let nbt = HostWorld::get_block_entity_nbt(&mut host, borrow_world(), pos)?;
+        let handle = host.add::<WitChunk>((world.clone(), Arc::downgrade(&chunk)))?;
+        let relative = HostChunk::get_block_entity(&mut host, handle, pos)?;
         remove_restore_test_world(host, world, &folder).await?;
 
+        assert!(saved.is_some());
+        assert!(entity.is_none() && nbt.is_none() && relative.is_none());
         assert!(barrel_was_pending);
         for (result, pending, expected, has_custom_data, is_registered) in outcomes {
             assert!(result?.is_err());

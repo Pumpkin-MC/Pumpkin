@@ -750,9 +750,10 @@ pub(super) fn matches_location(
                     && matches_block(
                         expected,
                         &LootContextParameters {
+                            world: Some(world),
                             block_state: Some(world.get_block_state(&position)),
                             position: Some(target_pos),
-                            ..params.clone()
+                            ..Default::default()
                         },
                     )
             }

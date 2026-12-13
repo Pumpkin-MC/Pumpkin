@@ -167,7 +167,7 @@ use pumpkin_util::{
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{block_entity_type_name, io::Dirtiable, palette::bedrock_water_state},
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -6822,8 +6822,7 @@ impl World {
             return None;
         }
 
-        let mut owner = block_entity_type_name(broken_block_state.id)
-            .and_then(|_| self.get_block_entity(position));
+        let mut owner = self.get_existing_block_entity(position);
         let mut flags = flags;
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
@@ -8123,10 +8122,7 @@ impl World {
     }
 
     /// Gets the live or saved entity without creating a default for a missing record.
-    pub(crate) fn get_existing_block_entity(
-        &self,
-        block_pos: &BlockPos,
-    ) -> Option<Arc<dyn BlockEntity>> {
+    pub fn get_existing_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
         match self.lookup_block_entity(block_pos, BlockEntityMode::Existing) {
             BlockEntityLookup::Unloaded => None,
             BlockEntityLookup::Loaded(entity) => entity,
@@ -8221,13 +8217,6 @@ impl World {
             self.custom_block_entity_data.remove(block_pos);
             chunk.mark_dirty(true);
         }
-        if let Some(record) = pending.get(block_pos) {
-            let name = record.get_string("id").and_then(block_entity_path);
-            if name != Some(expected_name) && mode == BlockEntityMode::Activate {
-                pending.remove(block_pos);
-                chunk.mark_dirty(true);
-            }
-        }
         let promoted = pending.get(block_pos).and_then(|nbt| {
             let entity = block_entity_from_nbt(nbt)?;
             (entity.get_position() == *block_pos && matches_state(&entity)).then_some((entity, nbt))
@@ -8243,16 +8232,22 @@ impl World {
                 }
                 entity
             }
-            None if create_if_missing && expected_name == "bed" => {
-                Arc::new(crate::block::entities::bed::BedBlockEntity::new(*block_pos))
-                    as Arc<dyn BlockEntity>
-            }
             None if create_if_missing => {
-                let entity =
-                    crate::block::entities::create_block_entity_for_state(block_state, *block_pos)?;
-                pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
-                chunk.mark_dirty(true);
-                entity
+                if mode == BlockEntityMode::Activate && pending.remove(block_pos).is_some() {
+                    chunk.mark_dirty(true);
+                }
+                if expected_name == "bed" {
+                    Arc::new(crate::block::entities::bed::BedBlockEntity::new(*block_pos))
+                        as Arc<dyn BlockEntity>
+                } else {
+                    let entity = crate::block::entities::create_block_entity_for_state(
+                        block_state,
+                        *block_pos,
+                    )?;
+                    pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
+                    chunk.mark_dirty(true);
+                    entity
+                }
             }
             _ => return None,
         };
@@ -8562,11 +8557,8 @@ impl World {
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
         let mut detached = Vec::new();
         let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            let is_valid_position = |pos: BlockPos| {
-                pos.chunk_position() == chunk_pos
-                    && self.is_in_build_limit(pos)
-                    && chunk.section.contains_absolute_y(pos.0.y)
-            };
+            let is_valid_position =
+                |pos| chunk.contains_block_position(pos) && self.is_in_build_limit(pos);
             let pending: Vec<_> = {
                 let mut records = chunk
                     .pending_block_entities
@@ -8663,11 +8655,15 @@ impl World {
         }
     }
 
-    pub fn update_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+    pub(crate) fn sync_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
         self.level
             .read_chunk_sync(&entity.get_position().chunk_position(), |chunk| {
                 self.write_block_entities_to_chunk(chunk, std::slice::from_ref(entity));
             });
+    }
+
+    pub fn update_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        self.sync_block_entity(entity);
         self.broadcast_block_entity(entity);
     }
 
@@ -9826,20 +9822,6 @@ fn should_changed_state_keep_block_entity(old: BlockStateId, new: BlockStateId) 
     .any(|tag| old.to_block().has_tag(tag) && new.to_block().has_tag(tag))
 }
 
-fn block_entity_type_name(state_id: BlockStateId) -> Option<&'static str> {
-    use pumpkin_data::tag::{self, Taggable};
-
-    let (block, state) = BlockState::from_id_with_block(state_id);
-    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-        .get(usize::from(state.block_entity_type))
-        .copied()
-        // Beds have a Bedrock block actor even without a Java block entity type.
-        .or_else(|| {
-            (block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS))
-                .then_some("bed")
-        })
-}
-
 fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     block_entity.write_internal(&mut nbt);
@@ -9850,12 +9832,21 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 mod tests {
     use pumpkin_data::{
         Block,
-        block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
+        block_properties::{
+            BedPart, ChestLikeProperties, ChestType, HorizontalFacing,
+            WhiteBedLikeProperties as BedProperties,
+        },
+        item::Item,
+        item_stack::ItemStack,
     };
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_world::{chunk::io::Dirtiable, world::BlockFlags};
+    use pumpkin_world::{
+        chunk::{ChunkData, format::anvil::SingleChunkDataSerializer, io::Dirtiable},
+        world::BlockFlags,
+    };
+    use std::sync::Arc;
     use uuid::Uuid;
 
     use super::{
@@ -9987,20 +9978,22 @@ mod tests {
             .collect()
     }
 
-    fn load_test_chunk(
-        world: &super::World,
-        position: BlockPos,
-    ) -> std::sync::Arc<pumpkin_world::chunk::ChunkData> {
+    fn block_record(id: &str, pos: BlockPos) -> NbtCompound {
+        let mut nbt = record(None, id);
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        nbt
+    }
+
+    fn load_test_chunk(world: &super::World, position: BlockPos) -> Arc<ChunkData> {
         let pos = position.chunk_position();
-        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(pos.x, pos.y);
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
         world.level.loaded_chunks.insert(pos, chunk.clone());
         chunk
     }
 
-    fn pending_record(
-        chunk: &pumpkin_world::chunk::ChunkData,
-        position: BlockPos,
-    ) -> Option<NbtCompound> {
+    fn pending_record(chunk: &ChunkData, position: BlockPos) -> Option<NbtCompound> {
         chunk
             .pending_block_entities
             .lock()
@@ -10020,6 +10013,7 @@ mod tests {
         let pos = BlockPos::new(8, 64, 8);
         load_test_chunk(&world, pos);
         let mut params = LootContextParameters {
+            world: Some(&world),
             position: Some(pos.to_f64()),
             broken_block: Some(BrokenBlock {
                 position: pos,
@@ -10041,6 +10035,13 @@ mod tests {
         let drops = crate::block::collect_loot(&world, &Block::DIRT, &pos, &params);
         let dirt = drops.first().ok_or("missing dirt drop")?;
         assert!(dirt.get_data_component::<ContainerImpl>().is_none());
+        assert!(super::loot::evaluate_predicate_value(
+            &serde_json::json!({
+                "type": "location_check",
+                "predicate": { "block": { "blocks": "minecraft:shulker_box", "nbt": {} } }
+            }),
+            &params,
+        ));
         params.broken_block = None;
         let drops = crate::block::collect_loot(&world, &Block::SHULKER_BOX, &pos, &params);
         assert!(
@@ -10068,10 +10069,11 @@ mod tests {
         );
         assert_eq!(world.get_block(&position), &Block::MOVING_PISTON);
         assert!(world.get_block_entity(&position).is_none());
-        let mut nbt = record(None, "minecraft:piston");
+        let mut nbt = block_record("minecraft:piston", position.east());
+        world.add_block_entity_nbt(position, &nbt);
+        world.migrate_pending_block_entities(position.chunk_position());
+        assert!(pending_record(&chunk, position).is_none());
         nbt.put_int("x", position.0.x);
-        nbt.put_int("y", position.0.y);
-        nbt.put_int("z", position.0.z);
         nbt.put_float("progress", 1.0);
         nbt.put_int("RawMarker", 17);
         let piston = block_entity_from_nbt(&nbt).ok_or("invalid piston fixture")?;
@@ -10118,11 +10120,27 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn block_entity_misses_do_not_create_records_and_stale_owners_allow_breaks()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
-        use std::sync::Arc;
+
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::block::block_break::BlockBreakEvent,
+        };
+
+        struct CancelBreak;
+        impl EventRwHandler<BlockBreakEvent> for CancelBreak {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<crate::server::Server>,
+                event: &'a mut BlockBreakEvent,
+            ) -> BoxFuture<'a, ()> {
+                event.cancelled = true;
+                Box::pin(async {})
+            }
+        }
 
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
@@ -10191,6 +10209,15 @@ mod tests {
         assert_eq!(world.get_block(&position), &Block::AIR);
         assert!(world.get_registered_block_entity(&position).is_none());
         assert!(pending_record(&chunk, position).is_none());
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(CancelBreak), EventPriority::Normal, None);
+        chunk.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
+        chunk.mark_dirty(false);
+        assert!(!player.player().break_block(&position));
+        assert!(world.get_registered_block_entity(&position).is_none());
+        assert!(pending_record(&chunk, position).is_none());
+        assert!(!chunk.is_dirty());
         player.disconnect().await?;
         server.shutdown().await;
         Ok(())
@@ -10199,9 +10226,6 @@ mod tests {
     #[tokio::test]
     async fn placement_recovers_stale_records_and_preserves_valid_saved_data()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_world::chunk::{ChunkData, format::anvil::SingleChunkDataSerializer};
-
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let furnace = BlockPos::new(8, 64, 8);
@@ -10227,10 +10251,7 @@ mod tests {
                 "PumpkinCustomData",
             ),
         ] {
-            let mut stale = record(None, id);
-            stale.put_int("x", saved_position.0.x);
-            stale.put_int("y", saved_position.0.y);
-            stale.put_int("z", saved_position.0.z);
+            let mut stale = block_record(id, saved_position);
             stale.put_compound(data_key, custom_data.clone());
             world.add_block_entity_nbt(position, &stale);
             assert_eq!(world.get_block(&position), &Block::AIR);
@@ -10255,10 +10276,7 @@ mod tests {
             assert!(stored.get_compound("BukkitValues").is_none());
         }
 
-        let mut saved = record(None, ":barrel");
-        saved.put_int("x", barrel.0.x);
-        saved.put_int("y", barrel.0.y);
-        saved.put_int("z", barrel.0.z);
+        let mut saved = block_record(":barrel", barrel);
         saved.put_compound("BukkitValues", custom_data);
         pumpkin_inventory::sync_write_items_to_nbt(
             &[ItemStack::new(3, &Item::IRON_ORE)],
@@ -10295,8 +10313,6 @@ mod tests {
     #[tokio::test]
     async fn bed_placement_retains_both_bedrock_block_actors()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_data::block_properties::{BedPart, WhiteBedLikeProperties as BedProperties};
-
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let foot = BlockPos::new(8, 64, 8);
@@ -10319,10 +10335,7 @@ mod tests {
             .write_block_state_if(&foot, state, flags, |_| true)
             .ok_or("missing bed chunk")?;
         let owner = world.get_registered_block_entity(&foot);
-        let mut data = record(None, "minecraft:bed");
-        data.put_int("x", foot.0.x);
-        data.put_int("y", foot.0.y);
-        data.put_int("z", foot.0.z);
+        let mut data = block_record("minecraft:bed", foot);
         data.put_int("marker", 42);
         let restored = crate::block::entities::block_entity_from_nbt(&data).ok_or("missing bed")?;
         assert!(world.restore_block_entity(owner.as_ref(), &restored, &data));
@@ -10382,8 +10395,6 @@ mod tests {
     #[tokio::test]
     async fn block_entity_retention_follows_copper_families_and_repairs_missing_owners()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use std::sync::Arc;
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let pos = BlockPos::new(8, 64, 8);
@@ -10440,9 +10451,7 @@ mod tests {
     async fn delayed_removal_drains_only_the_outgoing_furnace()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
         use pumpkin_inventory::Inventory;
-        use std::sync::Arc;
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
@@ -10492,12 +10501,12 @@ mod tests {
     async fn replaced_placement_preserves_command_block_settings()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
-        use std::sync::{Arc, atomic::Ordering};
+        use std::sync::atomic::Ordering;
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         assert!(world.level_info.load().game_rules.send_command_feedback);
         let pos = BlockPos::new(8, 64, 8);
-        load_test_chunk(&world, pos);
+        let chunk = load_test_chunk(&world, pos);
         let state = Block::COMMAND_BLOCK.default_state.id;
         let flags = BlockFlags::NOTIFY_ALL;
         let change = world
@@ -10508,6 +10517,16 @@ mod tests {
         world.on_block_state_set(&pos, change, state, flags);
         assert!(!replacement.track_output.load(Ordering::Relaxed));
         assert!(world.is_registered_block_entity(&(replacement as Arc<dyn BlockEntity>)));
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.send_command_feedback = false;
+            info
+        });
+        world.set_block_state(&pos.east(), state, flags);
+        assert_eq!(
+            pending_record(&chunk, pos.east()).and_then(|nbt| nbt.get_bool("TrackOutput")),
+            Some(false)
+        );
         world.level.shutdown().await;
         Ok(())
     }
@@ -10516,7 +10535,6 @@ mod tests {
     async fn chest_placement_pairs_after_its_block_entity_is_reloaded()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::chest::ChestBlockEntity;
-        use std::sync::Arc;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
@@ -10564,7 +10582,6 @@ mod tests {
         use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava};
         use pumpkin_world::{
             ProtoChunk,
-            chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
             chunk_system::chunk_state::{Chunk, StagedChunkEnum},
         };
 
@@ -10577,10 +10594,13 @@ mod tests {
         saved.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
         saved.set_block_absolute_y(9, 64, 8, Block::BARREL.default_state.id);
         saved.set_block_absolute_y(7, 64, 8, Block::TEST_INSTANCE_BLOCK.default_state.id);
-        let mut barrel_nbt = record(None, "minecraft:barrel");
-        barrel_nbt.put_int("x", barrel.0.x);
-        barrel_nbt.put_int("y", barrel.0.y);
-        barrel_nbt.put_int("z", barrel.0.z);
+        let mut bed = BedProperties::default(&Block::RED_BED);
+        bed.facing = HorizontalFacing::South;
+        for (z, part) in [(8, BedPart::Foot), (9, BedPart::Head)] {
+            bed.part = part;
+            saved.set_block_absolute_y(8, 80, z, bed.to_state_id(&Block::RED_BED));
+        }
+        let mut barrel_nbt = block_record("minecraft:barrel", barrel);
         let mut custom = NbtCompound::new();
         custom.put_int("marker", 42);
         barrel_nbt.put_compound("PumpkinCustomData", custom);
@@ -10596,11 +10616,6 @@ mod tests {
             .child_tags
             .remove("PumpkinBlockEntityRecordsChecked");
         let legacy = ChunkData::from_bytes(&nbt.write(), chunk_pos)?;
-        assert_eq!(
-            legacy.legacy_block_entity_positions(),
-            Some(vec![furnace.west(), furnace, barrel])
-        );
-
         let mut proto = ProtoChunk::from_chunk_data(&legacy, &world.level.world_gen.load());
         proto.stage = StagedChunkEnum::Full;
         let mut chunk = Chunk::Proto(Box::new(proto));
@@ -10619,6 +10634,15 @@ mod tests {
         stale.put_int("x", air.0.x);
         world.add_block_entity_nbt(air, &stale);
         world.migrate_pending_block_entities(chunk_pos);
+        assert_eq!(
+            world
+                .bedrock_chunk_block_actors(&chunk)
+                .iter()
+                .filter(|actor| actor.get_string("id") == Some("Bed")
+                    && actor.get_byte("color") == Some(14))
+                .count(),
+            2
+        );
         world.index_test_instance_pois(chunk_pos);
         assert_eq!(
             world
@@ -10675,16 +10699,9 @@ mod tests {
         legacy.put_list("sections", sections);
         let mut records = Vec::new();
         for pos in misplaced {
-            let mut wrong = record(None, "minecraft:furnace");
-            wrong.put_int("x", pos.0.x);
-            wrong.put_int("y", pos.0.y);
-            wrong.put_int("z", pos.0.z);
-            records.push(NbtTag::Compound(wrong));
+            records.push(NbtTag::Compound(block_record("minecraft:furnace", *pos)));
         }
-        let mut valid = record(None, "minecraft:furnace");
-        valid.put_int("x", 0);
-        valid.put_int("y", 0);
-        valid.put_int("z", 0);
+        let mut valid = block_record("minecraft:furnace", BlockPos::new(0, 0, 0));
         let mut custom = NbtCompound::new();
         custom.put_int("marker", 42);
         valid.put_compound("PumpkinCustomData", custom);
@@ -10698,12 +10715,10 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_nbt::Nbt;
         use pumpkin_world::chunk::{
-            ChunkData,
-            format::{anvil::SingleChunkDataSerializer, pump::PumpFile},
-            io::{Dirtiable, FileIO, LoadedData, file_manager::ChunkFileManager},
+            format::pump::PumpFile,
+            io::{FileIO, LoadedData, file_manager::ChunkFileManager},
             palette::BlockPalette,
         };
-        use std::sync::Arc;
 
         // Sixteen full sections reach the old decoder limit. Recovery must save the next one too.
         const FULL_SECTIONS: i32 = 17;
@@ -10726,11 +10741,12 @@ mod tests {
             &Nbt::from(legacy).write(),
             chunk_pos,
         )?);
-        assert!(
-            misplaced
-                .iter()
-                .all(|pos| pending_record(&chunk, *pos).is_some())
-        );
+        let converted = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
+        for pos in misplaced {
+            assert!(pending_record(&chunk, pos).is_some());
+            assert!(pending_record(&converted, pos).is_none());
+        }
+        assert!(pending_record(&converted, BlockPos::new(0, 0, 0)).is_some());
         assert!(!chunk.is_dirty());
 
         world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
