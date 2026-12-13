@@ -824,7 +824,13 @@ impl Raid {
                     self.post_raid_ticks += 1;
                 } else {
                     self.status = RaidStatus::Victory;
-                    let effect = Effect::new(&StatusEffect::HERO_OF_THE_VILLAGE, 48000, (self.raid_omen_level - 1).max(0) as u8).without_particles().blend();
+                    let effect = Effect::new(
+                        &StatusEffect::HERO_OF_THE_VILLAGE,
+                        48000,
+                        (self.raid_omen_level - 1).max(0) as u8,
+                    )
+                    .without_particles()
+                    .blend();
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
