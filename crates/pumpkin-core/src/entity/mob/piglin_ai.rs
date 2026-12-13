@@ -2773,6 +2773,11 @@ mod tests {
             crate::entity::ageable::AgeableMob::set_baby(hoglin, true);
         }
         world.spawn_entity(ride_target.clone());
+        baby_piglin.mob_entity.living_entity.damage(
+            baby_piglin.as_ref(),
+            1.0,
+            pumpkin_data::damage::DamageType::GENERIC,
+        );
         baby_piglin
             .mob_entity
             .with_brain(baby_piglin.as_ref(), |brain| {
