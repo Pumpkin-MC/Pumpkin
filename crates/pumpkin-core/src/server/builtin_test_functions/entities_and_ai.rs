@@ -1,8 +1,13 @@
-use pumpkin_data::Block;
-use pumpkin_gametest::{GameTestContext, GameTestResult};
+use pumpkin_data::{Block, entity::EntityType, item::Item, item_stack::ItemStack};
+use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     GameMode,
-    math::{position::BlockPos, vector3::Vector3},
+    math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
+};
+
+use crate::{
+    entity::{Entity, EntityBase, ageable::AgeableMob, mob::hoglin::HoglinEntity},
+    server::server_test_manager::server_world,
 };
 
 pub(super) async fn test_item_entities_merge(test: GameTestContext) -> GameTestResult<()> {
@@ -98,5 +103,81 @@ async fn assert_stays_when_player_is_far(
         .then_idle(10)
         .then_execute(move |test| async move { test.assert_entity_present(entity).await })
         .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_hoglin_breeding(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(7, 5, 7).await?;
+    test.build_floor(7, 7, &Block::CRIMSON_NYLIUM).await?;
+
+    let feeder = test
+        .spawn_simulated_player(
+            "HoglinBreeder",
+            Vector3::new(1.5, 1.0, 3.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_name(feeder.name())
+        .ok_or_else(|| GameTestError::World("Simulated player not in world".to_string()))?;
+    let parents = [3.0, 4.75].map(|x| {
+        HoglinEntity::new(Entity::new(
+            world.clone(),
+            test.absolute_vec(Vector3::new(x, 1.0, 3.5)),
+            &EntityType::HOGLIN,
+        ))
+    });
+    let parent_ids = parents
+        .each_ref()
+        .map(|parent| parent.get_entity().entity_id);
+    let mut wrong_food = ItemStack::new(1, &Item::WARPED_FUNGUS);
+    test.assert_true(
+        !EntityBase::interact(parents[0].as_ref(), &player, &mut wrong_food)
+            && !wrong_food.is_empty(),
+        "A hoglin accepted warped fungus as food",
+    )?;
+    for parent in &parents {
+        test.assert_true(world.spawn_entity(parent.clone()), "Could not spawn hoglin")?;
+        let mut food = ItemStack::new(1, &Item::CRIMSON_FUNGUS);
+        test.assert_true(
+            EntityBase::interact(parent.as_ref(), &player, &mut food) && food.is_empty(),
+            "An adult hoglin did not eat crimson fungus",
+        )?;
+    }
+
+    let (min, max) = test.absolute_bounds();
+    let bounds = BoundingBox::new(min, max);
+    test.start_sequence()
+        .then_wait_until(move |test| {
+            let world = world.clone();
+            let player = player.clone();
+            async move {
+                let baby = world
+                    .get_entities_at_box(&bounds)
+                    .into_iter()
+                    .find(|entity| {
+                        entity.get_entity().entity_type == &EntityType::HOGLIN
+                            && !parent_ids.contains(&entity.get_entity().entity_id)
+                    });
+                let Some(baby) = baby
+                    .as_deref()
+                    .and_then(|entity| entity.cast_any().downcast_ref::<HoglinEntity>())
+                else {
+                    return test.assert_true(false, "Hoglins have not bred yet");
+                };
+                let age = baby.get_age();
+                test.assert_true(age < 0, "Newborn hoglin was not a baby")?;
+                let mut food = ItemStack::new(1, &Item::CRIMSON_FUNGUS);
+                test.assert_true(
+                    EntityBase::interact(baby, &player, &mut food)
+                        && food.is_empty()
+                        && baby.get_age() > age,
+                    "Crimson fungus did not age the baby hoglin",
+                )
+            }
+        })
+        .then_succeed();
+
     Ok(())
 }
