@@ -581,6 +581,10 @@ impl Mob for ShulkerEntity {
         false
     }
 
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
     fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         self.mob_entity.living_entity.is_alive()
     }
