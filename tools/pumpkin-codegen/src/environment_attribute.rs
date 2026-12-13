@@ -150,6 +150,14 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
     },
     AttributeDef {
         id: 17,
+        name: "visual/has_sky_occluder",
+        attr_type: "Boolean",
+        syncable: true,
+        positional: true,
+        spatially_interpolated: false,
+    },
+    AttributeDef {
+        id: 18,
         name: "visual/block_light_tint",
         attr_type: "RgbColor",
         syncable: true,
@@ -157,7 +165,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: true,
     },
     AttributeDef {
-        id: 18,
+        id: 19,
         name: "visual/sky_light_color",
         attr_type: "RgbColor",
         syncable: true,
@@ -165,7 +173,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: true,
     },
     AttributeDef {
-        id: 19,
+        id: 20,
         name: "visual/sky_light_factor",
         attr_type: "Float",
         syncable: true,
@@ -173,7 +181,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: true,
     },
     AttributeDef {
-        id: 20,
+        id: 21,
         name: "visual/night_vision_color",
         attr_type: "RgbColor",
         syncable: true,
@@ -181,7 +189,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: true,
     },
     AttributeDef {
-        id: 21,
+        id: 22,
         name: "visual/ambient_light_color",
         attr_type: "RgbColor",
         syncable: true,
@@ -189,7 +197,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: true,
     },
     AttributeDef {
-        id: 22,
+        id: 23,
         name: "visual/default_dripstone_particle",
         attr_type: "Particle",
         syncable: true,
@@ -197,7 +205,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 23,
+        id: 24,
         name: "visual/ambient_particles",
         attr_type: "AmbientParticles",
         syncable: true,
@@ -205,7 +213,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 24,
+        id: 25,
         name: "audio/background_music",
         attr_type: "BackgroundMusic",
         syncable: true,
@@ -213,7 +221,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 25,
+        id: 26,
         name: "audio/music_volume",
         attr_type: "Float",
         syncable: true,
@@ -221,7 +229,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 26,
+        id: 27,
         name: "audio/ambient_sounds",
         attr_type: "AmbientSounds",
         syncable: true,
@@ -229,7 +237,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 27,
+        id: 28,
         name: "audio/firefly_bush_sounds",
         attr_type: "Boolean",
         syncable: true,
@@ -237,7 +245,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 28,
+        id: 29,
         name: "gameplay/sky_light_level",
         attr_type: "Float",
         syncable: true,
@@ -245,7 +253,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 29,
+        id: 30,
         name: "gameplay/can_start_raid",
         attr_type: "Boolean",
         syncable: false,
@@ -253,7 +261,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 30,
+        id: 31,
         name: "gameplay/water_evaporates",
         attr_type: "Boolean",
         syncable: true,
@@ -261,7 +269,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 31,
+        id: 32,
         name: "gameplay/bed_rule",
         attr_type: "BedRule",
         syncable: false,
@@ -269,7 +277,15 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 32,
+        id: 33,
+        name: "gameplay/straw_bed_rule",
+        attr_type: "BedRule",
+        syncable: false,
+        positional: true,
+        spatially_interpolated: false,
+    },
+    AttributeDef {
+        id: 34,
         name: "gameplay/respawn_anchor_works",
         attr_type: "Boolean",
         syncable: false,
@@ -277,7 +293,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 33,
+        id: 35,
         name: "gameplay/nether_portal_spawns_piglin",
         attr_type: "Boolean",
         syncable: false,
@@ -285,7 +301,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 34,
+        id: 36,
         name: "gameplay/fast_lava",
         attr_type: "Boolean",
         syncable: true,
@@ -293,7 +309,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 35,
+        id: 37,
         name: "gameplay/increased_fire_burnout",
         attr_type: "Boolean",
         syncable: false,
@@ -301,7 +317,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 36,
+        id: 38,
         name: "gameplay/eyeblossom_open",
         attr_type: "TriState",
         syncable: false,
@@ -309,7 +325,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 37,
+        id: 39,
         name: "gameplay/turtle_egg_hatch_chance",
         attr_type: "Float",
         syncable: false,
@@ -317,7 +333,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 38,
+        id: 40,
         name: "gameplay/piglins_zombify",
         attr_type: "Boolean",
         syncable: true,
@@ -325,7 +341,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 39,
+        id: 41,
         name: "gameplay/snow_golem_melts",
         attr_type: "Boolean",
         syncable: false,
@@ -333,7 +349,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 40,
+        id: 42,
         name: "gameplay/creaking_active",
         attr_type: "Boolean",
         syncable: true,
@@ -341,7 +357,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 41,
+        id: 43,
         name: "gameplay/surface_slime_spawn_chance",
         attr_type: "Float",
         syncable: false,
@@ -349,7 +365,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 42,
+        id: 44,
         name: "gameplay/cat_waking_up_gift_chance",
         attr_type: "Float",
         syncable: false,
@@ -357,7 +373,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 43,
+        id: 45,
         name: "gameplay/bees_stay_in_hive",
         attr_type: "Boolean",
         syncable: false,
@@ -365,7 +381,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 44,
+        id: 46,
         name: "gameplay/monsters_burn",
         attr_type: "Boolean",
         syncable: false,
@@ -373,7 +389,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 45,
+        id: 47,
         name: "gameplay/can_pillager_patrol_spawn",
         attr_type: "Boolean",
         syncable: false,
@@ -381,7 +397,23 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 46,
+        id: 48,
+        name: "gameplay/natural_mob_spawns",
+        attr_type: "MobSpawnSettings",
+        syncable: false,
+        positional: true,
+        spatially_interpolated: false,
+    },
+    AttributeDef {
+        id: 49,
+        name: "gameplay/creature_world_gen_spawn_probability",
+        attr_type: "Float",
+        syncable: false,
+        positional: true,
+        spatially_interpolated: false,
+    },
+    AttributeDef {
+        id: 50,
         name: "gameplay/villager_activity",
         attr_type: "Activity",
         syncable: false,
@@ -389,7 +421,7 @@ const STATIC_ATTRIBUTES: &[AttributeDef] = &[
         spatially_interpolated: false,
     },
     AttributeDef {
-        id: 47,
+        id: 51,
         name: "gameplay/baby_villager_activity",
         attr_type: "Activity",
         syncable: false,
@@ -723,6 +755,7 @@ pub fn build() -> TokenStream {
             AmbientParticles,
             BackgroundMusic,
             AmbientSounds,
+            MobSpawnSettings,
             Integer,
         }
 

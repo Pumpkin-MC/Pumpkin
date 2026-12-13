@@ -8,7 +8,6 @@ use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::chunk::Biome;
-use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::{EntityType, MobCategory, SpawnLocation};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Block::{
@@ -392,8 +391,10 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        let biome = base_entity.current_biome.load();
-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+        if let Some(cost) = world
+            .environment_attributes()
+            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
+        {
             self.spawn_potential.add_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
@@ -419,8 +420,10 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        let biome = base_entity.current_biome.load();
-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+        if let Some(cost) = world
+            .environment_attributes()
+            .get_natural_mob_spawn_cost(entity_type, &entity_pos)
+        {
             self.spawn_potential.remove_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
@@ -455,8 +458,10 @@ impl SpawnState {
             }
             let chunk_pos = base_entity.chunk_pos.load();
             let entity_pos = base_entity.block_pos.load();
-            let biome = base_entity.current_biome.load();
-            if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+            if let Some(cost) = world
+                .environment_attributes()
+                .get_natural_mob_spawn_cost(entity_type, &entity_pos)
+            {
                 potential.add_charge(&entity_pos, cost.charge);
             }
             if entity.get_mob().is_some() || entity_type.mob {
@@ -494,10 +499,9 @@ impl SpawnState {
         pos: &BlockPos,
         world: &Arc<World>,
     ) -> bool {
-        let biome = world.level.get_rough_biome(pos);
-        biome
-            .spawn_costs
-            .get(entity_type.resource_name)
+        world
+            .environment_attributes()
+            .get_natural_mob_spawn_cost(entity_type, pos)
             .is_none_or(|cost| {
                 self.spawn_potential
                     .get_potential_energy_change(pos, cost.charge)
@@ -971,8 +975,8 @@ pub fn is_right_distance_to_player_and_spawn_point(
         return false;
     }
 
-    if world.dimension == Dimension::OVERWORLD {
-        let level_info = world.level_info.load();
+    let level_info = world.level_info.load();
+    if level_info.spawn_dimension == world.dimension.minecraft_name {
         let dx = f64::from(level_info.spawn_x - pos.0.x);
         let dy = (f64::from(level_info.spawn_y) + 0.5) - f64::from(pos.0.y);
         let dz = f64::from(level_info.spawn_z - pos.0.z);
@@ -1052,20 +1056,9 @@ fn mobs_at(world: &World, category: &'static MobCategory, pos: &BlockPos) -> &'s
         return spawns;
     }
 
-    let biome = world.level.get_rough_biome(pos);
-    match category.id {
-        id if id == MobCategory::MONSTER.id => biome.spawners.monster,
-        id if id == MobCategory::CREATURE.id => biome.spawners.creature,
-        id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
-        id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
-        id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
-            biome.spawners.underground_water_creature
-        }
-        id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
-        id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
-        id if id == MobCategory::MISC.id => biome.spawners.misc,
-        _ => biome.spawners.misc,
-    }
+    world
+        .environment_attributes()
+        .get_natural_mob_spawners(category, pos)
 }
 
 #[must_use]
@@ -1105,8 +1098,7 @@ fn get_random_spawn_mob_at_with_rng<R: rand::Rng + ?Sized>(
 ) -> Option<&'static Spawner> {
     if category == &MobCategory::WATER_AMBIENT
         && world
-            .level
-            .get_rough_biome(block_pos)
+            .get_biome(block_pos)
             .has_tag(&MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS)
         && rng.random::<f32>() < 0.98f32
     {
@@ -1362,6 +1354,62 @@ mod tests {
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),
             1
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawn_distance_uses_the_configured_respawn_dimension()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let mut info = (**world.level_info.load()).clone();
+        let pos = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
+        let allowed = || {
+            is_right_distance_to_player_and_spawn_point(&world, &pos, &pos.chunk_position(), 625.0)
+        };
+        assert!(allowed());
+        info.spawn_dimension = world.dimension.minecraft_name.to_owned();
+        world.level_info.store(Arc::new(info));
+        assert!(!allowed());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stationary_mob_uses_spawn_cost_from_newly_loaded_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = BlockPos::new(0, 64, 5);
+        let mob: Arc<dyn EntityBase> = from_type(
+            &EntityType::ENDERMAN,
+            Vector3::new(0.5, 64.0, 5.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let entities = ArcSwap::from_pointee(vec![mob]);
+        // Vanilla 26.4 BiomeManager with seed 0 selects quart (-1, 16, 0).
+        let chunk = ChunkData::empty_sync(-1, 0);
+        chunk
+            .section
+            .biome_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[8]
+            .set(3, 0, 0, Biome::WARPED_FOREST.id);
+        world.level.loaded_chunks.insert(Vector2::new(-1, 0), chunk);
+        let state = SpawnState::new(289, &entities, &world);
+        assert!(!state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
         world.level.shutdown().await;
         Ok(())
     }

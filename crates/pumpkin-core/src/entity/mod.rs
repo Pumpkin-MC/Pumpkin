@@ -1960,7 +1960,7 @@ impl Entity {
 
         let current_biome = world
             .level
-            .get_rough_biome(&BlockPos::new(floor_x, floor_y, floor_z));
+            .get_biome(&BlockPos::new(floor_x, floor_y, floor_z));
 
         let bounding_box = EntityBoundingBox::new(
             &world,
@@ -2080,7 +2080,7 @@ impl Entity {
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
         let block_pos = self.block_pos.load();
-        let biome = world.level.get_rough_biome(&block_pos);
+        let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
@@ -2465,7 +2465,7 @@ impl Entity {
                 self.block_pos.store(new_bp);
 
                 let world = self.world.load();
-                let biome = world.level.get_rough_biome(&new_bp);
+                let biome = world.level.get_biome(&new_bp);
                 self.current_biome.store(Arc::new(biome));
                 self.last_biome_update_pos.store(new_bp);
 
