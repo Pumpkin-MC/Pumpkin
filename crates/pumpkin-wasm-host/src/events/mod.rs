@@ -1106,6 +1106,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_entity_potion_effect
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::events::entity::EntityAttributeChangeEvent,
+        get_entity_attribute_change,
+        set_entity_attribute_change
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::events::entity::EntitySpellCastEvent,
         get_entity_spell_cast,
         set_entity_spell_cast

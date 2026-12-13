@@ -38,6 +38,7 @@ use crate::{
         EntityPortalEvent as EntityPortalEventData,
         EntityPortalExitEvent as EntityPortalExitEventData,
         EntityPoseChangeEvent as EntityPoseChangeEventData,
+        EntityAttributeChangeEvent as EntityAttributeChangeEventData,
         EntityPotionEffectEvent as EntityPotionEffectEventData,
         EntityRegainHealthEvent as EntityRegainHealthEventData,
         EntityRemoveEvent as EntityRemoveEventData,
@@ -67,6 +68,7 @@ use crate::{
         SheepRegrowWoolEvent as SheepRegrowWoolEventData, SlimeSplitEvent as SlimeSplitEventData,
         SpawnerSpawnEvent as SpawnerSpawnEventData,
         StriderTemperatureChangeEvent as StriderTemperatureChangeEventData,
+        AttributeAction as WitAttributeAction, AttributeCause as WitAttributeCause,
         EffectAction as WitEffectAction, EffectCause as WitEffectCause,
         TargetReason as WitTargetReason, TrialSpawnerSpawnEvent as TrialSpawnerSpawnEventData,
         VillagerAcquireTradeEvent as VillagerAcquireTradeEventData,
@@ -102,6 +104,7 @@ use pumpkin_core::plugin::entity::{
     entity_portal_enter::EntityPortalEnterEvent,
     entity_portal_exit::EntityPortalExitEvent,
     entity_pose_change::EntityPoseChangeEvent,
+    entity_attribute_change::{AttributeAction, AttributeCause, EntityAttributeChangeEvent},
     entity_potion_effect::{EffectAction, EffectCause, EntityPotionEffectEvent},
     entity_regain_health::EntityRegainHealthEvent,
     entity_remove::EntityRemoveEvent,
@@ -603,6 +606,52 @@ impl ToFromWasmEvent
             reason: from_wit_target_reason(data.reason),
             cancelled: data.cancelled,
         }
+    }
+}
+
+const fn to_wit_attribute_action(value: AttributeAction) -> WitAttributeAction {
+    match value {
+        AttributeAction::SetBase => WitAttributeAction::SetBase,
+        AttributeAction::AddModifier => WitAttributeAction::AddModifier,
+        AttributeAction::RemoveModifier => WitAttributeAction::RemoveModifier,
+    }
+}
+
+const fn from_wit_attribute_action(value: WitAttributeAction) -> AttributeAction {
+    match value {
+        WitAttributeAction::SetBase => AttributeAction::SetBase,
+        WitAttributeAction::AddModifier => AttributeAction::AddModifier,
+        WitAttributeAction::RemoveModifier => AttributeAction::RemoveModifier,
+    }
+}
+
+const fn to_wit_attribute_cause(value: AttributeCause) -> WitAttributeCause {
+    match value {
+        AttributeCause::Breed => WitAttributeCause::Breed,
+        AttributeCause::Command => WitAttributeCause::Command,
+        AttributeCause::Effect => WitAttributeCause::Effect,
+        AttributeCause::Enchantment => WitAttributeCause::Enchantment,
+        AttributeCause::Equipment => WitAttributeCause::Equipment,
+        AttributeCause::Mob => WitAttributeCause::Mob,
+        AttributeCause::Plugin => WitAttributeCause::Plugin,
+        AttributeCause::Spawn => WitAttributeCause::Spawn,
+        AttributeCause::Sprint => WitAttributeCause::Sprint,
+        AttributeCause::Unknown => WitAttributeCause::Unknown,
+    }
+}
+
+const fn from_wit_attribute_cause(value: WitAttributeCause) -> AttributeCause {
+    match value {
+        WitAttributeCause::Breed => AttributeCause::Breed,
+        WitAttributeCause::Command => AttributeCause::Command,
+        WitAttributeCause::Effect => AttributeCause::Effect,
+        WitAttributeCause::Enchantment => AttributeCause::Enchantment,
+        WitAttributeCause::Equipment => AttributeCause::Equipment,
+        WitAttributeCause::Mob => AttributeCause::Mob,
+        WitAttributeCause::Plugin => AttributeCause::Plugin,
+        WitAttributeCause::Spawn => AttributeCause::Spawn,
+        WitAttributeCause::Sprint => AttributeCause::Sprint,
+        WitAttributeCause::Unknown => AttributeCause::Unknown,
     }
 }
 
@@ -1218,6 +1267,44 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
             cause: from_wit_effect_cause(data.cause),
             old_duration: data.old_duration,
             old_amplifier: data.old_amplifier,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl ToFromWasmEvent for EntityAttributeChangeEvent {
+    type Wit = EntityAttributeChangeEventData;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            attribute: crate::item_stack::to_wit_attribute(self.attribute),
+            action: to_wit_attribute_action(self.action),
+            cause: to_wit_attribute_cause(self.cause),
+            value: self.value,
+            modifier_id: self.modifier_id.clone(),
+            operation: self.operation.map(crate::living_entity::to_wit_modifier_op),
+            old_value: self.old_value,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+        self.value = data.value;
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            attribute: crate::living_entity::from_wit_attribute(data.attribute),
+            action: from_wit_attribute_action(data.action),
+            cause: from_wit_attribute_cause(data.cause),
+            value: data.value,
+            modifier_id: data.modifier_id,
+            operation: data.operation.map(crate::living_entity::from_wit_modifier_op),
+            old_value: data.old_value,
             cancelled: data.cancelled,
         }
     }

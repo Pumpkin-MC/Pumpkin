@@ -10,6 +10,7 @@ interface event {
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
     use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
     use uuid.{uuid};
+    use attributes.{attribute, modifier-operation};
     use java-dialogs.{dialog};
 
     variant serverbound-packet {
@@ -820,6 +821,56 @@ interface event {
         /// The effect the entity has now, if any.
         old-duration: option<s32>,
         old-amplifier: option<u8>,
+        cancelled: bool
+    }
+
+    /// What changes on the attribute.
+    enum attribute-action {
+        /// The base value changes.
+        set-base,
+        /// A modifier is added, or replaces one with the same id.
+        add-modifier,
+        /// A modifier is taken away.
+        remove-modifier,
+    }
+
+    /// Why the attribute changes.
+    enum attribute-cause {
+        /// A foal inheriting its parents' stats.
+        breed,
+        command,
+        /// A status effect starting or ending.
+        effect,
+        /// An enchantment, e.g. efficiency on the held tool.
+        enchantment,
+        /// An item put on or taken off.
+        equipment,
+        /// A mob's own behaviour, e.g. an angry enderman or a drinking witch.
+        mob,
+        plugin,
+        /// Random stats or bonuses rolled when a mob spawns.
+        spawn,
+        /// Starting or stopping to sprint.
+        sprint,
+        unknown,
+    }
+
+    /// Fired before an attribute's base value or one of its modifiers changes.
+    ///
+    /// Cancelling keeps the attribute as it is. `value` may be changed for `set-base` and
+    /// `add-modifier`.
+    record entity-attribute-change-event {
+        entity-id: s32,
+        attribute: attribute,
+        action: attribute-action,
+        cause: attribute-cause,
+        /// The new base value, or the modifier's amount.
+        value: f64,
+        /// The modifier's id and operation, for modifier actions.
+        modifier-id: option<string>,
+        operation: option<modifier-operation>,
+        /// The base value before, or the amount of the modifier being replaced or removed.
+        old-value: option<f64>,
         cancelled: bool
     }
 
@@ -2380,6 +2431,7 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        entity-attribute-change,
     }
 
     resource event {
@@ -3236,5 +3288,8 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-entity-attribute-change: func() -> result<entity-attribute-change-event>;
+        set-entity-attribute-change: func(data: entity-attribute-change-event) -> result;
     }
 }
