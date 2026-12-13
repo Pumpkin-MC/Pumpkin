@@ -239,6 +239,8 @@ mod tests {
                         mode,
                     )
                     .await?;
+                // The random world spawn can put this position inside spawn protection.
+                player.set_permission_level(pumpkin_util::PermissionLvl::Four)?;
                 player.player().inventory().set_stack_in_hand(
                     pumpkin_util::Hand::Right,
                     ItemStack::new(1, &Item::IRON_PICKAXE),
