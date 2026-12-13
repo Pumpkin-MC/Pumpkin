@@ -25,7 +25,7 @@ use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, collect_loot},
+    block::{ExplodeArgs, finish_loot, roll_loot},
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -1016,27 +1016,32 @@ impl<'a> Explosion<'a> {
                 for pos in &blocks {
                     // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
                     let (block, state) = world.get_block_and_state(pos);
-                    let infested = block.id.host_by_infested().is_some();
-                    if state.is_air()
-                        || (infested
-                            && world
-                                .write_block_state_if(pos, BlockStateId::AIR, |id| id == state.id)
-                                .is_none())
-                    {
+                    if state.is_air() {
                         continue;
                     }
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
-                    if drop_items {
+                    let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),
                             // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
                             position: Some(pos.to_centered_f64()),
                             ..base_params.clone()
                         };
-                        for stack in collect_loot(world, block, pos, &params) {
+                        roll_loot(world, block, &params)
+                    });
+                    let infested = block.id.host_by_infested().is_some();
+                    if infested
+                        && world
+                            .write_block_state_if(pos, BlockStateId::AIR, |id| id == state.id)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    if let Some(items) = items {
+                        for stack in finish_loot(world, block, pos, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }

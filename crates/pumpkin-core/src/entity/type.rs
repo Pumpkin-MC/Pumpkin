@@ -556,13 +556,24 @@ pub fn check_spawn_rules(
 
     // Endermite & Silverfish
     if id == EntityType::ENDERMITE.id || id == EntityType::SILVERFISH.id {
+        const PLAYER_RANGE: f64 = 5.0;
         if !mob::MobEntity::check_any_light_monster_spawn_rules(entity_type, world, pos, reason) {
             return false;
         }
+        let center = pos.to_centered_f64();
         return reason.is_spawner()
             || world
                 .world()
-                .get_nearest_player(pos.to_centered_f64(), 5.0, |player| !player.is_spectator())
+                .get_nearest_player(center, PLAYER_RANGE, |player| {
+                    !player.is_spectator()
+                        && !player.is_creative()
+                        && player
+                            .get_entity()
+                            .pos
+                            .load()
+                            .squared_distance_to_vec(&center)
+                            < PLAYER_RANGE * PLAYER_RANGE
+                })
                 .is_none();
     }
 

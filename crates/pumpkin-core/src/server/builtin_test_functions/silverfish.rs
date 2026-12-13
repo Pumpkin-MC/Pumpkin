@@ -52,6 +52,11 @@ pub(super) async fn test_silverfish_wakes_friends(
     mob_griefing: bool,
 ) -> GameTestResult<()> {
     spawn_in_cell(&test, Block::OAK_PLANKS.default_state.id).await?;
+    // The scan crosses the test structure's border. Keep chunk generation outside the timed sequence.
+    let center = test.absolute_pos(&CELL);
+    test.world()
+        .test_area_loaded_and_ticking(&center.add(-10, -5, -10), &center.add(11, 6, 11))
+        .await;
     let nest = BlockPos::new(4, 1, 1);
     let infested = HORIZONTAL.to_state_id(&Block::INFESTED_DEEPSLATE);
     test.set_block_default(&nest.down(), &Block::OAK_PLANKS)
