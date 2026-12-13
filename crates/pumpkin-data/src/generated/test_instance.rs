@@ -576,6 +576,15 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
         )),
+        "pumpkin:slime_hurts_iron_golem_on_contact" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_hurts_iron_golem_on_contact.json"
+        )),
+        "pumpkin:slime_scales_in_place" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_scales_in_place.json"
+        )),
+        "pumpkin:slime_splits_into_named_halves" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_splits_into_named_halves.json"
+        )),
         "pumpkin:smoker_cooks_raw_beef" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/smoker_cooks_raw_beef.json"
         )),
@@ -665,6 +674,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:trapdoor_wooden_variants_redstone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/trapdoor_wooden_variants_redstone.json"
+        )),
+        "pumpkin:trial_spawner_loads_slime_data" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/trial_spawner_loads_slime_data.json"
         )),
         "pumpkin:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_entity_collision.json"
@@ -929,6 +941,9 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_is_ephemeral",
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:slime_hurts_iron_golem_on_contact",
+        "pumpkin:slime_scales_in_place",
+        "pumpkin:slime_splits_into_named_halves",
         "pumpkin:smoker_cooks_raw_beef",
         "pumpkin:snow_golem_horizontal_pattern_spawns",
         "pumpkin:snow_golem_pattern_spawns",
@@ -959,6 +974,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:tnt_redstone_ignites",
         "pumpkin:torch_and_soul_torch_break_without_support",
         "pumpkin:trapdoor_wooden_variants_redstone",
+        "pumpkin:trial_spawner_loads_slime_data",
         "pumpkin:tripwire_entity_collision",
         "pumpkin:villager_stays_when_player_is_far",
         "pumpkin:vindicator_ignores_baby_villager",

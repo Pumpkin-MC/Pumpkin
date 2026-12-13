@@ -1,0 +1,220 @@
+use std::sync::Arc;
+
+use pumpkin_data::{Block, attributes::Attributes};
+use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::{
+    math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
+    text::{TextComponent, color::NamedColor},
+};
+
+use crate::{
+    block::entities::trial_spawner::{SpawnData, TrialSpawner},
+    entity::{EntityBase, mob::cube_mob::CubeMob},
+    server::server_test_manager::server_world,
+    world::scoreboard::{CollisionRule, NameTagVisibility, Team},
+};
+
+const ARENA_SIZE: i32 = 9;
+const CENTER: Vector3<f64> = Vector3::new(4.5, 1.0, 4.5);
+
+async fn spawn_without_ai(
+    test: &GameTestContext,
+    name: &str,
+) -> GameTestResult<Arc<dyn EntityBase>> {
+    let handle = test.spawn_entity(name, CENTER).await?;
+    handle.set_no_ai(true)?;
+    server_world(test)?
+        .get_entity_by_id(handle.entity_id())
+        .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
+}
+
+fn cube(entity: &dyn EntityBase) -> GameTestResult<&dyn CubeMob> {
+    entity
+        .get_mob()
+        .and_then(|mob| mob.as_cube_mob())
+        .ok_or_else(|| GameTestError::World("Entity is not a cube mob".to_string()))
+}
+
+fn team(name: &str) -> Team {
+    Team {
+        name: name.to_string(),
+        display_name: TextComponent::text(name.to_string()),
+        options: 0,
+        nametag_visibility: NameTagVisibility::Always,
+        collision_rule: CollisionRule::Always,
+        color: NamedColor::White,
+        player_prefix: TextComponent::empty(),
+        player_suffix: TextComponent::empty(),
+        players: Vec::new(),
+    }
+}
+
+pub(super) async fn test_slime_splits_into_named_halves(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(ARENA_SIZE, 7, ARENA_SIZE).await?;
+    test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
+        .await?;
+
+    let slime = spawn_without_ai(&test, "minecraft:slime").await?;
+    cube(slime.as_ref())?.set_size(4, true);
+    slime.set_custom_name(TextComponent::text("Splitter"));
+    let parent_id = slime.get_entity().entity_id;
+
+    let world = server_world(&test)?;
+    let team_name = format!("slimes_{parent_id}");
+    world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .add_team(&*world, team(&team_name));
+    slime.get_entity().join_team(&team_name);
+    slime.kill(slime.as_ref());
+
+    let center = test.absolute_vec(CENTER);
+    test.succeed_when(move |test| {
+        let world = world.clone();
+        let team_name = team_name.clone();
+        async move {
+            let halves: Vec<_> = world
+                .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))
+                .into_iter()
+                .filter(|entity| {
+                    entity.get_entity().entity_id != parent_id && cube(entity.as_ref()).is_ok()
+                })
+                .collect();
+            test.assert_true(
+                (2..=4).contains(&halves.len()),
+                "The slime has not split into two to four slimes",
+            )?;
+            for half in halves {
+                test.assert_true(
+                    cube(half.as_ref())?.get_size() == 2,
+                    "A split slime does not have half the size",
+                )?;
+                test.assert_true(
+                    half.get_entity().custom_name.load().is_some(),
+                    "A split slime lost the name of its parent",
+                )?;
+                test.assert_true(
+                    half.get_team_name().as_ref() == Some(&team_name),
+                    "A split slime left the team of its parent",
+                )?;
+            }
+            Ok(())
+        }
+    })?;
+    Ok(())
+}
+
+pub(super) async fn test_slime_hurts_iron_golem_on_contact(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(ARENA_SIZE, 7, ARENA_SIZE).await?;
+    test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
+        .await?;
+
+    let golem = spawn_without_ai(&test, "minecraft:iron_golem").await?;
+    let slime = test.spawn_entity("minecraft:slime", CENTER).await?;
+    let slime = server_world(&test)?
+        .get_entity_by_id(slime.entity_id())
+        .ok_or_else(|| GameTestError::World("Spawned slime is missing".to_string()))?;
+    cube(slime.as_ref())?.set_size(2, true);
+
+    test.succeed_when(move |test| {
+        let golem = golem.clone();
+        async move {
+            test.assert_true(
+                golem
+                    .get_living_entity()
+                    .is_some_and(|living| living.health.load() < living.get_max_health()),
+                "The slime has not hurt the iron golem",
+            )
+        }
+    })?;
+    Ok(())
+}
+
+pub(super) async fn test_slime_scales_in_place(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(ARENA_SIZE, 7, ARENA_SIZE).await?;
+    test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
+        .await?;
+    for (y, z) in (1..=3).flat_map(|y| (3..=5).map(move |z| (y, z))) {
+        test.set_block_default(&BlockPos::new(5, y, z), &Block::STONE)
+            .await?;
+    }
+
+    let slime = spawn_without_ai(&test, "minecraft:slime").await?;
+    cube(slime.as_ref())?.set_size(1, true);
+    let start = slime.get_entity().pos.load();
+    let scaled = slime.clone();
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |_| {
+            let slime = scaled.clone();
+            async move {
+                if let Some(living) = slime.get_living_entity() {
+                    living.set_attribute_base(&Attributes::SCALE, 4.0);
+                }
+                Ok(())
+            }
+        })
+        .then_idle(3)
+        .then_execute(move |test| {
+            let slime = slime.clone();
+            async move {
+                let entity = slime.get_entity();
+                test.assert_true(
+                    entity.entity_dimension.load().width > 2.0,
+                    "The slime has not grown",
+                )?;
+                test.assert_true(
+                    entity.pos.load() == start,
+                    "The slime moved away from the wall while growing",
+                )
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_trial_spawner_loads_slime_data(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(ARENA_SIZE, 7, ARENA_SIZE).await?;
+    test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
+        .await?;
+
+    let mut slime = NbtCompound::new();
+    slime.put_string("id", "minecraft:slime".to_string());
+    slime.put_int("Size", 1);
+    slime.put_bool("NoAI", true);
+    let mut spawn_data = NbtCompound::new();
+    spawn_data.put_compound("entity", slime);
+
+    let world = server_world(&test)?;
+    let spawner_pos = test.absolute_pos(&BlockPos::new(4, 1, 4));
+    test.succeed_when(move |test| {
+        let world = world.clone();
+        let mut spawner = TrialSpawner::default();
+        spawner.data.next_spawn_data = Some(SpawnData::from_nbt(&spawn_data));
+        async move {
+            let slime = spawner
+                .spawn_mob(&world, spawner_pos)
+                .and_then(|uuid| world.get_entity_by_uuid(uuid))
+                .ok_or_else(|| GameTestError::World("No slime was spawned".to_string()))?;
+            test.assert_true(
+                cube(slime.as_ref())?.get_size() == 2,
+                "The slime does not have the size from the spawn data",
+            )?;
+            test.assert_true(
+                slime
+                    .get_mob()
+                    .is_some_and(|mob| mob.get_mob_entity().is_no_ai()),
+                "The slime lost the rest of the spawn data",
+            )
+        }
+    })?;
+    Ok(())
+}
