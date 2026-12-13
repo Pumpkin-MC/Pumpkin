@@ -1235,12 +1235,7 @@ impl MobEntity {
                 DamageType::MOB_ATTACK,
             );
 
-            self.living_entity
-                .last_attacking_id
-                .store(target.get_entity().entity_id, Relaxed);
-            self.living_entity
-                .last_attack_time
-                .store(self.living_entity.entity.tick_count.load(Relaxed), Relaxed);
+            self.living_entity.set_last_hurt_mob(target);
         }
 
         damaged
@@ -2566,6 +2561,16 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
+    /// See [`EntityBase::is_invulnerable_to`].
+    fn mob_is_invulnerable_to(
+        &self,
+        damage_type: &DamageType,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.get_entity().is_invulnerable_to(damage_type, cause)
+    }
+
     /// Runs before the normal damage path; `Some` ends the damage with that result.
     fn mob_hurt_server(
         &self,
@@ -3521,6 +3526,15 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn projectile_receives_side_effects_on_hit(&self, was_hurt: bool) -> bool {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
+    }
+
+    fn is_invulnerable_to(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.mob_is_invulnerable_to(damage_type, source, cause)
     }
 
     fn damage_with_context(

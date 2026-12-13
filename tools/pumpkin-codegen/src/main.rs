@@ -68,6 +68,7 @@ mod game_version;
 mod instrument;
 mod item;
 mod jukebox_song;
+mod legacy_registry;
 pub mod loot_table;
 mod map_color;
 mod map_decoration;
@@ -297,6 +298,7 @@ pub fn main() {
 
         write_generated_file(&final_code, file);
     });
+    legacy_registry::write();
     println!("Done")
 }
 

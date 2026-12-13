@@ -3056,23 +3056,53 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
+            if let Some(pattern) =
+                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
+            {
+                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+            } else {
+                seq.write_var_int(&VarInt(0))?;
+                seq.write_string(&layer.pattern)?;
+                seq.write_string("")?;
+            }
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = read_count(seq, usize::MAX)?;
+        const MAX_LAYERS: usize = 64;
+        let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
-            let _pattern = seq.get_var_int()?.0;
-            let color_id = seq.get_var_int()?.0 as u8;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
-            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
-                color,
-            });
+            let holder_id = seq.get_var_int()?.0;
+            let pattern = if holder_id == 0 {
+                let asset_id = seq.get_str()?.to_string();
+                let _translation_key = seq.get_str()?;
+                asset_id
+            } else {
+                let registry_id = holder_id
+                    .checked_sub(1)
+                    .and_then(|id| usize::try_from(id).ok())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Invalid BannerPattern holder id {holder_id}"
+                        ))
+                    })?;
+                pumpkin_data::banner_pattern::BannerPattern::all()
+                    .get(registry_id)
+                    .map(|p| p.asset_id().to_string())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Unknown BannerPattern registry id {registry_id}"
+                        ))
+                    })?
+            };
+            let color = u8::try_from(seq.get_var_int()?.0)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .ok_or_else(|| ReadingError::Message("Invalid DyeColor id".to_string()))?;
+            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer { pattern, color });
         }
         Ok(Self { layers })
     }
@@ -3997,5 +4027,27 @@ mod tests {
             pages: vec![pumpkin_util::text::TextComponent::text("Page 1")],
             resolved: true,
         });
+
+        let banner_patterns = BannerPatternsImpl {
+            layers: vec![
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Rhombus
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Cyan,
+                },
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Border
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Black,
+                },
+            ],
+        };
+        roundtrip(&banner_patterns);
+        let mut banner_bytes = Vec::new();
+        banner_patterns.serialize(&mut banner_bytes).unwrap();
+        // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
+        assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
     }
 }
