@@ -190,6 +190,7 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
     slime.put_string("id", "minecraft:slime".to_string());
     slime.put_int("Size", 1);
     slime.put_bool("NoAI", true);
+    slime.put_uuid("UUID", uuid::Uuid::new_v4());
     let mut spawn_data = NbtCompound::new();
     spawn_data.put_compound("entity", slime);
 
@@ -199,6 +200,7 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
         let world = world.clone();
         let mut spawner = TrialSpawner::default();
         spawner.data.next_spawn_data = Some(SpawnData::from_nbt(&spawn_data));
+        let next_spawn_data = SpawnData::from_nbt(&spawn_data);
         async move {
             let slime = spawner
                 .spawn_mob(&world, spawner_pos)
@@ -213,6 +215,15 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
                     .get_mob()
                     .is_some_and(|mob| mob.get_mob_entity().is_no_ai()),
                 "The slime lost the rest of the spawn data",
+            )?;
+            // Out of the way, so that only the UUID can stop the second spawn.
+            slime
+                .get_entity()
+                .set_pos(test.absolute_vec(Vector3::new(4.5, 5.0, 4.5)));
+            spawner.data.next_spawn_data = Some(next_spawn_data);
+            test.assert_true(
+                spawner.spawn_mob(&world, spawner_pos).is_none(),
+                "A slime with a UUID in use counted as spawned",
             )
         }
     })?;

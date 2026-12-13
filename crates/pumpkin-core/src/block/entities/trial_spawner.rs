@@ -1160,8 +1160,17 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        for entity in crate::entity::r#type::self_and_passengers(&entity) {
-            world.spawn_entity(entity);
+        let entities = crate::entity::r#type::self_and_passengers(&entity);
+        if entities.iter().any(|entity| {
+            world
+                .get_entity_by_uuid(entity.get_entity().entity_uuid)
+                .is_some()
+        }) || !world.spawn_entity(entity)
+        {
+            return None;
+        }
+        for passenger in entities.into_iter().skip(1) {
+            world.spawn_entity(passenger);
         }
 
         let flame_data = i32::from(self.is_ominous);
