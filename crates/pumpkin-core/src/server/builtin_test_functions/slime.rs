@@ -59,7 +59,8 @@ pub(super) async fn test_slime_splits_into_named_halves(
 
     let slime = spawn_without_ai(&test, "minecraft:slime").await?;
     cube(slime.as_ref())?.set_size(4, true);
-    slime.set_custom_name(TextComponent::text("Splitter"));
+    let name = TextComponent::text("Splitter");
+    slime.set_custom_name(name.clone());
     let parent_id = slime.get_entity().entity_id;
 
     let world = server_world(&test)?;
@@ -75,7 +76,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
     let center = test.absolute_vec(CENTER);
     test.succeed_when(move |test| {
         let world = world.clone();
-        let team_name = team_name.clone();
+        let (team_name, name) = (team_name.clone(), name.clone());
         async move {
             let halves: Vec<_> = world
                 .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))
@@ -94,7 +95,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
                     "A split slime does not have half the size",
                 )?;
                 test.assert_true(
-                    half.get_entity().custom_name.load().is_some(),
+                    half.get_entity().custom_name.load().as_ref() == &Some(name.clone()),
                     "A split slime lost the name of its parent",
                 )?;
                 test.assert_true(
