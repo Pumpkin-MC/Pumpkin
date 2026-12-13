@@ -10,19 +10,24 @@ mod state;
 pub use endpoint::NetherNetListener;
 pub use ice_socket::IceSocket;
 pub use identity::load_or_create_identity_key;
+pub(crate) use session::MAX_FRAME_SIZE;
 pub use session::NetherNetSession;
 
 #[cfg(test)]
 mod scoreboard_tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+    use pumpkin_protocol::bedrock::client::disconnect::CDisconnect;
     use pumpkin_protocol::bedrock::client::remove_objective::CRemoveObjective;
     use pumpkin_protocol::bedrock::client::set_display_objective::CSetDisplayObjective;
     use pumpkin_protocol::bedrock::client::set_score::CSetScore;
     use pumpkin_protocol::bedrock::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
-    use pumpkin_protocol::codec::{var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong};
+    use pumpkin_protocol::codec::{
+        var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
+    };
     use pumpkin_protocol::packet::Packet;
     use pumpkin_protocol::serial::PacketRead;
     use pumpkin_util::GameMode;
@@ -32,14 +37,16 @@ mod scoreboard_tests {
     use crate::command::CommandSender;
     use crate::data::VanillaData;
     use crate::entity::player::Player;
-    use crate::net::bedrock::{BedrockClient, OutgoingPacket};
-    use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
+    use crate::net::bedrock::{BedrockClient, OutgoingPacket, scope_packet_writer};
+    use crate::net::{
+        ClientPlatform, DisconnectReason, GameProfile, PacketRateLimiter, PlayerConfig,
+    };
     use crate::plugin::{
         BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
     };
     use crate::server::Server;
     use crate::world::scoreboard::{
-        BedrockScoreboardBuilder, BedrockSortOrder, ScoreboardObjective,
+        BedrockDisplaySlot, BedrockScoreboardBuilder, BedrockSortOrder, ScoreboardObjective,
     };
     use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
     use pumpkin_protocol::java::client::play::RenderType;
@@ -102,6 +109,87 @@ mod scoreboard_tests {
             PacketRateLimiter::new(false, 0.0, 0.0),
             Arc::downgrade(server),
         )))
+    }
+
+    #[tokio::test]
+    async fn scoreboard_callback_kick_waits_for_its_disconnect_to_be_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+        for reentrant in [false, true] {
+            let client = test_client(&server).await?;
+            let mut queue = client
+                .outgoing_packet_queue_recv
+                .lock()
+                .await
+                .take()
+                .ok_or("an outgoing packet queue")?;
+            let callback = client.writer_callback.lock().await;
+            let kick = client.kick(DisconnectReason::Kicked, "Scoreboard test".into());
+            let mut kick = std::pin::pin!(kick);
+            let disconnect = async {
+                let packet = tokio::time::timeout(Duration::from_secs(5), queue.recv())
+                    .await?
+                    .ok_or("a queued disconnect")?;
+                assert!(!client.is_closed());
+                let mut payload = packet.data.as_ref();
+                assert_eq!(
+                    VarUInt::read(&mut payload)?.0,
+                    CDisconnect::PACKET_ID as u32
+                );
+                assert_eq!(
+                    VarInt::read(&mut payload)?.0,
+                    DisconnectReason::Kicked as i32
+                );
+                assert!(!bool::read(&mut payload)?);
+                assert_eq!(String::read(&mut payload)?, "Scoreboard test");
+                Ok::<_, Box<dyn std::error::Error>>(
+                    packet.completion.ok_or("disconnect write completion")?,
+                )
+            };
+            let written = if reentrant {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    scope_packet_writer(client.writer_id, &mut kick),
+                )
+                .await?;
+                assert!(!client.is_closed());
+                drop(callback);
+                disconnect.await?
+            } else {
+                let written = tokio::select! {
+                    () = &mut kick => return Err("kick finished before the disconnect was written".into()),
+                    result = disconnect => result?,
+                };
+                assert!(futures::poll!(&mut kick).is_pending());
+                drop(callback);
+                written
+            };
+            written
+                .send(())
+                .map_err(|()| "kick dropped write completion")?;
+            if !reentrant {
+                kick.await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), client.await_close_interrupt()).await?;
+            client.await_tasks().await;
+        }
+        for world in server.worlds.load().iter() {
+            world.level.shutdown().await;
+        }
+        Ok(())
     }
 
     fn read_kills_score(mut payload: &[u8]) -> Result<(i64, i32), std::io::Error> {
@@ -312,8 +400,57 @@ mod scoreboard_tests {
         assert_late_title_is_refreshed(&world, &mut queue)?;
 
         assert_callbacks_are_deferred(&server, &client, player, &mut queue).await?;
+        assert_staged_display_replays(&server, &world).await?;
         client.session.close().await;
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    async fn assert_staged_display_replays(
+        server: &Arc<Server>,
+        world: &Arc<crate::world::World>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let staged_client = test_client(server).await?;
+        let staged_player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(staged_client.clone())),
+            GameProfile {
+                id: uuid::Uuid::from_u128(2),
+                name: "staged".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            world,
+            GameMode::Survival,
+        ));
+        assert!(server.admit_player(world, &staged_player));
+        staged_player
+            .as_bedrock()
+            .ok_or("a Bedrock player")?
+            .set_scoreboard(Some(
+                BedrockScoreboardBuilder::new()
+                    .display_slot(BedrockDisplaySlot::PlayerList, "staged")
+                    .build(),
+            ));
+        let mut staged_queue = staged_client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("an outgoing packet queue")?;
+        assert!(staged_queue.try_recv().is_err());
+        server.initialize_scoreboard(&staged_player);
+        staged_queue.try_recv()?;
+        let display = staged_queue.try_recv()?;
+        let mut payload = display.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0,
+            CSetDisplayObjective::PACKET_ID as u32
+        );
+        assert_eq!(String::read(&mut payload)?, "list");
+        assert_eq!(String::read(&mut payload)?, "staged");
+        assert_eq!(String::read(&mut payload)?, "staged");
+        staged_client.session.close().await;
         Ok(())
     }
 

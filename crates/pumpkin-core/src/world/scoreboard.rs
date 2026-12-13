@@ -19,7 +19,10 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 use tracing::warn;
 
 use super::World;
-use crate::{entity::player::Player, net::bedrock::BedrockClient};
+use crate::{
+    entity::player::Player,
+    net::bedrock::{BedrockClient, nethernet::MAX_FRAME_SIZE},
+};
 
 #[cfg(test)]
 mod server_tests;
@@ -250,6 +253,11 @@ impl Scoreboard {
 
         let name = objective.name.clone();
         self.objectives.insert(name.clone(), objective);
+        for (slot, assigned) in &self.display_slots {
+            if *assigned == name {
+                target.send_je(&CDisplayObjective::new(*slot, name.clone()));
+            }
+        }
         self.refresh_bedrock_objective(target, &name);
     }
 
@@ -292,7 +300,7 @@ impl Scoreboard {
             for display in displays {
                 target.send_bedrock(&display);
             }
-            if let Some(scores) = self.bedrock_score_update(name) {
+            for scores in self.bedrock_score_updates(name) {
                 target.send_bedrock(&scores);
             }
         }
@@ -305,13 +313,19 @@ impl Scoreboard {
         objective_name: Option<&str>,
     ) {
         let name = objective_name.unwrap_or_default();
-        target.send_je(&CDisplayObjective::new(slot, name.to_owned()));
-
         let previous = if let Some(name) = objective_name {
             self.display_slots.insert(slot, name.to_owned())
         } else {
             self.display_slots.remove(&slot)
         };
+        if objective_name.is_none() || self.objectives.contains_key(name) {
+            target.send_je(&CDisplayObjective::new(slot, name.to_owned()));
+        } else if previous
+            .as_ref()
+            .is_some_and(|previous| self.objectives.contains_key(previous))
+        {
+            target.send_je(&CDisplayObjective::new(slot, String::new()));
+        }
         if let Some(display) = self.bedrock_display(slot, name) {
             if let Some(previous) = previous
                 && previous != name
@@ -322,7 +336,7 @@ impl Scoreboard {
                 });
             }
             target.send_bedrock(&display);
-            if let Some(scores) = self.bedrock_score_update(name) {
+            for scores in self.bedrock_score_updates(name) {
                 target.send_bedrock(&scores);
             }
         }
@@ -359,15 +373,12 @@ impl Scoreboard {
         })
     }
 
-    fn bedrock_score_update(&self, name: &str) -> Option<BSetScore> {
-        let scores = self.scores.get(name).filter(|scores| !scores.is_empty())?;
-        Some(BSetScore {
-            action: VarInt(0),
-            entries: scores
+    fn bedrock_score_updates<'a>(&'a self, name: &'a str) -> impl Iterator<Item = BSetScore> + 'a {
+        bedrock_score_batches(self.scores.get(name).into_iter().flat_map(|scores| {
+            scores
                 .values()
                 .map(|score| bedrock_score_entry(&score.entity_name, name, score.value.0))
-                .collect(),
-        })
+        }))
     }
 
     pub fn clear_display_objective(
@@ -721,7 +732,10 @@ impl Scoreboard {
             ));
         }
         for (slot, objective_name) in &self.display_slots {
-            player.try_send_client_packet(&CDisplayObjective::new(*slot, objective_name.clone()));
+            if self.objectives.contains_key(objective_name) {
+                player
+                    .try_send_client_packet(&CDisplayObjective::new(*slot, objective_name.clone()));
+            }
         }
         for objective_scores in self.scores.values() {
             for score in objective_scores.values() {
@@ -761,7 +775,7 @@ impl Scoreboard {
             .scores
             .keys()
             .filter(|name| self.is_displayed_on_bedrock(name))
-            .filter_map(|name| self.bedrock_score_update(name))
+            .flat_map(|name| self.bedrock_score_updates(name))
             .map(BedrockObjectivePacket::Scores);
         displays.chain(scores)
     }
@@ -949,6 +963,41 @@ pub struct BedrockScoreboard {
     sidebar: BedrockSidebar,
 }
 
+fn bedrock_score_batches(
+    entries: impl Iterator<Item = BScoreEntry>,
+) -> impl Iterator<Item = BSetScore> {
+    // Leave room for the batch header and worst-case Deflate expansion.
+    const PAYLOAD_BUDGET: usize = MAX_FRAME_SIZE / 2;
+    // Type byte, length-prefixed "changefakeplayer", ID, two string lengths and score.
+    const MAX_ROW_OVERHEAD: usize = 1 + (1 + "changefakeplayer".len()) + 10 + 2 * 5 + 4;
+    let mut entries = entries
+        .filter_map(|entry| {
+            let size = MAX_ROW_OVERHEAD
+                + entry.objective_name.len().max(1)
+                + entry.custom_name.len().max(1);
+            if size > PAYLOAD_BUDGET {
+                warn!("Scoreboard entry exceeds the Bedrock replay limit");
+                return None;
+            }
+            Some((entry, size))
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let (first, mut size) = entries.next()?;
+        let mut batch = vec![first];
+        while let Some((entry, entry_size)) =
+            entries.next_if(|(_, next_size)| size + next_size <= PAYLOAD_BUDGET)
+        {
+            size += entry_size;
+            batch.push(entry);
+        }
+        Some(BSetScore {
+            action: VarInt(0),
+            entries: batch,
+        })
+    })
+}
+
 fn bedrock_score_entry(entity_name: &str, objective_name: &str, value: i32) -> BScoreEntry {
     // IDs must survive string reallocations, score changes and scoreboard replay.
     let mut hasher = DefaultHasher::new();
@@ -991,13 +1040,15 @@ impl BedrockObjectivePacket {
 }
 
 impl BedrockScoreboard {
-    pub(crate) fn remove_from_bedrock_client(&self, client: &BedrockClient) {
-        let names: FxHashSet<_> = self
-            .objectives
+    fn objective_names(&self) -> FxHashSet<&String> {
+        self.objectives
             .keys()
             .chain(self.display_slots.values())
-            .collect();
-        for name in names {
+            .collect()
+    }
+
+    pub(crate) fn remove_from_bedrock_client(&self, client: &BedrockClient) {
+        for name in self.objective_names() {
             client.try_enqueue_scoreboard_packet(&BRemoveObjective {
                 objective_name: name.clone(),
             });
@@ -1072,15 +1123,19 @@ impl BedrockScoreboard {
                 }),
             }));
         }
-        packets.push(BedrockObjectivePacket::Scores(BSetScore {
-            action: VarInt(0),
-            entries: self
-                .scores
-                .iter()
-                .filter(|((_, objective_name), _)| objective_name == name)
-                .map(|((entity, objective), value)| bedrock_score_entry(entity, objective, *value))
-                .collect(),
-        }));
+        let rows = self
+            .scores
+            .iter()
+            .filter(|((_, objective_name), _)| objective_name == name)
+            .map(|((entity, objective), value)| bedrock_score_entry(entity, objective, *value));
+        let mut batches = bedrock_score_batches(rows).peekable();
+        if batches.peek().is_none() {
+            packets.push(BedrockObjectivePacket::Scores(BSetScore {
+                action: VarInt(0),
+                entries: Vec::new(),
+            }));
+        }
+        packets.extend(batches.map(BedrockObjectivePacket::Scores));
         packets
     }
 
@@ -1264,7 +1319,7 @@ impl BedrockScoreboard {
 
     pub fn send_to_player(&self, player: &Player) {
         if let Some(client) = player.client.bedrock() {
-            for name in self.objectives.keys() {
+            for name in self.objective_names() {
                 for packet in self.objective_packets(name) {
                     packet.send(client);
                 }
@@ -1445,6 +1500,46 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+
+    #[test]
+    fn bedrock_scoreboard_replay_fits_nethernet_without_compression() -> Result<(), Box<dyn Error>>
+    {
+        use pumpkin_protocol::bedrock::packet_encoder::BedrockBatchEncoder;
+
+        let mut board = BedrockScoreboardBuilder::new().objective(
+            "kills",
+            "Kills",
+            BedrockSortOrder::Ascending,
+        );
+        for value in 0..3 {
+            board = board.score(format!("{value}{}", "é".repeat(450_000)), "kills", value);
+        }
+        let packets = board.build().objective_packets("kills");
+        let [
+            BedrockObjectivePacket::Remove(_),
+            BedrockObjectivePacket::Display(_),
+            batches @ ..,
+        ] = packets.as_slice()
+        else {
+            return Err("expected the replay to open with removal and display packets".into());
+        };
+        assert!(batches.len() > 1);
+        let mut encoder = BedrockBatchEncoder::new();
+        encoder.set_compression((0, 0));
+        let mut scores = Vec::new();
+        for packet in batches {
+            let BedrockObjectivePacket::Scores(batch) = packet else {
+                return Err("expected a score batch after the display".into());
+            };
+            let mut frame = Vec::new();
+            encoder.write_packet(batch, &mut frame)?;
+            assert!(frame.len() - 1 <= MAX_FRAME_SIZE);
+            scores.extend(batch.entries.iter().map(|entry| entry.score.0));
+        }
+        scores.sort_unstable();
+        assert_eq!(scores, [0, 1, 2]);
+        Ok(())
+    }
 
     #[test]
     fn bedrock_row_ids_survive_updates_and_distinguish_objectives() {

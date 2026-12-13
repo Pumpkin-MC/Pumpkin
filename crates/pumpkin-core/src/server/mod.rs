@@ -1133,14 +1133,7 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *closed {
-            return false;
-        }
-        let admitted = world.add_player(player).is_ok();
-        if admitted && matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            self.track_scoreboard_player(player);
-        }
-        admitted
+        !*closed && world.add_player(player).is_ok()
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {

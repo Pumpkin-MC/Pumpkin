@@ -353,6 +353,48 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
 }
 
 #[tokio::test]
+async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [world, ..] = &worlds[..] else {
+        return Err("an overworld".into());
+    };
+    let mut client = Client::admit(&server, world, 1)?;
+    if let Some(CustomScoreboard::Java(board)) =
+        client.player.lock_or_create_java_scoreboard().as_mut()
+    {
+        board.set_display_objective(
+            client.player.as_ref(),
+            ScoreboardDisplaySlot::Sidebar,
+            Some("kills"),
+        );
+    }
+    server.initialize_scoreboard(&client.player);
+    assert!(client.received().await?.is_empty());
+
+    if let Some(CustomScoreboard::Java(board)) =
+        client.player.lock_or_create_java_scoreboard().as_mut()
+    {
+        board.add_objective(client.player.as_ref(), objective("kills"));
+    }
+    let packets = client.received().await?;
+    let [objective, display] = packets.as_slice() else {
+        return Err("expected objective creation followed by the sidebar assignment".into());
+    };
+    assert_eq!(objective.id, CUpdateObjectives::to_id(CURRENT_MC_VERSION));
+    assert_eq!(display.id, CDisplayObjective::to_id(CURRENT_MC_VERSION));
+    let mut payload = display.payload.as_ref();
+    assert_eq!(
+        payload.get_var_int()?.0,
+        ScoreboardDisplaySlot::Sidebar as i32
+    );
+    assert_eq!(payload.get_str()?.as_ref(), "kills");
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_plugin_scoreboard_is_isolated_from_shared_updates() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;

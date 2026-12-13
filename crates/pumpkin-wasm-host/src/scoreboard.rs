@@ -164,10 +164,9 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 );
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
-                if let Some(CustomScoreboard::Java(sb)) = custom_guard.as_mut() {
-                    sb.set_display_objective(player.as_ref(), slot, Some(&objective_name));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
+                let sb = java_scoreboard(&mut custom_guard)?;
+                sb.set_display_objective(player.as_ref(), slot, Some(&objective_name));
             }
         }
         Ok(())

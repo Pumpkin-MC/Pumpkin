@@ -96,6 +96,21 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
+tokio::task_local! {
+    static PACKET_WRITER: u64;
+}
+
+/// Identifies the Bedrock writer awaiting the current packet callback.
+#[must_use]
+pub fn current_packet_writer() -> Option<u64> {
+    PACKET_WRITER.try_with(|writer| *writer).ok()
+}
+
+/// Restores the writer identity when a Wasm packet callback calls back into the server.
+pub async fn scope_packet_writer<T>(writer: u64, operation: impl Future<Output = T>) -> T {
+    PACKET_WRITER.scope(writer, operation).await
+}
+
 pub struct OutgoingPacket {
     pub data: Bytes,
     pub target_sub_client: SubClient,
@@ -197,7 +212,8 @@ pub struct BedrockClient {
     outgoing_packet_queue_send: UnboundedSender<OutgoingPacket>,
     /// FIFO queue of serialized packets for the network
     outgoing_packet_queue_recv: Mutex<Option<UnboundedReceiver<OutgoingPacket>>>,
-    writer_in_transform: Arc<AtomicBool>,
+    writer_id: u64,
+    writer_callback: Arc<Mutex<()>>,
 
     /// Tracks total buffered payload bytes in the outgoing queues.
     pub pending_bytes: Arc<AtomicUsize>,
@@ -278,7 +294,8 @@ impl BedrockClient {
             rt_handle,
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Mutex::new(Some(recv)),
-            writer_in_transform: Arc::new(AtomicBool::new(false)),
+            writer_id: id,
+            writer_callback: Arc::new(Mutex::new(())),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
@@ -344,7 +361,8 @@ impl BedrockClient {
             rt_handle: self.rt_handle.clone(),
             outgoing_packet_queue_send: self.outgoing_packet_queue_send.clone(),
             outgoing_packet_queue_recv: Mutex::new(None),
-            writer_in_transform: self.writer_in_transform.clone(),
+            writer_id: self.writer_id,
+            writer_callback: Arc::clone(&self.writer_callback),
             pending_bytes: self.pending_bytes.clone(),
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
@@ -461,9 +479,10 @@ impl BedrockClient {
         else {
             return (Some(data), Vec::new());
         };
-        self.writer_in_transform.store(true, Ordering::Release);
-        let event = server.plugin_manager.fire(&server, event).await;
-        self.writer_in_transform.store(false, Ordering::Release);
+        let callback = self.writer_callback.lock().await;
+        let event =
+            scope_packet_writer(self.writer_id, server.plugin_manager.fire(&server, event)).await;
+        drop(callback);
         Self::finish_play_sent_event(data, &event, current_version)
     }
 
@@ -599,19 +618,14 @@ impl BedrockClient {
         }
     }
 
-    pub async fn kick(&self, reason: DisconnectReason, message: String) {
+    pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
         warn!("Closing connection for {}: {message}", self.address);
-        self.send_packet(&CDisconnect::new(reason as i32, message))
+        self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
             .await;
-        let _ = self
-            .session
-            .flush_reliable(std::time::Duration::from_secs(1))
-            .await;
-        self.close().await;
     }
 
     pub async fn kick_explicit(
-        &self,
+        self: &Arc<Self>,
         reason: DisconnectReason,
         message: String,
         skip_message: bool,
@@ -620,19 +634,42 @@ impl BedrockClient {
     ) {
         warn!("Closing connection for {}: {message}", self.address);
         if send_packet {
-            self.send_packet(&CDisconnect {
+            self.send_disconnect_and_close(CDisconnect {
                 reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
                 skip_message,
                 message,
                 filtered_message,
             })
             .await;
-            let _ = self
-                .session
-                .flush_reliable(std::time::Duration::from_secs(1))
-                .await;
+        } else {
+            self.close().await;
         }
+    }
+
+    async fn send_disconnect_and_close(self: &Arc<Self>, packet: CDisconnect) {
+        if self.is_in_writer_callback() {
+            let client = Arc::clone(self);
+            self.spawn_task(async move {
+                // Let the callback return before sending, flushing and closing its connection.
+                drop(client.writer_callback.lock().await);
+                client.finish_disconnect(packet).await;
+            });
+        } else {
+            self.finish_disconnect(packet).await;
+        }
+    }
+
+    async fn finish_disconnect(&self, packet: CDisconnect) {
+        self.send_packet(&packet).await;
+        let _ = self
+            .session
+            .flush_reliable(std::time::Duration::from_secs(1))
+            .await;
         self.close().await;
+    }
+
+    fn is_in_writer_callback(&self) -> bool {
+        current_packet_writer() == Some(self.writer_id)
     }
 
     /// Queues the chunks and reports which were sent and why the others were not.
@@ -1213,12 +1250,10 @@ impl BedrockClient {
             return;
         };
         let (tx, rx) = oneshot::channel();
-        // A scoreboard packet callback runs on this writer and can enqueue a reply itself.
-        let reentrant = self.writer_in_transform.load(Ordering::Acquire);
         if self.queue_outgoing(
             OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx),
             last_len,
-        ) && !reentrant
+        ) && !self.is_in_writer_callback()
         {
             let _ = rx.await;
         }
@@ -1946,7 +1981,7 @@ impl BedrockClient {
         self.close_token.cancelled().await;
     }
 
-    pub async fn get_packet_payload(&self, packet: Vec<u8>) -> Option<Vec<u8>> {
+    pub async fn get_packet_payload(self: &Arc<Self>, packet: Vec<u8>) -> Option<Vec<u8>> {
         let mut network_reader = self.network_reader.lock().await;
         tokio::select! {
             () = self.await_close_interrupt() => {
