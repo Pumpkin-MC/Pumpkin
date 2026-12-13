@@ -60,7 +60,7 @@ impl PiglinEntity {
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
-        mob_entity.use_brain_attack_target = true;
+        mob_entity.brain_attack_target_filter = Some(|_| true);
         abstract_piglin::init_abstract_piglin(&mob_entity);
 
         Arc::new(Self {
