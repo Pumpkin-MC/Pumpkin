@@ -134,6 +134,7 @@ impl BoatEntity {
                     source_entity: Some(player.as_ref()),
                 },
             );
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
         opened
     }
@@ -545,12 +546,14 @@ impl EntityBase for BoatEntity {
             return;
         }
 
-        if !caller.is_client_authoritative() {
+        if caller.is_client_authoritative() {
+            entity.velocity.store(Vector3::default());
+            // TODO: vanilla also resets `deltaRotation`, which the server doesn't track yet.
+        } else {
             self.float_boat();
             entity.move_entity(caller, entity.velocity.load());
-        } else {
-            entity.velocity.store(Vector3::default());
         }
+        // Vanilla applies the block effects twice per tick.
         entity.apply_effects_from_blocks(caller);
         entity.apply_effects_from_blocks(caller);
 
@@ -607,6 +610,11 @@ impl EntityBase for BoatEntity {
                     world.drop_stack(&position, stack);
                 }
             }
+            if self.inventory.is_some()
+                && let Some(player) = source.and_then(EntityBase::get_player)
+            {
+                crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
+            }
         }
 
         damaged
@@ -649,6 +657,20 @@ impl EntityBase for BoatEntity {
             .add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
 
         true
+    }
+
+    /// Vanilla resets the paddles every tick no player drives the boat; they only change by a
+    /// player's paddle packet, so stopping them once the driver leaves is enough.
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {
+        let driven_by_player = self
+            .get_controlling_passenger()
+            .is_some_and(|passenger| passenger.get_player().is_some());
+        if !driven_by_player
+            && (self.left_paddle_moving.load(Ordering::Relaxed)
+                || self.right_paddle_moving.load(Ordering::Relaxed))
+        {
+            self.set_paddles(false, false);
+        }
     }
 
     fn set_paddle_state(&self, left: bool, right: bool) {
