@@ -126,6 +126,7 @@ impl SpawnRuleLevel for World {
 
 /// State shared by every mob of one spawn group (vanilla `SpawnGroupData`).
 pub enum SpawnGroupData {
+    WolfPack(pumpkin_data::wolf_variant::WolfVariant),
     Ageable {
         group_size: u32,
         should_spawn_baby: bool,
