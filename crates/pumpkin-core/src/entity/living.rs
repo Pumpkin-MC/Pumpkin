@@ -2147,6 +2147,9 @@ impl LivingEntity {
 
         self.movement_input.store(movement_input);
 
+        // Plugin steering grounds a mob for friction only, so jumps go by where it stood before its AI step.
+        let on_ground = self.entity.on_ground.load(SeqCst);
+
         if caller.is_immobile() {
             self.jumping.store(false, Relaxed);
             let input = self.movement_input.load();
@@ -2171,8 +2174,6 @@ impl LivingEntity {
             };
 
             let swim_height = self.get_swim_height();
-
-            let on_ground = self.entity.on_ground.load(SeqCst);
 
             if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
                 // Swim upward

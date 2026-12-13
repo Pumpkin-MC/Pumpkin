@@ -17,8 +17,8 @@ use crate::{
             CatData as WitCatData, CreeperData as WitCreeperData, DyeColor as WitDyeColor,
             EndermanData as WitEndermanData, Entity, FoxData as WitFoxData, HostMob,
             IronGolemData as WitIronGolemData, LivingEntity as WitLivingEntity, Mob as WitMob,
-            MobData as WitMobData, PathNodeType as WitPathNodeType, SheepData as WitSheepData,
-            ShulkerData as WitShulkerData, SlimeData as WitSlimeData,
+            MobData as WitMobData, MobSteering as WitMobSteering, PathNodeType as WitPathNodeType,
+            SheepData as WitSheepData, ShulkerData as WitShulkerData, SlimeData as WitSlimeData,
             VillagerData as WitVillagerData, VillagerProfession as WitVillagerProfession,
             WolfData as WitWolfData, ZombieData as WitZombieData,
         },
@@ -26,7 +26,7 @@ use crate::{
     uuid::UuidExt,
 };
 use pumpkin_core::entity::ai::goal::Goal;
-use pumpkin_core::entity::mob::Mob as InternalMob;
+use pumpkin_core::entity::mob::{Flight, Mob as InternalMob, Steering};
 use pumpkin_core::entity::passive::tamable::TamableAnimal;
 use pumpkin_core::server::Server;
 
@@ -603,6 +603,41 @@ impl HostMob for PluginHostState {
                 .look_at_entity(mob, &target_entity);
         }
         Ok(())
+    }
+
+    fn set_steering(
+        &mut self,
+        this: Resource<WitMob>,
+        steering: Option<WitMobSteering>,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?;
+        if let Some(mob) = entity.get_mob() {
+            mob.get_mob_entity()
+                .requested_steering
+                .store(steering.map(|steering| Steering {
+                    sideways: steering.sideways,
+                    upward: steering.upward,
+                    forward: steering.forward,
+                    speed_modifier: steering.speed_modifier,
+                    jump: steering.jump,
+                    flight: steering.flight.map(|flight| Flight {
+                        rise: flight.rise,
+                        sink: flight.sink,
+                    }),
+                    yaw: steering.yaw,
+                    pitch: steering.pitch,
+                }));
+        }
+        Ok(())
+    }
+
+    fn steered_on_ground(&mut self, this: Resource<WitMob>) -> wasmtime::Result<bool> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_mob().is_some_and(|mob| {
+            mob.get_mob_entity()
+                .steered_on_ground
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }))
     }
 
     #[allow(clippy::too_many_lines)]

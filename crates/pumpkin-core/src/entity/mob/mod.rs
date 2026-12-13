@@ -188,6 +188,36 @@ pub struct MobEntity {
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     mob_flags: AtomicU8,
+    /// Set by plugins to drive the mob in place of its move and look controls. It takes effect
+    /// after the mob's next AI step, so a tick never steers with a value its island plan missed.
+    pub requested_steering: AtomicCell<Option<Steering>>,
+    steering: AtomicCell<Option<Steering>>,
+    was_steered: AtomicBool,
+    /// Whether the mob stood on the ground when its steering was last applied, before the
+    /// steering counted it as grounded.
+    pub steered_on_ground: AtomicBool,
+}
+
+/// Movement a plugin applies each tick in place of the mob's move and look controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steering {
+    pub sideways: f32,
+    pub upward: f32,
+    pub forward: f32,
+    /// Multiplies the movement speed attribute, like a move control's speed modifier.
+    pub speed_modifier: f32,
+    pub jump: bool,
+    pub flight: Option<Flight>,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Vertical keys of a flying mob. Each tick it stops falling and climbs or sinks by its
+/// movement speed attribute; it sinks only while off the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flight {
+    pub rise: bool,
+    pub sink: bool,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -386,6 +416,10 @@ impl MobEntity {
             pending_riders: std::sync::Mutex::new(Vec::new()),
             pending_vehicle: std::sync::Mutex::new(None),
             mob_flags: AtomicU8::new(0),
+            requested_steering: AtomicCell::new(None),
+            steering: AtomicCell::new(None),
+            was_steered: AtomicBool::new(false),
+            steered_on_ground: AtomicBool::new(false),
         }
     }
 
@@ -593,15 +627,29 @@ impl MobEntity {
         }
         mob.custom_server_ai_step(caller);
 
-        {
+        // Latched for the next tick, which plans its islands with it first.
+        let steering = self.steering.swap(self.requested_steering.load());
+        if let Some(steering) = steering {
+            self.steer(steering);
+        } else {
+            if self.was_steered.swap(false, Relaxed) {
+                // The move control only resets the forward input, so a released mob would drift.
+                self.living_entity.movement_input.store(Vector3::default());
+                self.set_speed(0.0);
+            }
             let mut move_control = self
                 .move_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             move_control.tick(mob);
-        };
+        }
 
-        if mob.ticks_look_control() {
+        if let Some(steering) = steering {
+            let entity = &self.living_entity.entity;
+            entity.yaw.store(steering.yaw);
+            entity.head_yaw.store(steering.yaw);
+            entity.pitch.store(steering.pitch);
+        } else if mob.ticks_look_control() {
             let mut look_control = self
                 .look_control
                 .lock()
@@ -613,6 +661,55 @@ impl MobEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tick(mob);
+    }
+
+    /// Whether plugin steering drives the mob's next AI step.
+    pub(crate) fn is_steered(&self) -> bool {
+        self.steering.load().is_some()
+    }
+
+    /// Applies plugin steering where the move control would have run.
+    fn steer(&self, steering: Steering) {
+        self.was_steered.store(true, Relaxed);
+        let living = &self.living_entity;
+        let entity = &living.entity;
+        // Only a mob that stood on the ground or in water as the tick began jumps or lands.
+        let on_ground = entity.on_ground.load(Relaxed);
+        self.steered_on_ground.store(on_ground, Relaxed);
+        let in_water = entity.touching_water.load(Relaxed);
+        let can_jump = on_ground || in_water;
+        // Ground friction stays available while steered, even mid-air.
+        entity.on_ground.store(true, Relaxed);
+        if in_water {
+            living.jumping_cooldown.store(1, Relaxed);
+        }
+        let movement_speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
+        if let Some(flight) = steering.flight {
+            entity.fall_distance.store(0.0);
+            let mut velocity_y = 0.0;
+            if flight.sink && !on_ground {
+                velocity_y -= movement_speed;
+            }
+            if flight.rise {
+                velocity_y += movement_speed;
+            }
+            let velocity = entity.velocity.load();
+            entity
+                .velocity
+                .store(Vector3::new(velocity.x, velocity_y, velocity.z));
+        }
+        self.set_speed(movement_speed as f32 * steering.speed_modifier);
+        living.movement_input.store(Vector3::new(
+            f64::from(steering.sideways),
+            f64::from(steering.upward),
+            f64::from(steering.forward),
+        ));
+        if steering.jump && can_jump {
+            self.jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .jump();
+        }
     }
 
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
@@ -1636,6 +1733,7 @@ impl MobEntity {
             || entity.has_vehicle()
             || entity.has_passengers()
             || entity.is_leashed()
+            || self.is_steered()
         {
             return None;
         }

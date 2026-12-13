@@ -369,13 +369,13 @@ impl EntityReach {
             }
         }
         // Blast power and chained block effects can exceed the configured margins.
-        reach.global = entity
-            .get_mob()
-            .is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
-            || entity
-                .cast_any()
-                .downcast_ref::<TNTEntity>()
-                .is_some_and(TNTEntity::is_about_to_explode)
+        reach.global = entity.get_mob().is_some_and(|mob| {
+            // A plugin sets a steered mob's speed, which no margin bounds.
+            mob.has_global_tick_reach() || mob.get_mob_entity().is_steered()
+        }) || entity
+            .cast_any()
+            .downcast_ref::<TNTEntity>()
+            .is_some_and(TNTEntity::is_about_to_explode)
             || minecart.is_some_and(AbstractMinecart::may_explode_next_tick);
         Self::Conservative(reach)
     }
