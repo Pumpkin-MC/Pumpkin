@@ -116,6 +116,10 @@ impl Mob for MagmaCubeEntity {
         Some(self)
     }
 
+    fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
+        Some(self)
+    }
+
     fn get_max_look_pitch_change(&self) -> f32 {
         0.0
     }
