@@ -11,7 +11,7 @@ pub struct PermissionCacheEntry {
     pub denied: Vec<String>,
     /// False when the operator refused to load the plugin at all.
     pub load: bool,
-    /// The plugin asked for `network.loopback` when these grants were given.
+    /// Sockets were limited to loopback when these grants were given.
     #[serde(default)]
     pub loopback_restricted: bool,
 }
@@ -33,8 +33,8 @@ impl PermissionCacheEntry {
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct PermissionCache {
-    /// Keyed by plugin name, so an updated plugin is only asked about permissions it did not
-    /// request before.
+    /// Keyed by the hex hash of the plugin file. A name is chosen by the plugin itself, so it
+    /// can't identify what the operator approved.
     pub entries: HashMap<String, PermissionCacheEntry>,
 }
 

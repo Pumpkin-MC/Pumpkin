@@ -1519,7 +1519,7 @@ impl PluginManager {
 
                 let (granted, wait_time) = self
                     .clone()
-                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(&path, &metadata, &mut cache, &cache_path, server)
                     .await;
 
                 total_wait_time += wait_time;
@@ -1571,10 +1571,11 @@ impl PluginManager {
     }
 
     /// Works out which of the plugin's requested permissions it gets, asking the operator about
-    /// each one that was never decided before. Returns `None` for the permissions when the
-    /// plugin must not load.
+    /// each one that was never decided for this exact binary. Returns `None` for the permissions
+    /// when the plugin must not load.
     async fn check_permissions_cached(
         &self,
+        path: &Path,
         metadata: &PluginMetadata,
         cache: &mut cache::PermissionCache,
         cache_path: &Path,
@@ -1603,11 +1604,22 @@ impl PluginManager {
         // A restriction, not a capability: dropping it would widen the plugin's network access
         let is_restriction = |p: &str| p == permissions::NETWORK_LOOPBACK;
 
-        let mut entry = cache.entries.get(&metadata.name).cloned();
-        // Dropping the loopback restriction widens every network grant given under it
+        // Same rule as the runtime: the config or the permission limits sockets to loopback
+        let loopback_restricted = plugin_override
+            .and_then(|o| o.loopback_only)
+            .unwrap_or(plugin_config.loopback_only)
+            || requested.iter().any(|p| is_restriction(p));
+
+        // Trust is bound to the exact binary, never to the name it declares for itself
+        let cache_key = cache::calculate_hash(path).await.ok();
+        let mut entry = cache_key
+            .as_ref()
+            .and_then(|key| cache.entries.get(key))
+            .cloned();
+        // Network grants given under the restriction don't carry over once it is gone
         if let Some(entry) = entry.as_mut()
             && entry.loopback_restricted
-            && !requested.iter().any(|p| is_restriction(p))
+            && !loopback_restricted
         {
             entry.granted.retain(|p| !p.starts_with("network."));
         }
@@ -1665,13 +1677,13 @@ impl PluginManager {
             )
         };
 
-        if cacheable {
+        if cacheable && let Some(key) = cache_key {
             let mut updated = entry.clone().unwrap_or_default();
             updated.granted.extend(decision.granted.iter().cloned());
             updated.denied.extend(decision.denied.iter().cloned());
             updated.load = decision.load;
-            updated.loopback_restricted = requested.iter().any(|p| is_restriction(p));
-            cache.entries.insert(metadata.name.clone(), updated);
+            updated.loopback_restricted = loopback_restricted;
+            cache.entries.insert(key, updated);
             let _ = cache.save(cache_path).await;
         }
 
@@ -1782,7 +1794,7 @@ impl PluginManager {
                 let mut cache = cache::PermissionCache::load(&cache_path).await;
 
                 let (granted, _) = self
-                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(path, &metadata, &mut cache, &cache_path, server)
                     .await;
 
                 let Some(granted) = granted else {
