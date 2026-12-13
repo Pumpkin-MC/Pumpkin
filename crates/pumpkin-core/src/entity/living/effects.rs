@@ -1022,7 +1022,8 @@ mod tests {
         use pumpkin_data::{effect::StatusEffect, potion::Effect};
         use pumpkin_nbt::compound::NbtCompound;
 
-        let regeneration = |duration, amplifier| Effect::new(&StatusEffect::REGENERATION, duration, amplifier);
+        let regeneration =
+            |duration, amplifier| Effect::new(&StatusEffect::REGENERATION, duration, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let living = LivingEntity::new(Entity::new(

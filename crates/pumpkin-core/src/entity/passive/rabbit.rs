@@ -33,7 +33,7 @@ use crate::entity::ai::control::{Control, MoveControlTrait};
 use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle};
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::{
     Entity, EntityBase,
@@ -208,7 +208,11 @@ impl RabbitEntity {
             let target_selector = &self.mob_entity.target_selector;
             target_selector.add_goal(1, Box::new(RevengeGoal::new(true).alerting_others()));
             hunting::apply(target_selector, &self.mob_entity, KILLER_BUNNY_HUNTS);
-            living.toggle_modifier(&EVIL_ATTACK_POWER, true, AttributeCause::Mob(AttributeMobCause::Behavior));
+            living.toggle_modifier(
+                &EVIL_ATTACK_POWER,
+                true,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
                 entity.set_custom_name(TextComponent::translate(
@@ -217,7 +221,11 @@ impl RabbitEntity {
                 ));
             }
         } else {
-            living.toggle_modifier(&EVIL_ATTACK_POWER, false, AttributeCause::Mob(AttributeMobCause::Behavior));
+            living.toggle_modifier(
+                &EVIL_ATTACK_POWER,
+                false,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
         }
         crate::entity::attributes::send_attribute_updates_for_living(
             living,

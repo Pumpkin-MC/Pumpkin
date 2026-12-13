@@ -24,7 +24,6 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage};
 use crate::entity::ai::util::RandomExt;
-use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::ModifierSpec;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
@@ -4401,7 +4400,12 @@ impl LivingEntity {
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
             self.add_effect(
-                Effect::new(&StatusEffect::BAD_OMEN, 120_000, ominous.amplifier.clamp(0, 4) as u8).without_particles(),
+                Effect::new(
+                    &StatusEffect::BAD_OMEN,
+                    120_000,
+                    ominous.amplifier.clamp(0, 4) as u8,
+                )
+                .without_particles(),
                 EffectCause::Item(EffectItemCause::Food),
             );
         }

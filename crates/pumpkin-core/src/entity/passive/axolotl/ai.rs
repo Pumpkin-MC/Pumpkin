@@ -341,7 +341,11 @@ impl Behavior for PlayDead {
         tick.state.erase(types::WALK_TARGET.id());
         tick.state.erase(types::LOOK_TARGET.id());
         tick.mob.get_mob_entity().living_entity.add_effect(
-            Effect::new(&StatusEffect::REGENERATION, PLAY_DEAD_REGENERATION_DURATION, 0),
+            Effect::new(
+                &StatusEffect::REGENERATION,
+                PLAY_DEAD_REGENERATION_DURATION,
+                0,
+            ),
             EffectCause::Mob(EffectMobCause::Axolotl),
         );
     }

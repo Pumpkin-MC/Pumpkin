@@ -6,7 +6,6 @@ use std::sync::{
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
-use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::ModifierSpec;
 use crate::entity::mob::spawn::SpawnRuleLevel;
@@ -298,7 +297,11 @@ impl EndermanEntity {
             // Use attribute modifier instead of direct speed arithmetic
             if !self.speed_boosted.swap(true, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-                living.toggle_modifier(&ATTACKING_SPEED, true, AttributeCause::Mob(AttributeMobCause::Behavior));
+                living.toggle_modifier(
+                    &ATTACKING_SPEED,
+                    true,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
+                );
 
                 crate::entity::attributes::send_attribute_updates_for_living(
                     living,
@@ -310,7 +313,11 @@ impl EndermanEntity {
             self.set_provoked(false);
             if self.speed_boosted.swap(false, Ordering::Relaxed) {
                 let living = &self.mob_entity.living_entity;
-                living.toggle_modifier(&ATTACKING_SPEED, false, AttributeCause::Mob(AttributeMobCause::Behavior));
+                living.toggle_modifier(
+                    &ATTACKING_SPEED,
+                    false,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
+                );
 
                 crate::entity::attributes::send_attribute_updates_for_living(
                     living,

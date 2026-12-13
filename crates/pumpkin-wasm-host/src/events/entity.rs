@@ -618,6 +618,8 @@ impl ToFromWasmEvent
     }
 }
 
+// TODO: generate these 1:1 enum mappings (both directions, payload variants included) with a
+// `wit_enum_map!` macro; the host has about 34 hand-written `to_wit_*`/`from_wit_*` pairs.
 const fn to_wit_attribute_action(value: AttributeAction) -> WitAttributeAction {
     match value {
         AttributeAction::SetBase => WitAttributeAction::SetBase,

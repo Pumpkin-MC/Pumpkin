@@ -17,7 +17,7 @@ use crate::entity::ai::goal::wander_around::WanderAroundGoal;
 use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::util::goal_utils;
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
@@ -113,7 +113,11 @@ impl ZombifiedPiglinEntity {
         let angry = self.is_angry();
         // An angry baby keeps whatever it had.
         if !angry || !self.entity.is_baby() {
-            living.toggle_modifier(&ATTACKING_SPEED, angry, AttributeCause::Mob(AttributeMobCause::Behavior));
+            living.toggle_modifier(
+                &ATTACKING_SPEED,
+                angry,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
         }
     }
 }

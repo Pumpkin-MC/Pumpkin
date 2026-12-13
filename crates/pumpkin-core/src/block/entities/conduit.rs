@@ -115,7 +115,8 @@ impl ConduitBlockEntity {
                 && entity.is_in_water_or_rain()
             {
                 player.add_effect(
-                    Effect::new(&StatusEffect::CONDUIT_POWER, Self::EFFECT_DURATION * 20, 0).ambient(),
+                    Effect::new(&StatusEffect::CONDUIT_POWER, Self::EFFECT_DURATION * 20, 0)
+                        .ambient(),
                     EffectCause::Block(EffectBlockCause::Conduit),
                 );
             }

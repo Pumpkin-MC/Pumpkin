@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::entity::ai::control::{Control, LookControlTrait};
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
@@ -234,7 +234,11 @@ impl ShulkerEntity {
 
     pub fn set_raw_peek(&self, amount: u8) {
         let living = &self.mob_entity.living_entity;
-        living.toggle_modifier(&COVERED_ARMOR, amount == 0, AttributeCause::Mob(AttributeMobCause::Behavior));
+        living.toggle_modifier(
+            &COVERED_ARMOR,
+            amount == 0,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
         self.play_entity_sound(
             if amount == 0 {
                 Sound::EntityShulkerClose

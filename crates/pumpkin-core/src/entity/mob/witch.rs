@@ -26,7 +26,7 @@ use crate::entity::{
         look_at_entity::LookAtEntityGoal, ranged_attack::RangedAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, to_goal_ticks, wander_around::WanderAroundGoal,
     },
-    attributes::{Modifier, ModifierOperation, ModifierSpec},
+    attributes::{ModifierOperation, ModifierSpec},
     custom_sound::CustomSound,
     living::LivingEntity,
     mob::{
@@ -310,9 +310,11 @@ impl WitchEntity {
         self.set_drinking_potion(true);
         self.play_sound_with_random_pitch(Sound::EntityWitchDrink);
 
-        self.mob_entity
-            .living_entity
-            .toggle_modifier(&DRINKING_SPEED, true, AttributeCause::Mob(AttributeMobCause::Behavior));
+        self.mob_entity.living_entity.toggle_modifier(
+            &DRINKING_SPEED,
+            true,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     fn finish_drinking(&self) {
@@ -349,7 +351,11 @@ impl WitchEntity {
                 source_entity: Some(self),
             },
         );
-        living.toggle_modifier(&DRINKING_SPEED, false, AttributeCause::Mob(AttributeMobCause::Behavior));
+        living.toggle_modifier(
+            &DRINKING_SPEED,
+            false,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 }
 

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -6039,7 +6039,8 @@ impl Player {
                     p.living_entity
                         .remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
                     p.set_raid_omen_position(pos);
-                    let effect = Effect::new(&StatusEffect::RAID_OMEN, 600, bad_omen_amplifier).blend();
+                    let effect =
+                        Effect::new(&StatusEffect::RAID_OMEN, 600, bad_omen_amplifier).blend();
                     p.add_effect(effect, EffectCause::Omen);
                 }
                 world.play_sound(Sound::BlockBellResonate, SoundCategory::Neutral, &pos_f64);

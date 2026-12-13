@@ -136,7 +136,9 @@ pub(super) fn tick_abstract_nautilus(
             .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
         if !has_effect || world.get_world_age() % EFFECT_REFRESH_RATE == 0 {
             player.add_effect(
-                Effect::new(&StatusEffect::BREATH_OF_THE_NAUTILUS, EFFECT_DURATION, 0).ambient().blend(),
+                Effect::new(&StatusEffect::BREATH_OF_THE_NAUTILUS, EFFECT_DURATION, 0)
+                    .ambient()
+                    .blend(),
                 EffectCause::Mob(EffectMobCause::Nautilus),
             );
         }

@@ -197,9 +197,11 @@ impl ZombieEntityBase {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::zombie::BABY, baby);
-        self.mob_entity
-            .living_entity
-            .toggle_modifier(&BABY_SPEED, baby, AttributeCause::Mob(AttributeMobCause::Behavior));
+        self.mob_entity.living_entity.toggle_modifier(
+            &BABY_SPEED,
+            baby,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     #[must_use]

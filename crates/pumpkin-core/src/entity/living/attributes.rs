@@ -320,7 +320,12 @@ impl LivingEntity {
     }
 
     /// Adds `spec` when `enabled`, else removes it. `false` when a plugin cancels.
-    pub fn toggle_modifier(&self, spec: &ModifierSpec, enabled: bool, cause: AttributeCause) -> bool {
+    pub fn toggle_modifier(
+        &self,
+        spec: &ModifierSpec,
+        enabled: bool,
+        cause: AttributeCause,
+    ) -> bool {
         self.toggle_modifier_amount(spec, enabled.then_some(spec.amount), cause)
     }
 
@@ -337,7 +342,9 @@ impl LivingEntity {
             }
             None => {
                 self.remove_attribute_modifier(spec.attribute, spec.id, cause)
-                    || self.get_attribute_modifier(spec.attribute, spec.id).is_none()
+                    || self
+                        .get_attribute_modifier(spec.attribute, spec.id)
+                        .is_none()
             }
         }
     }

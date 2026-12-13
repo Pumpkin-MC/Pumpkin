@@ -171,7 +171,8 @@ impl ParrotEntity {
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
 
         self.mob_entity.living_entity.add_effect(
-            pumpkin_data::potion::Effect::new(&StatusEffect::POISON, COOKIE_POISON_DURATION, 0).blend(),
+            pumpkin_data::potion::Effect::new(&StatusEffect::POISON, COOKIE_POISON_DURATION, 0)
+                .blend(),
             EffectCause::Item(EffectItemCause::Food),
         );
 

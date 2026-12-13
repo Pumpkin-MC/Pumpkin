@@ -123,7 +123,11 @@ impl Mob for HuskEntity {
             let difficulty =
                 RegionalDifficulty::at(&world, self.get_entity().pos.load()).effective_difficulty;
             living.add_effect_with_source(
-                Effect::new(&StatusEffect::HUNGER, HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32, 0),
+                Effect::new(
+                    &StatusEffect::HUNGER,
+                    HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32,
+                    0,
+                ),
                 Some(self),
                 EffectCause::Mob(EffectMobCause::Attack),
             );

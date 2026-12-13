@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::block::PathComputationType;
 use crate::entity::ai::pathfinder::node::PathType;
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::{
     EntitySpawnReason, SpawnGroupData, SpawnRuleLevel, finalize_spawn,
 };
@@ -218,9 +218,11 @@ impl StriderEntity {
             pumpkin_data::tracked_data::strider::DATA_SUFFOCATING,
             suffocating,
         );
-        self.mob_entity
-            .living_entity
-            .toggle_modifier(&SUFFOCATING_SPEED, suffocating, AttributeCause::Mob(AttributeMobCause::Behavior));
+        self.mob_entity.living_entity.toggle_modifier(
+            &SUFFOCATING_SPEED,
+            suffocating,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.mob_entity.living_entity,
             vec![Attributes::MOVEMENT_SPEED],

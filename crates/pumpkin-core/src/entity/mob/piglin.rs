@@ -19,7 +19,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use rand::RngExt;
 
-use crate::entity::attributes::{Modifier, ModifierOperation, ModifierSpec};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::item::ItemEntity;
 use crate::entity::living::prevents_armor_change;
 use crate::entity::player::Player;
@@ -120,9 +120,11 @@ impl PiglinEntity {
     pub fn set_baby(&self, baby: bool) {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::piglin::DATA_BABY_ID, baby);
-        self.mob_entity
-            .living_entity
-            .toggle_modifier(&BABY_SPEED, baby, AttributeCause::Mob(AttributeMobCause::Behavior));
+        self.mob_entity.living_entity.toggle_modifier(
+            &BABY_SPEED,
+            baby,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     #[must_use]

@@ -206,7 +206,8 @@ impl BeaconBlockEntity {
 
             if let Some(effect) = primary_effect {
                 player.add_effect(
-                    pumpkin_data::potion::Effect::new(effect, duration_ticks, base_amp as u8).ambient(),
+                    pumpkin_data::potion::Effect::new(effect, duration_ticks, base_amp as u8)
+                        .ambient(),
                     EffectCause::Block(EffectBlockCause::Beacon),
                 );
             }
