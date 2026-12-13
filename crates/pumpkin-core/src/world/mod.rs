@@ -9926,8 +9926,11 @@ mod tests {
         use crate::entity::{
             Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
         };
-        use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
+        use crate::world::scoreboard::{
+            CollisionRule, NameTagVisibility, ScoreboardObjective, Team,
+        };
         use pumpkin_data::entity::EntityType;
+        use pumpkin_protocol::java::client::play::RenderType;
         use pumpkin_util::{
             math::vector3::Vector3,
             text::{TextComponent, color::NamedColor},
@@ -9962,13 +9965,24 @@ mod tests {
                 players: vec![name.clone()],
             },
         );
+        scoreboard().add_objective(
+            &*world,
+            ScoreboardObjective::new(
+                "points",
+                TextComponent::text("points"),
+                RenderType::Integer,
+                None,
+                "dummy",
+            ),
+        );
         scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+        let score_before = scoreboard().get_score_value(&name, "points");
         world.remove_entity(cow.as_ref());
         let in_team = scoreboard().get_entity_team(&name).is_some();
         let score = scoreboard().get_score_value(&name, "points");
         world.level.shutdown().await;
         assert!(!in_team);
-        assert_eq!(score, None);
+        assert_eq!((score_before, score), (Some(3), None));
         Ok(())
     }
 
