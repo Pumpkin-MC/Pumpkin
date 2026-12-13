@@ -25,7 +25,7 @@ use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, collect_loot},
+    block::{ExplodeArgs, blocks::infested::InfestedBlock, finish_loot, roll_loot},
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -1050,21 +1050,38 @@ impl<'a> Explosion<'a> {
                         continue;
                     }
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
-
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
-                    if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
+                    let drop_items =
+                        pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+                    let items = drop_items.then(|| {
                         let params = LootContextParameters {
                             block_state: Some(state),
                             // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
                             position: Some(pos.to_centered_f64()),
                             ..base_params.clone()
                         };
-                        for stack in collect_loot(world, block, pos, &params) {
+                        roll_loot(world, block, &params)
+                    });
+                    let infested = block.id.host_by_infested().is_some();
+                    if infested
+                        && world
+                            .remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    if let Some(items) = items {
+                        for stack in finish_loot(world, block, pos, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }
-
-                    world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    if infested {
+                        if drop_items {
+                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                        }
+                    } else {
+                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    }
                     world.close_container_screens_at(pos);
 
                     if let Some(pumpkin_block) = pumpkin_block {
@@ -1353,6 +1370,47 @@ mod tests {
                 );
             }
         }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_destructive_explosion_releases_a_silverfish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::BlockFlags;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::INFESTED_STONE.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
+
+        let center = pos.to_centered_f64();
+        Explosion::new(2.0, center, BlockInteraction::TriggerBlock).explode(&world);
+        assert_eq!(world.get_block(&pos), &Block::INFESTED_STONE);
+        assert!(world.entities.load().is_empty());
+
+        Explosion::new(2.0, center, BlockInteraction::DestroyWithDecay).explode(&world);
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        let entities = world.entities.load_full();
+        assert_eq!(entities.len(), 1);
+        let silverfish = &entities[0];
+        assert_eq!(silverfish.get_entity().entity_type, &EntityType::SILVERFISH);
+        assert!(
+            silverfish
+                .get_mob()
+                .is_some_and(|mob| mob.get_mob_entity().living_entity.is_alive())
+        );
+
         world.level.shutdown().await;
         Ok(())
     }

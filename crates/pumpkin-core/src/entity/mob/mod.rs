@@ -2528,6 +2528,9 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    /// Called after the damage events accept a hit, before shields and the hurt cooldown.
+    fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {}
+
     fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {}
 
     fn on_damage_with_context(
