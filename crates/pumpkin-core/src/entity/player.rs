@@ -111,7 +111,11 @@ impl JavaPlayer<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = match custom.as_ref() {
             Some(CustomScoreboard::Java(board)) => board,
-            _ if scoreboard.is_none() => return,
+            Some(CustomScoreboard::Bedrock(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
             _ => &shared,
         };
         if player.can_receive_scoreboard_updates() {
@@ -166,13 +170,21 @@ impl BedrockPlayer<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ready = player.can_receive_scoreboard_updates();
-        if ready && let Some(client) = player.client.bedrock() {
-            match custom.as_ref() {
-                Some(CustomScoreboard::Bedrock(previous)) => {
+        match custom.as_ref() {
+            Some(CustomScoreboard::Bedrock(previous)) => {
+                if ready && let Some(client) = player.client.bedrock() {
                     previous.remove_from_bedrock_client(client);
                 }
-                _ if scoreboard.is_some() => shared.remove_from_bedrock_client(client),
-                _ => return,
+            }
+            Some(CustomScoreboard::Java(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
+            _ => {
+                if ready && let Some(client) = player.client.bedrock() {
+                    shared.remove_from_bedrock_client(client);
+                }
             }
         }
         *custom = scoreboard.map(CustomScoreboard::Bedrock);
@@ -5017,12 +5029,25 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !matches_board(&custom) {
             if self.can_receive_scoreboard_updates() {
-                match &board {
-                    CustomScoreboard::Java(_) => shared.remove_from_java_player(self),
-                    CustomScoreboard::Bedrock(_) => {
-                        if let Some(client) = self.client.bedrock() {
+                if self.client.java().is_some() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Java(_)) => shared.remove_from_java_player(self),
+                        (Some(CustomScoreboard::Java(previous)), CustomScoreboard::Bedrock(_)) => {
+                            previous.remove_from_java_player(self);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
+                    }
+                } else if let Some(client) = self.client.bedrock() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Bedrock(_)) => {
                             shared.remove_from_bedrock_client(client);
                         }
+                        (Some(CustomScoreboard::Bedrock(previous)), CustomScoreboard::Java(_)) => {
+                            previous.remove_from_bedrock_client(client);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
                     }
                 }
             }
