@@ -293,6 +293,10 @@ impl OminousItemSpawnerEntity {
 }
 
 impl EntityBase for OminousItemSpawnerEntity {
+    fn ignores_piston_push(&self) -> bool {
+        true
+    }
+
     fn init_data_tracker(&self) {
         let item = self.get_item();
         if !item.is_empty() {

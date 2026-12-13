@@ -231,9 +231,13 @@ impl SilverfishWakeUpFriendsGoal {
                 continue;
             };
             if world.level_info.load().game_rules.mob_griefing {
+                let mut flags = BlockFlags::NOTIFY_ALL;
+                if !world.level_info.load().game_rules.block_drops {
+                    flags.insert(BlockFlags::SKIP_DROPS);
+                }
                 if !cancelled_block_change(entity, world, pos, BlockStateId::AIR)
                     && world
-                        .break_block_if_state(&pos, state.id, BlockFlags::NOTIFY_ALL, Some(mob))
+                        .break_block_if_state(&pos, state.id, flags, Some(mob))
                         .is_some()
                 {
                     world.emit_game_event_with_context(
@@ -530,11 +534,6 @@ mod tests {
             .level
             .loaded_chunks
             .insert(nest.chunk_position(), ChunkData::empty_sync(0, 0));
-        world.set_block_state(
-            &nest,
-            Block::INFESTED_STONE.default_state.id,
-            BlockFlags::FORCE_STATE,
-        );
         let table = parse_loot_table(r#"{"pools":[{
             "rolls":1,
             "condition":{"type":"minecraft:all_of","terms":[
@@ -546,23 +545,36 @@ mod tests {
         server
             .datapack_manager
             .insert_loot_table("minecraft:blocks/infested_stone".into(), Arc::new(table));
-        let silverfish = SilverfishEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(8.5, 64.0, 8.5),
-            &EntityType::SILVERFISH,
-        ));
-        silverfish.on_damage_attempt(DamageType::MAGIC, None);
-        for _ in 0..10 {
-            GoalSelector::tick(&silverfish.entity.goals_selector, silverfish.as_ref());
+        for block_drops in [false, true] {
+            world.level_info.rcu(|current| {
+                let mut info = (**current).clone();
+                info.game_rules.block_drops = block_drops;
+                info
+            });
+            world.set_block_state(
+                &nest,
+                Block::INFESTED_STONE.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+            let silverfish = SilverfishEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(8.5, 64.0, 8.5),
+                &EntityType::SILVERFISH,
+            ));
+            silverfish.on_damage_attempt(DamageType::MAGIC, None);
+            for _ in 0..10 {
+                GoalSelector::tick(&silverfish.entity.goals_selector, silverfish.as_ref());
+            }
+            assert_eq!(world.get_block(&nest), &Block::AIR);
+            assert_eq!(
+                block_drops,
+                world
+                    .entities
+                    .load()
+                    .iter()
+                    .any(|e| e.get_entity().entity_type == &EntityType::ITEM)
+            );
         }
-        assert_eq!(world.get_block(&nest), &Block::AIR);
-        assert!(
-            world
-                .entities
-                .load()
-                .iter()
-                .any(|e| e.get_entity().entity_type == &EntityType::ITEM)
-        );
         world.level.shutdown().await;
         Ok(())
     }

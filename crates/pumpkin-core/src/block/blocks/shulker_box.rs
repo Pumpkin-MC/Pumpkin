@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 
 use crate::block::{
     GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs, OnSyncedBlockEventArgs,
@@ -12,6 +11,7 @@ use crate::block::{
 };
 
 use crate::block::entities::shulker_box::ShulkerBoxBlockEntity;
+use crate::entity::mob::shulker::ShulkerEntity;
 use crate::world::World;
 use pumpkin_data::block_properties::ShulkerBoxProperties;
 use pumpkin_data::translation;
@@ -63,9 +63,14 @@ impl BlockBehaviour for ShulkerBoxBlock {
     }
 
     fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
-        // On the server, we don't need the Animation steps for now, because the client is responsible for that.
-        // TODO: Do not open the shulker box when it is currently closing
-        args.r#type == Self::OPEN_ANIMATION_EVENT_TYPE
+        if args.r#type == ShulkerBoxBlockEntity::OPEN_ANIMATION_EVENT_TYPE
+            && let Some(entity) = args.world.get_block_entity(args.position)
+            && let Some(shulker_box) = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()
+        {
+            shulker_box.trigger_event(args.data);
+            return true;
+        }
+        false
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
@@ -86,14 +91,21 @@ impl BlockBehaviour for ShulkerBoxBlock {
             block: args.block,
             position: args.position,
             player: args.player,
-        }) {
+        }) && args
+            .player
+            .open_handled_screen(factory.as_ref(), Some(*args.position))
+            .is_some()
+        {
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::OpenShulkerBox as i32,
                 1,
             );
-            args.player
-                .open_handled_screen(factory.as_ref(), Some(*args.position));
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+                args.world,
+                args.player,
+                true,
+            );
         }
 
         BlockActionResult::Success
@@ -114,19 +126,15 @@ impl BlockBehaviour for ShulkerBoxBlock {
 }
 
 impl ShulkerBoxBlock {
-    pub const OPEN_ANIMATION_EVENT_TYPE: u8 = 1;
-
-    const LID_OPEN_PROGRESS: f64 = 0.5;
+    const LID_OPEN_PROGRESS: f32 = 0.5;
     const LID_OPEN_INSET: f64 = 1.0E-6;
 
-    /// Vanilla `ShulkerBoxBlock.canOpen`. Pumpkin has no server-side animation status;
-    /// a box with viewers is treated as open, and a closing box as closed.
     fn can_open(world: &World, position: &BlockPos) -> bool {
         if let Some(block_entity) = world.get_block_entity(position)
             && let Some(shulker_box) = block_entity
                 .as_any()
                 .downcast_ref::<ShulkerBoxBlockEntity>()
-            && shulker_box.viewers.current.load(Ordering::Relaxed) > 0
+            && !shulker_box.is_closed()
         {
             return true;
         }
@@ -144,16 +152,8 @@ impl ShulkerBoxBlock {
     /// Vanilla `Shulker.getProgressDeltaAabb(1.0, facing, 0.0, 0.5, bottom center)`:
     /// the half of the neighbouring block the lid opens into.
     fn lid_open_bounding_box(position: &BlockPos, facing: BlockDirection) -> BoundingBox {
-        let mut bounds = BoundingBox::from_block(&position.offset(facing.to_offset()));
-        match facing {
-            BlockDirection::Down => bounds.min.y += Self::LID_OPEN_PROGRESS,
-            BlockDirection::Up => bounds.max.y -= Self::LID_OPEN_PROGRESS,
-            BlockDirection::North => bounds.min.z += Self::LID_OPEN_PROGRESS,
-            BlockDirection::South => bounds.max.z -= Self::LID_OPEN_PROGRESS,
-            BlockDirection::West => bounds.min.x += Self::LID_OPEN_PROGRESS,
-            BlockDirection::East => bounds.max.x -= Self::LID_OPEN_PROGRESS,
-        }
-        bounds.contract_all(Self::LID_OPEN_INSET)
+        ShulkerEntity::progress_aabb(1.0, facing, 0.0, Self::LID_OPEN_PROGRESS, position.to_f64())
+            .contract_all(Self::LID_OPEN_INSET)
     }
 }
 

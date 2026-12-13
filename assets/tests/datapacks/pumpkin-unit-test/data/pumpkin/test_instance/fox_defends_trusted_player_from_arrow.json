@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:fox_defends_trusted_player_from_arrow",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}

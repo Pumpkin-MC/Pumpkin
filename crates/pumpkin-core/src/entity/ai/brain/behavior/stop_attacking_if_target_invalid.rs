@@ -81,6 +81,9 @@ fn create_with(
                             }
                             if approved.is_none() {
                                 on_target_erased(tick, &target);
+                                tick.state.attack_target_is_plugin_override = false;
+                            } else {
+                                tick.state.attack_target_is_plugin_override = true;
                             }
                             tick.state.set_optional(types::ATTACK_TARGET, approved);
                         },

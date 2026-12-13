@@ -25,7 +25,7 @@ use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, finish_loot, roll_loot},
+    block::{ExplodeArgs, blocks::infested::InfestedBlock, finish_loot, roll_loot},
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -1035,7 +1035,7 @@ impl<'a> Explosion<'a> {
                     let infested = block.id.host_by_infested().is_some();
                     if infested
                         && world
-                            .write_block_state_if(pos, BlockStateId::AIR, |id| id == state.id)
+                            .remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)
                             .is_none()
                     {
                         continue;
@@ -1046,8 +1046,9 @@ impl<'a> Explosion<'a> {
                         }
                     }
                     if infested {
-                        // The silverfish may appear only after the removal notified neighbours.
-                        world.remove_infested_block(pos, state.id, drop_items);
+                        if drop_items {
+                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                        }
                     } else {
                         world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
                     }

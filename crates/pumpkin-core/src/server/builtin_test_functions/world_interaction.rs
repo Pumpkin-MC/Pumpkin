@@ -8,6 +8,7 @@ use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
 };
 
+use crate::entity::EntityBase;
 use crate::server::server_test_manager::server_world;
 
 pub(super) async fn test_world_block_use_and_break(test: GameTestContext) -> GameTestResult<()> {
@@ -90,7 +91,7 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
         )
         .await?;
     let world = server_world(&test)?;
-    let real_player = world.get_player_by_name(player.name()).ok_or_else(|| {
+    let real_player = world.get_player_by_id(player.entity_id()).ok_or_else(|| {
         pumpkin_gametest::GameTestError::World("Simulated player was not spawned".to_string())
     })?;
     let absolute_shulker = test.absolute_pos(&shulker);
@@ -107,8 +108,19 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
         real_player.open_container_pos.load() == Some(absolute_shulker),
         "Player could not open a shulker box with clear space above it",
     )?;
-    real_player.close_handled_screen();
-    test.succeed();
+    let top = absolute_shulker.up().to_f64();
+    real_player.get_entity().set_pos(top);
+    test.succeed_when(move |test| {
+        let real_player = real_player.clone();
+        async move {
+            test.assert_true(
+                real_player.get_entity().pos.load().y > top.y + 0.5,
+                "Opening the shulker box did not lift the player",
+            )?;
+            real_player.close_handled_screen();
+            Ok(())
+        }
+    })?;
     Ok(())
 }
 
