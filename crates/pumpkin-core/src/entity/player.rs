@@ -100,13 +100,33 @@ impl JavaPlayer<'_> {
     }
 
     pub fn set_scoreboard(&self, scoreboard: Option<Scoreboard>) {
-        *self
-            .0
+        let player = self.0;
+        let world = player.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = player
             .custom_scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            scoreboard.map(CustomScoreboard::Java);
-        self.0.send_scoreboard();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = match custom.as_ref() {
+            Some(CustomScoreboard::Java(board)) => board,
+            Some(CustomScoreboard::Bedrock(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
+            _ => &shared,
+        };
+        if player.can_receive_scoreboard_updates() {
+            previous.remove_from_java_player(player);
+            scoreboard
+                .as_ref()
+                .unwrap_or(&shared)
+                .send_to_player(player);
+        }
+        *custom = scoreboard.map(CustomScoreboard::Java);
     }
 
     pub fn reset_scoreboard(&self) {
@@ -140,13 +160,41 @@ impl BedrockPlayer<'_> {
     }
 
     pub fn set_scoreboard(&self, scoreboard: Option<BedrockScoreboard>) {
-        *self
-            .0
+        let player = self.0;
+        let world = player.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = player
             .custom_scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            scoreboard.map(CustomScoreboard::Bedrock);
-        self.0.send_scoreboard();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ready = player.can_receive_scoreboard_updates();
+        match custom.as_ref() {
+            Some(CustomScoreboard::Bedrock(previous)) => {
+                if ready && let Some(client) = player.client.bedrock() {
+                    previous.remove_from_bedrock_client(client);
+                }
+            }
+            Some(CustomScoreboard::Java(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
+            _ => {
+                if ready && let Some(client) = player.client.bedrock() {
+                    shared.remove_from_bedrock_client(client);
+                }
+            }
+        }
+        *custom = scoreboard.map(CustomScoreboard::Bedrock);
+        if ready {
+            match custom.as_ref() {
+                Some(CustomScoreboard::Bedrock(board)) => board.send_to_player(player),
+                _ => shared.send_to_player(player),
+            }
+        }
     }
 
     pub fn reset_scoreboard(&self) {
@@ -5002,6 +5050,14 @@ impl Player {
     }
 
     pub fn reset_scoreboard(&self) {
+        if let Some(java) = self.as_java() {
+            java.reset_scoreboard();
+            return;
+        }
+        if let Some(bedrock) = self.as_bedrock() {
+            bedrock.reset_scoreboard();
+            return;
+        }
         *self
             .custom_scoreboard
             .lock()
@@ -5009,11 +5065,115 @@ impl Player {
         self.send_scoreboard();
     }
 
+    /// Locks the plugin's Java scoreboard, switching from the shared board on first use.
+    pub fn lock_or_create_java_scoreboard(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        self.lock_or_create_scoreboard(CustomScoreboard::Java(Scoreboard::new()))
+    }
+
+    /// Locks the plugin's Bedrock scoreboard, switching from the shared board on first use.
+    pub fn lock_or_create_bedrock_scoreboard(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        self.lock_or_create_scoreboard(CustomScoreboard::Bedrock(BedrockScoreboard::default()))
+    }
+
+    fn lock_or_create_scoreboard(
+        &self,
+        board: CustomScoreboard,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        let kind = std::mem::discriminant(&board);
+        let matches_board = |custom: &Option<CustomScoreboard>| {
+            custom
+                .as_ref()
+                .is_some_and(|existing| std::mem::discriminant(existing) == kind)
+        };
+        let custom = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches_board(&custom) {
+            return custom;
+        }
+        drop(custom);
+
+        // Shared broadcasts hold this lock while checking each player's custom board.
+        let world = self.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches_board(&custom) {
+            if self.can_receive_scoreboard_updates() {
+                if self.client.java().is_some() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Java(_)) => shared.remove_from_java_player(self),
+                        (Some(CustomScoreboard::Java(previous)), CustomScoreboard::Bedrock(_)) => {
+                            previous.remove_from_java_player(self);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
+                    }
+                } else if let Some(client) = self.client.bedrock() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Bedrock(_)) => {
+                            shared.remove_from_bedrock_client(client);
+                        }
+                        (Some(CustomScoreboard::Bedrock(previous)), CustomScoreboard::Java(_)) => {
+                            previous.remove_from_bedrock_client(client);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            *custom = Some(board);
+        }
+        custom
+    }
+
+    pub(crate) fn uses_shared_java_scoreboard(&self) -> bool {
+        self.client.java().is_some()
+            && !matches!(
+                *self
+                    .custom_scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(CustomScoreboard::Java(_))
+            )
+    }
+
+    pub(crate) fn uses_shared_bedrock_scoreboard(&self) -> bool {
+        self.client.bedrock().is_some()
+            && !matches!(
+                *self
+                    .custom_scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(CustomScoreboard::Bedrock(_))
+            )
+    }
+
+    pub(crate) fn can_receive_scoreboard_updates(&self) -> bool {
+        self.world()
+            .server
+            .upgrade()
+            .is_none_or(|server| server.has_scoreboard_recipient(self))
+    }
+
     pub fn send_scoreboard(&self) {
         let guard = self
             .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.can_receive_scoreboard_updates() {
+            return;
+        }
         match guard.as_ref() {
             Some(CustomScoreboard::Java(custom))
                 if matches!(self.client.as_ref(), ClientPlatform::Java(_)) =>

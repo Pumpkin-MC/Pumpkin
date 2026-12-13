@@ -324,8 +324,9 @@ pub struct World {
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
-    /// The world's scoreboard, used for tracking scores, objectives, and display information.
-    pub scoreboard: std::sync::Mutex<Scoreboard>,
+    /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
+    /// returns the server's.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -511,9 +512,10 @@ impl World {
             NbtCompound::new()
         };
 
-        if let Some(server_arc) = server.upgrade() {
-            let _ = level.rt_handle.set(server_arc.runtime.clone());
-        }
+        let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
+            let _ = level.rt_handle.set(server.runtime.clone());
+            server.scoreboard.clone()
+        });
 
         let forced_chunks: FxHashSet<_> =
             pumpkin_world::world_info::data_files::read_forced_chunks(
@@ -543,7 +545,7 @@ impl World {
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+            scoreboard,
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -4783,7 +4785,7 @@ impl World {
         player.send_time(self);
 
         // Sends initial scoreboard state
-        player.send_scoreboard();
+        server.initialize_scoreboard(player);
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
