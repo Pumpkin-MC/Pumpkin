@@ -570,6 +570,17 @@ impl Server {
             })
     }
 
+    /// Returns the world holding the shared world spawn, falling back to the overworld.
+    pub fn find_respawn_dimension(&self) -> Arc<World> {
+        let level_info = self.level_info.load();
+        self.worlds
+            .load()
+            .iter()
+            .find(|w| w.dimension.minecraft_name == level_info.spawn_dimension)
+            .cloned()
+            .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
+    }
+
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
         self.create_world_with_seed(name, dimension, None)
     }
@@ -819,16 +830,19 @@ impl Server {
         &self,
         id: &uuid::Uuid,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
-        let first_world = self.worlds.load().first().cloned()?;
+        if self.worlds.load().is_empty() {
+            return None;
+        }
+        let respawn_world = self.find_respawn_dimension();
         let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
-            return Some((first_world, None));
+            return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
-            return Some((first_world, Some(data)));
+            return Some((respawn_world, Some(data)));
         };
         let Some(dimension) = Dimension::from_name(dimension_key) else {
             warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((first_world, Some(data)));
+            return Some((respawn_world, Some(data)));
         };
         Some((self.get_world_from_dimension(dimension), Some(data)))
     }

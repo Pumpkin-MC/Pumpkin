@@ -160,7 +160,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -216,6 +216,14 @@ const WORLD_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
 const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+
+const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
+    match dimension.minecraft_name.as_bytes() {
+        b"minecraft:the_nether" => 1,
+        b"minecraft:the_end" => 2,
+        _ => 0,
+    }
+}
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
     crate::block::entities::chest_like_block_entity::build_chest_actor(position, state_id, None)
@@ -314,6 +322,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
+    pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
     /// returns the server's.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
@@ -534,6 +543,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
+            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
@@ -819,6 +829,11 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
+        let level_info = self.level_info.load();
+        if level_info.spawn_dimension != self.dimension.minecraft_name {
+            return false;
+        }
+
         if player.permission_lvl.load() == pumpkin_util::permission::PermissionLvl::Four {
             return false;
         }
@@ -833,9 +848,8 @@ impl World {
         }
 
         let radius = i32::try_from(radius).unwrap_or(i32::MAX);
-        let spawn = self.get_spawn_location().0;
-        let dx = (spawn.0.x - position.0.x).abs();
-        let dz = (spawn.0.z - position.0.z).abs();
+        let dx = (level_info.spawn_x - position.0.x).abs();
+        let dz = (level_info.spawn_z - position.0.z).abs();
 
         dx <= radius && dz <= radius
     }
@@ -3167,6 +3181,24 @@ impl World {
         })
     }
 
+    pub(crate) fn loaded_and_entity_can_stand_on_face(
+        &self,
+        pos: &BlockPos,
+        entity: &dyn EntityBase,
+        face: BlockDirection,
+    ) -> bool {
+        let Some(state) = self.get_block_state_if_loaded(pos) else {
+            return false;
+        };
+        if state.id.to_block() == &Block::POWDER_SNOW {
+            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
+                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
+            )
+        } else {
+            state.is_collision_face_full(face)
+        }
+    }
+
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
         self.is_space_empty(bounding_box)
             && self.no_entity_collision(Some(source), bounding_box)
@@ -3239,10 +3271,15 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty() {
+        if spawn_list.is_empty()
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_chunk(chunk_pos.x, chunk_pos.y)
+        {
             return;
         }
-        // TODO this.level.canSpawnEntitiesInChunk(chunkPos)
         spawn_for_chunk(
             self,
             chunk_pos,
@@ -3719,6 +3756,20 @@ impl World {
         }
     }
 
+    /// Returns the y to spawn at for the given column, keeping `spawn_y` in dimensions with a
+    /// ceiling where the top block is the ceiling.
+    fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
+        if self.dimension.has_ceiling {
+            return spawn_y;
+        }
+        let top = self.get_top_block(position);
+        if top > self.dimension.min_y {
+            top + 1
+        } else {
+            spawn_y
+        }
+    }
+
     /// Gets the y position of the first non air block from the top down
     pub fn get_top_block(&self, position: Vector2<i32>) -> i32 {
         let chunk_pos = Vector2::new(position.x >> 4, position.y >> 4);
@@ -3803,12 +3854,7 @@ impl World {
             let spawn_position = Vector2::new(level_info.spawn_x, level_info.spawn_z);
             let chunk_pos = Vector2::new(level_info.spawn_x >> 4, level_info.spawn_z >> 4);
             self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-            let top = self.get_top_block(spawn_position);
-            let pos_y = if top > self.dimension.min_y {
-                top + 1
-            } else {
-                level_info.spawn_y
-            };
+            let pos_y = self.spawn_y_at(spawn_position, level_info.spawn_y);
 
             let position = Vector3::new(
                 f64::from(level_info.spawn_x) + 0.5,
@@ -3829,7 +3875,7 @@ impl World {
             seed: self.level.seed.0,
             spawn_biome_type: 0,
             custom_biome_name: String::new(),
-            dimension: VarInt(0),
+            dimension: VarInt(bedrock_dimension_id(&self.dimension)),
             generator_type: VarInt(1),
             world_gamemode: server
                 .defaultgamemode
@@ -4556,12 +4602,7 @@ impl World {
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
             self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-            let top = self.get_top_block(spawn_position);
-            let pos_y = if top > self.dimension.min_y {
-                top + 1
-            } else {
-                info.spawn_y
-            };
+            let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
 
             let position = Vector3::new(
                 f64::from(info.spawn_x) + 0.5,
@@ -4710,7 +4751,7 @@ impl World {
         // Sends initial scoreboard state
         server.initialize_scoreboard(player);
 
-        let (spawn_block_pos, yaw, pitch) = {
+        let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
             (
                 BlockPos::new(
@@ -4720,6 +4761,7 @@ impl World {
                 ),
                 level_info_lock.spawn_yaw,
                 level_info_lock.spawn_pitch,
+                level_info_lock.spawn_dimension.clone(),
             )
         };
 
@@ -4728,7 +4770,7 @@ impl World {
                 spawn_block_pos,
                 yaw,
                 pitch,
-                self.dimension.minecraft_name.to_owned(),
+                spawn_dimension,
             ))
             .await;
 
@@ -5008,10 +5050,9 @@ impl World {
         let data_kept = u8::from(alive);
 
         let server = self.server.upgrade();
-        let default_world = server.as_ref().map_or_else(
-            || self.clone(),
-            |s| s.get_world_from_dimension(&Dimension::OVERWORLD),
-        );
+        let default_world = server
+            .as_ref()
+            .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
         // Copy spawn info from default world level_info to avoid holding lock across await
         let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
@@ -5066,12 +5107,7 @@ impl World {
                 .level
                 .get_or_fetch_chunk(chunk_pos, |_| ())
                 .await;
-            let top = default_world.get_top_block(Vector2::new(spawn_x, spawn_z));
-            let pos_y = if top > default_world.dimension.min_y {
-                top + 1
-            } else {
-                spawn_y
-            };
+            let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
 
             (
                 Vector3::new(
@@ -5224,11 +5260,7 @@ impl World {
             position.y.round() as i32,
             position.z.round() as i32,
         ));
-        let bedrock_dimension = match target_world.dimension.minecraft_name {
-            "minecraft:the_nether" => 1,
-            "minecraft:the_end" => 2,
-            _ => 0,
-        };
+        let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
         player
             .send_packet_now_editioned(
                 &CPlayerSpawnPosition::new(
@@ -5650,6 +5682,10 @@ impl World {
         self.entity_index
             .by_uuid(&self.entities.load_full(), id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+            .or_else(|| {
+                self.get_player_by_uuid(id)
+                    .map(|player| player as Arc<dyn EntityBase>)
+            })
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6750,25 +6786,8 @@ impl World {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
 
-        let mut event = BlockBreakEvent::new(
-            self.clone(),
-            cause.cloned(),
-            broken_block,
-            *position,
-            0,
-            !flags.contains(BlockFlags::SKIP_DROPS),
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if !self.fire_block_break_event(position, broken_block, cause, &mut flags) {
             return None;
-        }
-
-        if event.drop {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        } else {
-            flags.insert(BlockFlags::SKIP_DROPS);
         }
 
         let broken_block_state =
@@ -6808,29 +6827,75 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
-            (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            )
-        } else {
-            // Level.destroyBlock: the fluid's legacy block, air when empty.
-            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-                .1
-                .block_state_id;
-            (
-                self.set_block_state(position, replacement, flags),
-                replacement,
-            )
-        };
+        let (broken_state_id, new_state_id) =
+            self.replace_broken_block_state(position, flags, committed);
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if broken_state_id != new_state_id {
+            let actual_broken_block = Block::from_state_id(broken_state_id);
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                actual_broken_block,
+                cause,
+            );
+        }
 
         Some(broken_state_id)
+    }
+
+    fn replace_broken_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        flags: BlockFlags,
+        committed: Option<(BlockStateId, BlockStateId)>,
+    ) -> (BlockStateId, BlockStateId) {
+        if let Some((previous, replacement)) = committed {
+            return (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            );
+        }
+        // Level.destroyBlock: the fluid's legacy block, air when empty.
+        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+            .1
+            .block_state_id;
+        (
+            self.set_block_state(position, replacement, flags),
+            replacement,
+        )
+    }
+
+    fn fire_block_break_event(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        cause: Option<&Arc<Player>>,
+        flags: &mut BlockFlags,
+    ) -> bool {
+        let mut event = BlockBreakEvent::new(
+            self.clone(),
+            cause.cloned(),
+            broken_block,
+            *position,
+            0,
+            !flags.contains(BlockFlags::SKIP_DROPS),
+        );
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return false;
+        }
+        if event.drop {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        } else {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        true
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -7160,20 +7225,7 @@ impl World {
     }
 
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
-        let chunk_pos = position.chunk_position();
-        if let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) {
-            let id = chunk
-                .section
-                .get_rough_biome_absolute_y(
-                    (position.0.x & 15) as usize,
-                    position.0.y,
-                    (position.0.z & 15) as usize,
-                )
-                .unwrap_or(0);
-            Biome::from_id(id).unwrap_or(&Biome::PLAINS)
-        } else {
-            &Biome::PLAINS
-        }
+        self.level.try_get_biome(position).unwrap_or(&Biome::PLAINS)
     }
 
     pub fn schedule_block_tick(

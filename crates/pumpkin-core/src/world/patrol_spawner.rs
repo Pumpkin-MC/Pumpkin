@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::chunk::ChunkHeightmapType;
@@ -43,12 +44,7 @@ impl PatrolSpawner {
             Relaxed,
         );
 
-        let day = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_day();
-        if day < 5 || !world.is_bright_outside() {
+        if !world.is_bright_outside() {
             return;
         }
         if rng.random_range(0..5) != 0 {
@@ -122,7 +118,12 @@ impl PatrolSpawner {
             return false;
         }
         let state = world.get_block_state(&pos);
-        if !is_valid_empty_spawn_block(world.as_ref(), state, &EntityType::PILLAGER) {
+        if !is_valid_empty_spawn_block(
+            world.as_ref(),
+            state,
+            Fluid::of_block_state(state.id),
+            &EntityType::PILLAGER,
+        ) {
             return false;
         }
         let is_thundering = world
@@ -140,11 +141,7 @@ impl PatrolSpawner {
             return false;
         }
 
-        let spawn_pos = Vector3::new(
-            f64::from(pos.0.x) + 0.5,
-            f64::from(pos.0.y),
-            f64::from(pos.0.z) + 0.5,
-        );
+        let spawn_pos = Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z));
         let pillager = from_type(&EntityType::PILLAGER, spawn_pos, world, Uuid::new_v4());
         if let Some(mob) = pillager.get_mob()
             && let Some(patrol) = mob.as_patrolling_monster()

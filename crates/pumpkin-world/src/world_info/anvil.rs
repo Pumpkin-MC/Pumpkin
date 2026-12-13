@@ -191,6 +191,9 @@ fn update_world_border_from_nbt(level_data: &mut LevelData, data: &NbtCompound) 
 
 fn update_spawn_from_nbt(level_data: &mut LevelData, data: &NbtCompound) {
     if let Some(spawn_comp) = data.get_compound("spawn") {
+        if let Some(dimension) = spawn_comp.get_string("dimension") {
+            level_data.spawn_dimension = dimension.to_string();
+        }
         if let Some(pos) = spawn_comp.get_int_array("pos")
             && pos.len() >= 3
         {
@@ -335,7 +338,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
 
     // 26.2 spawn
     let mut spawn_comp = NbtCompound::new();
-    spawn_comp.put_string("dimension", "minecraft:overworld".to_string());
+    spawn_comp.put_string("dimension", info.spawn_dimension.clone());
     spawn_comp.put(
         "pos",
         NbtTag::IntArray(vec![info.spawn_x, info.spawn_y, info.spawn_z]),
@@ -993,6 +996,7 @@ mod test {
         original.difficulty = Difficulty::Easy;
         original.difficulty_locked = true;
         original.set_pos(16, -32);
+        original.spawn_dimension = "minecraft:the_end".to_string();
         original.spawn_y = 64;
         original.spawn_yaw = 45.0;
         original.border_size = 2048.0;
@@ -1122,6 +1126,7 @@ mod test {
             world_gen_settings: WorldGenSettings::new(Seed(1)),
             last_played: 1733847709327,
             level_name: "New World".to_string(),
+            spawn_dimension: "minecraft:overworld".to_string(),
             spawn_x: 160,
             spawn_y: 70,
             spawn_z: 160,
@@ -1184,7 +1189,7 @@ mod test {
 
         // 26.2 spawn compound
         let mut spawn_comp = NbtCompound::new();
-        spawn_comp.put_string("dimension", "minecraft:overworld".to_string());
+        spawn_comp.put_string("dimension", "minecraft:the_nether".to_string());
         spawn_comp.put("pos", NbtTag::IntArray(vec![42, -60, 99]));
         spawn_comp.put_float("pitch", 15.0);
         spawn_comp.put_float("yaw", 180.0);
@@ -1217,6 +1222,7 @@ mod test {
         write_world_gen_settings(temp_dir.path(), &wgs, 5023).unwrap();
 
         let loaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
+        assert_eq!(loaded.spawn_dimension, "minecraft:the_nether");
         assert_eq!(loaded.spawn_x, 42);
         assert_eq!(loaded.spawn_y, -60);
         assert_eq!(loaded.spawn_z, 99);

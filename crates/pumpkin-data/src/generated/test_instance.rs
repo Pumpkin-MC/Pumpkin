@@ -255,6 +255,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:fox_berry_harvesting_and_bush_immunity" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_berry_harvesting_and_bush_immunity.json"
         )),
+        "pumpkin:fox_defends_trusted_player_from_arrow" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_defends_trusted_player_from_arrow.json"
+        )),
+        "pumpkin:fox_defends_trusted_player_from_wind_charge" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_defends_trusted_player_from_wind_charge.json"
+        )),
         "pumpkin:fox_eating_pickup_and_death_drop" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_eating_pickup_and_death_drop.json"
         )),
@@ -266,6 +272,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:furnace_returns_empty_bucket_from_lava_bucket_fuel" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/furnace_returns_empty_bucket_from_lava_bucket_fuel.json"
+        )),
+        "pumpkin:ghast_dies_to_reflected_fireball" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ghast_dies_to_reflected_fireball.json"
+        )),
+        "pumpkin:ghast_does_not_fly_into_the_ground" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ghast_does_not_fly_into_the_ground.json"
         )),
         "pumpkin:goat_milking_adult_and_baby" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/goat_milking_adult_and_baby.json"
@@ -395,6 +407,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:observer_detects_redstone_lamp_state_change" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/observer_detects_redstone_lamp_state_change.json"
+        )),
+        "pumpkin:piglin_parity" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piglin_parity.json"
         )),
         "pumpkin:piston_and_sticky_piston" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_and_sticky_piston.json"
@@ -554,6 +569,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:shulker_box_open_blocked" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_blocked.json"
+        )),
+        "pumpkin:shulker_bullet_damage_and_levitation" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_bullet_damage_and_levitation.json"
         )),
         "pumpkin:sign_authorization_click_commands_and_applicators" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sign_authorization_click_commands_and_applicators.json"
@@ -816,10 +834,14 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:fence_gate_wooden_variants_redstone",
         "pumpkin:fence_horizontal_connections",
         "pumpkin:fox_berry_harvesting_and_bush_immunity",
+        "pumpkin:fox_defends_trusted_player_from_arrow",
+        "pumpkin:fox_defends_trusted_player_from_wind_charge",
         "pumpkin:fox_eating_pickup_and_death_drop",
         "pumpkin:fox_trust_and_breeding_inheritance",
         "pumpkin:furnace_ignites_and_smelts",
         "pumpkin:furnace_returns_empty_bucket_from_lava_bucket_fuel",
+        "pumpkin:ghast_dies_to_reflected_fireball",
+        "pumpkin:ghast_does_not_fly_into_the_ground",
         "pumpkin:goat_milking_adult_and_baby",
         "pumpkin:goat_rams_target_with_damage_and_knockback",
         "pumpkin:goat_snaps_horn_on_block",
@@ -863,6 +885,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:oak_button_30_tick_pulse",
         "pumpkin:observer_chain_propagates_pulse",
         "pumpkin:observer_detects_redstone_lamp_state_change",
+        "pumpkin:piglin_parity",
         "pumpkin:piston_and_sticky_piston",
         "pumpkin:piston_blocked_by_bedrock",
         "pumpkin:piston_blocked_by_obsidian",
@@ -916,6 +939,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shulker_box_open_blocked",
+        "pumpkin:shulker_bullet_damage_and_levitation",
         "pumpkin:sign_authorization_click_commands_and_applicators",
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",
