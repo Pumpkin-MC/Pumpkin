@@ -962,15 +962,18 @@ impl TrialSpawner {
                     let amplifier = i32::from(bad_omen.amplifier) + 1;
                     let duration = 18000 * amplifier;
                     player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
-                    player.add_effect(Effect {
-                        effect_type: &StatusEffect::TRIAL_OMEN,
-                        duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: true,
-                    }, EffectCause::Omen);
+                    player.add_effect(
+                        Effect {
+                            effect_type: &StatusEffect::TRIAL_OMEN,
+                            duration,
+                            amplifier: 0,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: true,
+                        },
+                        EffectCause::Omen,
+                    );
                 }
                 let eye_pos = player.eye_position();
                 let eye_block_pos = BlockPos::floored(eye_pos.x, eye_pos.y, eye_pos.z);

@@ -205,30 +205,36 @@ impl BeaconBlockEntity {
             );
 
             if let Some(effect) = primary_effect {
-                player.add_effect(pumpkin_data::potion::Effect {
-                    effect_type: effect,
-                    duration: duration_ticks,
-                    amplifier: base_amp as u8,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                }, EffectCause::Beacon);
+                player.add_effect(
+                    pumpkin_data::potion::Effect {
+                        effect_type: effect,
+                        duration: duration_ticks,
+                        amplifier: base_amp as u8,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Beacon,
+                );
             }
 
             if levels >= 4
                 && primary_id != secondary_id
                 && let Some(effect) = secondary_effect
             {
-                player.add_effect(pumpkin_data::potion::Effect {
-                    effect_type: effect,
-                    duration: duration_ticks,
-                    amplifier: 0,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                }, EffectCause::Beacon);
+                player.add_effect(
+                    pumpkin_data::potion::Effect {
+                        effect_type: effect,
+                        duration: duration_ticks,
+                        amplifier: 0,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Beacon,
+                );
             }
         }
     }

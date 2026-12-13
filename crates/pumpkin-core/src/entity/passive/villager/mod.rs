@@ -1375,15 +1375,18 @@ impl VillagerEntity {
             .swap(false, Ordering::Relaxed)
         {
             self.increase_merchant_career();
-            self.mob_entity.living_entity.add_effect(Effect {
-                effect_type: &StatusEffect::REGENERATION,
-                duration: 200,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            }, EffectCause::VillagerTrade);
+            self.mob_entity.living_entity.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::REGENERATION,
+                    duration: 200,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::VillagerTrade,
+            );
         }
 
         let last_traded_player = self

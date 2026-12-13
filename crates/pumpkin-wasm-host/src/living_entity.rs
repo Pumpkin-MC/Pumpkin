@@ -1,8 +1,8 @@
-use pumpkin_core::plugin::api::events::entity::AttributeCause;
-use pumpkin_core::plugin::api::events::entity::EffectCause;
 use super::{AccessorExt, run_blocking};
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use crate::{LockIgnorePoison, RwLockIgnorePoison};
+use pumpkin_core::plugin::api::events::entity::AttributeCause;
+use pumpkin_core::plugin::api::events::entity::EffectCause;
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};

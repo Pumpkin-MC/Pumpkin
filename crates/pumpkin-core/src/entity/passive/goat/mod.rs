@@ -209,9 +209,11 @@ impl AgeableMob for GoatEntity {
         } else {
             ADULT_ATTACK_DAMAGE
         };
-        self.mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, attack_damage, AttributeCause::Mob);
+        self.mob_entity.living_entity.set_attribute_base(
+            &Attributes::ATTACK_DAMAGE,
+            attack_damage,
+            AttributeCause::Mob,
+        );
     }
 }
 

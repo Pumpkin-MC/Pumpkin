@@ -306,17 +306,15 @@ impl WitchEntity {
         self.set_drinking_potion(true);
         self.play_sound_with_random_pitch(Sound::EntityWitchDrink);
 
-        self.mob_entity
-            .living_entity
-            .add_attribute_modifier(
-                &Attributes::MOVEMENT_SPEED,
-                Modifier {
-                    id: SPEED_MODIFIER_DRINKING_ID.to_string(),
-                    amount: SPEED_MODIFIER_DRINKING_AMOUNT,
-                    operation: ModifierOperation::Add,
-                },
-                AttributeCause::Mob,
-            );
+        self.mob_entity.living_entity.add_attribute_modifier(
+            &Attributes::MOVEMENT_SPEED,
+            Modifier {
+                id: SPEED_MODIFIER_DRINKING_ID.to_string(),
+                amount: SPEED_MODIFIER_DRINKING_AMOUNT,
+                operation: ModifierOperation::Add,
+            },
+            AttributeCause::Mob,
+        );
     }
 
     fn finish_drinking(&self) {

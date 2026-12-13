@@ -242,7 +242,11 @@ impl LivingEntity {
     }
 
     /// Amount and operation of the modifier `id`, if the attribute has it.
-    pub fn get_attribute_modifier(&self, attribute: &Attributes, id: &str) -> Option<(f64, ModifierOperation)> {
+    pub fn get_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+    ) -> Option<(f64, ModifierOperation)> {
         self.attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

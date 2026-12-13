@@ -209,9 +209,10 @@ async fn blindness_remembers_the_target_at_warmup_but_hits_the_current_target()
     let world = test_support::world(&folder);
     world.set_difficulty(Difficulty::Hard);
     let mob = illusioner(&world);
-    mob.mob_entity
-        .living_entity
-        .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200), EffectCause::Unknown);
+    mob.mob_entity.living_entity.add_effect(
+        spell_effect(&StatusEffect::INVISIBILITY, 1200),
+        EffectCause::Unknown,
+    );
     let first = target(&world);
     let second = target(&world);
     mob.mob_entity.set_target(Some(first.clone()));

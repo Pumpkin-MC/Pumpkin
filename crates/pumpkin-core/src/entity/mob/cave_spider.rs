@@ -104,7 +104,8 @@ impl Mob for CaveSpiderEntity {
                         show_icon: true,
                         blend: false,
                     },
-                    Some(self), EffectCause::Attack,
+                    Some(self),
+                    EffectCause::Attack,
                 );
             }
         }

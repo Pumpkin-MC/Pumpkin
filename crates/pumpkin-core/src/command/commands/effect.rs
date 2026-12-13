@@ -153,7 +153,8 @@ impl CommandExecutor for GiveExecutor {
                         show_icon: !hide_particles,
                         blend: false,
                     },
-                    context.source.entity.as_deref(), EffectCause::Command,
+                    context.source.entity.as_deref(),
+                    EffectCause::Command,
                 )
             });
             results.push((target, i32::from(added)));

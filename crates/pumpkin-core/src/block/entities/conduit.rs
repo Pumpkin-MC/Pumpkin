@@ -1,5 +1,5 @@
-use crate::plugin::api::events::entity::EffectCause;
 use super::BlockEntity;
+use crate::plugin::api::events::entity::EffectCause;
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
@@ -114,15 +114,18 @@ impl ConduitBlockEntity {
             if pos.squared_distance_to_vec(&entity.block_pos.load().0.to_f64()) < range * range
                 && entity.is_in_water_or_rain()
             {
-                player.add_effect(Effect {
-                    effect_type: &StatusEffect::CONDUIT_POWER,
-                    duration: Self::EFFECT_DURATION * 20,
-                    amplifier: 0,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                }, EffectCause::Conduit);
+                player.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::CONDUIT_POWER,
+                        duration: Self::EFFECT_DURATION * 20,
+                        amplifier: 0,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Conduit,
+                );
             }
         }
     }

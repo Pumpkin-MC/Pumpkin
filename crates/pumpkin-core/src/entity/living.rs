@@ -68,8 +68,8 @@ mod attributes;
 mod effects;
 
 pub(crate) use attributes::{attribute_modifier_slot_matches, attributes_by_id};
-pub(crate) use effects::{RefusesEffects, ends_within};
 pub use effects::{EffectSource, INFINITE_DURATION};
+pub(crate) use effects::{RefusesEffects, ends_within};
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -2706,7 +2706,11 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects, EffectCause::Totem);
+            self.apply_consume_effects_slice(
+                caller,
+                &death_protection.death_effects,
+                EffectCause::Totem,
+            );
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -4407,15 +4411,18 @@ impl LivingEntity {
         if let Some(ominous) = item
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
-            self.add_effect(Effect {
-                effect_type: &StatusEffect::BAD_OMEN,
-                duration: 120_000,
-                amplifier: ominous.amplifier.clamp(0, 4) as u8,
-                ambient: false,
-                show_particles: false,
-                show_icon: true,
-                blend: false,
-            }, EffectCause::Food);
+            self.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::BAD_OMEN,
+                    duration: 120_000,
+                    amplifier: ominous.amplifier.clamp(0, 4) as u8,
+                    ambient: false,
+                    show_particles: false,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::Food,
+            );
         }
 
         if let Some(stew) = item
@@ -4423,15 +4430,18 @@ impl LivingEntity {
         {
             for entry in stew.effects.iter() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
-                    self.add_effect(Effect {
-                        effect_type,
-                        duration: entry.duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    }, EffectCause::Food);
+                    self.add_effect(
+                        Effect {
+                            effect_type,
+                            duration: entry.duration,
+                            amplifier: 0,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: false,
+                        },
+                        EffectCause::Food,
+                    );
                 }
             }
         }
@@ -4555,15 +4565,18 @@ impl LivingEntity {
                             continue;
                         };
 
-                        self.add_effect(Effect {
-                            effect_type,
-                            duration: effect.duration,
-                            amplifier,
-                            ambient: effect.ambient,
-                            show_particles: effect.show_particles,
-                            show_icon: effect.show_icon,
-                            blend: false,
-                        }, cause);
+                        self.add_effect(
+                            Effect {
+                                effect_type,
+                                duration: effect.duration,
+                                amplifier,
+                                ambient: effect.ambient,
+                                show_particles: effect.show_particles,
+                                show_icon: effect.show_icon,
+                                blend: false,
+                            },
+                            cause,
+                        );
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
@@ -5286,10 +5299,22 @@ mod ai_step_tests {
                 .create_path(living, Vector3::new(8.0, 64.0, 0.0), 0)
                 .is_some_and(|path| path.can_reach())
         };
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let initial = reaches_target();
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 16.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            16.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.refresh_dirty_attributes(&mob);
         let updated = reaches_target();
         world.level.shutdown().await;
@@ -5580,7 +5605,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.on_ground.store(true, Ordering::Relaxed);
         living.entity.set_has_no_gravity(true);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
@@ -5613,7 +5642,11 @@ mod ai_step_tests {
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            1.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.0, 0.25, 0.0));
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         world.set_block_state(
@@ -5645,7 +5678,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::FLYING_SPEED,
+            0.8,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
         let mut control = FlyingMoveControl::new(20, true);
         control.set_wanted_position(0.0, 65.0, 8.0, 0.5);
@@ -5672,7 +5709,11 @@ mod ai_step_tests {
             &EntityType::DOLPHIN,
         ));
         let living = &dolphin.mob_entity.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.touching_water.store(true, Ordering::Relaxed);
         {
             let mut navigator = dolphin
@@ -5733,7 +5774,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::AIR_DRAG_MODIFIER,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.set_has_no_gravity(true);
         living.entity.velocity.store(Vector3::new(1.0, 1.0, 1.0));
         living.travel_in_air(&mob);
@@ -5941,7 +5986,11 @@ mod player_wall_tests {
         assert_eq!(living.entity.pos.load(), position);
 
         // Bounciness 0.5 sends half of it back, sneaking suppresses that
-        living.set_attribute_base(&Attributes::BOUNCINESS, 0.5, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::BOUNCINESS,
+            0.5,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.velocity.store(Vector3::new(0.5, 0.0, 0.0));
         living.make_move(&living);
         assert_eq!(living.entity.velocity.load().x, -0.25);
@@ -6042,15 +6091,18 @@ mod player_wall_tests {
         // Each level is stronger than the last, so every `add_effect` replaces the previous one.
         let mut after_resistance = Vec::new();
         for amplifier in [0, 1, 3, 4, 5, 50, 255] {
-            living.add_effect(Effect {
-                effect_type: &StatusEffect::RESISTANCE,
-                duration: 600,
-                amplifier,
-                ambient: false,
-                show_particles: false,
-                show_icon: false,
-                blend: false,
-            }, crate::plugin::api::events::entity::EffectCause::Unknown);
+            living.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::RESISTANCE,
+                    duration: 600,
+                    amplifier,
+                    ambient: false,
+                    show_particles: false,
+                    show_icon: false,
+                    blend: false,
+                },
+                crate::plugin::api::events::entity::EffectCause::Unknown,
+            );
             after_resistance.push(living.get_damage_after_magic_absorb(
                 10.0,
                 &DamageType::MOB_ATTACK,

@@ -1,5 +1,5 @@
-use crate::plugin::api::events::entity::EffectCause;
 use crate::block::{GetStateForNeighborUpdateArgs, blocks::plant::PlantBlockBase};
+use crate::plugin::api::events::entity::EffectCause;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::{
     damage::DamageType,

@@ -115,9 +115,11 @@ impl ZoglinEntity {
         self.mob_entity
             .set_baby_flag(&self.is_baby, tracked_data::zoglin::DATA_BABY_ID, baby);
         if baby {
-            self.mob_entity
-                .living_entity
-                .set_attribute_base(&Attributes::ATTACK_DAMAGE, Self::BABY_ATTACK_DAMAGE, AttributeCause::Mob);
+            self.mob_entity.living_entity.set_attribute_base(
+                &Attributes::ATTACK_DAMAGE,
+                Self::BABY_ATTACK_DAMAGE,
+                AttributeCause::Mob,
+            );
         }
     }
 }

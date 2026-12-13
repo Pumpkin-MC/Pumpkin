@@ -344,9 +344,11 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let mob = flying_mob(world.clone());
-        mob.0
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        mob.0.living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
         brain.tick(&world, &mob, 7);
@@ -378,9 +380,11 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::PIGLIN,
         ));
-        mob.mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        mob.mob_entity.living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         *mob.mob_entity
             .navigator
             .lock()

@@ -207,16 +207,19 @@ impl ZombieVillagerEntity {
         self.conversion_time.store(ticks, Ordering::Relaxed);
         self.set_converting(true);
         living.remove_effect(&StatusEffect::WEAKNESS, EffectCause::Conversion);
-        living.add_effect(Effect {
-            effect_type: &StatusEffect::STRENGTH,
-            duration: ticks,
-            // min(difficulty - 1, 0) is 0 everywhere but Peaceful.
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }, EffectCause::Conversion);
+        living.add_effect(
+            Effect {
+                effect_type: &StatusEffect::STRENGTH,
+                duration: ticks,
+                // min(difficulty - 1, 0) is 0 everywhere but Peaceful.
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Conversion,
+        );
         entity.world.load().send_entity_status(
             entity,
             EntityStatus::ZombieConverting,
@@ -331,15 +334,18 @@ impl ZombieVillagerEntity {
                     );
                 }
 
-                villager.mob_entity.living_entity.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: Self::NAUSEA_DURATION,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                }, EffectCause::Conversion);
+                villager.mob_entity.living_entity.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::NAUSEA,
+                        duration: Self::NAUSEA_DURATION,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Conversion,
+                );
                 if !entity.is_silent() {
                     world.sync_world_event(
                         WorldEvent::SoundZombieConverted,

@@ -483,7 +483,11 @@ mod tests {
         ));
         let living = &dolphin.mob_entity.living_entity;
         let entity = &living.entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1024.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            1024.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         entity.touching_water.store(true, Ordering::Relaxed);
         entity
             .movement_multiplier
@@ -594,29 +598,35 @@ mod tests {
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),
             4799
         );
-        living.add_effect(pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
-            duration: 100,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }, crate::plugin::api::events::entity::EffectCause::Unknown);
+        living.add_effect(
+            pumpkin_data::potion::Effect {
+                effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            crate::plugin::api::events::entity::EffectCause::Unknown,
+        );
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),
             4799
         );
-        living.add_effect(pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::WATER_BREATHING,
-            duration: 100,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }, crate::plugin::api::events::entity::EffectCause::Unknown);
+        living.add_effect(
+            pumpkin_data::potion::Effect {
+                effect_type: &StatusEffect::WATER_BREATHING,
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            crate::plugin::api::events::entity::EffectCause::Unknown,
+        );
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),

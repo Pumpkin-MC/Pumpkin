@@ -347,7 +347,11 @@ impl PandaEntity {
             living.set_max_health(WEAK_MAX_HEALTH, AttributeCause::Spawn);
         }
         if self.is_lazy() {
-            living.set_attribute_base(&Attributes::MOVEMENT_SPEED, f64::from(LAZY_MOVEMENT_SPEED), AttributeCause::Spawn);
+            living.set_attribute_base(
+                &Attributes::MOVEMENT_SPEED,
+                f64::from(LAZY_MOVEMENT_SPEED),
+                AttributeCause::Spawn,
+            );
         }
     }
 

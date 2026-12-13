@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::AttributeCause;
 use super::conversion::{ConversionParams, ConversionTracker, convert_to};
 use super::equipment::RegionalDifficulty;
 use super::spawn::{EntitySpawnReason, RANDOM_SPAWN_BONUS_ID, SpawnGroupData, finalize_spawn};
@@ -22,6 +21,7 @@ use crate::entity::{
     ai::goal::look_at_entity::LookAtEntityGoal,
     ai::target_match::TargetMatch,
 };
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_spawn_position_ok;

@@ -90,10 +90,11 @@ impl Mob for WitherSkeletonEntity {
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
         let group_data = super::finalize_skeleton_spawn(self, world, group_data);
-        self.entity
-            .mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, SPAWN_ATTACK_DAMAGE, AttributeCause::Spawn);
+        self.entity.mob_entity.living_entity.set_attribute_base(
+            &Attributes::ATTACK_DAMAGE,
+            SPAWN_ATTACK_DAMAGE,
+            AttributeCause::Spawn,
+        );
         group_data
     }
 
@@ -109,7 +110,8 @@ impl Mob for WitherSkeletonEntity {
                     show_icon: true,
                     blend: false,
                 },
-                Some(self), EffectCause::Attack,
+                Some(self),
+                EffectCause::Attack,
             );
         }
     }

@@ -174,7 +174,8 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
                 show_icon: true,
                 blend: false,
             },
-            source, EffectCause::Axolotl,
+            source,
+            EffectCause::Axolotl,
         );
     }
     player.remove_effect(&StatusEffect::MINING_FATIGUE, EffectCause::Axolotl);

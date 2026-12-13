@@ -1698,10 +1698,11 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::ZOMBIE,
         ));
-        zombie
-            .get_mob_entity()
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        zombie.get_mob_entity().living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            1000.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let config = EntityIslandsConfig::default();
         let reports = (0..16)
             .map(|_| EntityReach::of(zombie.as_ref(), &config))

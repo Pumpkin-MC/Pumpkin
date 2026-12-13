@@ -21,10 +21,10 @@ use tracing::warn;
 
 use super::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
 };
-use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 
 #[derive(Clone)]
 struct EffectParticle {
@@ -1061,7 +1061,10 @@ mod tests {
         ));
         living.health.store(5.0);
 
-        living.add_effect(effect(&StatusEffect::INSTANT_HEALTH, 1), EffectCause::Unknown);
+        living.add_effect(
+            effect(&StatusEffect::INSTANT_HEALTH, 1),
+            EffectCause::Unknown,
+        );
         let before_tick = (
             living.health.load(),
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
@@ -1072,7 +1075,10 @@ mod tests {
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
         );
 
-        living.add_effect(effect(&StatusEffect::ABSORPTION, 2400), EffectCause::Unknown);
+        living.add_effect(
+            effect(&StatusEffect::ABSORPTION, 2400),
+            EffectCause::Unknown,
+        );
         living.set_absorption(0.0);
         living.tick_effects();
         let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);

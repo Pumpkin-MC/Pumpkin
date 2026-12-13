@@ -1,8 +1,8 @@
-use pumpkin_core::plugin::api::events::entity::AttributeCause;
-use pumpkin_core::plugin::api::events::entity::EffectCause;
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
+use pumpkin_core::plugin::api::events::entity::AttributeCause;
+use pumpkin_core::plugin::api::events::entity::EffectCause;
 
 use crate::forms::FormsHostStateExt;
 use pumpkin_protocol::bedrock::client::PackIdVersion;

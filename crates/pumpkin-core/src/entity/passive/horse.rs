@@ -185,7 +185,11 @@ crate::impl_abstract_horse!(HorseEntity, {
             generate_max_health(|bound| rng.random_range(0..bound)),
             AttributeCause::Spawn,
         );
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, generate_speed(|| rng.random()), AttributeCause::Spawn);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            generate_speed(|| rng.random()),
+            AttributeCause::Spawn,
+        );
         living.set_attribute_base(
             &Attributes::JUMP_STRENGTH,
             generate_jump_strength(|| rng.random()),

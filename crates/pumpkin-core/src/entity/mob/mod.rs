@@ -4406,7 +4406,11 @@ mod lifecycle_tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::COW,
         ));
-        cow.get_mob_entity().living_entity.set_attribute_base(&Attributes::STEP_HEIGHT, 10.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
+        cow.get_mob_entity().living_entity.set_attribute_base(
+            &Attributes::STEP_HEIGHT,
+            10.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let shulker = super::shulker::ShulkerEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 74.0, 0.5),

@@ -299,7 +299,8 @@ impl DolphinSwimWithPlayerGoal {
                     show_icon: true,
                     blend: false,
                 },
-                source, EffectCause::Dolphin,
+                source,
+                EffectCause::Dolphin,
             );
         }
     }

@@ -6036,7 +6036,8 @@ impl Player {
             if let Some(pos) = village_pos {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                     let bad_omen_amplifier = bad_omen.amplifier;
-                    p.living_entity.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
+                    p.living_entity
+                        .remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
                     p.set_raid_omen_position(pos);
                     let effect = Effect {
                         effect_type: &StatusEffect::RAID_OMEN,

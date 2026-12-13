@@ -1,5 +1,5 @@
-use crate::plugin::api::events::entity::EffectCause;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::entity::boss::wither::WitherEntity;
