@@ -242,6 +242,19 @@ impl Worldborder {
     }
 
     #[must_use]
+    pub fn contains_chunk(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        let min_x = f64::from(chunk_x << 4);
+        let min_z = f64::from(chunk_z << 4);
+        let max_x = f64::from((chunk_x << 4) + 15);
+        let max_z = f64::from((chunk_z << 4) + 15);
+        let half = self.new_diameter / 2.0;
+        max_x >= self.center_x - half
+            && min_x < self.center_x + half
+            && max_z >= self.center_z - half
+            && min_z < self.center_z + half
+    }
+
+    #[must_use]
     pub fn clamp_block(&self, x: i32, z: i32) -> (i32, i32) {
         let half = self.new_diameter / 2.0;
         // A border narrower than one block spans no block boundary, leaving `max`
@@ -333,5 +346,14 @@ mod tests {
         assert!(border.is_within_bounds_aabb(&inside));
         assert!(!border.is_within_bounds_aabb(&crossing_max));
         assert!(!border.is_within_bounds_aabb(&outside_min));
+    }
+
+    #[test]
+    fn contains_chunk_matches_chunk_edges() {
+        let border = centered_border(32.0); // [-16.0, 16.0): chunks (-1..=0, -1..=0)
+        assert!(border.contains_chunk(0, 0));
+        assert!(border.contains_chunk(-1, -1));
+        assert!(!border.contains_chunk(1, 0));
+        assert!(!border.contains_chunk(-2, 0));
     }
 }
