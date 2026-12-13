@@ -105,12 +105,7 @@ impl JavaClient {
             return;
         }
 
-        let is_consumable = held.get_data_component::<ConsumableImpl>().is_some();
-        if is_consumable && player.living_entity.is_using_same_item(held) {
-            return;
-        }
-
-        if is_consumable
+        if held.get_data_component::<ConsumableImpl>().is_some()
             || held.get_data_component::<BlocksAttacksImpl>().is_some()
             || held
                 .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()

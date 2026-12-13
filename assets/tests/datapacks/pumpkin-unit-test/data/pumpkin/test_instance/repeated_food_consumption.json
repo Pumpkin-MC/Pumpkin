@@ -1,6 +1,9 @@
 {
   "type": "minecraft:function",
-  "environment": "minecraft:default",
+  "environment": {
+    "type": "minecraft:difficulty",
+    "difficulty": "hard"
+  },
   "structure": "minecraft:empty",
   "function": "pumpkin:repeated_food_consumption",
   "max_ticks": 26000,

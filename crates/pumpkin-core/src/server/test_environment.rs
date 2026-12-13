@@ -7,6 +7,7 @@ use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_gametest::{GameTestError, GameTestResult};
 use pumpkin_nbt::Nbt;
 use pumpkin_nbt::deserializer::NbtReadHelperJava;
+use pumpkin_util::Difficulty;
 use serde_json::Value;
 use tracing::error;
 
@@ -17,6 +18,7 @@ use crate::world::World;
 enum Environment {
     AllOf(Vec<Self>),
     ClockTime(i64),
+    Difficulty(Difficulty),
     GameRules(Vec<(GameRule, GameRuleValue<i64, bool>)>),
     Weather(WeatherKind),
     Function {
@@ -28,6 +30,7 @@ enum Environment {
 enum SavedEnvironment {
     AllOf(Vec<Self>),
     ClockTime(i64),
+    Difficulty(Difficulty),
     GameRules(Vec<(GameRule, GameRuleValue<i64, bool>)>),
     Weather(WeatherKind),
     Function(Option<String>),
@@ -204,6 +207,13 @@ fn resolve(
         "minecraft:weather" | "weather" => Ok(Environment::Weather(WeatherKind::parse(
             string_field(value, "weather")?,
         )?)),
+        "minecraft:difficulty" | "difficulty" => {
+            let difficulty = string_field(value, "difficulty")?;
+            difficulty
+                .parse()
+                .map(Environment::Difficulty)
+                .map_err(|_| invalid(format!("Unknown test difficulty '{difficulty}'")))
+        }
         "minecraft:function" | "function" => Ok(Environment::Function {
             setup: value
                 .get("setup")
@@ -249,6 +259,11 @@ impl Environment {
                 clock_world.set_time_of_day(time);
                 SavedEnvironment::ClockTime(previous)
             }
+            Self::Difficulty(difficulty) => {
+                let previous = server.get_difficulty();
+                server.set_difficulty(difficulty, true);
+                SavedEnvironment::Difficulty(previous)
+            }
             Self::GameRules(rules) => {
                 let previous = rules
                     .into_iter()
@@ -286,6 +301,7 @@ impl SavedEnvironment {
             Self::ClockTime(time) => server
                 .get_world_from_dimension(&Dimension::OVERWORLD)
                 .set_time_of_day(time),
+            Self::Difficulty(previous) => server.set_difficulty(previous, true),
             Self::GameRules(rules) => {
                 for (rule, value) in rules {
                     world.set_game_rule(&rule, value);

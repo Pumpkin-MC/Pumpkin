@@ -80,6 +80,12 @@ Create `assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ston
 
 Use `minecraft:empty` for tests that build their own blocks. Choose `max_ticks` long enough for any scheduled assertions. If the test uses a saved structure, set `structure` to its resource ID; `set_dimensions` will keep the larger size on each axis.
 
+To set the server difficulty for a test batch, use an environment such as
+`"environment": { "type": "minecraft:difficulty", "difficulty": "hard" }`.
+The option accepts `peaceful`, `easy`, `normal`, or `hard` and can be included in
+`minecraft:all_of`. The runner restores the previous difficulty when the batch
+ends or is stopped.
+
 ## Regenerate and check
 
 From the repository root, regenerate the test data after changing the datapack:

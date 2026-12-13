@@ -37,8 +37,10 @@ pub(super) async fn test_repeated_food_consumption(test: GameTestContext) -> Gam
     let player = world
         .get_player_by_id(simulated.entity_id())
         .ok_or_else(|| test.fail("Simulated player is missing"))?;
-    let original_difficulty = world.level_info.load().difficulty;
-    world.set_difficulty(Difficulty::Hard);
+    test.assert_true(
+        world.level_info.load().difficulty == Difficulty::Hard,
+        "Expected the test environment to set Hard difficulty",
+    )?;
     let position = simulated.position();
     let failures = Arc::new(Mutex::new(Vec::new()));
     let mut sequence = test.start_sequence();
@@ -81,9 +83,6 @@ pub(super) async fn test_repeated_food_consumption(test: GameTestContext) -> Gam
 
     sequence
         .then_execute(move |test| {
-            if original_difficulty != Difficulty::Hard {
-                world.set_difficulty(original_difficulty);
-            }
             let failures = failures
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -120,6 +119,7 @@ fn schedule_held_food_attempts(
 
     for attempt in 0..ATTEMPTS {
         let before = batch - attempt % batch;
+        let try_other_hand = item == &Item::APPLE && attempt == 1;
         let start = player.clone();
         let replay = player.clone();
         let check = player.clone();
@@ -136,6 +136,11 @@ fn schedule_held_food_attempts(
                 if attempt % batch == 0 {
                     start.inventory().set_held_item(ItemStack::new(batch, item));
                 }
+                if try_other_hand {
+                    start
+                        .inventory()
+                        .set_stack_in_hand(Hand::Left, ItemStack::new(1, &Item::CARROT));
+                }
                 let mut stack = start.inventory().held_item();
                 JavaClient::prepare_hand_item_for_use(&start, Hand::Right, &mut stack);
                 ready(Ok(()))
@@ -144,6 +149,10 @@ fn schedule_held_food_attempts(
                 if attempt > 0 {
                     let mut stack = replay.inventory().held_item();
                     JavaClient::prepare_hand_item_for_use(&replay, Hand::Right, &mut stack);
+                }
+                if try_other_hand {
+                    let mut stack = replay.inventory().off_hand_item();
+                    JavaClient::prepare_hand_item_for_use(&replay, Hand::Left, &mut stack);
                 }
                 ready(Ok(()))
             })
@@ -155,6 +164,11 @@ fn schedule_held_food_attempts(
                     0
                 };
                 let hunger = check.hunger_manager.level.load();
+                if try_other_hand {
+                    check
+                        .inventory()
+                        .set_stack_in_hand(Hand::Left, ItemStack::EMPTY.clone());
+                }
                 if hunger != nutrition || remaining != before - 1 {
                     failures
                         .lock()

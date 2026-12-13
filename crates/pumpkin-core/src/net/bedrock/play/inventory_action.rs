@@ -8,17 +8,14 @@ impl BedrockClient {
         // Holding use can repeat rejected transactions. Limit prediction corrections
         // to every 20 ticks, without indefinitely trusting a previously sent snapshot.
         const CORRECTION_INTERVAL_TICKS: i32 = 20;
+        if player.living_entity.is_using_item() {
+            return;
+        }
         let tick = player.tick_counter.load(Ordering::Relaxed);
         let recently_corrected = self.last_food_rejection_tick.load().is_some_and(|last| {
             tick >= last && tick.saturating_sub(last) < CORRECTION_INTERVAL_TICKS
         });
-        let has_active_use = player
-            .living_entity
-            .item_in_use
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some();
-        if recently_corrected && !has_active_use {
+        if recently_corrected {
             return;
         }
         if player.has_client_loaded() {
@@ -355,12 +352,7 @@ impl BedrockClient {
                         }
 
                         if !cooldown_active {
-                            // Bedrock can repeat click-air while using an item. Do not
-                            // restart its server-side use timer on these timed inputs.
-                            let already_using = player.living_entity.is_using_same_item(&held);
-                            if !already_using
-                                && held.get_data_component::<ConsumableImpl>().is_some()
-                            {
+                            if held.get_data_component::<ConsumableImpl>().is_some() {
                                 if held
                                     .get_data_component::<FoodImpl>()
                                     .is_none_or(|food| player.can_eat(food.can_always_eat))
