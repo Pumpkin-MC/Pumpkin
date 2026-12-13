@@ -421,10 +421,10 @@ impl Player {
         if self.get_entity().has_vehicle() || self.is_spectator() {
             return;
         }
-        self.send_own_velocity(PistonBlockEntity::launched_velocity(
-            client.client_delta.load(),
-            direction,
-        ));
+        let velocity = PistonBlockEntity::launched_velocity(client.client_delta.load(), direction);
+        if let Some(velocity) = self.fire_velocity_event(velocity) {
+            self.send_own_velocity(velocity);
+        }
     }
 
     fn look_changed(&self, requested: ClientMove) -> bool {

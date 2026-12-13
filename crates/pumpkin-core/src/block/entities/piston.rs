@@ -205,14 +205,6 @@ impl PistonBlockEntity {
         velocity
     }
 
-    /// Vanilla `canSimulateMovement` on the server: not a player and not driven by one.
-    fn can_simulate_movement(entity: &dyn EntityBase) -> bool {
-        entity.get_player().is_none()
-            && entity
-                .get_controlling_passenger()
-                .is_none_or(|passenger| passenger.get_player().is_none())
-    }
-
     /// Vanilla `moveEntityByPiston`.
     fn move_entity_by_piston(
         piston_direction: BlockDirection,
@@ -253,7 +245,7 @@ impl PistonBlockEntity {
                 continue;
             }
             if cause_bounce {
-                if Self::can_simulate_movement(entity) {
+                if !entity.is_client_authoritative() {
                     let base = entity.get_entity();
                     base.velocity
                         .store(Self::launched_velocity(base.velocity.load(), movement));

@@ -138,12 +138,6 @@ impl BoatEntity {
         opened
     }
 
-    /// Vanilla `isLocalInstanceAuthoritative`: the server moves the boat unless a player drives it.
-    fn is_server_driven(&self) -> bool {
-        self.get_controlling_passenger()
-            .is_none_or(|passenger| passenger.get_player().is_none())
-    }
-
     /// Vanilla `getStatus`.
     fn get_status(&self) -> BoatStatus {
         if let Some(water_status) = self.is_underwater() {
@@ -546,14 +540,12 @@ impl EntityBase for BoatEntity {
         // Like minecarts: the tracker syncs the velocity, `velocity_dirty` marks pushes.
         entity.update_last_pos();
         self.vehicle.tick();
-        // Vanilla `baseTick`: a boat that fell out of the world is removed before it moves.
-        // TODO: run the rest of `baseTick` too (portals, fluid current, fire).
-        entity.check_out_of_world(caller);
+        entity.base_tick(caller);
         if entity.is_removed() {
             return;
         }
 
-        if self.is_server_driven() {
+        if !caller.is_client_authoritative() {
             self.float_boat();
             entity.move_entity(caller, entity.velocity.load());
         } else {

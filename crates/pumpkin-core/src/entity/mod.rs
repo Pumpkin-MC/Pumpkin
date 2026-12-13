@@ -223,6 +223,13 @@ pub const fn equipment_break_status(slot: &EquipmentSlot) -> EntityStatus {
 }
 
 impl dyn EntityBase + '_ {
+    pub(crate) fn is_client_authoritative(&self) -> bool {
+        self.get_entity().entity_type == &EntityType::PLAYER
+            || self
+                .get_controlling_passenger()
+                .is_some_and(|passenger| passenger.get_player().is_some())
+    }
+
     /// Inherent on the trait object so both sides can be `&dyn EntityBase`.
     #[must_use]
     pub fn is_allied_to(&self, other: &dyn EntityBase) -> bool {
@@ -2764,7 +2771,10 @@ impl Entity {
                 .expand_all(1.0e-7),
             caller,
         );
-        let movement_step = self.collide_bounding_box(movement, caller, &entity_colliders);
+        // A horizontal push keeps the ground and support reported by the controlling client.
+        let update_ground = movement.y != 0.0 || !caller.is_client_authoritative();
+        let movement_step =
+            self.collide_bounding_box(movement, caller, &entity_colliders, update_ground);
 
         let horizontal_collision = movement.x != movement_step.x || movement.z != movement_step.z;
         let on_ground_after_collision = movement.y != movement_step.y && movement.y < 0.0;
@@ -2804,7 +2814,7 @@ impl Entity {
             {
                 let distance_to_ground = bounding_box.min.y - grounded_box.min.y;
                 let stepped = step_from_ground - Vector3::new(0.0, distance_to_ground, 0.0);
-                if movement.y != 0.0 || self.entity_type != &EntityType::PLAYER {
+                if update_ground {
                     let on_ground = movement.y != stepped.y && movement.y < 0.0;
                     self.vertical_collision
                         .store(movement.y != stepped.y, Ordering::SeqCst);
@@ -2938,8 +2948,9 @@ impl Entity {
         movement: Vector3<f64>,
         caller: &dyn EntityBase,
         entity_colliders: &[BoundingBox],
+        update_ground: bool,
     ) -> Vector3<f64> {
-        if self.entity_type != &EntityType::PLAYER {
+        if update_ground {
             self.vertical_collision.store(false, Ordering::SeqCst);
         }
         if movement.length_squared() == 0.0 {
@@ -2947,8 +2958,7 @@ impl Entity {
         }
         let collision = self.collide_with_entities(movement, caller, entity_colliders);
         // Vanilla `onGround`: stopped while moving down, even with no supporting block found.
-        // Vanilla keeps remote players' ground state on purely horizontal movement.
-        if movement.y != 0.0 || self.entity_type != &EntityType::PLAYER {
+        if update_ground {
             self.on_ground
                 .store(collision.vertical && movement.y < 0.0, Ordering::SeqCst);
             self.supporting_block_pos.store(collision.supporting);
@@ -3691,9 +3701,6 @@ impl Entity {
                 return;
             }
         }
-        // TODO: vanilla keeps ground and support on a sideways move of a vehicle a player
-        // controls (`isLocalInstanceAuthoritative`), collision here always rewrites them.
-
         let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
 
         if movement_multiplier.length_squared() > 1.0e-7 {
@@ -7798,6 +7805,36 @@ mod dimension_tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[tokio::test]
+    async fn horizontal_piston_push_preserves_player_driven_boat_support() -> TestResult {
+        use crate::entity::{MoverType, ai::test_support, r#type::from_type};
+        use pumpkin_util::math::position::BlockPos;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Driver")?;
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let boat = from_type(&EntityType::OAK_BOAT, pos, &world, uuid::Uuid::new_v4());
+        let entity = boat.get_entity();
+        entity.add_passenger_silently(boat.clone(), player);
+        let support = BlockPos::new(8, 63, 8);
+        entity.on_ground.store(true, Relaxed);
+        entity.supporting_block_pos.store(Some(support));
+
+        boat.move_by(
+            boat.as_ref(),
+            MoverType::Piston,
+            Vector3::new(0.5, 0.0, 0.0),
+        );
+        assert!(close(entity.pos.load().x, 9.0));
+        assert!(entity.on_ground.load(Relaxed));
+        assert_eq!(entity.supporting_block_pos.load(), Some(support));
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
