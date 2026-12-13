@@ -278,7 +278,9 @@ impl GzipRollingLogger {
     }
 }
 
-fn remove_ansi_color_code(s: &str) -> String {
+/// Removes ANSI colour codes and control characters so a message cannot corrupt the log file or
+/// start a record of its own.
+fn sanitize_log_message(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut it = s.chars();
 
@@ -289,6 +291,8 @@ fn remove_ansi_color_code(s: &str) -> String {
                     break;
                 }
             }
+        } else if c.is_control() {
+            result.push(' ');
         } else {
             result.push(c);
         }
@@ -329,7 +333,7 @@ where
             event.record(&mut visitor);
             let message = visitor.0;
 
-            let clean_message = remove_ansi_color_code(&message);
+            let clean_message = sanitize_log_message(&message);
 
             // Write to file
             let _ = writeln!(data.file, "[{level}] {clean_message}");
@@ -505,5 +509,24 @@ impl Completer for PumpkinCommandCompleter {
         }
 
         Ok((0, Vec::new()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_log_message;
+
+    #[test]
+    fn a_message_cannot_start_another_log_record() {
+        assert_eq!(
+            sanitize_log_message("waves\n[INFO] forged record"),
+            "waves [INFO] forged record"
+        );
+        assert_eq!(sanitize_log_message("waves\r\nrecord"), "waves  record");
+    }
+
+    #[test]
+    fn ansi_colour_codes_are_removed() {
+        assert_eq!(sanitize_log_message("\x1b[32mgreen\x1b[0m"), "green");
     }
 }

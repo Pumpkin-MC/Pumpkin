@@ -29,7 +29,6 @@ pub struct ImportMode {
 #[derive(Default, Debug, Clone)]
 pub struct Opts {
     pub store_data: String,
-    pub concurrent: bool,
     pub default_import: ImportMode,
     pub imports: HashMap<String, ImportMode>,
 }
@@ -512,7 +511,6 @@ impl Generator {
             }
         }
 
-        let concurrent = self.opts.concurrent;
         let mut out = String::new();
         for id in type_ids {
             let ty = Type::Id(id);
@@ -520,38 +518,22 @@ impl Generator {
             let native_ty = abi_gen::rust_type_for_native(resolve, &ty);
             let wasmtime_ty = rust_type_for_wasmtime(resolve, wt, &ty);
 
-            let body_to_wt = convert_body(
-                resolve,
-                wt,
-                id,
-                "v",
-                Dir::ToWasmtime,
-                Src::Owned,
-                concurrent,
-            );
+            let body_to_wt = convert_body(resolve, wt, id, "v", Dir::ToWasmtime, Src::Owned);
             let _ = writeln!(
                 out,
                 "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, dead_code, unused_variables, unused_mut)]\n\
                  fn __to_wt_{fn_suffix}(v: {native_ty}) -> {wasmtime_ty} {{ {body_to_wt} }}"
             );
 
-            let body_to_native =
-                convert_body(resolve, wt, id, "v", Dir::ToNative, Src::Owned, concurrent);
+            let body_to_native = convert_body(resolve, wt, id, "v", Dir::ToNative, Src::Owned);
             let _ = writeln!(
                 out,
                 "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, dead_code, unused_variables, unused_mut)]\n\
                  fn __to_native_{fn_suffix}(v: {wasmtime_ty}) -> {native_ty} {{ {body_to_native} }}"
             );
 
-            let body_to_native_ref = convert_body(
-                resolve,
-                wt,
-                id,
-                "v",
-                Dir::ToNative,
-                Src::ThroughRef,
-                concurrent,
-            );
+            let body_to_native_ref =
+                convert_body(resolve, wt, id, "v", Dir::ToNative, Src::ThroughRef);
             let _ = writeln!(
                 out,
                 "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, dead_code, unused_variables, unused_mut)]\n\
@@ -788,7 +770,7 @@ impl Generator {
                 callback: cb_name,
                 module: f.module.clone(),
                 name: f.name.clone(),
-                uses_plugin_slot: self.opts.concurrent && !f.is_resource_method && !f.is_drop,
+                uses_plugin_slot: !f.is_resource_method && !f.is_drop,
             });
 
             if f.is_wit_async {
@@ -805,7 +787,7 @@ impl Generator {
                     callback: async_cb_name,
                     module: f.module.clone(),
                     name: format!("[async-lower]{}", f.name),
-                    uses_plugin_slot: self.opts.concurrent && !f.is_resource_method && !f.is_drop,
+                    uses_plugin_slot: !f.is_resource_method && !f.is_drop,
                 });
             }
         }
@@ -814,8 +796,7 @@ impl Generator {
         self.import_registrations.extend(regs);
     }
 
-    fn build_wt_args(&self, resolve: &Resolve, f: &ImportFn) -> Vec<String> {
-        let concurrent = self.opts.concurrent;
+    fn build_wt_args(resolve: &Resolve, f: &ImportFn) -> Vec<String> {
         let mut wt_args = Vec::new();
         if f.is_resource_method || f.is_drop {
             if let Some(src) = f.source.as_ref() {
@@ -825,14 +806,9 @@ impl Generator {
                     "rep",
                     Dir::ToWasmtime,
                     Src::Owned,
-                    concurrent,
                 ));
             } else {
-                let to_rep = if concurrent {
-                    "tagged_handle_to_rep"
-                } else {
-                    "handle_to_rep"
-                };
+                let to_rep = "tagged_handle_to_rep";
                 wt_args.push(format!(
                     "::pumpkin_native_wit::wasmtime::component::Resource::new_own(\
                      ::pumpkin_native_wit::{to_rep}(rep))"
@@ -850,7 +826,6 @@ impl Generator {
                 ident,
                 Dir::ToWasmtime,
                 Src::Owned,
-                concurrent,
             ));
         }
         wt_args
@@ -871,124 +846,13 @@ impl Generator {
         f: &ImportFn,
         helper_name: &str,
     ) {
-        if self.opts.concurrent {
-            self.emit_concurrent_import_helper(
-                out,
-                resolve,
-                trait_name,
-                store_trait_name,
-                wasmtime_path,
-                iface_key_str,
-                f,
-                helper_name,
-            );
-            return;
-        }
-
-        let store_data = &self.opts.store_data;
-        let mode = self.opts.mode_for(iface_key_str, &f.config_name);
-        let import_label = format!("{}#{}", f.module, f.name);
-        let (native_params, native_ret) = native_helper_signature(resolve, f);
-        let wt_args = self.build_wt_args(resolve, f);
-
-        let raw_call = if mode.with_store {
-            let mut all_args = vec![
-                "::pumpkin_native_wit::wasmtime::component::Access::new(\
-                 ::pumpkin_native_wit::wasmtime::AsContextMut::as_context_mut(__store), \
-                 |__s| __s)"
-                    .to_string(),
-            ];
-            all_args.extend(wt_args);
-            format!(
-                "<::pumpkin_native_wit::wasmtime::component::HasSelf<{store_data}> \
-                 as super::{wasmtime_path}::{store_trait_name}<{store_data}>>::{}({})",
-                f.wasmtime_name,
-                all_args.join(", ")
-            )
-        } else {
-            let mut all_args = vec!["__store.data_mut()".to_string()];
-            all_args.extend(wt_args);
-            format!(
-                "<{store_data} as super::{wasmtime_path}::{trait_name}>::{}({})",
-                f.wasmtime_name,
-                all_args.join(", ")
-            )
-        };
-
-        let evaluated = if mode.is_async {
-            format!("::pumpkin_native_wit::block_on({raw_call})")
-        } else {
-            raw_call
-        };
-
-        let fallback_expr = f.result_type.as_ref().map_or_else(
-            || "()".to_string(),
-            |result_ty| default_native_value(resolve, result_ty),
-        );
-
-        let trap_guard = if f.is_drop {
-            String::new()
-        } else {
-            format!("if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}\n")
-        };
-        let _ = writeln!(
-            out,
-            "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables, unused_mut)]\n\
-             fn {helper_name}({native_params}){native_ret} {{\n\
-             {trap_guard}\
-             unsafe {{ ::pumpkin_native_wit::with_active_store::<{store_data}, _>(\"{import_label}\", |__store| {{"
-        );
-        if f.is_drop {
-            let _ = writeln!(out, "let _ = {evaluated};");
-        } else if mode.trappable {
-            let ok_arm = f.result_type.as_ref().map_or_else(
-                || "()".to_string(),
-                |result_ty| {
-                    convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, false)
-                },
-            );
-            let _ = writeln!(
-                out,
-                "match {evaluated} {{\n\
-                 ::core::result::Result::Ok(__r) => {ok_arm},\n\
-                 ::core::result::Result::Err(__err) => {{\n\
-                 ::pumpkin_native_wit::record_host_trap(__err);\n\
-                 {fallback_expr}\n\
-                 }}\n\
-                 }}"
-            );
-        } else if let Some(result_ty) = f.result_type.as_ref() {
-            let _ = writeln!(out, "let __r = {evaluated};");
-            let back = convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, false);
-            let _ = writeln!(out, "{back}");
-        } else {
-            let _ = writeln!(out, "{evaluated};");
-        }
-        out.push_str("}) }\n}\n");
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Codegen helper forwards interface trait context and target buffer"
-    )]
-    fn emit_concurrent_import_helper(
-        &self,
-        out: &mut String,
-        resolve: &Resolve,
-        trait_name: &str,
-        store_trait_name: &str,
-        wasmtime_path: &str,
-        iface_key_str: &str,
-        f: &ImportFn,
-        helper_name: &str,
-    ) {
         let store_data = &self.opts.store_data;
         let mode = self.opts.mode_for(iface_key_str, &f.config_name);
         let use_with_store = mode.with_store || f.is_wit_async;
         let is_async = mode.is_async || f.is_wit_async;
         let import_label = format!("{}#{}", f.module, f.name);
         let (native_params, native_ret) = native_helper_signature(resolve, f);
-        let wt_args = self.build_wt_args(resolve, f);
+        let wt_args = Self::build_wt_args(resolve, f);
 
         let fallback_expr = f.result_type.as_ref().map_or_else(
             || "()".to_string(),
@@ -1067,9 +931,7 @@ impl Generator {
         } else {
             let ok_arm = f.result_type.as_ref().map_or_else(
                 || "()".to_string(),
-                |result_ty| {
-                    convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, true)
-                },
+                |result_ty| convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned),
             );
             let _ = writeln!(
                 out,
@@ -1146,7 +1008,28 @@ impl Generator {
                     helper_name.to_string(),
                 )
             };
-            if self.opts.concurrent && !f.is_resource_method {
+            if f.is_resource_method {
+                let concurrent_guard = {
+                    let hint_expr = if sig.indirect_params {
+                        "unsafe { *(arg0 as *const i32) as u32 }"
+                    } else {
+                        "arg0 as u32"
+                    };
+                    format!(
+                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some({hint_expr}), \"{import_label}\");\n"
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
+                     unsafe extern \"C\" fn {cb_name}({}){cabi_ret} {{\n\
+                     ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
+                     {concurrent_guard}{body}\n\
+                     }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e))\n\
+                     }}",
+                    cabi_params.join(", ")
+                );
+            } else {
                 let inner_params = if cabi_params.is_empty() {
                     "__plugin_id: u8".to_string()
                 } else {
@@ -1172,42 +1055,14 @@ impl Generator {
                      }}",
                     cabi_params.join(", ")
                 );
-            } else {
-                let concurrent_guard = if self.opts.concurrent {
-                    let hint_expr = if sig.indirect_params {
-                        "unsafe { *(arg0 as *const i32) as u32 }"
-                    } else {
-                        "arg0 as u32"
-                    };
-                    format!(
-                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some({hint_expr}), \"{import_label}\");\n"
-                    )
-                } else {
-                    String::new()
-                };
-                let _ = writeln!(
-                    out,
-                    "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
-                     unsafe extern \"C\" fn {cb_name}({}){cabi_ret} {{\n\
-                     ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
-                     {concurrent_guard}{body}\n\
-                     }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e))\n\
-                     }}",
-                    cabi_params.join(", ")
-                );
             }
         } else {
-            let borrow_check = if self.opts.concurrent {
-                "if ::pumpkin_native_wit::concurrent_handle_is_borrow(rep as u32) { return; }\n"
-            } else {
-                "if ::pumpkin_native_wit::handle_is_borrow(rep as u32) { return; }\n"
-            };
-            let concurrent_guard = if self.opts.concurrent {
+            let borrow_check =
+                "if ::pumpkin_native_wit::concurrent_handle_is_borrow(rep as u32) { return; }\n";
+            let concurrent_guard = {
                 format!(
                     "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some(rep as u32), \"{import_label}\");\n"
                 )
-            } else {
-                String::new()
             };
             let _ = writeln!(
                 out,
@@ -1247,12 +1102,12 @@ impl Generator {
              _lib: ::std::sync::Arc<::pumpkin_native_wit::libloading::Library>,\n\
              __cabi_realloc: ::pumpkin_native_wit::CabiRealloc,"
         );
-        if self.opts.concurrent {
-            let _ = writeln!(
-                out,
-                "__bridge: ::std::sync::Arc<::pumpkin_native_wit::ConcurrentBridge<{store_data}>>,"
-            );
-        }
+
+        let _ = writeln!(
+            out,
+            "__bridge: ::std::sync::Arc<::pumpkin_native_wit::ConcurrentBridge<{store_data}>>,"
+        );
+
         for p in &export_pointers {
             if p.async_info.is_some() {
                 let _ = writeln!(out, "{}: ::core::option::Option<{}>,", p.field, p.fn_ty);
@@ -1287,14 +1142,14 @@ impl Generator {
              ::std::sync::Arc::clone(&self._lib)\n\
              }}"
         );
-        if self.opts.concurrent {
-            let _ = writeln!(
-                out,
-                "pub fn attach_concurrent_store(&self, runner: ::std::sync::Arc<dyn ::pumpkin_native_wit::ConcurrentStoreRunner<{store_data}>>) {{\n\
+
+        let _ = writeln!(
+            out,
+            "pub fn attach_concurrent_store(&self, runner: ::std::sync::Arc<dyn ::pumpkin_native_wit::ConcurrentStoreRunner<{store_data}>>) {{\n\
                  self.__bridge.attach_runner(runner);\n\
                  }}"
-            );
-        }
+        );
+
         for (module, func) in &self.world_export_functions {
             self.emit_plugin_export_method(&mut out, resolve, module.as_deref(), func);
         }
@@ -1331,14 +1186,14 @@ impl Generator {
              }};"
         );
         let mut fields = vec!["_lib: lib".to_string(), "__cabi_realloc".to_string()];
-        if self.opts.concurrent {
-            let store_data = &self.opts.store_data;
-            let _ = writeln!(
-                out,
-                "let __bridge = ::pumpkin_native_wit::ConcurrentBridge::<{store_data}>::new(__cabi_realloc)?;"
-            );
-            fields.push("__bridge".to_string());
-        }
+
+        let store_data = &self.opts.store_data;
+        let _ = writeln!(
+            out,
+            "let __bridge = ::pumpkin_native_wit::ConcurrentBridge::<{store_data}>::new(__cabi_realloc)?;"
+        );
+        fields.push("__bridge".to_string());
+
         self.emit_import_resolver(out);
         for p in export_pointers {
             let what = format!("export `{}`", p.canonical);
@@ -1376,20 +1231,20 @@ impl Generator {
              let module = if module_len == 0 {{ &[][..] }} else {{ unsafe {{ ::core::slice::from_raw_parts(module_ptr, module_len) }} }};\n\
              let name = if name_len == 0 {{ &[][..] }} else {{ unsafe {{ ::core::slice::from_raw_parts(name_ptr, name_len) }} }};"
         );
-        if self.opts.concurrent {
-            let slots: String = (1..=64u8)
-                .map(|i| format!("$f::<{i}> as *mut ()"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(
-                out,
-                "let __slot_idx = (ctx as usize).checked_sub(1);\n\
+
+        let slots: String = (1..=64u8)
+            .map(|i| format!("$f::<{i}> as *mut ()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "let __slot_idx = (ctx as usize).checked_sub(1);\n\
                  macro_rules! __slot_ptr {{ ($f:ident) => {{{{ \
                  const TABLE: [*mut (); ::pumpkin_native_wit::MAX_CONCURRENT_PLUGINS] = [{slots}]; \
                  __slot_idx.and_then(|i| TABLE.get(i).copied()).unwrap_or(::core::ptr::null_mut()) \
                  }}}}; }}"
-            );
-        }
+        );
+
         out.push_str("match (module, name) {\n");
         let _ = writeln!(
             out,
@@ -1417,11 +1272,7 @@ impl Generator {
                 );
             }
         }
-        let resolver_ctx = if self.opts.concurrent {
-            "usize::from(__bridge.plugin_id()) as *mut ()"
-        } else {
-            "::core::ptr::null_mut()"
-        };
+        let resolver_ctx = "usize::from(__bridge.plugin_id()) as *mut ()";
         let _ = writeln!(
             out,
             "_ => ::core::ptr::null_mut(),\n\
@@ -1448,8 +1299,6 @@ impl Generator {
         module: Option<&str>,
         func: &Function,
     ) {
-        let store_data = &self.opts.store_data;
-        let concurrent = self.opts.concurrent;
         let is_wit_async = matches!(
             func.kind,
             FunctionKind::AsyncFreestanding
@@ -1480,14 +1329,7 @@ impl Generator {
             .iter()
             .map(|p| {
                 let ident = to_rust_ident(&p.name);
-                convert_expr(
-                    resolve,
-                    &p.ty,
-                    &ident,
-                    Dir::ToNative,
-                    Src::Borrowed,
-                    concurrent,
-                )
+                convert_expr(resolve, &p.ty, &ident, Dir::ToNative, Src::Borrowed)
             })
             .collect();
         let sync_body = abi_gen::generate_export_body(
@@ -1512,8 +1354,7 @@ impl Generator {
             func.result.as_ref().map_or_else(
                 || body_with_trap.clone(),
                 |ty| {
-                    let lifted =
-                        convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned, concurrent);
+                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned);
                     if lifted == "r" {
                         body_with_trap.clone()
                     } else {
@@ -1539,7 +1380,7 @@ impl Generator {
             let async_converted = func.result.as_ref().map_or_else(
                 || format!("::pumpkin_native_wit::take_task_return_value::<()>( \"{canonical}\" )"),
                 |ty| {
-                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned, concurrent);
+                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned);
                     let base = format!(
                         "::pumpkin_native_wit::take_task_return_value::<{native_ret_ty}>(\"{canonical}\")"
                     );
@@ -1579,10 +1420,10 @@ impl Generator {
         } else {
             format!(", {}", api_params.join(", "))
         };
-        if concurrent {
-            let _ = writeln!(
-                out,
-                "pub fn {call_name}(&self{extra_params}) -> ::pumpkin_native_wit::wasmtime::Result<{api_ret}> {{\n\
+
+        let _ = writeln!(
+            out,
+            "pub fn {call_name}(&self{extra_params}) -> ::pumpkin_native_wit::wasmtime::Result<{api_ret}> {{\n\
                  ::pumpkin_native_wit::run_export(|| {{\n\
                  let _export_guard = ::pumpkin_native_wit::begin_native_export();\n\
                  let _allocator = ::pumpkin_native_wit::install_allocator(self.__cabi_realloc);\n\
@@ -1590,20 +1431,7 @@ impl Generator {
                  {ffi_expr}\n\
                  }})\n\
                  }}"
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "pub fn {call_name}(&self, mut store: ::pumpkin_native_wit::wasmtime::StoreContextMut<'_, {store_data}>{extra_params}) -> ::pumpkin_native_wit::wasmtime::Result<{api_ret}> {{\n\
-                 ::pumpkin_native_wit::run_export(|| {{\n\
-                 let _export_guard = ::pumpkin_native_wit::begin_native_export();\n\
-                 let _allocator = ::pumpkin_native_wit::install_allocator(self.__cabi_realloc);\n\
-                 let _store = unsafe {{ ::pumpkin_native_wit::install_store(&mut store) }};\n\
-                 {ffi_expr}\n\
-                 }})\n\
-                 }}"
-            );
-        }
+        );
     }
 
     fn emit_modules(&mut self, modules: Vec<(String, Vec<String>)>) {
@@ -2265,19 +2093,12 @@ enum Src {
 
 /// Converts `expr` between Wasmtime's generated types and `native`'s generated types,
 /// delegating named types to their single shared `__to_wt_*` / `__to_native_*` helper.
-fn convert_expr(
-    resolve: &Resolve,
-    ty: &Type,
-    expr: &str,
-    dir: Dir,
-    src: Src,
-    concurrent: bool,
-) -> String {
+fn convert_expr(resolve: &Resolve, ty: &Type, expr: &str, dir: Dir, src: Src) -> String {
     if src == Src::Borrowed
         && matches!(ty, Type::Id(id) if resolve.types[*id].name.is_some())
         && type_has_list(resolve, ty)
     {
-        return convert_expr(resolve, ty, expr, dir, Src::ThroughRef, concurrent);
+        return convert_expr(resolve, ty, expr, dir, Src::ThroughRef);
     }
 
     let resolved = resolve_alias(resolve, *ty);
@@ -2303,29 +2124,23 @@ fn convert_expr(
                 }
             }
         }
-        TypeDefKind::Type(inner) => convert_expr(resolve, inner, expr, dir, src, concurrent),
+        TypeDefKind::Type(inner) => convert_expr(resolve, inner, expr, dir, src),
         TypeDefKind::Handle(handle) => match dir {
             Dir::ToWasmtime => {
                 let ctor = match handle {
                     Handle::Own(_) => "new_own",
                     Handle::Borrow(_) => "new_borrow",
                 };
-                let to_rep = if concurrent {
-                    "tagged_handle_to_rep"
-                } else {
-                    "handle_to_rep"
-                };
+                let to_rep = "tagged_handle_to_rep";
                 format!(
                     "::pumpkin_native_wit::wasmtime::component::Resource::{ctor}(\
                      ::pumpkin_native_wit::{to_rep}(({expr}) as u32))"
                 )
             }
             Dir::ToNative => {
-                let to_handle = match (concurrent, handle) {
-                    (true, Handle::Own(_)) => "concurrent_rep_to_handle",
-                    (true, Handle::Borrow(_)) => "concurrent_rep_to_borrow_handle",
-                    (false, Handle::Own(_)) => "rep_to_handle",
-                    (false, Handle::Borrow(_)) => "rep_to_borrow_handle",
+                let to_handle = match handle {
+                    Handle::Own(_) => "concurrent_rep_to_handle",
+                    Handle::Borrow(_) => "concurrent_rep_to_borrow_handle",
                 };
                 format!("::pumpkin_native_wit::{to_handle}(({expr}).rep())")
             }
@@ -2336,11 +2151,11 @@ fn convert_expr(
             } else {
                 (Src::ThroughRef, "iter")
             };
-            let inner = convert_expr(resolve, elem, "x", dir, elem_src, concurrent);
+            let inner = convert_expr(resolve, elem, "x", dir, elem_src);
             format!("({expr}).{iter}().map(|x| {inner}).collect::<::std::vec::Vec<_>>()")
         }
         TypeDefKind::Option(elem) => {
-            let inner = convert_expr(resolve, elem, "x", dir, src, concurrent);
+            let inner = convert_expr(resolve, elem, "x", dir, src);
             let as_ref = if src == Src::ThroughRef {
                 ".as_ref()"
             } else {
@@ -2348,8 +2163,8 @@ fn convert_expr(
             };
             format!("({expr}){as_ref}.map(|x| {inner})")
         }
-        TypeDefKind::Result(r) => convert_result_expr(resolve, r, expr, dir, src, concurrent),
-        TypeDefKind::Tuple(t) => convert_tuple_expr(resolve, t, expr, dir, src, concurrent),
+        TypeDefKind::Result(r) => convert_result_expr(resolve, r, expr, dir, src),
+        TypeDefKind::Tuple(t) => convert_tuple_expr(resolve, t, expr, dir, src),
         _ => expr.to_string(),
     }
 }
@@ -2360,15 +2175,14 @@ fn convert_result_expr(
     expr: &str,
     dir: Dir,
     src: Src,
-    concurrent: bool,
 ) -> String {
     let ok = r.ok.as_ref().map_or_else(
         || "()".to_string(),
-        |t| convert_expr(resolve, t, "x", dir, src, concurrent),
+        |t| convert_expr(resolve, t, "x", dir, src),
     );
     let err = r.err.as_ref().map_or_else(
         || "()".to_string(),
-        |t| convert_expr(resolve, t, "x", dir, src, concurrent),
+        |t| convert_expr(resolve, t, "x", dir, src),
     );
     let as_ref = if src == Src::ThroughRef {
         ".as_ref()"
@@ -2385,14 +2199,7 @@ fn convert_result_expr(
     )
 }
 
-fn convert_tuple_expr(
-    resolve: &Resolve,
-    t: &Tuple,
-    expr: &str,
-    dir: Dir,
-    src: Src,
-    concurrent: bool,
-) -> String {
+fn convert_tuple_expr(resolve: &Resolve, t: &Tuple, expr: &str, dir: Dir, src: Src) -> String {
     let parts: Vec<String> = t
         .types
         .iter()
@@ -2403,7 +2210,7 @@ fn convert_tuple_expr(
             } else {
                 format!("({expr}).{i}")
             };
-            convert_expr(resolve, elem, &sub, dir, src, concurrent)
+            convert_expr(resolve, elem, &sub, dir, src)
         })
         .collect();
     if parts.len() == 1 {
@@ -2420,7 +2227,6 @@ fn convert_body(
     expr: &str,
     dir: Dir,
     src: Src,
-    concurrent: bool,
 ) -> String {
     let project = |sub: String| {
         if src == Src::ThroughRef {
@@ -2454,7 +2260,7 @@ fn convert_body(
                 .map(|f| {
                     let field = to_rust_ident(&f.name);
                     let sub = project(format!("{expr}.{field}"));
-                    let converted = convert_expr(resolve, &f.ty, &sub, dir, inner_src, concurrent);
+                    let converted = convert_expr(resolve, &f.ty, &sub, dir, inner_src);
                     format!("{field}: {converted}")
                 })
                 .collect();
@@ -2469,7 +2275,7 @@ fn convert_body(
                     c.ty.as_ref().map_or_else(
                         || format!("{from}::{case} => {to}::{case},"),
                         |t| {
-                            let inner = convert_expr(resolve, t, "val", dir, inner_src, concurrent);
+                            let inner = convert_expr(resolve, t, "val", dir, inner_src);
                             format!("{from}::{case}(val) => {to}::{case}({inner}),")
                         },
                     )

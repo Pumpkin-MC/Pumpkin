@@ -174,8 +174,7 @@ impl BlockBehaviour for TNTBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
-        if args.projectile.get_entity().is_on_fire()
-            && may_interact(args.projectile, args.world, args.position)
+        if args.projectile.is_on_fire() && may_interact(args.projectile, args.world, args.position)
         {
             let owner = args
                 .projectile

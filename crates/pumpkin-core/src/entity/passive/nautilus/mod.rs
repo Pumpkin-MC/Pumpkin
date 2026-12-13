@@ -33,6 +33,7 @@ use crate::entity::ai::pathfinder::Navigator;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::equipment::{EquipmentSlotContainer, equip_on_target};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::passive::abstract_horse::bedrock_equip_slot_nbt;
@@ -607,11 +608,11 @@ impl Mob for NautilusEntity {
         self.finalize_spawn_super(group_data)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
-    fn get_walk_target_value(&self, _pos: &BlockPos) -> f32 {
+    fn get_walk_target_value_in(&self, _pos: &BlockPos, _level: &dyn SpawnRuleLevel) -> f32 {
         0.0
     }
 

@@ -103,12 +103,38 @@ pub(crate) mod test_support {
         Ok((player, peer))
     }
 
+    pub async fn wait_for_java_packets(
+        player: &crate::entity::player::Player,
+        peer: &mut tokio::io::DuplexStream,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::clientbound::play::KEEP_ALIVE;
+        use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+
+        const MARKER_ID: i64 = i64::MIN;
+
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let marker = client.serialize_packet(&CKeepAlive::new(MARKER_ID))?;
+        if !client.try_enqueue_packet_data_unobserved(marker) {
+            return Err("Could not queue the packet marker".into());
+        }
+        let mut decoder = TCPNetworkDecoder::new(peer);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                if packet.id == KEEP_ALIVE.0 && packet.payload.as_ref() == MARKER_ID.to_be_bytes() {
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+
     pub fn world(folder: &tempfile::TempDir) -> Arc<World> {
         world_in_dimension(folder, Dimension::OVERWORLD.clone())
     }
 
     pub fn world_in_dimension(folder: &tempfile::TempDir, dimension: Dimension) -> Arc<World> {
-        Arc::new(World::load(
+        let world = Arc::new(World::load(
             Level::from_root_folder(
                 &LevelConfig::default(),
                 folder.path().to_path_buf(),
@@ -119,6 +145,8 @@ pub(crate) mod test_support {
             dimension,
             default_registry(),
             Weak::new(),
-        ))
+        ));
+        world.attach_level_hooks();
+        world
     }
 }

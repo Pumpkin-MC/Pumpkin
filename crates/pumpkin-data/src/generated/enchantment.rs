@@ -186,6 +186,7 @@ pub enum ReplaceDiskPredicate {
     MatchingFluids {
         offset: pumpkin_util::math::vector3::Vector3<i32>,
         fluids: &'static [&'static str],
+        source_only: bool,
     },
     Unobstructed,
     AllOf(&'static [ReplaceDiskPredicate]),
@@ -1395,10 +1396,11 @@ impl Enchantment {
                         ReplaceDiskPredicate::MatchingFluids {
                             offset: pumpkin_util::math::vector3::Vector3::new(0i32, 0i32, 0i32),
                             fluids: &["minecraft:water"],
+                            source_only: true,
                         },
                         ReplaceDiskPredicate::Unobstructed,
                     ])),
-                    block_state: crate::Block::AIR.default_state,
+                    block_state: crate::Block::FROSTED_ICE.default_state,
                     trigger_game_event: Some(crate::game_event::GameEvent::BlockPlace),
                 },
             }],

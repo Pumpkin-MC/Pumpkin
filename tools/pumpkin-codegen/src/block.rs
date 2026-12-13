@@ -665,7 +665,8 @@ pub struct BlockState {
     pub outline_shapes: Vec<u16>,
     /// Opacity value for light propagation, if non-full.
     pub opacity: Option<u8>,
-    /// Index into the global sound type array.
+    /// Index into the global sound type array. Missing for states without a sound set.
+    #[serde(default = "silent_sound_type")]
     pub sound_type: u8,
     /// Associated block-entity type ID, if any.
     pub block_entity_type: Option<u16>,
@@ -753,8 +754,9 @@ impl BlockState {
     const IS_SOLID_RENDER: u16 = 1 << 10;
     const CAN_OCCLUDE: u16 = 1 << 11;
     const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
+    const USE_SHAPE_FOR_LIGHT_OCCLUSION: u16 = 1 << 13;
     /// Set by codegen, not extractor.
-    const IS_WATERLOGGED: u16 = 1 << 13;
+    const IS_WATERLOGGED: u16 = 1 << 14;
 
     /// Returns `true` if this state receives random tick events.
     const fn has_random_ticks(&self) -> bool {
@@ -835,17 +837,41 @@ impl BlockState {
     }
 }
 
-/// Vanilla `SoundType` as stored in the `sound_types` table of `blocks.json`.
+fn state_id_pattern(ids: &[u16]) -> TokenStream {
+    let mut ranges: Vec<(u16, u16)> = Vec::new();
+    for &id in ids {
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == id => *end = id,
+            _ => ranges.push((id, id)),
+        }
+    }
+    let alternatives = ranges.iter().map(|&(start, end)| {
+        let start = LitInt::new(&start.to_string(), Span::call_site());
+        if start.base10_digits() == end.to_string() {
+            quote! { #start }
+        } else {
+            let end = LitInt::new(&end.to_string(), Span::call_site());
+            quote! { #start..=#end }
+        }
+    });
+    quote! { #(#alternatives)|* }
+}
+
+const fn silent_sound_type() -> u8 {
+    u8::MAX
+}
+
+/// Vanilla `BlockSoundSet` as stored in the `sound_types` table of `blocks.json`.
 #[derive(Deserialize)]
 pub struct SoundType {
     name: String,
     volume: f32,
     pitch: f32,
-    break_sound: String,
-    step_sound: String,
-    place_sound: String,
-    hit_sound: String,
-    fall_sound: String,
+    break_sound: Option<String>,
+    step_sound: Option<String>,
+    place_sound: Option<String>,
+    hit_sound: Option<String>,
+    fall_sound: Option<String>,
 }
 
 impl ToTokens for SoundType {
@@ -860,17 +886,23 @@ impl ToTokens for SoundType {
             &self.hit_sound,
             &self.fall_sound,
         ]
-        .map(|sound| format_ident!("{}", sound.to_pascal_case()));
+        .map(|sound| match sound {
+            Some(sound) => {
+                let sound = format_ident!("{}", sound.to_pascal_case());
+                quote! { Some(Sound::#sound) }
+            }
+            None => quote! { None },
+        });
         tokens.extend(quote! {
             SoundType {
                 name: #name,
                 volume: #volume,
                 pitch: #pitch,
-                break_sound: Sound::#break_sound,
-                step_sound: Sound::#step_sound,
-                place_sound: Sound::#place_sound,
-                hit_sound: Sound::#hit_sound,
-                fall_sound: Sound::#fall_sound,
+                break_sound: #break_sound,
+                step_sound: #step_sound,
+                place_sound: #place_sound,
+                hit_sound: #hit_sound,
+                fall_sound: #fall_sound,
             }
         });
     }
@@ -1523,8 +1555,7 @@ pub fn build() -> TokenStream {
                 random_tick_states.push(state_id);
             }
             if state.is_air() {
-                let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
-                air_states.push(state_id);
+                air_states.push(state.id.0);
             }
             let mut flat_state = state.clone();
             if waterlogged_multiplier.is_some_and(|m| (i as u16 / m) % 2 == 0) {
@@ -1631,7 +1662,7 @@ pub fn build() -> TokenStream {
         .iter()
         .map(ToTokens::to_token_stream);
 
-    let air_state_ids = quote! { #(#air_states)|* };
+    let air_state_ids = state_id_pattern(&air_states);
     let property_value_names = property_value_consts
         .keys()
         .map(|name| format_ident!("{}", name));

@@ -9,6 +9,7 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -61,6 +62,19 @@ impl SilverfishEntity {
 }
 
 impl Mob for SilverfishEntity {
+    fn get_walk_target_value_in(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        let below = level.get_block(&pos.down());
+        if pumpkin_data::Block::from_name(&format!("infested_{}", below.name)).is_some() {
+            10.0
+        } else {
+            crate::entity::mob::monster_walk_target_value(level, pos)
+        }
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntitySilverfishStep, 0.15, 1.0);
     }

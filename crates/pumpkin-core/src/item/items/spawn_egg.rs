@@ -142,7 +142,7 @@ pub(crate) fn apply_entity_variant(item: &ItemStack, mob: &dyn EntityBase, user:
 
 fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     if let Some(custom_name) = item.get_data_component::<CustomNameImpl>() {
-        mob.get_entity().set_custom_name(custom_name.name.clone());
+        mob.set_custom_name(custom_name.name.clone());
     }
     macro_rules! apply_variant {
         ($($ty:ty),+ $(,)?) => {

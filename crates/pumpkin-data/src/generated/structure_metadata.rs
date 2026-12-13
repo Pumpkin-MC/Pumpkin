@@ -2831,14 +2831,14 @@ impl StaticStructureMetadataList {
         size: [12i32, 10i32, 12i32],
         jigsaws: &[
             StaticJigsawBlock {
-                pos: [8i32, 0i32, 4i32],
+                pos: [11i32, 0i32, 0i32],
                 name: "minecraft:bottom",
                 target: "minecraft:bottom",
                 pool: "minecraft:abandoned_camp/trees/mega_pine",
                 final_state: "minecraft:dirt",
                 joint: StaticJigsawJointType::Rollable,
                 facing: pumpkin_util::BlockDirection::Up,
-                up: pumpkin_util::BlockDirection::South,
+                up: pumpkin_util::BlockDirection::West,
                 selection_priority: 0i32,
                 placement_priority: 0i32,
             },
@@ -3025,14 +3025,14 @@ impl StaticStructureMetadataList {
         size: [10i32, 10i32, 10i32],
         jigsaws: &[
             StaticJigsawBlock {
-                pos: [2i32, 0i32, 7i32],
+                pos: [0i32, 0i32, 9i32],
                 name: "minecraft:bottom",
                 target: "minecraft:bottom",
                 pool: "minecraft:abandoned_camp/trees/thick_spruce",
                 final_state: "minecraft:dirt",
                 joint: StaticJigsawJointType::Rollable,
                 facing: pumpkin_util::BlockDirection::Up,
-                up: pumpkin_util::BlockDirection::North,
+                up: pumpkin_util::BlockDirection::South,
                 selection_priority: 0i32,
                 placement_priority: 0i32,
             },
@@ -3083,18 +3083,32 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_CAMP_PALE_GARDEN_CAMPSITE_PALE_GARDEN_2: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [10i32, 10i32, 11i32],
-            jigsaws: &[StaticJigsawBlock {
-                pos: [6i32, 1i32, 4i32],
-                name: "minecraft:down",
-                target: "minecraft:down",
-                pool: "minecraft:abandoned_camp/trees/pale_oak",
-                final_state: "minecraft:dirt",
-                joint: StaticJigsawJointType::Rollable,
-                facing: pumpkin_util::BlockDirection::Up,
-                up: pumpkin_util::BlockDirection::West,
-                selection_priority: 0i32,
-                placement_priority: 0i32,
-            }],
+            jigsaws: &[
+                StaticJigsawBlock {
+                    pos: [9i32, 0i32, 4i32],
+                    name: "minecraft:end_connector",
+                    target: "minecraft:connector",
+                    pool: "minecraft:empty",
+                    final_state: "minecraft:dirt_path",
+                    joint: StaticJigsawJointType::Rollable,
+                    facing: pumpkin_util::BlockDirection::East,
+                    up: pumpkin_util::BlockDirection::Up,
+                    selection_priority: 0i32,
+                    placement_priority: 0i32,
+                },
+                StaticJigsawBlock {
+                    pos: [6i32, 1i32, 4i32],
+                    name: "minecraft:down",
+                    target: "minecraft:down",
+                    pool: "minecraft:abandoned_camp/trees/pale_oak",
+                    final_state: "minecraft:dirt",
+                    joint: StaticJigsawJointType::Rollable,
+                    facing: pumpkin_util::BlockDirection::Up,
+                    up: pumpkin_util::BlockDirection::West,
+                    selection_priority: 0i32,
+                    placement_priority: 0i32,
+                },
+            ],
         };
     pub const ABANDONED_CAMP_CAMP_PALE_GARDEN_CAMPSITE_PALE_GARDEN_3: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -3387,7 +3401,7 @@ impl StaticStructureMetadataList {
             size: [10i32, 10i32, 10i32],
             jigsaws: &[
                 StaticJigsawBlock {
-                    pos: [5i32, 0i32, 5i32],
+                    pos: [2i32, 0i32, 5i32],
                     name: "minecraft:bottom",
                     target: "minecraft:bottom",
                     pool: "minecraft:abandoned_camp/trees/mega_pine",
@@ -4539,32 +4553,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_CHERRY_GROVE_TENT_CHERRY_GROVE_1: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 8i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/cherry_grove",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [3i32, 0i32, 3i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/cherry",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::South,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/cherry_grove",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_CHERRY_GROVE_TENT_CHERRY_GROVE_10: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -4713,32 +4713,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_1: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 8i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/dappled_forest",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [4i32, 0i32, 3i32],
-                    name: "minecraft:bottom",
-                    target: "minecraft:bottom",
-                    pool: "minecraft:abandoned_camp/trees/red_poplar",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/dappled_forest",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_10: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -4759,92 +4745,50 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_2: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 9i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/dappled_forest",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [4i32, 0i32, 3i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/orange_poplar",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/dappled_forest",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_3: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [6i32, 8i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/dappled_forest",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [2i32, 0i32, 1i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/orange_poplar",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/dappled_forest",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_4: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 9i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/dappled_forest",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [3i32, 0i32, 4i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/yellow_poplar",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/dappled_forest",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_5: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -4865,32 +4809,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_6: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 8i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/dappled_forest",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [4i32, 0i32, 6i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/red_poplar",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/dappled_forest",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST_TENT_DAPPLED_FOREST_7: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -6231,32 +6161,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_SAVANNA_TENT_SAVANNA_1: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 9i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/savanna",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [3i32, 0i32, 3i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/acacia",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::East,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/savanna",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_SAVANNA_TENT_SAVANNA_10: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -6449,32 +6365,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_SNOWY_TAIGA_TENT_SNOWY_TAIGA_10: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 12i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/snowy_taiga",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [3i32, 0i32, 4i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/pine",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::East,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/snowy_taiga",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_SNOWY_TAIGA_TENT_SNOWY_TAIGA_2: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -6987,32 +6889,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_TAIGA_TENT_TAIGA_2: StaticStructureMetadata =
         StaticStructureMetadata {
             size: [8i32, 9i32, 8i32],
-            jigsaws: &[
-                StaticJigsawBlock {
-                    pos: [0i32, 0i32, 3i32],
-                    name: "minecraft:connector",
-                    target: "minecraft:end_connector",
-                    pool: "minecraft:abandoned_camp/camp/taiga",
-                    final_state: "minecraft:dirt_path",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::West,
-                    up: pumpkin_util::BlockDirection::Up,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-                StaticJigsawBlock {
-                    pos: [3i32, 0i32, 3i32],
-                    name: "minecraft:down",
-                    target: "minecraft:down",
-                    pool: "minecraft:abandoned_camp/trees/pine",
-                    final_state: "minecraft:dirt",
-                    joint: StaticJigsawJointType::Rollable,
-                    facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::North,
-                    selection_priority: 0i32,
-                    placement_priority: 0i32,
-                },
-            ],
+            jigsaws: &[StaticJigsawBlock {
+                pos: [0i32, 0i32, 3i32],
+                name: "minecraft:connector",
+                target: "minecraft:end_connector",
+                pool: "minecraft:abandoned_camp/camp/taiga",
+                final_state: "minecraft:dirt_path",
+                joint: StaticJigsawJointType::Rollable,
+                facing: pumpkin_util::BlockDirection::West,
+                up: pumpkin_util::BlockDirection::Up,
+                selection_priority: 0i32,
+                placement_priority: 0i32,
+            }],
         };
     pub const ABANDONED_CAMP_TENT_TAIGA_TENT_TAIGA_3: StaticStructureMetadata =
         StaticStructureMetadata {
@@ -7095,14 +6983,14 @@ impl StaticStructureMetadataList {
                     placement_priority: 0i32,
                 },
                 StaticJigsawBlock {
-                    pos: [4i32, 0i32, 5i32],
+                    pos: [7i32, 0i32, 7i32],
                     name: "minecraft:down",
                     target: "minecraft:down",
                     pool: "minecraft:abandoned_camp/trees/pine",
                     final_state: "minecraft:dirt",
                     joint: StaticJigsawJointType::Rollable,
                     facing: pumpkin_util::BlockDirection::Up,
-                    up: pumpkin_util::BlockDirection::South,
+                    up: pumpkin_util::BlockDirection::West,
                     selection_priority: 0i32,
                     placement_priority: 0i32,
                 },
@@ -7295,32 +7183,18 @@ impl StaticStructureMetadataList {
     pub const ABANDONED_CAMP_TENT_WINDSWEPT_FOREST_TENT_WINDSWEPT_FOREST_6:
         StaticStructureMetadata = StaticStructureMetadata {
         size: [8i32, 11i32, 8i32],
-        jigsaws: &[
-            StaticJigsawBlock {
-                pos: [0i32, 0i32, 3i32],
-                name: "minecraft:connector",
-                target: "minecraft:end_connector",
-                pool: "minecraft:abandoned_camp/camp/windswept_forest",
-                final_state: "minecraft:dirt_path",
-                joint: StaticJigsawJointType::Rollable,
-                facing: pumpkin_util::BlockDirection::West,
-                up: pumpkin_util::BlockDirection::Up,
-                selection_priority: 0i32,
-                placement_priority: 0i32,
-            },
-            StaticJigsawBlock {
-                pos: [4i32, 0i32, 3i32],
-                name: "minecraft:down",
-                target: "minecraft:down",
-                pool: "minecraft:abandoned_camp/trees/spruce",
-                final_state: "minecraft:dirt",
-                joint: StaticJigsawJointType::Rollable,
-                facing: pumpkin_util::BlockDirection::Up,
-                up: pumpkin_util::BlockDirection::East,
-                selection_priority: 0i32,
-                placement_priority: 0i32,
-            },
-        ],
+        jigsaws: &[StaticJigsawBlock {
+            pos: [0i32, 0i32, 3i32],
+            name: "minecraft:connector",
+            target: "minecraft:end_connector",
+            pool: "minecraft:abandoned_camp/camp/windswept_forest",
+            final_state: "minecraft:dirt_path",
+            joint: StaticJigsawJointType::Rollable,
+            facing: pumpkin_util::BlockDirection::West,
+            up: pumpkin_util::BlockDirection::Up,
+            selection_priority: 0i32,
+            placement_priority: 0i32,
+        }],
     };
     pub const ABANDONED_CAMP_TENT_WINDSWEPT_FOREST_TENT_WINDSWEPT_FOREST_7:
         StaticStructureMetadata = StaticStructureMetadata {
@@ -48396,8 +48270,8 @@ impl StaticStructureMetadataList {
             jigsaws: &[
                 StaticJigsawBlock {
                     pos: [0i32, 0i32, 6i32],
-                    name: "minecraft:buidling_entrance",
-                    target: "minecraft:buidling_entrance",
+                    name: "minecraft:building_entrance",
+                    target: "minecraft:building_entrance",
                     pool: "minecraft:empty",
                     final_state: "minecraft:structure_void",
                     joint: StaticJigsawJointType::Aligned,

@@ -170,3 +170,34 @@ pub fn diode_get_input_strength(world: &World, pos: &BlockPos, facing: BlockDire
         0
     })
 }
+
+/// Fires `BlockRedstoneEvent` when a redstone-driven block changes powered state.
+/// Returns `None` if cancelled by a plugin, or `Some(new_powered)` otherwise.
+pub(crate) fn fire_block_redstone_event(
+    world: &std::sync::Arc<World>,
+    pos: BlockPos,
+    state_id: pumpkin_data::BlockStateId,
+    was_powered: bool,
+    is_powered: bool,
+) -> Option<bool> {
+    let Some(server) = world.server.upgrade() else {
+        return Some(is_powered);
+    };
+    let old_current = if was_powered { 15 } else { 0 };
+    let new_current = if is_powered { 15 } else { 0 };
+    let event = server.plugin_manager.fire_blocking(
+        &server,
+        crate::plugin::api::events::block::block_redstone::BlockRedstoneEvent::new(
+            world.clone(),
+            state_id,
+            pos,
+            old_current,
+            new_current,
+        ),
+    );
+    if event.cancelled {
+        None
+    } else {
+        Some(event.new_current > 0)
+    }
+}

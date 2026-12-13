@@ -577,6 +577,10 @@ impl ShulkerEntity {
 }
 
 impl Mob for ShulkerEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         self.mob_entity.living_entity.is_alive()
     }
@@ -632,6 +636,17 @@ impl Mob for ShulkerEntity {
         }
         if self.update_peek_amount() {
             self.on_peek_amount_change();
+        }
+
+        if self.get_attach_face() == BlockDirection::Down {
+            let below = entity.block_pos.load().down();
+            let world = entity.world.load_full();
+            let (block, state) = world.get_block_and_state(&below);
+            if block == &Block::BRITTLE_ICE {
+                world
+                    .block_registry
+                    .on_entity_step(block, &world, self, &below, state, false);
+            }
         }
     }
 

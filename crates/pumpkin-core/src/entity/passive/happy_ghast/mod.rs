@@ -25,6 +25,7 @@ use crate::entity::ai::goal::tempt::TemptGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach};
 use crate::entity::ai::pathfinder::Navigator;
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -100,6 +101,7 @@ impl HappyGhastEntity {
                     Vector3::new(0.0, 0.0, 0.0),
                     entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.head_yaw.load(),
                     entity.on_ground.load(Ordering::Relaxed),
                 ),
             );
@@ -472,6 +474,7 @@ impl Mob for HappyGhastEntity {
         _caller: &dyn EntityBase,
         _fall_distance: f64,
         _damage_modifier: f32,
+        _damage_type: pumpkin_data::damage::DamageType,
     ) -> bool {
         false
     }
@@ -540,14 +543,13 @@ impl Mob for HappyGhastEntity {
         true
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        let world = self.get_entity().world.load();
-        if !world.get_block_state(pos).is_air() {
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if !level.get_block_state(pos).is_air() {
             return 0.0;
         }
         let below = pos.down();
         let below2 = below.down();
-        if world.get_block_state(&below).is_air() && !world.get_block_state(&below2).is_air() {
+        if level.get_block_state(&below).is_air() && !level.get_block_state(&below2).is_air() {
             return 10.0;
         }
         5.0

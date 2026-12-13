@@ -16,7 +16,7 @@ use crate::world::{BlockFlags, ExplosionInteraction, World};
 const CHUNK_RADIUS: i32 = 5;
 const MAX_TICKS: u32 = 600;
 
-async fn test_server(world_dir: &std::path::Path) -> Arc<crate::server::Server> {
+pub(super) async fn test_server(world_dir: &std::path::Path) -> Arc<crate::server::Server> {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_util::world_seed::Seed;
 

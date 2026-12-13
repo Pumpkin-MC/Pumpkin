@@ -48,6 +48,9 @@ pub trait FlowingFluid: Send + Sync {
 
     fn can_convert_to_source(&self, world: &Arc<World>) -> bool;
 
+    /// Runs before a spreading fluid breaks a block.
+    fn before_destroying_block(&self, _world: &Arc<World>, _pos: &BlockPos) {}
+
     /// Returns true if `state_id` represents the given fluid — either as a direct fluid state
     /// or as a waterlogged block (when the fluid is water-type).
     fn has_fluid_at(&self, fluid: &'static Fluid, state_id: BlockStateId) -> bool {
@@ -155,9 +158,7 @@ pub trait FlowingFluid: Send + Sync {
         props: &FlowingFluidProperties,
     ) {
         let below_pos = block_pos.down();
-        let below_state = world.get_block_state(&below_pos);
-        let below_block = Block::from_state_id(below_state.id);
-        let is_hole = physics::can_be_replaced(below_state, below_block, fluid);
+        let is_hole = physics::can_be_replaced(world.get_block(&below_pos));
 
         // Try to flow down first
         if is_hole {
@@ -346,11 +347,13 @@ pub trait FlowingFluid: Send + Sync {
             // Replace non-fluid blocks
             let block = world.get_block(pos);
             if block.id != Block::AIR.id {
+                self.before_destroying_block(world, pos);
                 world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
             }
         }
 
         let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+            world.clone(),
             *pos,
             *pos,
             &pumpkin_data::Block::WATER,

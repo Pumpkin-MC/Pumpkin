@@ -39,6 +39,8 @@ impl JavaClient {
                             InteractAction::LeftClickBlock,
                             block,
                             Some(position),
+                            BlockDirection::try_from(i32::from(player_action.face)).ok(),
+                            Hand::Right,
                         );
                         interact_event = server_arc
                             .plugin_manager
@@ -273,6 +275,9 @@ impl JavaClient {
                         server.item_registry.on_stopped_using(&stack, player);
                     }
 
+                    player.living_entity.clear_active_hand();
+                }
+                Status::CancelUseItem => {
                     player.living_entity.clear_active_hand();
                 }
                 Status::SwapItem => {

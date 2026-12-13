@@ -89,10 +89,6 @@ impl Mob for SkeletonEntity {
         super::finalize_skeleton_spawn(self, world, group_data)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        crate::entity::mob::monster_walk_target_value(self, pos)
-    }
-
     fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
         super::can_use_non_melee_weapon(stack)
     }

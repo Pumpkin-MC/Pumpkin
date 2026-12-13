@@ -5,11 +5,12 @@ use crate::block::entities::bell::BellBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, PathComputationType,
-    PlacedArgs,
+    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, OnSyncedBlockEventArgs,
+    PathComputationType, PlacedArgs,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::block_properties::{Axis, BellAttachment, BellLikeProperties, HorizontalFacing};
 use pumpkin_data::game_event::GameEvent;
@@ -48,7 +49,7 @@ pub(crate) fn ring_bell(
     if let Some(block_entity) = world.get_block_entity(&position)
         && let Some(be) = block_entity.as_any().downcast_ref::<BellBlockEntity>()
     {
-        be.activate(direction);
+        be.activate(world, direction);
     }
 
     world.play_sound_fine(
@@ -58,7 +59,13 @@ pub(crate) fn ring_bell(
         2.0,
         1.0,
     );
-    world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+    world.emit_game_event_with_context(
+        GameEvent::BlockChange.name(),
+        position.to_centered_f64(),
+        &GameEventContext {
+            source_entity: event.entity.as_deref(),
+        },
+    );
 
     true
 }
@@ -122,7 +129,26 @@ impl BlockBehaviour for BellBlock {
         let direction = args
             .direction
             .unwrap_or_else(|| self.get_direction(args.state.id, args.block).opposite());
-        self.can_survive_dir(args.block_accessor, args.position, direction)
+        if self.can_survive_dir(args.block_accessor, args.position, direction) {
+            return true;
+        }
+        // Horizontal placement falls back to floor or ceiling in `on_place`.
+        args.player.is_some()
+            && direction.to_axis() != Axis::Y
+            && (self.can_survive_dir(args.block_accessor, args.position, BlockDirection::Down)
+                || self.can_survive_dir(args.block_accessor, args.position, BlockDirection::Up))
+    }
+
+    fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
+        args.world
+            .get_block_entity(args.position)
+            .and_then(|block_entity| {
+                block_entity
+                    .as_any()
+                    .downcast_ref::<BellBlockEntity>()
+                    .map(|bell| bell.trigger_event(args.world, args.r#type, args.data))
+            })
+            .unwrap_or(false)
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {
