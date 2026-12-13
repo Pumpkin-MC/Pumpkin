@@ -67,7 +67,7 @@ mod attributes;
 mod effects;
 
 pub(crate) use attributes::{attribute_modifier_slot_matches, attributes_by_id};
-pub(crate) use effects::ends_within;
+pub(crate) use effects::{RefusesEffects, ends_within};
 pub use effects::{EffectSource, INFINITE_DURATION};
 
 #[derive(Clone, Copy)]

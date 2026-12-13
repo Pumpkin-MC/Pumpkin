@@ -79,39 +79,30 @@ pub static OOZING: oozing::OozingMobEffect = oozing::OozingMobEffect;
 pub static WEAVING: weaving::WeavingMobEffect = weaving::WeavingMobEffect;
 pub static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::WindChargedMobEffect;
 
+/// Effects with behaviour beyond their attribute modifiers.
+static MOB_EFFECTS: &[(&StatusEffect, &dyn MobEffect)] = &[
+    (&StatusEffect::ABSORPTION, &ABSORPTION),
+    (&StatusEffect::INSTANT_HEALTH, &INSTANT_HEALTH),
+    (&StatusEffect::INSTANT_DAMAGE, &INSTANT_DAMAGE),
+    (&StatusEffect::REGENERATION, &REGENERATION),
+    (&StatusEffect::POISON, &POISON),
+    (&StatusEffect::WITHER, &WITHER),
+    (&StatusEffect::FREEZING, &FREEZING),
+    (&StatusEffect::HUNGER, &HUNGER),
+    (&StatusEffect::SATURATION, &SATURATION),
+    (&StatusEffect::RAID_OMEN, &RAID_OMEN),
+    (&StatusEffect::INFESTED, &INFESTED),
+    (&StatusEffect::OOZING, &OOZING),
+    (&StatusEffect::WEAVING, &WEAVING),
+    (&StatusEffect::WIND_CHARGED, &WIND_CHARGED),
+];
+
 #[must_use]
 pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobEffect> {
-    if effect == &StatusEffect::ABSORPTION {
-        Some(&ABSORPTION)
-    } else if effect == &StatusEffect::INSTANT_HEALTH {
-        Some(&INSTANT_HEALTH)
-    } else if effect == &StatusEffect::INSTANT_DAMAGE {
-        Some(&INSTANT_DAMAGE)
-    } else if effect == &StatusEffect::REGENERATION {
-        Some(&REGENERATION)
-    } else if effect == &StatusEffect::POISON {
-        Some(&POISON)
-    } else if effect == &StatusEffect::WITHER {
-        Some(&WITHER)
-    } else if effect == &StatusEffect::FREEZING {
-        Some(&FREEZING)
-    } else if effect == &StatusEffect::HUNGER {
-        Some(&HUNGER)
-    } else if effect == &StatusEffect::SATURATION {
-        Some(&SATURATION)
-    } else if effect == &StatusEffect::RAID_OMEN {
-        Some(&RAID_OMEN)
-    } else if effect == &StatusEffect::INFESTED {
-        Some(&INFESTED)
-    } else if effect == &StatusEffect::OOZING {
-        Some(&OOZING)
-    } else if effect == &StatusEffect::WEAVING {
-        Some(&WEAVING)
-    } else if effect == &StatusEffect::WIND_CHARGED {
-        Some(&WIND_CHARGED)
-    } else {
-        None
-    }
+    MOB_EFFECTS
+        .iter()
+        .find(|(effect_type, _)| *effect_type == effect)
+        .map(|&(_, mob_effect)| mob_effect)
 }
 
 /// Gives `effect` to survival and adventure players within `radius` that are not allied to

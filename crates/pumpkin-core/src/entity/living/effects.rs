@@ -24,7 +24,7 @@ use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
 };
-use crate::entity::{EntityBase, NBTStorage, NBTStorageInit};
+use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 
 #[derive(Clone)]
 struct EffectParticle {
@@ -83,6 +83,15 @@ impl EffectParticle {
                 color: None,
             },
         )
+    }
+}
+
+/// The wither and the ender dragon: no status effect takes hold.
+pub struct RefusesEffects;
+
+impl EntityBehavior for RefusesEffects {
+    fn accepts_effects(&self) -> bool {
+        false
     }
 }
 
@@ -324,11 +333,12 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: EffectCause,
     ) -> bool {
-        // The wither and the ender dragon refuse every effect.
-        let entity_type = self.entity.entity_type;
-        if entity_type == &EntityType::WITHER
-            || entity_type == &EntityType::ENDER_DRAGON
-            || !self.can_be_affected(&effect)
+        if !self.can_be_affected(&effect)
+            || self
+                .entity
+                .behavior
+                .as_ref()
+                .is_some_and(|behavior| !behavior.accepts_effects())
         {
             return false;
         }

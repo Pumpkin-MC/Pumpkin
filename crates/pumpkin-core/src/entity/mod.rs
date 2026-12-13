@@ -1903,6 +1903,11 @@ pub(crate) trait EntityBehavior: Send + Sync {
     fn affected_by_blocks_without_physics(&self) -> bool {
         false
     }
+
+    /// Vanilla `LivingEntity.addEffect` overrides: `false` refuses every status effect.
+    fn accepts_effects(&self) -> bool {
+        true
+    }
 }
 
 /// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
