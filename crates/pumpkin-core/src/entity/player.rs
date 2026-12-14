@@ -7679,6 +7679,14 @@ impl Player {
         }
     }
 
+    pub(crate) fn send_spectator_container_denial(&self) {
+        self.send_system_message_raw(
+            &TextComponent::translate(translation::java::CONTAINER_SPECTATORCANTOPEN, [])
+                .color_named(NamedColor::Red),
+            true,
+        );
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -7783,11 +7791,7 @@ impl Player {
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
             if self.is_spectator() {
-                self.send_system_message_raw(
-                    &TextComponent::translate(translation::java::CONTAINER_SPECTATORCANTOPEN, [])
-                        .color_named(NamedColor::Red),
-                    true,
-                );
+                self.send_spectator_container_denial();
             }
             None
         }

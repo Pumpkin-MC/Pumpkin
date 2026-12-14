@@ -258,7 +258,7 @@ impl BlockBehaviour for SculkSensorBlock {
             return Some(0);
         }
 
-        let be = args.world.get_block_entity(args.position)?;
+        let be = args.world.get_existing_block_entity(args.position)?;
         if let Some(sensor_be) = be.as_any().downcast_ref::<SculkSensorBlockEntity>() {
             return Some(
                 *sensor_be

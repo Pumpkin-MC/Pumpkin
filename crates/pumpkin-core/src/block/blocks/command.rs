@@ -395,7 +395,7 @@ impl BlockBehaviour for CommandBlock {
 
     fn get_comparator_output(&self, args: crate::block::GetComparatorOutputArgs<'_>) -> Option<u8> {
         {
-            let entity = args.world.get_block_entity(args.position);
+            let entity = args.world.get_existing_block_entity(args.position);
 
             entity.map_or_else(
                 || {

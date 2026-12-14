@@ -1018,7 +1018,11 @@ impl<'a> Explosion<'a> {
         if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
             world.close_container_screens_at(pos);
         }
-        Some(rolled.map_or_else(Vec::new, |items| finish_loot(world, block, pos, items)))
+        Some(rolled.map_or_else(Vec::new, |items| {
+            let drops = finish_loot(world, block, pos, items);
+            world.queue_current_block(pos);
+            drops
+        }))
     }
 
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.

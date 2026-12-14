@@ -437,7 +437,7 @@ impl BlockBehaviour for ShelfBlock {
             return Some(0);
         }
 
-        if let Some(block_entity) = args.world.get_block_entity(args.position)
+        if let Some(block_entity) = args.world.get_existing_block_entity(args.position)
             && let Some(shelf) = block_entity.as_any().downcast_ref::<ShelfBlockEntity>()
         {
             let b0 = u8::from(!shelf.get_stack(0).is_empty());

@@ -150,8 +150,15 @@ impl BlockBehaviour for JukeboxBlock {
     }
 
     fn get_weak_redstone_power(&self, args: GetRedstonePowerArgs<'_>) -> u8 {
-        if Self::jukebox_entity(args.world, args.position, JukeboxBlockEntity::is_playing)
-            .unwrap_or(false)
+        if args
+            .world
+            .get_existing_block_entity(args.position)
+            .is_some_and(|entity| {
+                entity
+                    .as_any()
+                    .downcast_ref::<JukeboxBlockEntity>()
+                    .is_some_and(JukeboxBlockEntity::is_playing)
+            })
         {
             15
         } else {
@@ -160,13 +167,10 @@ impl BlockBehaviour for JukeboxBlock {
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        Some(
-            Self::jukebox_entity(
-                args.world,
-                args.position,
-                JukeboxBlockEntity::get_comparator_output,
-            )
-            .unwrap_or(0),
-        )
+        let entity = args.world.get_existing_block_entity(args.position)?;
+        entity
+            .as_any()
+            .downcast_ref::<JukeboxBlockEntity>()
+            .map(JukeboxBlockEntity::get_comparator_output)
     }
 }
