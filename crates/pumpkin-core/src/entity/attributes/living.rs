@@ -675,7 +675,7 @@ mod tests {
         let living = LivingEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::ZOMBIE,
+            &EntityType::PLAYER,
         ));
         let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
         pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
@@ -699,6 +699,24 @@ mod tests {
         assert_eq!(
             living.get_attribute_value(mining).to_bits(),
             0.0f64.to_bits()
+        );
+
+        // Vanilla `AttributeMap.getInstance` is null for an attribute the type lacks.
+        let zombie = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ZOMBIE,
+        ));
+        zombie.apply_and_send_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        )]);
+        assert!(
+            !zombie
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&Attributes::ATTACK_SPEED.id)
         );
         server.shutdown().await;
         Ok(())
