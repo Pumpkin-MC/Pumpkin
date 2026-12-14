@@ -500,6 +500,21 @@ impl FoxEntity {
         self.play_entity_sound(Sound::EntityFoxSpit, 1.0, 1.0);
         world.spawn_entity(thrown_item);
     }
+
+    fn drop_item_stack(&self, stack: ItemStack) {
+        if stack.is_empty() {
+            return;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        let item = Entity::new(world.clone(), entity.pos.load(), &EntityType::ITEM);
+        if !world.fire_item_spawn_event(&item, &stack) {
+            return;
+        }
+        let dropped_item = ItemEntity::new(item, stack);
+        dropped_item.set_pickup_delay(0);
+        world.spawn_entity(Arc::new(dropped_item));
+    }
 }
 
 impl AgeableMob for FoxEntity {
@@ -613,7 +628,11 @@ impl Mob for FoxEntity {
                 && !Self::is_consumable_food(&held))
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 
@@ -639,9 +658,7 @@ impl Mob for FoxEntity {
         else {
             return;
         };
-        if !remainder.is_empty() {
-            self.get_entity().spawn_at_location(remainder);
-        }
+        self.drop_item_stack(remainder);
         let previous = self
             .mob_entity
             .set_item_slot(&EquipmentSlot::MAIN_HAND, taken);
@@ -680,13 +697,16 @@ impl Mob for FoxEntity {
     }
 
     fn play_ambient_sound(&self) {
-        let Some(sound) = self.get_ambient_sound() else {
-            return;
-        };
-        if sound == Sound::EntityFoxScreech {
+        if self.get_ambient_sound() == Some(Sound::EntityFoxScreech) {
             let living = &self.mob_entity.living_entity;
-            living.make_sound(sound, self.sound_source(), 2.0, living.get_pitch());
-        } else {
+            living.make_sound(
+                Sound::EntityFoxScreech,
+                self.sound_source(),
+                2.0,
+                living.get_pitch(),
+            );
+        } else if let Some(sound) = self.get_ambient_sound() {
+            // `Mob.playAmbientSound` rolls again, so this can be a screech at normal volume.
             self.make_sound(sound);
         }
     }
@@ -1125,10 +1145,14 @@ mod tests {
             .filter_map(|e| {
                 let item = e.get_item_entity()?;
                 let stack = item.get_item_stack().lock().ok()?.clone();
-                (stack.item.id == Item::EMERALD.id).then_some(stack.item_count)
+                (stack.item.id == Item::EMERALD.id && item.get_pickup_delay() == 0)
+                    .then_some(stack.item_count)
             })
             .sum();
-        assert_eq!(remainder_emeralds, 2);
+        assert_eq!(
+            remainder_emeralds, 2,
+            "the rest of the stack drops with no pickup delay"
+        );
 
         // With `ticks_since_eaten == 0`, the fox must not immediately replace an item.
         let berries = drop_ground(&Item::SWEET_BERRIES, 1);

@@ -63,7 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 11;
+pub const PLUGIN_API_VERSION: u32 = 13;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -530,6 +530,14 @@ type LoadStart = (PluginId, tokio::task::JoinHandle<Result<(), String>>);
 /// A plugin a scan loaded but has not started yet. The instance drops before its library.
 type Prepared = (Arc<dyn Plugin>, PluginMetadata, PendingLibrary, PathBuf);
 
+/// What the operator decided about the permissions a plugin newly asked for.
+struct PermissionDecision {
+    granted: Vec<String>,
+    denied: Vec<String>,
+    /// False when the operator refused to load the plugin at all.
+    load: bool,
+}
+
 /// One load of a plugin: a later load of the same name is another one.
 #[derive(Debug, Clone)]
 pub struct PluginId {
@@ -837,25 +845,28 @@ impl PluginManager {
         (sorted, skipped)
     }
 
-    /// Ask the server owner if they allow the permissions requested by a plugin
+    /// Ask the server owner which of the `pending` permissions a plugin may have
     ///
     /// This must only be called from the main thread, because the underlying
     /// `rustyline` console handle is neither `Send` nor `Sync`. Calling it from a
     /// different thread (e.g. the hot-reload watcher task) will panic.
     ///
-    /// Returns `(allowed, wait_time, cacheable)`. Denials without a prompt (non-main
+    /// Returns `(decision, wait_time, cacheable)`. Denials without a prompt (non-main
     /// thread, no interactive console) are not cacheable so the user gets prompted
     /// again on the next load with a console.
     #[expect(clippy::print_stdout)]
     fn ask_permission_confirmation(
         &self,
         metadata: &PluginMetadata,
-    ) -> (bool, std::time::Duration, bool) {
+        pending: &[String],
+    ) -> (PermissionDecision, std::time::Duration, bool) {
         use colored::Colorize;
 
-        if metadata.permissions.is_empty() {
-            return (true, std::time::Duration::ZERO, true);
-        }
+        let denied_unasked = || PermissionDecision {
+            granted: Vec::new(),
+            denied: pending.to_vec(),
+            load: false,
+        };
 
         if std::thread::current().id() != self.main_thread_id {
             warn!(
@@ -864,7 +875,7 @@ impl PluginManager {
                  Denying permissions. To load this plugin interactively, restart the server.",
                 metadata.name, metadata.version
             );
-            return (false, Duration::ZERO, false);
+            return (denied_unasked(), Duration::ZERO, false);
         }
 
         let start_time = std::time::Instant::now();
@@ -875,7 +886,7 @@ impl PluginManager {
             metadata.name.cyan(),
             metadata.version.green()
         );
-        for permission in &metadata.permissions {
+        for permission in pending {
             println!(
                 "  - {}: {}",
                 permission.yellow().bold(),
@@ -886,8 +897,8 @@ impl PluginManager {
         }
 
         let prompt = format!(
-            "\n{} [y/N]: ",
-            "Do you want to allow these permissions and load the plugin?".bold()
+            "\n{} [a]llow all / [d]eny all and don't load / [R]eview each: ",
+            "Which of these permissions should the plugin get?".bold()
         );
 
         let rl_taken = if let Some(logger_option) = crate::LOGGER_IMPL.get()
@@ -904,17 +915,50 @@ impl PluginManager {
                 "No interactive console to confirm permissions for plugin \"{}\"; pre-approve them with `allowed_permissions` in `[plugins.overrides.\"{}\"]`",
                 metadata.name, metadata.name
             );
-            return (false, start_time.elapsed(), false);
+            return (denied_unasked(), start_time.elapsed(), false);
         };
 
         // Only an answer is a decision; EOF or an interrupt leaves nothing to remember
-        let (result, cacheable) = rl.readline(&prompt).map_or((false, false), |line| {
-            let input = line.trim().to_lowercase();
-            (input == "y" || input == "yes", true)
-        });
+        let mut decision = PermissionDecision {
+            granted: Vec::new(),
+            denied: Vec::new(),
+            load: true,
+        };
+        let mut cacheable = true;
+        if let Ok(line) = rl.readline(&prompt) {
+            match line.trim().to_lowercase().as_str() {
+                "a" | "allow" | "all" => decision.granted = pending.to_vec(),
+                "d" | "deny" => {
+                    decision.denied = pending.to_vec();
+                    decision.load = false;
+                }
+                _ => {
+                    for (index, permission) in pending.iter().enumerate() {
+                        let question = format!("Allow {}? [y/N]: ", permission.yellow().bold());
+                        match rl.readline(&question) {
+                            Ok(answer)
+                                if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") =>
+                            {
+                                decision.granted.push(permission.clone());
+                            }
+                            Ok(_) => decision.denied.push(permission.clone()),
+                            Err(_) => {
+                                // Keep what was answered, ask about the rest next time
+                                cacheable = index > 0;
+                                decision.load = cacheable;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            decision = denied_unasked();
+            cacheable = false;
+        }
         wrapper.return_readline(rl);
 
-        (result, start_time.elapsed(), cacheable)
+        (decision, start_time.elapsed(), cacheable)
     }
 
     /// Spawn initialization for a single plugin
@@ -1455,7 +1499,7 @@ impl PluginManager {
         let mut total_wait_time = std::time::Duration::ZERO;
 
         for name in sorted_names {
-            if let Some((instance, metadata, library, path)) = plugins_map.remove(&name) {
+            if let Some((instance, mut metadata, library, path)) = plugins_map.remove(&name) {
                 // Declared after `library`, so a cancelled load drops it before its library
                 let instance = instance;
                 // A dependency that failed or was skipped earlier in this pass is not active
@@ -1473,14 +1517,14 @@ impl PluginManager {
                     continue;
                 }
 
-                let (allowed, wait_time) = self
+                let (granted, wait_time) = self
                     .clone()
-                    .check_permissions_cached(&path, &metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
                     .await;
 
                 total_wait_time += wait_time;
 
-                if !allowed {
+                let Some(granted) = granted else {
                     warn!(
                         "Permission denied for plugin \"{}\", skipping loading.",
                         metadata.name
@@ -1488,7 +1532,8 @@ impl PluginManager {
                     self.mark_inactive(&path, Some(&metadata), PluginStatus::PermissionDenied);
                     library.discard(instance).await;
                     continue;
-                }
+                };
+                metadata.permissions = granted;
 
                 match self
                     .spawn_plugin_initialization(server.clone(), library, instance, metadata, path)
@@ -1525,14 +1570,16 @@ impl PluginManager {
         }
     }
 
+    /// Works out which of the plugin's requested permissions it gets, asking the operator about
+    /// each one that was never decided before. Returns `None` for the permissions when the
+    /// plugin must not load.
     async fn check_permissions_cached(
         &self,
-        path: &Path,
         metadata: &PluginMetadata,
         cache: &mut cache::PermissionCache,
         cache_path: &Path,
         server: &Arc<Server>,
-    ) -> (bool, std::time::Duration) {
+    ) -> (Option<Vec<String>>, std::time::Duration) {
         let plugin_config = &server.advanced_config.plugins;
         let plugin_override = plugin_config.overrides.get(&metadata.name);
 
@@ -1546,58 +1593,90 @@ impl PluginManager {
                 || plugin_override.is_some_and(|o| o.allowed_permissions.iter().any(|a| a == p))
         };
 
-        let effective_permissions: Vec<String> = metadata
-            .permissions
+        let mut requested: Vec<String> = Vec::new();
+        for permission in &metadata.permissions {
+            if !is_blocked(permission) && !requested.contains(permission) {
+                requested.push(permission.clone());
+            }
+        }
+
+        // A restriction, not a capability: dropping it would widen the plugin's network access
+        let is_restriction = |p: &str| p == permissions::NETWORK_LOOPBACK;
+
+        let mut entry = cache.entries.get(&metadata.name).cloned();
+        // Dropping the loopback restriction widens every network grant given under it
+        if let Some(entry) = entry.as_mut()
+            && entry.loopback_restricted
+            && !requested.iter().any(|p| is_restriction(p))
+        {
+            entry.granted.retain(|p| !p.starts_with("network."));
+        }
+        let is_known = |p: &str| entry.as_ref().is_some_and(|e| e.decided(p));
+        let is_granted = |p: &str| {
+            is_restriction(p)
+                || is_pre_allowed(p)
+                || entry.as_ref().is_some_and(|e| e.is_granted(p))
+        };
+
+        // Config pre-approval wins over any earlier refusal
+        if requested
             .iter()
-            .filter(|p| !is_blocked(p))
+            .all(|p| is_restriction(p) || is_pre_allowed(p))
+        {
+            return (Some(requested), std::time::Duration::ZERO);
+        }
+
+        // A permission the operator was never asked about, new plugins and updates alike
+        let pending: Vec<String> = requested
+            .iter()
+            .filter(|p| !is_granted(p) && !is_known(p))
             .cloned()
             .collect();
 
-        // If all requested permissions are pre-allowed, grant without prompting
-        if !effective_permissions.iter().any(|p| !is_pre_allowed(p)) {
-            return (true, std::time::Duration::ZERO);
+        let granted_from = |extra: &[String]| -> Vec<String> {
+            requested
+                .iter()
+                .filter(|p| is_granted(p) || extra.contains(p))
+                .cloned()
+                .collect()
+        };
+
+        if pending.is_empty() {
+            // Nothing to ask: only a plugin the operator turned away stays out
+            let load = entry.as_ref().is_none_or(|e| e.load);
+            return (load.then(|| granted_from(&[])), std::time::Duration::ZERO);
         }
 
-        let hash = cache::calculate_hash(path).await.unwrap_or_default();
-
-        if let Some(entry) = cache.entries.get(&hash)
-            && entry.permissions_requested == metadata.permissions
-        {
-            info!(
-                "Found cached permission decision for plugin \"{}\" (approved: {})",
-                metadata.name, entry.approved
-            );
-            return (entry.approved, std::time::Duration::ZERO);
-        }
-
-        if !plugin_config.ask_permission_confirmation {
+        let (decision, wait_time, cacheable) = if plugin_config.ask_permission_confirmation {
+            self.ask_permission_confirmation(metadata, &pending)
+        } else {
             info!(
                 "Auto-approving permissions for plugin \"{}\" (ask_permission_confirmation is disabled)",
                 metadata.name
             );
-            cache.entries.insert(
-                hash,
-                cache::PermissionCacheEntry {
-                    permissions_requested: metadata.permissions.clone(),
-                    approved: true,
+            (
+                PermissionDecision {
+                    granted: pending.clone(),
+                    denied: Vec::new(),
+                    load: true,
                 },
-            );
+                std::time::Duration::ZERO,
+                true,
+            )
+        };
+
+        if cacheable {
+            let mut updated = entry.clone().unwrap_or_default();
+            updated.granted.extend(decision.granted.iter().cloned());
+            updated.denied.extend(decision.denied.iter().cloned());
+            updated.load = decision.load;
+            updated.loopback_restricted = requested.iter().any(|p| is_restriction(p));
+            cache.entries.insert(metadata.name.clone(), updated);
             let _ = cache.save(cache_path).await;
-            return (true, std::time::Duration::ZERO);
         }
 
-        let (allowed, wait_time, cacheable) = self.ask_permission_confirmation(metadata);
-        if cacheable {
-            cache.entries.insert(
-                hash,
-                cache::PermissionCacheEntry {
-                    permissions_requested: metadata.permissions.clone(),
-                    approved: allowed,
-                },
-            );
-            let _ = cache.save(cache_path).await;
-        }
-        (allowed, wait_time)
+        let granted = granted_from(&decision.granted);
+        (decision.load.then_some(granted), wait_time)
     }
 
     // Boxed: a load turned away from a retired loader loads again through it
@@ -1638,7 +1717,7 @@ impl PluginManager {
                     )));
                 }
 
-                let (instance, metadata, loader_data) = match loader.load(path).await {
+                let (instance, mut metadata, loader_data) = match loader.load(path).await {
                     Ok(loaded) => loaded,
                     Err(err) => {
                         error!("Failed to load plugin from {:?}: {}", path, err);
@@ -1702,11 +1781,11 @@ impl PluginManager {
                 let cache_path = Path::new(PLUGIN_DIR).join("permission_cache.json");
                 let mut cache = cache::PermissionCache::load(&cache_path).await;
 
-                let (allowed, _) = self
-                    .check_permissions_cached(path, &metadata, &mut cache, &cache_path, server)
+                let (granted, _) = self
+                    .check_permissions_cached(&metadata, &mut cache, &cache_path, server)
                     .await;
 
-                if !allowed {
+                let Some(granted) = granted else {
                     warn!(
                         "Permission denied for plugin \"{}\", skipping loading.",
                         metadata.name
@@ -1716,7 +1795,8 @@ impl PluginManager {
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         "Permission denied".to_string(),
                     )));
-                }
+                };
+                metadata.permissions = granted;
 
                 return self
                     .spawn_plugin_initialization(

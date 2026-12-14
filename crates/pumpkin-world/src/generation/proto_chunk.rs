@@ -1239,7 +1239,7 @@ impl ProtoChunk {
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
 
-        let biome = chunk.get_terrain_gen_biome(
+        let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),
             chunk.bottom_y() as i32 + chunk.height() as i32 - 1,
             section_to_block(chunk.z),

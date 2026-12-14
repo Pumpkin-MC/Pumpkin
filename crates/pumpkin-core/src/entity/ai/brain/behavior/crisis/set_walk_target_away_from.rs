@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use super::super::OneShot;
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::{
-    MemoryModuleType, MemoryStatus, types, walk_target::WalkTarget,
+    MemoryModuleType, MemoryStatus, MemoryValue, types, walk_target::WalkTarget,
 };
 use crate::entity::ai::util::land_random_pos;
 
@@ -22,11 +23,49 @@ fn walk_is_away(
 }
 
 #[must_use]
+pub fn pos(
+    memory: MemoryModuleType<BlockPos>,
+    speed_modifier: f32,
+    desired_distance: i32,
+    interrupt_current_walk: bool,
+) -> OneShot {
+    create_away_from(
+        memory,
+        speed_modifier,
+        desired_distance,
+        interrupt_current_walk,
+        |block| {
+            Vector3::new(
+                f64::from(block.0.x) + 0.5,
+                f64::from(block.0.y),
+                f64::from(block.0.z) + 0.5,
+            )
+        },
+    )
+}
+
+#[must_use]
 pub fn entity(
     memory: MemoryModuleType<Arc<dyn EntityBase>>,
     speed_modifier: f32,
     desired_distance: i32,
     interrupt_current_walk: bool,
+) -> OneShot {
+    create_away_from(
+        memory,
+        speed_modifier,
+        desired_distance,
+        interrupt_current_walk,
+        |entity| entity.get_entity().pos.load(),
+    )
+}
+
+fn create_away_from<T: MemoryValue>(
+    memory: MemoryModuleType<T>,
+    speed_modifier: f32,
+    desired_distance: i32,
+    interrupt_current_walk: bool,
+    to_position: fn(&T) -> Vector3<f64>,
 ) -> OneShot {
     OneShot::new(
         "SetWalkTargetAwayFrom",
@@ -40,11 +79,7 @@ pub fn entity(
                 return false;
             }
             let body_position = tick.mob.get_entity().pos.load();
-            let Some(avoid_position) = tick
-                .state
-                .get(memory)
-                .map(|entity| entity.get_entity().pos.load())
-            else {
+            let Some(avoid_position) = tick.state.get(memory).map(to_position) else {
                 return false;
             };
             if body_position.squared_distance_to_vec(&avoid_position)

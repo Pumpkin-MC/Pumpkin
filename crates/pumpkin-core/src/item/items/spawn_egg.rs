@@ -156,7 +156,6 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     apply_variant!(
         ChickenVariantImpl,
         FrogVariantImpl,
-        WolfVariantImpl,
         CatVariantImpl,
         VillagerVariantImpl,
         FoxVariantImpl,
@@ -184,6 +183,9 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_component!(
+        WolfVariantImpl => WolfVariant,
+        WolfSoundVariantImpl => WolfSoundVariant,
+        WolfCollarImpl => WolfCollar,
         TropicalFishPatternImpl => TropicalFishPattern,
         TropicalFishBaseColorImpl => TropicalFishBaseColor,
         TropicalFishPatternColorImpl => TropicalFishPatternColor,
@@ -199,22 +201,12 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_sound_variant!(
-        WolfSoundVariantImpl,
         CatSoundVariantImpl,
         PigSoundVariantImpl,
         CowSoundVariantImpl,
         ChickenSoundVariantImpl,
     );
 
-    if let Some(comp) = item.get_data_component::<WolfCollarImpl>()
-        && let Some(color) =
-            DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
-        && let Some(wolf) = mob
-            .cast_any()
-            .downcast_ref::<crate::entity::passive::wolf::WolfEntity>()
-    {
-        wolf.set_collar_color(color.id());
-    }
     if let Some(comp) = item.get_data_component::<CatCollarImpl>()
         && let Some(color) =
             DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
