@@ -16,5 +16,8 @@ pub use spawn::{RuntimeSpawner, SpawnError, SpawnFuture};
 pub(crate) use chain::MAX_SYNC_REENTRY_DEPTH;
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests fail on a broken setup instead of handling it"
+)]
 mod tests;

@@ -488,8 +488,20 @@ async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
     assert!(!shutdown.is_finished());
 
     release.notify_one();
-    assert_eq!(active_call.await.expect("active call task").unwrap(), 7);
-    assert_eq!(shutdown.await.expect("shutdown task").unwrap(), "unloaded");
+    assert_eq!(
+        active_call
+            .await
+            .expect("active call task")
+            .expect("active call result"),
+        7
+    );
+    assert_eq!(
+        shutdown
+            .await
+            .expect("shutdown task")
+            .expect("shutdown result"),
+        "unloaded"
+    );
     assert_eq!(store.state(), DriverState::Stopped);
 
     let rejected = store
@@ -636,7 +648,13 @@ async fn explicit_discard_drains_accepted_work() {
     assert!(rejected.to_string().contains("shutting down"));
 
     release.notify_one();
-    assert_eq!(accepted.await.expect("accepted call task").unwrap(), 11);
+    assert_eq!(
+        accepted
+            .await
+            .expect("accepted call task")
+            .expect("accepted call result"),
+        11
+    );
 
     let mut join = handle.driver_join();
     join.wait()
@@ -680,7 +698,13 @@ async fn owner_drop_drains_accepted_work() {
     assert!(rejected.to_string().contains("shutting down"));
 
     release.notify_one();
-    assert_eq!(accepted.await.expect("accepted call task").unwrap(), 11);
+    assert_eq!(
+        accepted
+            .await
+            .expect("accepted call task")
+            .expect("accepted call result"),
+        11
+    );
 
     let mut join = handle.driver_join();
     let error = join
@@ -878,9 +902,9 @@ async fn startup_task_loss_is_reported() {
         Arc::new(DroppingSpawner),
     )
     .await;
-    let Err(error) = started else {
-        panic!("a discarded driver task should not start");
-    };
+    let error = started
+        .err()
+        .expect("a discarded driver task should not start");
     assert!(error.to_string().contains("ended without reporting"));
 }
 
@@ -925,10 +949,7 @@ async fn active_driver_task_loss_is_reported() {
         .expect_err("driver cancellation should fail the active call");
     assert!(call_error.to_string().contains("ended without reporting"));
 
-    let retained = match executor.state() {
-        DriverState::Failed(error) => error,
-        state => panic!("expected a failed driver, got {state:?}"),
-    };
+    let retained = driver_failure(executor.state()).expect("expected a failed driver");
     assert!(retained.to_string().contains("ended without reporting"));
     let mut join = handle.driver_join();
     assert_eq!(
@@ -937,6 +958,7 @@ async fn active_driver_task_loss_is_reported() {
     );
 }
 
+#[expect(clippy::panic, reason = "the Store call panics on purpose")]
 async fn driver_panic_is_reported() {
     let store = TestStore::new(test_store()).await;
     let handle = store.handle();
@@ -949,10 +971,7 @@ async fn driver_panic_is_reported() {
     .expect_err("panicked Store driver call should fail");
     assert!(call_error.to_string().contains("ended without reporting"));
 
-    let retained = match store.state() {
-        DriverState::Failed(error) => error,
-        state => panic!("expected a failed driver, got {state:?}"),
-    };
+    let retained = driver_failure(store.state()).expect("expected a failed driver");
     let mut join = store.driver_join();
     assert_eq!(
         join.wait().await.expect_err("driver join should fail"),
@@ -1160,10 +1179,7 @@ async fn terminal_failure_scenario() {
         .expect_err("finalizer failure should fail shutdown");
     assert!(shutdown_error.to_string().contains("finalizer failed"));
 
-    let retained = match store.state() {
-        DriverState::Failed(error) => error,
-        state => panic!("expected a failed driver, got {state:?}"),
-    };
+    let retained = driver_failure(store.state()).expect("expected a failed driver");
     assert!(retained.to_string().contains("finalizer failed"));
 
     let mut join = store.driver_join();
@@ -1175,4 +1191,11 @@ async fn terminal_failure_scenario() {
         .await
         .expect_err("future calls should retain the driver failure");
     assert!(call_error.to_string().contains("finalizer failed"));
+}
+
+fn driver_failure(state: DriverState) -> Option<Arc<DriverError>> {
+    match state {
+        DriverState::Failed(error) => Some(error),
+        _ => None,
+    }
 }
