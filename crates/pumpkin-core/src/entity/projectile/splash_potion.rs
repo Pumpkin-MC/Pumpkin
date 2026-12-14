@@ -8,8 +8,13 @@ use crate::{
     server::Server,
     world::World,
 };
-use pumpkin_data::BlockId;
+use pumpkin_data::block_properties::{
+    CampfireLikeProperties, CandleCakeProperties, CandleLikeProperties,
+};
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -122,17 +127,48 @@ pub(crate) fn rehydrate_axolotls_around(
     }
 }
 
-/// Vanilla `AbstractThrownPotion.douseFire`: removes fire; candles and campfires are not handled yet.
+/// Vanilla `AbstractThrownPotion.douseFire`: removes fire, puts out candles and campfires.
 fn douse_fire(potion: &dyn EntityBase, world: &Arc<crate::world::World>, pos: &BlockPos) {
-    let state_id = world.get_block_state_id(pos);
-    let block = state_id.to_block_id();
-    if block == BlockId::FIRE || block == BlockId::SOUL_FIRE {
+    let (block, state) = world.get_block_and_state(pos);
+    if block.has_tag(&tag::Block::MINECRAFT_FIRE) {
         world.break_block_if_state(
             pos,
-            state_id,
+            state.id,
             BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
             Some(potion),
         );
+    } else if block.has_tag(&tag::Block::MINECRAFT_CANDLES)
+        || block.has_tag(&tag::Block::MINECRAFT_CANDLE_CAKES)
+    {
+        // Vanilla `AbstractCandleBlock.extinguish`.
+        let unlit = if block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
+            let mut props = CandleLikeProperties::from_state_id(state.id);
+            props.lit.then(|| {
+                props.lit = false;
+                props.to_state_id(block)
+            })
+        } else {
+            let mut props = CandleCakeProperties::from_state_id(state.id);
+            props.lit.then(|| {
+                props.lit = false;
+                props.to_state_id(block)
+            })
+        };
+        if let Some(unlit) = unlit {
+            world.set_block_state(pos, unlit, BlockFlags::NOTIFY_ALL);
+            let center = pos.to_centered_f64();
+            world.play_sound(Sound::BlockCandleExtinguish, SoundCategory::Blocks, &center);
+            world.emit_game_event(GameEvent::BlockChange.name(), center);
+        }
+    } else if block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
+        let mut props = CampfireLikeProperties::from_state_id(state.id);
+        if props.lit {
+            // Vanilla `CampfireBlock.douse`.
+            world.sync_world_event(WorldEvent::SoundExtinguishFire, *pos, 0);
+            world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
+            props.lit = false;
+            world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+        }
     }
 }
 
@@ -295,13 +331,6 @@ impl EntityBase for SplashPotionEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         douse_fire_on_block_hit(self, &world, &hit, &stack);
-
-        // Send impact entity status (plays break particles)
-        world.send_entity_status(
-            self.get_entity(),
-            pumpkin_data::entity::EntityStatus::Death,
-            pumpkin_protocol::bedrock::server::actor_event::ActorEventID::Death,
-        );
 
         let effects = PotionContents::read_potion_effects(&stack);
         let owner = self.thrown.owner.get(&world);

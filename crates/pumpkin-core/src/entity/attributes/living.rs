@@ -639,7 +639,10 @@ mod tests {
             (EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone()),
             (EquipmentSlot::OFF_HAND, pickaxe),
         ]);
-        assert_eq!(living.get_attribute_value(mining).to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            living.get_attribute_value(mining).to_bits(),
+            0.0f64.to_bits()
+        );
         server.shutdown().await;
         Ok(())
     }

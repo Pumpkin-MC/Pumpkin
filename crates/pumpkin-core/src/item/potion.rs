@@ -231,14 +231,11 @@ impl PotionContents {
         entity_source: Option<&dyn crate::entity::EntityBase>,
     ) {
         for (effect_type, duration, amplifier, ambient, show_particles, show_icon) in effects {
-            // Like vanilla, instant effects are applied once and never added to the active
-            // effects, where they would linger.
-            if target.apply_instant_effect(
-                effect_type,
-                amplifier,
-                source.instant_scale(distance_scale),
-                effect_source,
-            ) {
+            // Instant effects apply once; arrows add them as 1-tick effects instead, like
+            // vanilla `Arrow.doPostHurtEffects`.
+            if let Some(scale) = source.instant_scale(distance_scale)
+                && target.apply_instant_effect(effect_type, amplifier, Some(scale), effect_source)
+            {
                 continue;
             }
             let Some(duration) = source.duration(duration, distance_scale, duration_scale) else {

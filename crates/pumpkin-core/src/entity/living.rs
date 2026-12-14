@@ -4302,7 +4302,6 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.apply_consumable_effects(caller, item);
 
         if item
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
@@ -4352,6 +4351,9 @@ impl LivingEntity {
                 }
             }
         }
+
+        // Vanilla `Consumable.onConsume`: the listeners above, then the consume effects.
+        self.apply_consumable_effects(caller, item);
     }
 
     pub(crate) fn apply_use_remainder(
