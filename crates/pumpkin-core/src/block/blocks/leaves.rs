@@ -12,7 +12,7 @@ use pumpkin_world::{
 use crate::block::blocks::plant::mangrove_propagule::MangrovePropaguleBlock;
 use crate::block::{
     BlockBehaviour, BonemealArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
-    RandomTickArgs, drop_loot,
+    RandomTickArgs, drop_rolled_loot, roll_loot,
 };
 use crate::world::loot::LootContextParameters;
 
@@ -118,20 +118,17 @@ impl BlockBehaviour for LeavesBlock {
                 position: Some(args.position.to_f64()),
                 ..Default::default()
             };
-            // loot is dropped
-            drop_loot(args.world, args.block, args.position, true, &params);
-            // loot event handlers may replace the block
-            if args.world.get_block_state_id(args.position) != state_id {
-                return;
-            }
+            let items = roll_loot(args.world, args.block, &params);
             let new_state_id = if args.block.is_waterlogged(state_id) {
                 Block::WATER.default_state.id
             } else {
                 BlockStateId::AIR
             };
-            // and the block gets removed, not broken
+            // Removed, not broken. Vanilla drops first; removing first keeps a drop listener
+            // from replacing the leaf before it's gone.
             args.world
                 .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
+            drop_rolled_loot(args.world, args.block, args.position, true, &params, items);
         }
     }
 

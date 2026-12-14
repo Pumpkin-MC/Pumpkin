@@ -151,7 +151,7 @@ impl JavaClient {
                         player, &world, &position, block, &before,
                     );
                 }
-                sync_used_hand_item(player, hand, slot_index, &before, item);
+                sync_used_hand_item(player, hand, slot_index, &before, &item);
 
                 if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);
@@ -217,7 +217,7 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, item);
+        sync_used_hand_item(player, hand, slot_index, &before, &item);
 
         Ok(())
     }
@@ -350,23 +350,17 @@ fn sync_used_hand_item(
     hand: Hand,
     slot_index: usize,
     before: &ItemStack,
-    after: ItemStack,
+    after: &ItemStack,
 ) {
-    if after.are_equal(before) {
-        return;
-    }
-
-    // vanilla shrinks the stack it started with, even if the selection changed;
-    // a listener's change to that slot stands
     let inventory = player.inventory();
-    let slot_unchanged = || inventory.get_stack(slot_index).are_equal(before);
-    if !slot_unchanged() {
+    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
+    else {
         return;
-    }
+    };
 
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
-    if before.is_damageable() && after.is_empty() {
+    if before.is_damageable() && stack.is_empty() {
         let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
@@ -381,9 +375,10 @@ fn sync_used_hand_item(
     }
 
     // the Broken statistic event may change the slot
-    if !slot_unchanged() {
+    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
+    else {
         return;
-    }
-    inventory.set_stack(slot_index, after.clone());
-    player.sync_hand_slot(slot_index, after);
+    };
+    inventory.set_stack(slot_index, stack.clone());
+    player.sync_hand_slot(slot_index, stack);
 }

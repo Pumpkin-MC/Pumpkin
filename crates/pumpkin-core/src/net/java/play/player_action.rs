@@ -87,7 +87,7 @@ impl JavaClient {
                     // TODO: do validation
                     // TODO: Config
                     if gamemode == GameMode::Creative {
-                        player.break_block(&position);
+                        player.break_block(&world, &position);
                         player.sync_block_state(&world, position);
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -108,7 +108,7 @@ impl JavaClient {
                         let speed = block::calc_block_breaking(player, state, block);
                         // Instant break
                         if speed >= 1.0 {
-                            player.break_block(&position);
+                            player.break_block(&world, &position);
                             player.sync_block_state(&world, position);
                         } else {
                             player.mining.store(true, Ordering::Relaxed);
@@ -211,7 +211,7 @@ impl JavaClient {
 
                     if gamemode == GameMode::Creative {
                         player.stop_mining();
-                        player.break_block(&location);
+                        player.break_block(&world, &location);
                         player.sync_block_state(&world, location);
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -223,7 +223,7 @@ impl JavaClient {
                             + 1) as f32;
                     if progress >= FINISHED_DIGGING_PROGRESS_THRESHOLD {
                         player.stop_mining();
-                        player.break_block(&location);
+                        player.break_block(&world, &location);
                         player.sync_block_state(&world, location);
                     } else {
                         // Vanilla `hasDelayedDestroy`: a finish can arrive before the server

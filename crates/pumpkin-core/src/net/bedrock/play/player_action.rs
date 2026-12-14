@@ -43,10 +43,11 @@ impl BedrockClient {
                 }
 
                 if player.gamemode.load() == GameMode::Creative {
-                    if !player.break_block(&location) {
+                    if !player.break_block(&world, &location) {
                         player.sync_block_state(&world, location);
                     }
                 } else if player.block_action_restricted(block) {
+                    player.stop_mining();
                     player.sync_block_state(&world, location);
                 } else if !state.is_air() {
                     let starts_breaking = !player.mining.load(Ordering::Relaxed)
@@ -67,7 +68,7 @@ impl BedrockClient {
                     let speed = crate::block::calc_block_breaking(player, state, block);
                     if speed >= 1.0 {
                         player.stop_mining();
-                        if !player.break_block(&location) {
+                        if !player.break_block(&world, &location) {
                             player.sync_block_state(&world, location);
                         }
                     } else {
@@ -146,7 +147,7 @@ impl BedrockClient {
                         && speed * elapsed as f32 >= MIN_PREDICTED_BREAK_PROGRESS
                     {
                         player.stop_mining();
-                        if !player.break_block(&location) {
+                        if !player.break_block(&world, &location) {
                             player.sync_block_state(&world, location);
                         }
                     } else {

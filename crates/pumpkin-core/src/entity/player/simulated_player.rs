@@ -294,9 +294,10 @@ impl SimulatedPlayer {
                 item_result.consumes_action()
             }
         };
-        // consume from the slot the use started with; a listener's change to it stands
-        if !held.are_equal(&before) && inventory.get_stack(slot_index).are_equal(&before) {
-            inventory.set_stack(slot_index, held);
+        if let Some(stack) =
+            Player::used_hand_stack(&inventory.get_stack(slot_index), &before, &held)
+        {
+            inventory.set_stack(slot_index, stack);
         }
         if handled {
             Ok(())

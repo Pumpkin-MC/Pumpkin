@@ -309,12 +309,16 @@ impl BedrockClient {
                                 }
                             }
                         }
-                        // vanilla shrinks the stack it started with, even if the selection
-                        // changed; a listener's change to that slot stands
                         let inventory = player.inventory();
-                        let slot_unchanged = || inventory.get_stack(slot_index).are_equal(&before);
-                        if slot_unchanged() {
-                            if before.is_damageable() && stack.is_empty() {
+                        let used = || {
+                            Player::used_hand_stack(
+                                &inventory.get_stack(slot_index),
+                                &before,
+                                &stack,
+                            )
+                        };
+                        if let Some(used_stack) = used() {
+                            if before.is_damageable() && used_stack.is_empty() {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     item_id as i32,
@@ -329,8 +333,8 @@ impl BedrockClient {
                                 );
                             }
                             // the Broken statistic event may change the slot
-                            if slot_unchanged() {
-                                inventory.set_stack(slot_index, stack);
+                            if let Some(used_stack) = used() {
+                                inventory.set_stack(slot_index, used_stack);
                             }
                         }
                     }
