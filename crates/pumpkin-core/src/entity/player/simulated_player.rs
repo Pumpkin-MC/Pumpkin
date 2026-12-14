@@ -247,9 +247,11 @@ impl SimulatedPlayer {
         } else {
             result
         };
+        // block handlers may move the player, like the Java path stop there
+        let in_world = || Arc::ptr_eq(&self.player.world(), &world);
         let handled = if result.consumes_action() {
             true
-        } else if held.is_empty() {
+        } else if held.is_empty() || !in_world() {
             false
         } else {
             let item_result = server.item_registry.use_on_block(
@@ -261,7 +263,8 @@ impl SimulatedPlayer {
                 block,
                 &server,
             );
-            if should_try_block_placement(&item_result)
+            if in_world()
+                && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
                 let use_item_on = SUseItemOn {

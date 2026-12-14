@@ -21,28 +21,27 @@ use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
-/// Fires `BlockFormEvent` for the fluid block at `pos` turning into `formed`, and places it
-/// only if the fluid is still in the state it had. Returns `None` once `formed` is placed,
-/// else whether the fluid is still there: a listener's edit that keeps it lets it flow on,
-/// while a cancel or a replacement stops it.
+/// Fires `BlockFormEvent` for the fluid block at `pos` turning into `formed`, and places the
+/// listener's block only if the fluid is still in the state it had. Returns `None` once it is
+/// placed, else whether the fluid is still there: a listener's edit that keeps it lets it flow
+/// on, while a cancel or a replacement stops it.
 pub(crate) fn form_from_fluid(
     world: &Arc<World>,
     pos: &BlockPos,
     fluid_block: &'static pumpkin_data::Block,
     formed: &'static pumpkin_data::Block,
 ) -> Option<bool> {
-    // TODO: `BlockFormEvent.block` is writable but ignored here; place the listener's block.
     let state_id = world.get_block_state_id(pos);
     let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
         world.clone(),
         *pos,
         formed,
     );
-    if world.fire_block_event(pos, fluid_block, event).is_some()
+    if let Some(event) = world.fire_block_event(pos, fluid_block, event)
         && world
             .set_block_state_if(
                 pos,
-                formed.default_state.id,
+                event.block.default_state.id,
                 pumpkin_world::world::BlockFlags::NOTIFY_ALL,
                 |id| id == state_id,
             )
