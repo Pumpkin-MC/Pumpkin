@@ -4,6 +4,7 @@ use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use pumpkin_core::entity::attributes::Modifier;
 use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_core::plugin::api::events::entity::EffectCause;
+use pumpkin_data::attributes::Attributes;
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -27,8 +28,7 @@ use crate::pumpkin::plugin::{
 use crate::state::PluginHostState;
 
 #[must_use]
-pub const fn from_wit_attribute(attr: Attribute) -> &'static pumpkin_data::attributes::Attributes {
-    use pumpkin_data::attributes::Attributes;
+pub const fn from_wit_attribute(attr: Attribute) -> &'static Attributes {
     match attr {
         Attribute::AirDragModifier => &Attributes::AIR_DRAG_MODIFIER,
         Attribute::Armor => &Attributes::ARMOR,
@@ -542,7 +542,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
     ) -> wasmtime::Result<()> {
         with_living(accessor, &this, |living| {
-            living.reset_effects_and_attributes(EffectCause::Plugin);
+            living.remove_all_effects(EffectCause::Plugin);
         })
         .await?;
         Ok(())
@@ -648,7 +648,9 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
     ) -> wasmtime::Result<()> {
         with_living(accessor, &this, |living| {
-            living.reset_effects_and_attributes(EffectCause::Plugin);
+            for attribute in Attributes::ALL {
+                living.reset_attribute(attribute, AttributeCause::Plugin);
+            }
         })
         .await?;
         Ok(())

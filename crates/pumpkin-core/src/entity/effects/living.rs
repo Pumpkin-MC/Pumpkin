@@ -443,8 +443,8 @@ impl LivingEntity {
         true
     }
 
-    /// Vanilla `triggerOnDeathMobEffects` on removal after death. Vanilla then drops the
-    /// effects; a removed mob is gone and a respawning player is reset by `reset_state`.
+    /// Vanilla `triggerOnDeathMobEffects` on removal after death. The effects stay: a removed
+    /// mob is gone, and a respawning player drops them before `PlayerRespawnEvent`.
     pub(crate) fn trigger_on_death_mob_effects(&self) {
         let effects: Vec<_> = self
             .active_effects
@@ -458,11 +458,6 @@ impl LivingEntity {
                 mob_effect.on_mob_removed(self, amplifier);
             }
         }
-    }
-
-    /// Clears every effect, and with them the attribute modifiers they added.
-    pub fn reset_effects_and_attributes(&self, cause: EffectCause) {
-        self.remove_all_effects(cause);
     }
 
     /// Vanilla `canBeAffected`, with the wither's and the dragon's refusal of every effect,

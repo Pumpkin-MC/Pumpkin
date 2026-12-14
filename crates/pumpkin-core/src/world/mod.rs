@@ -66,6 +66,7 @@ use crate::{
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     plugin::{
+        api::events::entity::EffectCause,
         block::block_break::BlockBreakEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
@@ -5081,8 +5082,11 @@ impl World {
 
         // The dead player is removed as killed (vanilla `removePlayerImmediately`), while it is
         // still where it died: oozing and weaving act there, not at the respawn point.
+        // Cleared before `PlayerRespawnEvent`, so effects and modifiers its listeners add survive.
         if !alive {
             player.living_entity.trigger_on_death_mob_effects();
+            player.living_entity.remove_all_effects(EffectCause::Death);
+            player.living_entity.clear_attribute_modifiers();
         }
 
         let server = self.server.upgrade();
@@ -5326,7 +5330,6 @@ impl World {
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
         if !alive {
-            player.living_entity.clear_attribute_modifiers();
             player
                 .living_entity
                 .send_current_equipment_attribute_modifiers();
