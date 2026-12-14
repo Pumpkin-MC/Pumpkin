@@ -3503,9 +3503,8 @@ impl LivingEntity {
                 .map(|mob| mob.death_loot_table_seed.load(Relaxed))
                 .filter(|seed| *seed != 0)
                 .unwrap_or_else(rand::random);
-            let pos = self.entity.block_pos.load();
             for stack in crate::world::loot::generate_loot_from_handle(&loot_table, seed, params) {
-                world.drop_stack(&pos, stack);
+                self.entity.spawn_at_location(stack);
             }
         }
     }
