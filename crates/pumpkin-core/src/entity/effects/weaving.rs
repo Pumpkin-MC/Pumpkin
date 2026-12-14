@@ -21,7 +21,6 @@ impl MobEffect for WeavingMobEffect {
     fn on_mob_removed(&self, living: &LivingEntity, _amplifier: u8) {
         let world = living.entity.world.load();
 
-        // Check if mob griefing is enabled or if player
         let mob_griefing = world.level_info.load().game_rules.mob_griefing;
         if !living.is_player() && !mob_griefing {
             return;

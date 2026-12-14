@@ -3,7 +3,6 @@ use pumpkin_data::damage::DamageType;
 use crate::entity::effects::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
 
-/// Vanilla `WitherMobEffect.DAMAGE_INTERVAL`.
 const DAMAGE_INTERVAL: i32 = 40;
 
 pub struct WitherMobEffect;

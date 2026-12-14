@@ -15,18 +15,18 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ClientPacket;
+use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::stack_list::StackList;
 use rustc_hash::FxHashMap;
 
-use crate::entity::attributes::Modifier;
 use super::{
     MobEffect, bedrock_remove_effect_packet, effect_update_packets, get_mob_effect,
     read_hidden_effects, strength, write_hidden_effects,
 };
+use crate::entity::attributes::Modifier;
 use crate::entity::living::LivingEntity;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
@@ -70,7 +70,11 @@ impl EffectParticle {
             || Self {
                 particle_id: VarInt(Particle::EntityEffect as i32),
                 color: Some(
-                    (u32::from(if effect.ambient { AMBIENT_ALPHA } else { u8::MAX }) << 24
+                    (u32::from(if effect.ambient {
+                        AMBIENT_ALPHA
+                    } else {
+                        u8::MAX
+                    }) << 24
                         | effect.effect_type.color as u32) as i32,
                 ),
             },
@@ -107,8 +111,7 @@ const EFFECT_COUNT: usize = StatusEffect::ALL.len();
 /// Which version of each effect a queued Bedrock pairing packet shows.
 ///
 /// Replacing or removing an effect bumps its generation, which makes packets with the old one
-/// stale. Plain atomics per effect id, with no lock and no allocation; written and checked
-/// under `active_effects`, which orders them.
+/// stale. Bumped and read under `active_effects`.
 pub struct PairingGenerations([AtomicU32; EFFECT_COUNT]);
 
 impl PairingGenerations {
@@ -195,7 +198,7 @@ fn update_effect(chain: &mut Vec<Effect>, index: usize, take_over: &Effect) -> b
     changed
 }
 
-/// Vanilla `MobEffectInstance.endsWithin`.
+/// Whether an effect lasting `duration` runs out within `ticks`; never for an infinite one.
 #[must_use]
 pub const fn ends_within(duration: i32, ticks: i32) -> bool {
     duration != INFINITE_DURATION && duration <= ticks
@@ -535,7 +538,7 @@ impl LivingEntity {
             self.entity.set_glowing_from_effect(true);
         }
 
-        // Vanilla `MobEffect.onEffectAdded`.
+        // The effect's own sound, on a new effect only.
         if merged.added
             && !self.entity.is_silent()
             && let Some(sound) = effect_type.apply_sound
@@ -659,7 +662,8 @@ impl LivingEntity {
         let id = self.entity.entity_id;
         let (je_packet, be_packet) = effect_update_packets(id, effect, added, bedrock_event);
         // Vanilla `sendEffectToPassengers` never blends.
-        let passenger_packet = added.then(|| effect_update_packets(id, effect, false, bedrock_event).0);
+        let passenger_packet =
+            added.then(|| effect_update_packets(id, effect, false, bedrock_event).0);
         self.send_effect_packets(
             &je_packet,
             passenger_packet.as_ref().unwrap_or(&je_packet),
@@ -712,12 +716,8 @@ impl LivingEntity {
             .cloned()
             .collect();
         for effect in &effects {
-            let (je_packet, be_packet) = effect_update_packets(
-                self.entity.entity_id,
-                effect,
-                false,
-                CMobEffect::EVENT_ADD,
-            );
+            let (je_packet, be_packet) =
+                effect_update_packets(self.entity.entity_id, effect, false, CMobEffect::EVENT_ADD);
             match &be_packet {
                 Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
                 None => player.try_send_client_packet(&je_packet),
@@ -899,16 +899,14 @@ impl LivingEntity {
                 };
                 if !has_remaining_duration(effect) {
                     TickStep::Expired
-                } else if let Some(mob_effect) = get_mob_effect(effect_type)
-                    .filter(|mob_effect| {
-                        let tick_duration = if effect.duration == INFINITE_DURATION {
-                            entity_age
-                        } else {
-                            effect.duration
-                        };
-                        mob_effect.should_apply_effect_tick(tick_duration, effect.amplifier)
-                    })
-                {
+                } else if let Some(mob_effect) = get_mob_effect(effect_type).filter(|mob_effect| {
+                    let tick_duration = if effect.duration == INFINITE_DURATION {
+                        entity_age
+                    } else {
+                        effect.duration
+                    };
+                    mob_effect.should_apply_effect_tick(tick_duration, effect.amplifier)
+                }) {
                     TickStep::Apply(mob_effect, effect.amplifier)
                 } else {
                     let mut hidden_effects = self
@@ -1157,7 +1155,7 @@ mod tests {
     use pumpkin_protocol::java::client::play::Metadata;
 
     use super::*;
-    use test_support::{self, world};
+    use crate::entity::ai::test_support::{self, world};
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::api::events::entity::EffectItemCause;
     use crate::plugin::{BoxFuture, EventRwHandler, Payload};
@@ -1168,11 +1166,7 @@ mod tests {
     struct Listener<F>(F);
 
     impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
-        fn handle<'a>(
-            &'a self,
-            _server: &'a Arc<Server>,
-            event: &'a mut E,
-        ) -> BoxFuture<'a, ()> {
+        fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
             Box::pin(async move { (self.0)(event) })
         }
     }

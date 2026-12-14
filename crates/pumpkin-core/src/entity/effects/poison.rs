@@ -3,7 +3,6 @@ use pumpkin_data::damage::DamageType;
 use crate::entity::effects::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
 
-/// Vanilla `PoisonMobEffect.DAMAGE_INTERVAL`.
 const DAMAGE_INTERVAL: i32 = 25;
 
 pub struct PoisonMobEffect;

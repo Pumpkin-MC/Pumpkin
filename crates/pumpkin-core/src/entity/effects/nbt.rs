@@ -31,7 +31,9 @@ fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) ->
     Effect {
         effect_type,
         duration: nbt.get_numeric_int("duration").unwrap_or(0),
-        amplifier: nbt.get_numeric_byte("amplifier").map_or(0, |value| value as u8),
+        amplifier: nbt
+            .get_numeric_byte("amplifier")
+            .map_or(0, |value| value as u8),
         ambient: flag("ambient").unwrap_or(false),
         show_particles,
         show_icon: flag("show_icon").unwrap_or(show_particles),
