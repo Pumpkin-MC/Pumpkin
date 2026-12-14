@@ -512,7 +512,7 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(world, block, pos, roll_loot(world, block, pos, params))
 }
 
 #[derive(Default)]
@@ -525,6 +525,7 @@ pub(crate) struct RolledLoot {
 pub(crate) fn roll_loot(
     world: &Arc<World>,
     block: &Block,
+    pos: &BlockPos,
     params: &LootContextParameters,
 ) -> RolledLoot {
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
@@ -534,6 +535,13 @@ pub(crate) fn roll_loot(
     let seed: i64 = rand::random();
     let params = LootContextParameters {
         world: Some(world),
+        // Preserve the caller's exact origin within the block, including centered mob drops.
+        position: Some(
+            params
+                .position
+                .filter(|origin| BlockPos::floored_v(*origin) == *pos)
+                .unwrap_or_else(|| pos.to_centered_f64()),
+        ),
         tool: Some(
             params
                 .tool
@@ -593,7 +601,7 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    let items = roll_loot(world, block, params);
+    let items = roll_loot(world, block, pos, params);
     drop_rolled_loot(world, block, pos, experience, params, items);
 }
 

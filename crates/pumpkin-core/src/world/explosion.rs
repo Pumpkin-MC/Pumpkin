@@ -1009,20 +1009,16 @@ impl<'a> Explosion<'a> {
                 position: Some(pos.to_centered_f64()),
                 ..base_params.clone()
             };
-            roll_loot(world, block, &params)
+            roll_loot(world, block, pos, &params)
         });
-        let infested = block.id.host_by_infested().is_some();
-        if infested {
-            world.remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)?;
+        // A drop event belongs only to a successful removal. Cancellation suppresses items.
+        world.set_block_state_if(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |id| {
+            id == state.id && world.matches_block_entity_owner(pos, id, owner.as_ref())
+        })?;
+        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+            world.close_container_screens_at(pos);
         }
-        let items = rolled.map_or_else(Vec::new, |items| finish_loot(world, block, pos, items));
-        if !infested {
-            // A drop listener may already have broken the block and placed a successor.
-            world.set_block_state_if(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |id| {
-                id == state.id && world.matches_block_entity_owner(pos, id, owner.as_ref())
-            })?;
-        }
-        Some(items)
+        Some(rolled.map_or_else(Vec::new, |items| finish_loot(world, block, pos, items)))
     }
 
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
@@ -1098,9 +1094,6 @@ impl<'a> Explosion<'a> {
                     }
                     if drop_items && block.id.host_by_infested().is_some() {
                         InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                    }
-                    if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
-                        world.close_container_screens_at(pos);
                     }
 
                     if let Some(pumpkin_block) = pumpkin_block {

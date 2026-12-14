@@ -6701,8 +6701,6 @@ impl World {
             .flatten()
     }
 
-    /// Everything `set_block_state` does after the chunk write: callbacks, neighbour updates,
-    /// client sync, POI and lighting.
     fn update_poi(
         &self,
         position: &BlockPos,
@@ -6718,11 +6716,15 @@ impl World {
             .portal_poi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if old.is_some() {
-            poi.remove(position);
-        }
-        if let Some(poi_type) = new {
+        // Writers can reach the index out of order. Read the live state under the POI
+        // lock, after releasing the chunk write lock, just like a chunk scan.
+        let Some(current) = self.get_block_state_id_if_loaded(position) else {
+            return;
+        };
+        if let Some(poi_type) = PoiType::from_state_id(current.as_u16()) {
             poi.add_poi(*position, poi_type);
+        } else {
+            poi.remove(position);
         }
     }
 
@@ -6802,9 +6804,9 @@ impl World {
                     neighbour_update_flags,
                 );
             }
-
-            self.update_poi(position, replaced_block_state_id, block_state_id);
         }
+
+        self.update_poi(position, replaced_block_state_id, block_state_id);
 
         // Redstone re-routing, fences connecting, leaves updating their distance: most
         // block changes leave every light property alone and never reach the engine.
@@ -6966,18 +6968,6 @@ impl World {
         Some(broken_state_id)
     }
 
-    fn remove_infested_block(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        expected: BlockStateId,
-        flags: BlockFlags,
-    ) -> Option<(BlockStateId, BlockStateId)> {
-        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let previous =
-            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
-        Some((previous, replacement))
-    }
-
     fn replace_broken_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -6990,7 +6980,8 @@ impl World {
         let block = Block::from_state_id(expected);
         let owner = params.block_entity();
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (drops && !player_break).then(|| crate::block::roll_loot(self, block, params));
+        let rolled = (drops && !player_break)
+            .then(|| crate::block::roll_loot(self, block, position, params));
         let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
         let change = self.write_block_state_if(position, replacement, flags, |state| {
             state == expected && self.matches_block_entity_owner(position, state, owner.as_ref())
@@ -6999,7 +6990,8 @@ impl World {
         let effects_first = player_break || block.id.host_by_infested().is_some();
         let drop_loot = || {
             if drops {
-                let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, block, params));
+                let items = rolled
+                    .unwrap_or_else(|| crate::block::roll_loot(self, block, position, params));
                 crate::block::drop_rolled_loot(self, block, position, true, params, items);
             }
         };
@@ -7008,6 +7000,10 @@ impl World {
             drop_loot();
             previous
         } else {
+            // Natural drops precede removal effects. A listener can already see the replacement.
+            if drops {
+                self.update_poi(position, expected, replacement);
+            }
             drop_loot();
             self.on_block_state_set(position, change, replacement, flags)
         };
@@ -7898,6 +7894,7 @@ impl World {
         source_position: &BlockPos,
         source_block: &Block,
         include_fluid: bool,
+        restored: Option<&Arc<dyn BlockEntity>>,
     ) {
         let (block, fluid) = if include_fluid {
             let (block, fluid) = self.get_block_and_fluid(position);
@@ -7914,7 +7911,8 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled || restored.is_some_and(|owner| !self.is_registered_block_entity(owner))
+        {
             return;
         }
 
@@ -7940,18 +7938,22 @@ impl World {
         pos: &BlockPos,
         changed_block: &Block,
     ) {
+        self.for_each_comparator(pos, |target| self.update_neighbor(target, changed_block));
+    }
+
+    fn for_each_comparator(&self, pos: &BlockPos, mut notify: impl FnMut(&BlockPos)) {
         for direction in BlockDirection::horizontal() {
             let mut relative_pos = pos.offset(direction.to_offset());
             if self.is_loaded(&relative_pos) {
                 let state = self.get_block_state(&relative_pos);
                 if state.id.to_block() == &Block::COMPARATOR {
-                    self.update_neighbor(&relative_pos, changed_block);
+                    notify(&relative_pos);
                 } else if state.is_solid_block() {
                     relative_pos = relative_pos.offset(direction.to_offset());
                     if self.is_loaded(&relative_pos) {
                         let second_state = self.get_block_state(&relative_pos);
                         if second_state.id.to_block() == &Block::COMPARATOR {
-                            self.update_neighbor(&relative_pos, changed_block);
+                            notify(&relative_pos);
                         }
                     }
                 }
@@ -8486,7 +8488,10 @@ impl World {
             return false;
         }
         if self.is_registered_block_entity(entity) {
-            self.update_neighbour_for_output_signal(&position, self.get_block(&position));
+            let block = self.get_block(&position);
+            self.for_each_comparator(&position, |target| {
+                neighbor_updater::update_restored_comparator(self, target, block, entity);
+            });
         }
         true
     }
@@ -9988,7 +9993,7 @@ mod tests {
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::entity::entity_spawn::EntitySpawnEvent,
-            block::block_drop_item::BlockDropItemEvent,
+            block::{block_drop_item::BlockDropItemEvent, block_physics::BlockPhysicsEvent},
             player::{
                 inventory_close::InventoryCloseEvent, inventory_interact::InventoryClickEvent,
             },
@@ -10324,7 +10329,7 @@ mod tests {
         let world = crate::entity::ai::test_support::world(&folder);
         let pos = BlockPos::new(8, 64, 8);
         load_test_chunk(&world, pos);
-        let mut params = LootContextParameters {
+        let params = LootContextParameters {
             world: Some(&world),
             position: Some(pos.to_f64()),
             broken_block: Some(BrokenBlock {
@@ -10354,14 +10359,218 @@ mod tests {
             }),
             &params,
         ));
-        params.broken_block = None;
-        let drops = crate::block::collect_loot(&world, &Block::SHULKER_BOX, &pos, &params);
-        assert!(
-            drops
-                .first()
-                .is_some_and(|item| item.get_data_component::<ContainerImpl>().is_some())
+        let drops = crate::block::collect_loot(
+            &world,
+            &Block::SHULKER_BOX,
+            &pos,
+            &LootContextParameters::default(),
         );
+        let stack = drops.first().ok_or("missing shulker drop")?;
+        let contents = stack
+            .get_data_component::<ContainerImpl>()
+            .ok_or("missing inventory")?;
+        let [(slot, item)] = contents.items.as_slice() else {
+            return Err("expected one occupied shulker slot".into());
+        };
+        assert_eq!(
+            (*slot, item.get_item(), item.item_count),
+            (0, &Item::DIAMOND, 3)
+        );
+        let pot = pos.east();
+        let mut props = pumpkin_data::block_properties::DecoratedPotLikeProperties::default(
+            &Block::DECORATED_POT,
+        );
+        props.cracked = true;
+        let cracked = props.to_state_id(&Block::DECORATED_POT);
+        world.set_block_state(&pot, cracked, BlockFlags::NOTIFY_ALL);
+        let entity = world
+            .get_registered_block_entity(&pot)
+            .ok_or("missing pot")?;
+        let pot_entity = entity
+            .as_any()
+            .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()
+            .unwrap();
+        pot_entity.decorations.lock().unwrap().front =
+            Some(ItemStack::new(1, &Item::FLOW_POTTERY_SHERD));
+        for position in [None, Some(pos.to_f64())] {
+            let context = LootContextParameters {
+                position,
+                block_state: Some(cracked.to_state()),
+                ..Default::default()
+            };
+            let sherds = crate::block::collect_loot(&world, &Block::DECORATED_POT, &pot, &context);
+            assert_eq!(
+                sherds.first().map(ItemStack::get_item),
+                Some(&Item::FLOW_POTTERY_SHERD)
+            );
+        }
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    struct PlaceStoneOnDrop;
+
+    impl EventRwHandler<BlockDropItemEvent> for PlaceStoneOnDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(
+                    event
+                        .world
+                        .portal_poi
+                        .lock()
+                        .unwrap()
+                        .get_type(&event.block_pos),
+                    None
+                );
+                event.world.set_block_state(
+                    &event.block_pos,
+                    Block::STONE.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn natural_break_updates_bell_poi_before_drop_listener()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{dimension::Dimension, poi_type::PoiType};
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, pos);
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::NOTIFY_ALL);
+        let poi = || world.portal_poi.lock().unwrap().get_type(&pos);
+        assert_eq!(poi(), Some(PoiType::Meeting));
+        server.plugin_manager.register_blocking(
+            Arc::new(PlaceStoneOnDrop),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        assert!(world.break_block_naturally(
+            &pos,
+            Some(ItemStack::new(1, &Item::IRON_PICKAXE)),
+            false,
+            BlockFlags::NOTIFY_ALL
+        ));
+        assert_eq!(world.get_block(&pos), &Block::STONE);
+        assert_eq!(poi(), None);
+        // A second writer replaced air with stone before the bell removal was indexed.
+        let bell = Block::BELL.default_state.id;
+        world.set_block_state(&pos, bell, BlockFlags::NOTIFY_ALL);
+        assert_eq!(poi(), Some(PoiType::Meeting));
+        chunk.set_block_absolute_y(8, 64, 8, Block::AIR.default_state.id);
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.update_poi(&pos, bell, Block::AIR.default_state.id);
+        let after_removal = poi();
+        world.set_block_state(
+            &pos,
+            Block::NETHER_PORTAL.default_state.id,
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        assert_eq!(poi(), Some(PoiType::NetherPortal));
+        world.set_block_state(&pos, bell, BlockFlags::NOTIFY_ALL);
+        assert_eq!((after_removal, poi()), (None, Some(PoiType::Meeting)));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct RemoveOnComparator(BlockPos, Mutex<Vec<BlockPos>>);
+
+    impl EventRwHandler<BlockPhysicsEvent> for RemoveOnComparator {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let pos = self.0;
+                let world = &event.world;
+                if event.block_pos == pos.north() {
+                    // Restore inside a neighbor cascade so both notifications are queued.
+                    let old = world.get_registered_block_entity(&pos).unwrap();
+                    let nbt = block_record("minecraft:barrel", pos);
+                    let new = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+                    assert!(world.restore_block_entity(Some(&old), &new, &nbt));
+                } else if event.block_pos == pos.east() || event.block_pos == pos.west().west() {
+                    let remove = {
+                        let mut targets = self.1.lock().unwrap();
+                        targets.push(event.block_pos);
+                        targets.len() == 3 // First notification of the second restore.
+                    };
+                    if remove {
+                        world.remove_block_entity(&pos);
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_stops_comparator_updates_after_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{
+            block_properties::{ComparatorLikeProperties, HorizontalFacing},
+            dimension::Dimension,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        world.set_block_state(&pos, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(
+            &pos.west(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for (side, facing) in [
+            (pos.east(), HorizontalFacing::West),
+            (pos.west().west(), HorizontalFacing::East),
+        ] {
+            world.set_block_state(
+                &side.down(),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let mut props =
+                ComparatorLikeProperties::from_state_id(Block::COMPARATOR.default_state.id);
+            props.facing = facing;
+            world.set_block_state(
+                &side,
+                props.to_state_id(&Block::COMPARATOR),
+                BlockFlags::NOTIFY_ALL,
+            );
+            assert_eq!(
+                world.get_block_state_id(&side),
+                props.to_state_id(&Block::COMPARATOR)
+            );
+            assert!(!world.is_block_tick_scheduled(&side, &Block::COMPARATOR));
+        }
+        let handler = Arc::new(RemoveOnComparator(pos, Mutex::default()));
+        server.plugin_manager.register_blocking(
+            handler.clone(),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        world.update_neighbor(&pos.north(), &Block::BARREL);
+        let targets = handler.1.lock().unwrap().clone();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains(&pos.east()) && targets.contains(&pos.west().west()));
+        world.update_neighbor(&pos.north(), &Block::BARREL);
+        assert_eq!(handler.1.lock().unwrap().len(), 3);
+        assert!(world.get_registered_block_entity(&pos).is_none());
+        server.shutdown().await;
         Ok(())
     }
 
@@ -10384,10 +10593,10 @@ mod tests {
                     1 => {
                         let pos = &event.block_pos;
                         let world = &event.world;
-                        assert!(
-                            world
-                                .break_block(pos, None, BlockFlags::NOTIFY_ALL)
-                                .is_some()
+                        assert_eq!(
+                            world.get_block(pos),
+                            &Block::AIR,
+                            "drop event before removal"
                         );
                         assert_eq!(
                             self.viewer.player().open_container_pos.load(),
@@ -10481,7 +10690,7 @@ mod tests {
                 assert!(world.entities.load().is_empty());
             }
         }
-        assert_eq!(handler.calls.load(Ordering::Relaxed), 3);
+        assert_eq!(handler.calls.load(Ordering::Relaxed), 2);
         let entities = world.entities.load_full();
         let mut drops = entities
             .iter()
