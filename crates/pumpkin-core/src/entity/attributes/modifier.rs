@@ -86,7 +86,7 @@ impl ModifierSpec {
 
     /// The modifier with `amount` in place of the default one.
     #[must_use]
-    pub fn modifier(&self, amount: f64) -> Modifier {
+    pub const fn modifier(&self, amount: f64) -> Modifier {
         Modifier {
             id: Cow::Borrowed(self.id),
             amount,

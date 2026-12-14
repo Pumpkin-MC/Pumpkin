@@ -46,7 +46,7 @@ impl AttributeInstance {
                 continue;
             };
             self.add_or_replace_permanent_modifier(Modifier {
-                id: id.into(),
+                id: id.to_owned().into(),
                 amount,
                 operation,
             });

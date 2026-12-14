@@ -143,7 +143,7 @@ impl LivingEntity {
             }
             let operation = ModifierOperation::from(item_mod.operation);
             let modifier = Modifier {
-                id: item_mod.id.as_ref().into(),
+                id: item_mod.id.clone(),
                 amount: item_mod.amount,
                 operation,
             };
