@@ -8,6 +8,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -213,6 +214,9 @@ const fn tick_down_duration(effect: &mut Effect) {
         effect.duration -= 1;
     }
 }
+
+/// Effect attribute modifiers plugins approved, to add with the effect.
+type EffectModifiers = Vec<(&'static Attributes, Modifier)>;
 
 /// What one effect does this tick, decided under the `active_effects` lock.
 enum TickStep {
@@ -470,7 +474,7 @@ impl LivingEntity {
         cause: EffectCause,
     ) -> bool {
         self.approve_effect_add(effect, cause)
-            .is_some_and(|effect| self.add_approved_effect(effect, source))
+            .is_some_and(|(effect, modifiers)| self.add_approved_effect(effect, &modifiers, source))
     }
 
     /// Turns `from` into `into` as one change, like bad omen into a raid or trial omen:
@@ -486,7 +490,7 @@ impl LivingEntity {
         let Some(source) = self.get_effect(from) else {
             return false;
         };
-        let Some(into) = self.approve_effect_add(into, cause) else {
+        let Some((into, into_modifiers)) = self.approve_effect_add(into, cause) else {
             return false;
         };
         let Some(approvals) = self.approve_effect_removal(from, EffectAction::Removed, cause)
@@ -500,14 +504,18 @@ impl LivingEntity {
         {
             return false;
         }
-        self.add_approved_effect(into, None);
+        self.add_approved_effect(into, &into_modifiers, None);
         true
     }
 
-    /// Asks plugins about adding `effect`, without adding it yet: `None` when the entity
-    /// cannot have it or a plugin cancels, else the effect with the approved duration and
-    /// amplifier, for [`Self::add_approved_effect`].
-    fn approve_effect_add(&self, mut effect: Effect, cause: EffectCause) -> Option<Effect> {
+    /// Asks plugins about adding `effect` and the modifiers it brings, without adding it yet:
+    /// `None` when the entity cannot have it or a plugin cancels, else the effect with the
+    /// approved duration and amplifier, for [`Self::add_approved_effect`].
+    fn approve_effect_add(
+        &self,
+        mut effect: Effect,
+        cause: EffectCause,
+    ) -> Option<(Effect, EffectModifiers)> {
         let refuses_effects = self
             .entity
             .behavior
@@ -519,18 +527,63 @@ impl LivingEntity {
         let (duration, amplifier) = self.add_event(&effect, cause)?;
         effect.duration = duration;
         effect.amplifier = amplifier;
-        Some(effect)
+        // Only a stronger or equal effect becomes the active one; a weaker one is queued and
+        // leaves the modifiers as they are.
+        let becomes_active = self
+            .get_effect(effect.effect_type)
+            .is_none_or(|current| amplifier >= current.amplifier);
+        let modifiers = if becomes_active {
+            self.approve_effect_modifiers(effect.effect_type, amplifier)?
+        } else {
+            Vec::new()
+        };
+        Some((effect, modifiers))
+    }
+
+    /// Asks plugins about `effect_type`'s attribute modifiers at `amplifier`: `None` when one
+    /// is cancelled. Attributes the entity's type lacks are skipped.
+    fn approve_effect_modifiers(
+        &self,
+        effect_type: &'static StatusEffect,
+        amplifier: u8,
+    ) -> Option<EffectModifiers> {
+        effect_type
+            .attribute_modifiers
+            .iter()
+            .filter(|m| self.has_attribute(m.attribute))
+            .map(|m| {
+                let modifier = Modifier {
+                    id: m.id.into(),
+                    amount: strength::per_level(m.base_value, amplifier),
+                    operation: m.operation,
+                };
+                self.approve_modifier_add(m.attribute, modifier, AttributeCause::Effect)
+                    .map(|modifier| (m.attribute, modifier))
+            })
+            .collect()
     }
 
     /// Adds an effect [`Self::approve_effect_add`] approved, without asking again.
-    fn add_approved_effect(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
+    fn add_approved_effect(
+        &self,
+        effect: Effect,
+        modifiers: &[(&'static Attributes, Modifier)],
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
         let effect_type = effect.effect_type;
         let amplifier = effect.amplifier;
         let merged = self.merge_effect(effect);
 
         if merged.changed {
+            // The approved modifiers belong to this amplifier; at another one, the active
+            // effect's modifiers stay as they are.
+            let modifiers = if merged.active.amplifier == amplifier {
+                modifiers
+            } else {
+                &[]
+            };
             // The client only blends in a newly added effect.
-            self.refresh_effect(&merged.active, merged.added);
+            self.refresh_effect(&merged.active, merged.added, modifiers);
         }
 
         // After the new max absorption is in place.
@@ -637,17 +690,17 @@ impl LivingEntity {
     }
 
     /// Vanilla `onEffectAdded`, or `onEffectUpdated` with its attribute refresh.
-    fn refresh_effect(&self, effect: &Effect, added: bool) {
-        let modifiers = effect.effect_type.attribute_modifiers;
-        for m in modifiers {
-            let modifier = Modifier {
-                id: m.id.into(),
-                amount: strength::per_level(m.base_value, effect.amplifier),
-                operation: m.operation,
-            };
-            self.add_permanent_attribute_modifier(m.attribute, modifier, AttributeCause::Effect);
+    /// `modifiers` were approved before the effect changed.
+    fn refresh_effect(
+        &self,
+        effect: &Effect,
+        added: bool,
+        modifiers: &[(&'static Attributes, Modifier)],
+    ) {
+        for (attribute, modifier) in modifiers {
+            self.add_approved_modifier(attribute, modifier.clone(), true);
         }
-        if !added && !modifiers.is_empty() {
+        if !added && !effect.effect_type.attribute_modifiers.is_empty() {
             self.refresh_dirty_attributes_now();
         }
         self.send_effect_update(effect, added);
@@ -996,16 +1049,27 @@ impl LivingEntity {
                 // expire. A queue changed meanwhile asks again about its new head, a few times
                 // at most before it counts as cancelled.
                 let mut attempts = TAKEOVER_ATTEMPTS;
-                let taken = loop {
+                // A vetoed modifier of the weaker effect counts as a cancelled takeover.
+                let (taken, modifiers) = loop {
                     attempts -= 1;
-                    let approved = self.effect_event(
-                        &next,
-                        Some(&current),
-                        EffectAction::Changed,
-                        EffectCause::Expiration,
-                    );
-                    match self.take_over(effect_type, &next, approved, attempts == 0) {
-                        TakeOver::Done(taken) => break taken,
+                    let approved = self
+                        .effect_event(
+                            &next,
+                            Some(&current),
+                            EffectAction::Changed,
+                            EffectCause::Expiration,
+                        )
+                        .and_then(|approved| {
+                            Some((
+                                approved,
+                                self.approve_effect_modifiers(effect_type, approved.1)?,
+                            ))
+                        });
+                    let decision = approved.as_ref().map(|&(approved, _)| approved);
+                    match self.take_over(effect_type, &next, decision, attempts == 0) {
+                        TakeOver::Done(taken) => {
+                            break (taken, approved.map(|(_, modifiers)| modifiers));
+                        }
                         TakeOver::HeadChanged {
                             current: now,
                             next: head,
@@ -1019,7 +1083,7 @@ impl LivingEntity {
                     return false;
                 };
                 if let Some(effect) = &downgraded {
-                    self.refresh_effect(effect, false);
+                    self.refresh_effect(effect, false, modifiers.as_deref().unwrap_or_default());
                     self.sync_effect_particles();
                 }
                 (downgraded.is_some(), resend, expired)
@@ -1202,6 +1266,7 @@ mod tests {
     use crate::entity::ai::test_support::{self, world};
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::api::events::entity::EffectItemCause;
+    use crate::plugin::api::events::entity::EntityAttributeChangeEvent;
     use crate::plugin::{BoxFuture, EventRwHandler, Payload};
     use crate::server::Server;
 
@@ -1240,7 +1305,26 @@ mod tests {
             EventPriority::Normal,
             None,
         );
+        // A vetoed modifier keeps its effect out too.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(|event: &mut EntityAttributeChangeEvent| {
+                if event.modifier_id.as_deref() == Some("minecraft:effect.slowness") {
+                    event.cancelled = true;
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
         let living = test_support::living(&world, &EntityType::PIG);
+
+        let slowness = Effect::new(&StatusEffect::SLOWNESS, 200, 0);
+        assert!(!living.add_effect(slowness, EffectCause::Plugin));
+        assert!(!living.has_effect(&StatusEffect::SLOWNESS));
+        assert!(
+            living
+                .get_attribute_modifier(&Attributes::MOVEMENT_SPEED, "minecraft:effect.slowness")
+                .is_none()
+        );
 
         assert!(!living.add_effect(speed(0), EffectCause::Command));
         assert!(!living.has_effect(&StatusEffect::SPEED));

@@ -555,34 +555,57 @@ impl LivingEntity {
         cause: AttributeCause,
     ) -> bool {
         // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
-        if !self
-            .attributes
+        if !self.has_attribute(attribute) {
+            return false;
+        }
+        let Some(modifier) = self.approve_modifier_add(attribute, modifier, cause) else {
+            return false;
+        };
+        self.add_approved_modifier(attribute, modifier, permanent);
+        true
+    }
+
+    /// Whether the entity's type has `attribute` at all.
+    pub(crate) fn has_attribute(&self, attribute: &Attributes) -> bool {
+        self.attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&attribute.id)
-        {
-            return false;
-        }
+    }
+
+    /// Asks plugins about adding `modifier`, without adding it yet: `None` when a plugin
+    /// cancels, else the modifier with the approved amount, for [`Self::add_approved_modifier`].
+    pub(crate) fn approve_modifier_add(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        cause: AttributeCause,
+    ) -> Option<Modifier> {
         let old = self.get_attribute_modifier(attribute, &modifier.id);
         // Re-adding the same modifier changes nothing, so plugins are not asked.
-        let unchanged = old.map(|(amount, operation)| modifier_value(amount, operation))
-            == Some(modifier_value(modifier.amount, modifier.operation));
-        let amount = if unchanged {
-            modifier.amount
-        } else {
-            let Some(amount) = self.attribute_event(
-                attribute,
-                AttributeAction::AddModifier,
-                cause,
-                modifier.amount,
-                Some((&modifier.id, modifier.operation)),
-                old.map(|(amount, _)| amount),
-            ) else {
-                return false;
-            };
-            amount
-        };
-        let modifier = Modifier { amount, ..modifier };
+        if old.map(|(amount, operation)| modifier_value(amount, operation))
+            == Some(modifier_value(modifier.amount, modifier.operation))
+        {
+            return Some(modifier);
+        }
+        let amount = self.attribute_event(
+            attribute,
+            AttributeAction::AddModifier,
+            cause,
+            modifier.amount,
+            Some((&modifier.id, modifier.operation)),
+            old.map(|(amount, _)| amount),
+        )?;
+        Some(Modifier { amount, ..modifier })
+    }
+
+    /// Adds a modifier [`Self::approve_modifier_add`] approved, without asking again.
+    pub(crate) fn add_approved_modifier(
+        &self,
+        attribute: &Attributes,
+        modifier: Modifier,
+        permanent: bool,
+    ) {
         if let Some(instance) = self
             .attributes
             .write()
@@ -595,7 +618,6 @@ impl LivingEntity {
                 instance.add_or_replace_modifier(modifier);
             }
         }
-        true
     }
 
     /// Adds `spec` when `enabled`, else removes it. `false` when a plugin cancels.
