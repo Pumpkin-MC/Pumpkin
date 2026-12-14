@@ -1254,7 +1254,7 @@ impl TrackedEntity {
         living: &crate::entity::living::LivingEntity,
     ) {
         use pumpkin_protocol::bedrock::client::CMobEffect;
-        for (effect, identity) in living.bedrock_pairing_effects() {
+        for (effect, generation) in living.bedrock_pairing_effects() {
             let (_, Some(packet)) = crate::entity::effects::effect_update_packets(
                 self.entity_id,
                 &effect,
@@ -1274,7 +1274,7 @@ impl TrackedEntity {
                         let Some(current) = active.get(effect.effect_type) else {
                             return stale;
                         };
-                        if identity.strong_count() == 0 {
+                        if living.pairing_generations.get(effect.effect_type) != generation {
                             return stale;
                         }
                         // Ordinary ticking preserves identity but shortens the remaining duration.

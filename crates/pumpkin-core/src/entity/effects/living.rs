@@ -1,7 +1,7 @@
 //! Status effects on a living entity: adding, merging, ticking, syncing and saving them.
 
 use crate::plugin::api::events::entity::AttributeCause;
-use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_data::damage::DamageType;
@@ -16,6 +16,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::stack_list::StackList;
+use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use crate::entity::attributes::{Modifier, ModifierOperation};
@@ -93,6 +94,48 @@ pub const INFINITE_DURATION: i32 = -1;
 const EFFECT_RESEND_INTERVAL: i32 = 600;
 /// How many effect types exist: the capacity of the per-tick list of active ones.
 const EFFECT_COUNT: usize = StatusEffect::ALL.len();
+
+/// Which version of each effect a queued Bedrock pairing packet shows.
+///
+/// Replacing or removing an effect bumps its generation, which makes packets with the old one
+/// stale. Plain atomics per effect id, with no lock and no allocation; written and checked
+/// under `active_effects`, which orders them.
+pub struct PairingGenerations([AtomicU32; EFFECT_COUNT]);
+
+impl PairingGenerations {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self([const { AtomicU32::new(0) }; EFFECT_COUNT])
+    }
+
+    fn slot(&self, effect_type: &StatusEffect) -> Option<&AtomicU32> {
+        self.0.get(usize::from(effect_type.id))
+    }
+
+    #[must_use]
+    pub fn get(&self, effect_type: &StatusEffect) -> u32 {
+        self.slot(effect_type)
+            .map_or(0, |generation| generation.load(Relaxed))
+    }
+
+    fn bump(&self, effect_type: &StatusEffect) {
+        if let Some(generation) = self.slot(effect_type) {
+            generation.fetch_add(1, Relaxed);
+        }
+    }
+
+    fn bump_all(&self) {
+        for generation in &self.0 {
+            generation.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+impl Default for PairingGenerations {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 /// Instant health heals, and instant damage hurts, `base << amplifier`.
 const INSTANT_HEAL_BASE: i32 = 4;
 const INSTANT_DAMAGE_BASE: i32 = 6;
@@ -161,6 +204,62 @@ const fn has_remaining_duration(effect: &Effect) -> bool {
 const fn tick_down_duration(effect: &mut Effect) {
     if effect.duration > 0 {
         effect.duration -= 1;
+    }
+}
+
+/// What one effect does this tick, decided under the `active_effects` lock.
+enum TickStep {
+    Expired,
+    /// Its tick behaviour is due, with this amplifier.
+    Apply(&'static dyn crate::entity::effects::MobEffect, u8),
+    /// Counted down already.
+    Counted(CountDown),
+}
+
+/// An effect counted down one tick.
+enum CountDown {
+    /// `resend` every `EFFECT_RESEND_INTERVAL`; `expired` once it ran out.
+    Done {
+        resend: Option<Effect>,
+        expired: bool,
+    },
+    /// Ran out with a queued weaker effect that takes over if plugins allow.
+    Takeover { current: Effect, next: Effect },
+}
+
+/// Counts `effect_type` and its queue down one tick, under both effect locks. `None` when
+/// it is not active.
+fn count_down_locked(
+    effects: &mut FxHashMap<&'static StatusEffect, Effect>,
+    hidden_effects: &mut FxHashMap<&'static StatusEffect, Vec<Effect>>,
+    effect_type: &'static StatusEffect,
+) -> Option<CountDown> {
+    let effect = effects.get_mut(&effect_type)?;
+    tick_down_duration(effect);
+    if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
+        hidden.iter_mut().for_each(tick_down_duration);
+        if effect.duration == 0
+            && let Some(next) = hidden.first()
+        {
+            return Some(CountDown::Takeover {
+                current: effect.clone(),
+                next: next.clone(),
+            });
+        }
+        if hidden.is_empty() {
+            hidden_effects.remove(&effect_type);
+        }
+    }
+    Some(counted_down(effect))
+}
+
+/// Whether a counted-down effect ran out or is due for its periodic resend.
+fn counted_down(effect: &Effect) -> CountDown {
+    let expired = !has_remaining_duration(effect);
+    CountDown::Done {
+        resend: (!expired && effect.duration % EFFECT_RESEND_INTERVAL == 0)
+            .then(|| effect.clone()),
+        expired,
     }
 }
 
@@ -451,28 +550,24 @@ impl LivingEntity {
         true
     }
 
-    pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
+    /// The active effects for a Bedrock pairing, each with its current generation.
+    pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, u32)> {
         let Ok(active) = self.active_effects.try_lock() else {
             return Vec::new();
         };
-        let mut identities = self
-            .pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         active
             .values()
             .map(|effect| {
-                let identity = identities.entry(effect.effect_type.id).or_default();
-                (effect.clone(), Arc::downgrade(identity))
+                (
+                    effect.clone(),
+                    self.pairing_generations.get(effect.effect_type),
+                )
             })
             .collect()
     }
 
     fn invalidate_pairing_effect(&self, effect_type: &StatusEffect) {
-        self.pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&effect_type.id);
+        self.pairing_generations.bump(effect_type);
     }
 
     fn merge_effect(&self, effect: Effect) -> MergedEffect {
@@ -812,41 +907,72 @@ impl LivingEntity {
         let mut effects_changed = false;
 
         for &effect_type in effect_types.iter() {
-            let (mob_effect, amplifier, expired_before_tick) = {
-                let effects = self
+            // One lock in the common case: no tick behaviour due, so it counts down right here.
+            let step = {
+                let mut effects = self
                     .active_effects
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(effect) = effects.get(&effect_type) else {
                     continue;
                 };
-                if has_remaining_duration(effect) {
-                    let tick_duration = if effect.duration == INFINITE_DURATION {
-                        entity_age
-                    } else {
-                        effect.duration
-                    };
-                    let mob_effect = crate::entity::effects::get_mob_effect(effect_type)
-                        .filter(|me| me.should_apply_effect_tick(tick_duration, effect.amplifier));
-                    (mob_effect, effect.amplifier, false)
+                if !has_remaining_duration(effect) {
+                    TickStep::Expired
+                } else if let Some(mob_effect) =
+                    crate::entity::effects::get_mob_effect(effect_type).filter(|mob_effect| {
+                        let tick_duration = if effect.duration == INFINITE_DURATION {
+                            entity_age
+                        } else {
+                            effect.duration
+                        };
+                        mob_effect.should_apply_effect_tick(tick_duration, effect.amplifier)
+                    })
+                {
+                    TickStep::Apply(mob_effect, effect.amplifier)
                 } else {
-                    (None, 0, true)
+                    let mut hidden_effects = self
+                        .hidden_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(count_down) =
+                        count_down_locked(&mut effects, &mut hidden_effects, effect_type)
+                    else {
+                        continue;
+                    };
+                    TickStep::Counted(count_down)
                 }
             };
 
-            if expired_before_tick {
-                self.remove_effect(effect_type, EffectCause::Expiration);
-                continue;
-            }
-
-            if let Some(mob_effect) = mob_effect
-                && !mob_effect.apply_effect_tick(self, amplifier)
-            {
-                self.remove_effect(effect_type, EffectCause::Expiration);
-                continue;
-            }
-
-            effects_changed |= self.count_down_effect(effect_type);
+            let count_down = match step {
+                TickStep::Expired => {
+                    self.remove_effect(effect_type, EffectCause::Expiration);
+                    continue;
+                }
+                // The behaviour runs unlocked: it may add or remove effects.
+                TickStep::Apply(mob_effect, amplifier) => {
+                    if !mob_effect.apply_effect_tick(self, amplifier) {
+                        self.remove_effect(effect_type, EffectCause::Expiration);
+                        continue;
+                    }
+                    let counted = {
+                        let mut effects = self
+                            .active_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut hidden_effects = self
+                            .hidden_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        count_down_locked(&mut effects, &mut hidden_effects, effect_type)
+                    };
+                    let Some(count_down) = counted else {
+                        continue;
+                    };
+                    count_down
+                }
+                TickStep::Counted(count_down) => count_down,
+            };
+            effects_changed |= self.finish_count_down(effect_type, count_down);
         }
 
         if effects_changed {
@@ -854,104 +980,86 @@ impl LivingEntity {
         }
     }
 
-    /// Counts one effect down a tick, letting a queued weaker one take over when it runs out.
-    /// `true` when clients were sent an update.
-    fn count_down_effect(&self, effect_type: &'static StatusEffect) -> bool {
-        let mut changed = false;
-        // The run-out effect and the queued one that takes over.
-        let takeover = {
-            let mut effects = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut hidden_effects = self
-                .hidden_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(effect) = effects.get_mut(&effect_type) else {
-                return false;
-            };
-            tick_down_duration(effect);
-            let mut takeover = None;
-            if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
-                hidden.iter_mut().for_each(tick_down_duration);
-                if effect.duration == 0
-                    && let Some(next) = hidden.first()
-                {
-                    takeover = Some((effect.clone(), next.clone()));
+    /// Sends and removes what counting an effect down asked for, letting a queued weaker
+    /// effect take over once a plugin allows it. `true` when clients were sent an update.
+    fn finish_count_down(&self, effect_type: &'static StatusEffect, count_down: CountDown) -> bool {
+        let (resend, expired) = match count_down {
+            CountDown::Done { resend, expired } => (resend, expired),
+            CountDown::Takeover { current, next } => {
+                // Asked outside the locks; a cancelled takeover drops the queue and lets it
+                // expire.
+                let approved = self.effect_event(
+                    &next,
+                    Some(&current),
+                    EffectAction::Changed,
+                    EffectCause::Expiration,
+                );
+                let Some((downgraded, resend, expired)) = self.take_over(effect_type, approved)
+                else {
+                    return false;
+                };
+                if let Some(effect) = &downgraded {
+                    self.refresh_effect(effect, false);
+                    self.sync_effect_particles();
                 }
-                if hidden.is_empty() {
-                    hidden_effects.remove(&effect_type);
-                }
+                let changed = downgraded.is_some() | self.finish_count_down(
+                    effect_type,
+                    CountDown::Done { resend, expired },
+                );
+                return changed;
             }
-            takeover
         };
-
-        // Asked outside the locks; a cancelled takeover drops the queue and lets it expire.
-        let approved = takeover.and_then(|(current, next)| {
-            self.effect_event(
-                &next,
-                Some(&current),
-                EffectAction::Changed,
-                EffectCause::Expiration,
-            )
-        });
-
-        let mut downgraded = None;
-        let mut resent = None;
-        let mut expired = false;
-        {
-            let mut effects = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut hidden_effects = self
-                .hidden_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(effect) = effects.get_mut(&effect_type) else {
-                return false;
-            };
-            if effect.duration == 0
-                && let Some(hidden) = hidden_effects.get_mut(&effect_type)
-            {
-                if let Some((duration, amplifier)) = approved
-                    && !hidden.is_empty()
-                {
-                    self.invalidate_pairing_effect(effect_type);
-                    *effect = Effect {
-                        duration,
-                        amplifier,
-                        ..hidden.remove(0)
-                    };
-                    downgraded = Some(effect.clone());
-                } else {
-                    hidden.clear();
-                }
-                if hidden.is_empty() {
-                    hidden_effects.remove(&effect_type);
-                }
-            }
-            if !has_remaining_duration(effect) {
-                expired = true;
-            } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
-                resent = Some(effect.clone());
-            }
-        }
-
-        if let Some(effect) = &downgraded {
-            self.refresh_effect(effect, false);
-            self.sync_effect_particles();
-            changed = true;
-        }
-        if let Some(effect) = &resent {
+        let changed = resend.is_some();
+        if let Some(effect) = &resend {
             self.send_effect_to_self_and_passengers(effect);
-            changed = true;
         }
         if expired {
             self.remove_effect(effect_type, EffectCause::Expiration);
         }
         changed
+    }
+
+    /// Replaces a run-out effect with the first queued one when `approved`, else drops the
+    /// queue. `None` when the effect went away meanwhile.
+    fn take_over(
+        &self,
+        effect_type: &'static StatusEffect,
+        approved: Option<(i32, u8)>,
+    ) -> Option<(Option<Effect>, Option<Effect>, bool)> {
+        let mut effects = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hidden_effects = self
+            .hidden_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let effect = effects.get_mut(&effect_type)?;
+        let mut downgraded = None;
+        if effect.duration == 0
+            && let Some(hidden) = hidden_effects.get_mut(&effect_type)
+        {
+            if let Some((duration, amplifier)) = approved
+                && !hidden.is_empty()
+            {
+                self.invalidate_pairing_effect(effect_type);
+                *effect = Effect {
+                    duration,
+                    amplifier,
+                    ..hidden.remove(0)
+                };
+                downgraded = Some(effect.clone());
+            } else {
+                hidden.clear();
+            }
+            if hidden.is_empty() {
+                hidden_effects.remove(&effect_type);
+            }
+        }
+        let CountDown::Done { resend, expired } = counted_down(effect) else {
+            return None;
+        };
+        Some((downgraded, resend, expired))
     }
 
     pub(crate) fn read_effects_nbt(&self, nbt: &NbtCompound) {
@@ -975,10 +1083,7 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.pairing_generations.bump_all();
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
@@ -1040,6 +1145,20 @@ mod tests {
     use crate::entity::ai::test_support::world;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn every_effect_has_its_own_pairing_generation() {
+        let generations = PairingGenerations::new();
+        for effect in StatusEffect::ALL {
+            assert!(generations.slot(effect).is_some(), "{}", effect.minecraft_name);
+        }
+        generations.bump(&StatusEffect::SPEED);
+        assert_eq!(generations.get(&StatusEffect::SPEED), 1);
+        assert_eq!(generations.get(&StatusEffect::SLOWNESS), 0);
+        generations.bump_all();
+        assert_eq!(generations.get(&StatusEffect::SPEED), 2);
+        assert_eq!(generations.get(&StatusEffect::SLOWNESS), 1);
+    }
 
     struct Listener<F>(F);
 

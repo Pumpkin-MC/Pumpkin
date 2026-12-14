@@ -23,7 +23,9 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage};
 use crate::entity::ai::util::RandomExt;
-use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
+use crate::entity::attributes::{
+    AttributeInstance, AttributeMap, apply_attributes, pack_attributes,
+};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::effects::living::{
@@ -63,7 +65,6 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use std::sync::RwLock;
 
 /// Attribute id and modifier id of each modifier an equipment slot added.
 pub(crate) type EquipmentModifierIds =
@@ -107,8 +108,8 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
-    // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
-    pub(crate) pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
+    /// Generation of each effect, to tell stale queued Bedrock pairing packets apart.
+    pub(crate) pairing_generations: crate::entity::effects::living::PairingGenerations,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
@@ -164,7 +165,7 @@ pub struct LivingEntity {
     pub auto_spin_attack_item_stack: std::sync::Mutex<Option<(ItemStack, Option<EquipmentSlot>)>>,
 
     /// The attributes of the entity
-    pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
+    pub attributes: AttributeMap,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<EquipmentModifierIds>,
@@ -456,7 +457,7 @@ impl LivingEntity {
                     }
                     m.insert(attr.id, AttributeInstance::new(*base));
                 }
-                std::sync::RwLock::new(m)
+                AttributeMap::new(m)
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
@@ -477,7 +478,7 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
-            pairing_effects: std::sync::Mutex::default(),
+            pairing_generations: crate::entity::effects::living::PairingGenerations::new(),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),

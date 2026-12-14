@@ -8,6 +8,7 @@ use pumpkin_data::data_component_impl::EquipmentSlot;
 
 pub mod armor;
 mod instance;
+mod map;
 pub mod living;
 pub mod max_absorption;
 pub mod max_health;
@@ -17,6 +18,7 @@ mod nbt;
 mod sync;
 
 pub use instance::AttributeInstance;
+pub use map::AttributeMap;
 pub use modifier::{Modifier, ModifierId, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
 pub use sync::{

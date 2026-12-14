@@ -1,6 +1,6 @@
 use super::{AccessorExt, run_blocking};
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
-use crate::{LockIgnorePoison, RwLockIgnorePoison};
+use crate::LockIgnorePoison;
 use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_core::plugin::api::events::entity::EffectCause;
 
@@ -340,7 +340,10 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
-            let map = living.attributes.read_ignore_poison();
+            let map = living
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(inst) = map.get(&attribute.id) {
                 return Ok(inst
                     .modifiers

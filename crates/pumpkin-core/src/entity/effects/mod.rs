@@ -104,12 +104,26 @@ static MOB_EFFECTS: &[(&StatusEffect, &dyn MobEffect)] = &[
     (&StatusEffect::WIND_CHARGED, &WIND_CHARGED),
 ];
 
+/// `MOB_EFFECTS` by effect id, built at compile time: every effect ticks through this, so
+/// it is an index instead of a search comparing whole `StatusEffect`s.
+static MOB_EFFECTS_BY_ID: [Option<&dyn MobEffect>; StatusEffect::ALL.len()] = {
+    let mut table: [Option<&dyn MobEffect>; StatusEffect::ALL.len()] =
+        [None; StatusEffect::ALL.len()];
+    let mut i = 0;
+    while i < MOB_EFFECTS.len() {
+        let (effect_type, mob_effect) = MOB_EFFECTS[i];
+        table[effect_type.id as usize] = Some(mob_effect);
+        i += 1;
+    }
+    table
+};
+
 #[must_use]
 pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobEffect> {
-    MOB_EFFECTS
-        .iter()
-        .find(|(effect_type, _)| *effect_type == effect)
-        .map(|&(_, mob_effect)| mob_effect)
+    MOB_EFFECTS_BY_ID
+        .get(usize::from(effect.id))
+        .copied()
+        .flatten()
 }
 
 /// Gives `effect` to survival and adventure players within `radius` that are not allied to
@@ -157,6 +171,15 @@ mod tests {
     use super::{
         poison::PoisonMobEffect, regeneration::RegenerationMobEffect, wither::WitherMobEffect,
     };
+    #[test]
+    fn mob_effects_are_found_by_id() {
+        for &(effect_type, mob_effect) in super::MOB_EFFECTS {
+            let found = super::get_mob_effect(effect_type).expect(effect_type.minecraft_name);
+            assert!(std::ptr::addr_eq(found, mob_effect), "{}", effect_type.minecraft_name);
+        }
+        assert!(super::get_mob_effect(&pumpkin_data::effect::StatusEffect::SPEED).is_none());
+    }
+
     #[test]
     fn periodic_effect_intervals_follow_java_int_shift() {
         // Regeneration `50 >> amp`: 3 at amp 4, 1 at amp 5, 0 (every tick) at amp 6,
