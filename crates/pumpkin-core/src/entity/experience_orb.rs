@@ -131,7 +131,8 @@ impl ExperienceOrbEntity {
         let entity = &self.entity;
         let pos = entity.pos.load();
         let lost = self.following_player.get().is_none_or(|player| {
-            player.is_spectator()
+            player.get_entity().is_removed()
+                || player.is_spectator()
                 || player.get_entity().pos.load().squared_distance_to_vec(&pos) > 64.0
         });
         if lost {

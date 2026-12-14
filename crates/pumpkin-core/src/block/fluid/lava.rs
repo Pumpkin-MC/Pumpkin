@@ -25,7 +25,7 @@ pub struct FlowingLava;
 
 impl FluidMetadata for FlowingLava {
     fn ids() -> Box<[u16]> {
-        [Fluid::FLOWING_LAVA.id].into()
+        [Fluid::LAVA.id].into()
     }
 }
 
@@ -249,12 +249,16 @@ impl FluidBehaviour for FlowingLava {
 
 impl FlowingFluid for FlowingLava {
     fn fluid(&self) -> &'static Fluid {
-        &Fluid::FLOWING_LAVA
+        &Fluid::LAVA
     }
 
     /// Determines if lava can convert to source blocks based on game rules.
     fn can_convert_to_source(&self, world: &Arc<World>) -> bool {
         world.level_info.load().game_rules.lava_source_conversion
+    }
+
+    fn before_destroying_block(&self, world: &Arc<World>, pos: &BlockPos) {
+        world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
     }
 
     fn spread_to(

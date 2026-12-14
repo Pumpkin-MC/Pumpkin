@@ -1102,8 +1102,14 @@ impl BlockPalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(crate) fn read_pump_binary(
+        buf: &mut &[u8],
+        remap: Option<&super::format::legacy::LegacyRemap>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
+
+        let state =
+            |raw: u16| BlockStateId::new_or_air(remap.map_or(raw, |remap| remap.block_state(raw)));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
@@ -1117,7 +1123,7 @@ impl BlockPalette {
                         "Unexpected EOF reading homogeneous block palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(BlockStateId::new_or_air(buf.get_u16())))
+                Ok(Self::Homogeneous(state(buf.get_u16())))
             }
             1 => {
                 if buf.remaining() < 2 {
@@ -1135,7 +1141,7 @@ impl BlockPalette {
                 }
                 let mut palette = Vec::with_capacity(palette_len);
                 for _ in 0..palette_len {
-                    palette.push(BlockStateId::new_or_air(buf.get_u16()));
+                    palette.push(state(buf.get_u16()));
                     buf.advance(2);
                 }
                 if palette_len == 1 {
@@ -1169,7 +1175,7 @@ impl BlockPalette {
                 let mut cube =
                     Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
-                    *slot = BlockStateId::new_or_air(buf.get_u16());
+                    *slot = state(buf.get_u16());
                 }
                 Ok(Self::from_cube(cube))
             }
@@ -1210,8 +1216,13 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(crate) fn read_pump_binary(
+        buf: &mut &[u8],
+        remap: Option<&super::format::legacy::LegacyRemap>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
+
+        let biome = |raw: u8| remap.map_or(raw, |remap| remap.biome(raw));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
@@ -1225,7 +1236,7 @@ impl BiomePalette {
                         "Unexpected EOF reading homogeneous biome palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(buf.get_u8()))
+                Ok(Self::Homogeneous(biome(buf.get_u8())))
             }
             1 => {
                 if !buf.has_remaining() {
@@ -1245,15 +1256,20 @@ impl BiomePalette {
                 let mut counts = Vec::with_capacity(palette_len);
                 let mut count_sum = 0u32;
                 for _ in 0..palette_len {
-                    palette.push(buf.get_u8());
+                    palette.push(biome(buf.get_u8()));
                     let c = buf.get_u16();
                     counts.push(c);
                     count_sum += u32::from(c);
                 }
                 let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
-                cube.as_flattened_mut()
+                for (slot, &raw) in cube
                     .as_flattened_mut()
-                    .copy_from_slice(&buf[..Self::VOLUME]);
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(&buf[..Self::VOLUME])
+                {
+                    *slot = biome(raw);
+                }
                 buf.advance(Self::VOLUME);
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
@@ -1326,9 +1342,33 @@ const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
 pub(crate) const BIOME_NETWORK_MAX_BITS: u8 = 7;
 
+pub type SectionBiomePalette = PalettedContainer<u8, 16>;
+
+impl SectionBiomePalette {
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        match self {
+            Self::Homogeneous(registry_id) => NetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(*registry_id),
+                packed_data: Box::new([]),
+            },
+            Self::Heterogeneous(data) => {
+                let bits_per_entry = encompassing_bits(data.counts.len());
+                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+                NetworkSerialization {
+                    bits_per_entry,
+                    palette: NetworkPalette::Indirect(palette),
+                    packed_data,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BlockPalette, NetworkPalette, PalettedContainer};
+    use super::{BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette};
     use pumpkin_data::{Block, BlockStateId};
 
     #[test]
@@ -1385,7 +1425,7 @@ mod tests {
         encoded.put_u16(air.as_u16());
         encoded.put_u16(BlockPalette::VOLUME as u16);
         encoded.resize(encoded.len() + BlockPalette::VOLUME, 0);
-        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice())?;
+        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice(), None)?;
         assert!(palette.iter().all(|value| value == plate));
         assert!(palette.contains_matching(|value| value == plate));
         assert!(!palette.contains_matching(|value| value == air));
@@ -1453,6 +1493,16 @@ mod tests {
         assert_bulk_matches_mutations(|x, y, z| {
             BlockStateId::new_or_air(((y * 256 + z * 16 + x) % 300) as u16)
         });
+    }
+
+    #[test]
+    fn section_biomes_use_per_block_network_layout() {
+        let palette = SectionBiomePalette::from_fn(|x, _, _| (x % 9) as u8);
+        let network = palette.convert_network();
+
+        assert_eq!(network.bits_per_entry, 4);
+        assert_eq!(network.packed_data.len(), 4096 / 16);
+        assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 9));
     }
 
     #[test]

@@ -277,6 +277,9 @@ impl JavaClient {
 
                     player.living_entity.clear_active_hand();
                 }
+                Status::CancelUseItem => {
+                    player.living_entity.clear_active_hand();
+                }
                 Status::SwapItem => {
                     player.swap_item();
                 }

@@ -11,6 +11,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
@@ -239,7 +240,11 @@ impl RangedAttackMob for DrownedEntity {
 impl Mob for DrownedEntity {
     crate::zombie_mob_hooks!(entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         !stack.item.has_tag(&tag::Item::MINECRAFT_SPEARS) && super::wants_to_pick_up(self, stack)
     }
 
@@ -261,6 +266,11 @@ impl Mob for DrownedEntity {
         } else {
             Sound::EntityDrownedAmbient
         })
+    }
+
+    fn post_tick(&self) {
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundDrownedToZombie);
     }
 
     fn finalize_spawn(

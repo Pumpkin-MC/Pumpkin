@@ -6,6 +6,21 @@ use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::{Mob, RangedAttackMob};
 
+#[derive(Clone, Copy)]
+pub enum AttackInterval {
+    Fixed(i32),
+    Dynamic(fn(&dyn Mob) -> i32),
+}
+
+impl AttackInterval {
+    fn get(self, mob: &dyn Mob) -> i32 {
+        match self {
+            Self::Fixed(ticks) => ticks,
+            Self::Dynamic(supplier) => supplier(mob),
+        }
+    }
+}
+
 /// Generic ranged attack goal for mobs implementing [`RangedAttackMob`].
 ///
 /// Mirrors vanilla `RangedAttackGoal`. The mob maintains distance from its target,
@@ -13,10 +28,11 @@ use crate::entity::mob::{Mob, RangedAttackMob};
 pub struct RangedAttackGoal {
     mob: Weak<dyn RangedAttackMob>,
     speed_modifier: f64,
-    attack_interval_min: i32,
-    attack_interval_max: i32,
+    attack_interval_min: AttackInterval,
+    attack_interval_max: AttackInterval,
     attack_radius: f32,
     attack_radius_sqr: f64,
+    stop_when_in_range: bool,
     see_time: i32,
     attack_time: i32,
     target: Option<Weak<dyn EntityBase>>,
@@ -47,6 +63,23 @@ impl RangedAttackGoal {
         attack_interval_max: i32,
         attack_radius: f32,
     ) -> Self {
+        Self::new_with_intervals(
+            mob,
+            speed_modifier,
+            AttackInterval::Fixed(attack_interval_min),
+            AttackInterval::Fixed(attack_interval_max),
+            attack_radius,
+        )
+    }
+
+    #[must_use]
+    pub const fn new_with_intervals(
+        mob: Weak<dyn RangedAttackMob>,
+        speed_modifier: f64,
+        attack_interval_min: AttackInterval,
+        attack_interval_max: AttackInterval,
+        attack_radius: f32,
+    ) -> Self {
         Self {
             mob,
             speed_modifier,
@@ -54,10 +87,17 @@ impl RangedAttackGoal {
             attack_interval_max,
             attack_radius,
             attack_radius_sqr: (attack_radius * attack_radius) as f64,
+            stop_when_in_range: true,
             see_time: 0,
             attack_time: -1,
             target: None,
         }
+    }
+
+    #[must_use]
+    pub const fn not_stopping_when_in_range(mut self) -> Self {
+        self.stop_when_in_range = false;
+        self
     }
 }
 
@@ -134,7 +174,10 @@ impl Goal for RangedAttackGoal {
         {
             let steered = mob.get_mob_entity().steered();
             let mut navigator = steered.navigator();
-            if target_dist_sq <= self.attack_radius_sqr && self.see_time >= 5 {
+            if target_dist_sq <= self.attack_radius_sqr
+                && self.see_time >= 5
+                && self.stop_when_in_range
+            {
                 navigator.stop();
             } else {
                 navigator.set_progress(NavigatorGoal {
@@ -163,14 +206,14 @@ impl Goal for RangedAttackGoal {
                 ranged.perform_ranged_attack(&target, power);
             }
 
-            let min = self.attack_interval_min as f32;
-            let max = self.attack_interval_max as f32;
+            let min = self.attack_interval_min.get(mob) as f32;
+            let max = self.attack_interval_max.get(mob) as f32;
             self.attack_time = (dist * (max - min) + min).floor() as i32;
         } else if self.attack_time < 0 {
             // `Mth.lerp` in double precision, unlike the float interval above.
             let ratio = target_dist_sq.sqrt() / f64::from(self.attack_radius);
-            let min = f64::from(self.attack_interval_min);
-            let max = f64::from(self.attack_interval_max);
+            let min = f64::from(self.attack_interval_min.get(mob));
+            let max = f64::from(self.attack_interval_max.get(mob));
             self.attack_time = ratio.mul_add(max - min, min).floor() as i32;
         }
     }

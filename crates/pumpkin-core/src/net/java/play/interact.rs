@@ -53,6 +53,9 @@ impl JavaClient {
                 );
 
                 'after: {
+                    if event.target.get_entity().is_removed() {
+                        return;
+                    }
                     match event.action {
                         ActionType::Attack => {
                             let config = &server.advanced_config.pvp;
@@ -106,6 +109,13 @@ impl JavaClient {
                                 return;
                             };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
+                            let group = stack
+                                .get_use_cooldown()
+                                .and_then(|c| c.cooldown_group.clone())
+                                .unwrap_or_else(|| stack.item.registry_key.to_string());
+                            if player.is_on_cooldown(&group) {
+                                return;
+                            }
                             let before = stack.clone();
                             let native_interaction =
                                 event.target.interact_with_hand(player, &mut stack, hand);

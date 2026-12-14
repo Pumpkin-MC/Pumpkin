@@ -674,7 +674,13 @@ pub(crate) async fn in_active_context<R>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .in_active_context(future)
+        .in_active_context(async {
+            if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
+                pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
+            } else {
+                future.await
+            }
+        })
         .await
 }
 
@@ -1179,7 +1185,7 @@ mod tests {
                 destroy_stage,
             });
 
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_3);
+            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4);
             assert_eq!(
                 bytes.as_ref().and_then(|bytes| bytes.last()),
                 Some(&(destroy_stage as u8))

@@ -1461,7 +1461,7 @@ pub const TRADES_FARMER_LEVEL_4: &[VillagerTrade] = &[
     VillagerTrade {
         wants: VillagerTradeItem {
             item: &crate::item::Item::EMERALD,
-            count: 3i32,
+            count: 1i32,
         },
         wants_b: None,
         gives: VillagerTradeItem {
@@ -6105,6 +6105,22 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
         },
         wants_b: None,
         gives: VillagerTradeItem {
+            item: &crate::item::Item::ICICLE,
+            count: 2i32,
+        },
+        max_uses: 5i32,
+        xp: 1i32,
+        price_multiplier: 0.05f32,
+        modifier: VillagerTradeModifier::None,
+        allowed_types: &[],
+    },
+    VillagerTrade {
+        wants: VillagerTradeItem {
+            item: &crate::item::Item::EMERALD,
+            count: 1i32,
+        },
+        wants_b: None,
+        gives: VillagerTradeItem {
             item: &crate::item::Item::ROOTED_DIRT,
             count: 2i32,
         },
@@ -6237,6 +6253,22 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
             count: 3i32,
         },
         max_uses: 12i32,
+        xp: 1i32,
+        price_multiplier: 0.05f32,
+        modifier: VillagerTradeModifier::None,
+        allowed_types: &[],
+    },
+    VillagerTrade {
+        wants: VillagerTradeItem {
+            item: &crate::item::Item::EMERALD,
+            count: 2i32,
+        },
+        wants_b: None,
+        gives: VillagerTradeItem {
+            item: &crate::item::Item::ICE_CRYSTAL,
+            count: 1i32,
+        },
+        max_uses: 5i32,
         xp: 1i32,
         price_multiplier: 0.05f32,
         modifier: VillagerTradeModifier::None,
@@ -6547,7 +6579,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_1: &[VillagerTrade] = &[
             item: &crate::item::Item::IRON_SWORD,
             count: 1i32,
         },
-        max_uses: 12i32,
+        max_uses: 3i32,
         xp: 1i32,
         price_multiplier: 0.2f32,
         modifier: VillagerTradeModifier::EnchantWithLevels {

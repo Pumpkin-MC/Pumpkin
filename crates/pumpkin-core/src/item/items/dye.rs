@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::block::entities::{BlockEntity, sign::Text};
 use pumpkin_data::data_component_impl::DyeImpl;
 use pumpkin_data::tag;
+use pumpkin_data::tag::Taggable;
 
 use crate::{
     block::{UseWithItemArgs, registry::BlockActionResult},
@@ -34,10 +35,13 @@ impl ItemBehaviour for DyeItem {
         if let Some(sheep) = entity
             .cast_any()
             .downcast_ref::<crate::entity::passive::sheep::SheepEntity>()
+            && item.item.has_tag(&tag::Item::MINECRAFT_SHEEP_WOOL_DYES)
             && entity.get_entity().is_alive()
             && !sheep.is_sheared()
-            && color != sheep.get_color()
         {
+            if color == sheep.get_color() {
+                return true;
+            }
             let ent = entity.get_entity();
             ent.world.load().play_sound_expect(
                 player,

@@ -964,6 +964,18 @@ impl ToFromWasmEvent for PlayerInteractEntityEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let player = consume_player(state, &data.player);
+        if data.entity_id != self.target.get_entity().entity_id
+            && let Some(target) = player.world().get_entity_by_id(data.entity_id)
+        {
+            self.target = target;
+        }
+        self.action = from_wasm_entity_interaction_action(data.action);
+        self.sneaking = data.sneaking;
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let player = consume_player(state, &data.player);
         let target = player

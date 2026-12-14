@@ -677,13 +677,17 @@ impl ArrowEntity {
             damage = damage.saturating_add(bonus);
         }
 
+        let owner = self.owner.get(&world);
+        if let Some(living_owner) = owner.as_deref().and_then(EntityBase::get_living_entity) {
+            living_owner.set_last_hurt_mob(target.as_ref());
+        }
+
         let target_entity = target.get_entity();
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
             target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
         }
 
-        let owner = self.owner.get(&world);
         let hurt = target.damage_with_context(
             target.as_ref(),
             damage as f32,
@@ -700,6 +704,13 @@ impl ArrowEntity {
                     living.set_arrow_count(living.get_arrow_count() + 1);
                 }
                 self.do_knockback(living);
+                crate::enchantment::EnchantmentHelper::on_post_attack_with_item_source(
+                    target.as_ref(),
+                    self.get_weapon_item().as_ref(),
+                    Some(owner.as_deref().unwrap_or(self)),
+                    Some(self),
+                    DamageType::ARROW,
+                );
                 self.do_post_hurt_effects(living);
                 if let Some(hit_player) = target.get_player()
                     && let Some(shooter) = self.owner.get_player(&world)

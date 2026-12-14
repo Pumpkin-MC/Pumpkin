@@ -33,7 +33,7 @@ pub struct BlockState {
     pub outline_shapes: &'static [u16],
     /// How much light is subtracted as it passes through this block (0 for transparent, 15 for opaque).
     pub opacity: u8,
-    /// Index into [`SOUND_TYPES`], see [`Self::get_sound_type`].
+    /// Index into [`SOUND_TYPES`], or `u8::MAX` for a silent state. See [`Self::get_sound_type`].
     pub sound_type: u8,
     /// The ID of the block entity associated with this state.
     /// Set to `u16::MAX` if the block does not hold NBT data.
@@ -46,18 +46,31 @@ pub struct BlockState {
 #[repr(transparent)]
 pub struct BlockStateId(u16);
 
-/// Vanilla `SoundType`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
+/// Vanilla `BlockSoundSet`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
 #[derive(Debug)]
 pub struct SoundType {
-    /// The vanilla `SoundType` constant name, e.g. `WOOD`.
+    /// The `block_sound_set` registry id, e.g. `minecraft:wood`. Empty for [`Self::EMPTY`].
     pub name: &'static str,
     pub volume: f32,
     pub pitch: f32,
-    pub break_sound: Sound,
-    pub step_sound: Sound,
-    pub place_sound: Sound,
-    pub hit_sound: Sound,
-    pub fall_sound: Sound,
+    pub break_sound: Option<Sound>,
+    pub step_sound: Option<Sound>,
+    pub place_sound: Option<Sound>,
+    pub hit_sound: Option<Sound>,
+    pub fall_sound: Option<Sound>,
+}
+
+impl SoundType {
+    pub const EMPTY: Self = Self {
+        name: "",
+        volume: 1.0,
+        pitch: 1.0,
+        break_sound: None,
+        step_sound: None,
+        place_sound: None,
+        hit_sound: None,
+        fall_sound: None,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,11 +182,6 @@ impl BlockState {
         self.state_flags & HAS_ANALOG_OUTPUT_SIGNAL != 0
     }
 
-    #[must_use]
-    pub const fn use_shape_for_light_occlusion(&self) -> bool {
-        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
-    }
-
     ///`isFaceSturdy()` in Java!
     #[must_use]
     pub const fn is_side_solid(&self, side: BlockDirection) -> bool {
@@ -216,6 +224,12 @@ impl BlockState {
         }
     }
 
+    /// Vanilla `BlockState.useShapeForLightOcclusion`.
+    #[must_use]
+    pub const fn use_shape_for_light_occlusion(&self) -> bool {
+        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
+    }
+
     #[must_use]
     pub const fn is_waterlogged(&self) -> bool {
         self.state_flags & IS_WATERLOGGED != 0
@@ -234,7 +248,66 @@ impl BlockState {
 
     #[must_use]
     pub fn get_sound_type(&self) -> &'static SoundType {
-        &SOUND_TYPES[self.sound_type as usize]
+        SOUND_TYPES
+            .get(self.sound_type as usize)
+            .unwrap_or(&SoundType::EMPTY)
+    }
+
+    /// Whether the collision shape covers a complete block face, vanilla `Block.isFaceFull`.
+    pub fn is_collision_face_full(&self, face: BlockDirection) -> bool {
+        self.is_full_cube()
+            || Self::collision_shape_is_face_full(self.get_block_collision_shapes(), face)
+    }
+
+    /// Checks a collision shape's face, including entity-dependent shapes.
+    pub fn collision_shape_is_face_full(
+        shapes: impl Iterator<Item = BoundingBox>,
+        face: BlockDirection,
+    ) -> bool {
+        use pumpkin_util::math::vector3::Axis;
+        let axis: Axis = face.to_axis().into();
+        let [first, second] = Axis::excluding(axis);
+        let positive = face.to_offset().get_axis(axis) > 0;
+        let mut boxes = Vec::new();
+        let mut xs = vec![0.0, 1.0];
+        let mut zs = vec![0.0, 1.0];
+        for shape in shapes {
+            if (positive && (shape.min.get_axis(axis) >= 1.0 || shape.max.get_axis(axis) < 1.0))
+                || (!positive
+                    && (shape.max.get_axis(axis) <= 0.0 || shape.min.get_axis(axis) > 0.0))
+            {
+                continue;
+            }
+            let (x0, x1) = (
+                shape.min.get_axis(first).max(0.0),
+                shape.max.get_axis(first).min(1.0),
+            );
+            let (z0, z1) = (
+                shape.min.get_axis(second).max(0.0),
+                shape.max.get_axis(second).min(1.0),
+            );
+            if x0 < x1 && z0 < z1 {
+                xs.push(x0);
+                xs.push(x1);
+                zs.push(z0);
+                zs.push(z1);
+                boxes.push((x0, x1, z0, z1));
+            }
+        }
+        if boxes.is_empty() {
+            return false;
+        }
+        xs.sort_by(f64::total_cmp);
+        zs.sort_by(f64::total_cmp);
+        xs.dedup();
+        zs.dedup();
+        xs.windows(2).all(|xw| {
+            zs.windows(2).all(|zw| {
+                boxes.iter().any(|&(x0, x1, z0, z1)| {
+                    x0 <= xw[0] && xw[1] <= x1 && z0 <= zw[0] && zw[1] <= z1
+                })
+            })
+        })
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
@@ -251,6 +324,13 @@ impl BlockState {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
         self.get_block_collision_shapes()
             .map(move |shape| shape.shift(offset))
+    }
+
+    pub fn get_block_visual_shapes_at(&self, pos: &BlockPos) -> impl Iterator<Item = BoundingBox> {
+        let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
+        self.visual_shapes()
+            .iter()
+            .map(move |&id| COLLISION_SHAPES[id as usize].shift(offset))
     }
 
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
@@ -455,6 +535,36 @@ mod tests {
     use super::{BlockState, BlockStateId};
     use crate::{Block, BlockId};
     use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn collision_faces_require_inside_coverage_including_multipart_shapes() {
+        use crate::BlockDirection;
+        use pumpkin_util::math::boundingbox::BoundingBox;
+
+        let floating = BoundingBox::new_array([0.0, 1.125, 0.0], [1.0, 1.25, 1.0]);
+        let outside = BoundingBox::new_array([0.0, 1.0, 0.0], [1.0, 1.25, 1.0]);
+        assert!(!BlockState::collision_shape_is_face_full(
+            [floating, outside].into_iter(),
+            BlockDirection::Up,
+        ));
+        let below = BoundingBox::new_array([0.0, -0.25, 0.0], [1.0, 0.0, 1.0]);
+        assert!(!BlockState::collision_shape_is_face_full(
+            std::iter::once(below),
+            BlockDirection::Down,
+        ));
+        let left = BoundingBox::new_array([0.0, 0.0, 0.0], [0.5, 1.0, 1.0]);
+        let right = BoundingBox::new_array([0.5, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        for face in [BlockDirection::Up, BlockDirection::Down] {
+            assert!(!BlockState::collision_shape_is_face_full(
+                std::iter::once(left),
+                face,
+            ));
+            assert!(BlockState::collision_shape_is_face_full(
+                [left, right].into_iter(),
+                face,
+            ));
+        }
+    }
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");

@@ -13,7 +13,7 @@ pub mod data_files;
 
 // Constraint: disk biome palette serialization changed in 1.21.5
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4435; // 1.21.9
-pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 5023; // 26.3
+pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
 pub const MAXIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19133; // 1.21.9
@@ -66,6 +66,8 @@ pub struct LevelData {
     pub last_played: i64,
     #[serde(default = "default_level_name")]
     pub level_name: String,
+    #[serde(default = "default_spawn_dimension")]
+    pub spawn_dimension: String,
     #[serde(default)]
     pub spawn_x: i32,
     #[serde(default = "default_spawn_y")]
@@ -126,9 +128,10 @@ const DEFAULT_BORDER_WARNING_TIME: f64 = 15.0;
 const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Normal;
 const DEFAULT_LEVEL_NAME: &str = "world";
 const DEFAULT_SPAWN_Y: i32 = 200;
+const DEFAULT_SPAWN_DIMENSION: &str = "minecraft:overworld";
 /// Vanilla `BuiltInPackSource.VANILLA_ID`.
 pub const DEFAULT_ENABLED_DATA_PACK: &str = "vanilla";
-const DEFAULT_WORLD_VERSION_SERIES: &str = "main";
+const DEFAULT_WORLD_VERSION_SERIES: &str = pumpkin_data::game_version::SERIES;
 
 const fn default_border_damage_per_block() -> f64 {
     DEFAULT_BORDER_DAMAGE_PER_BLOCK
@@ -178,6 +181,9 @@ const fn default_difficulty() -> Difficulty {
 }
 fn default_level_name() -> String {
     DEFAULT_LEVEL_NAME.to_string()
+}
+fn default_spawn_dimension() -> String {
+    DEFAULT_SPAWN_DIMENSION.to_string()
 }
 const fn default_spawn_y() -> i32 {
     DEFAULT_SPAWN_Y
@@ -556,7 +562,7 @@ impl Default for WorldVersion {
         Self {
             name: default_world_version_name(),
             id: default_world_version_id(),
-            snapshot: false,
+            snapshot: !pumpkin_data::game_version::STABLE,
             series: default_world_version_series(),
         }
     }
@@ -584,6 +590,7 @@ impl LevelData {
             difficulty_locked: false,
             last_played: -1,
             level_name: DEFAULT_LEVEL_NAME.to_string(),
+            spawn_dimension: DEFAULT_SPAWN_DIMENSION.to_string(),
             spawn_x: 0,
             spawn_y: DEFAULT_SPAWN_Y,
             spawn_z: 0,
