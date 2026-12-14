@@ -2440,7 +2440,7 @@ impl Player {
             return;
         }
 
-        if state.hardness <= 0.0 {
+        if Block::from_state_id(state.id).hardness <= 0.0 {
             return;
         }
 

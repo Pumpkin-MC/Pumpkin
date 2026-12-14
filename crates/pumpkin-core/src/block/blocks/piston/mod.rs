@@ -90,7 +90,7 @@ impl<'a> PistonHandler<'a> {
             false,
             self.piston_direction,
         ) {
-            if self.retracted && block_state.piston_behavior == PistonBehavior::Destroy {
+            if self.retracted && block.piston_behavior == PistonBehavior::Destroy {
                 self.broken_blocks.push(self.pos_to);
                 return true;
             }
@@ -220,7 +220,7 @@ impl<'a> PistonHandler<'a> {
             {
                 return false;
             }
-            if block_state.piston_behavior == PistonBehavior::Destroy {
+            if block.piston_behavior == PistonBehavior::Destroy {
                 self.broken_blocks.push(block_pos2);
                 return true;
             }

@@ -619,7 +619,7 @@ pub(crate) fn drop_rolled_loot(
 }
 
 pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
-    let hardness = state.hardness;
+    let hardness = block.hardness;
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable

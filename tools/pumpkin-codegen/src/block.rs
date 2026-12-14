@@ -755,20 +755,12 @@ impl BlockState {
         let id = self.id;
         let state_flags = LitInt::new(&state_flags.to_string(), Span::call_site());
         let side_flags = LitInt::new(&self.side_flags.to_string(), Span::call_site());
-        let instrument = format_ident!("{}", block.instrument.to_upper_camel_case());
         let luminance = LitInt::new(&self.luminance.to_string(), Span::call_site());
-        let hardness = block.hardness;
         let opacity = if let Some(opacity) = self.opacity {
             let opacity = LitInt::new(&opacity.to_string(), Span::call_site());
             quote! { #opacity }
         } else {
             quote! { 0 }
-        };
-        let block_entity_type = if let Some(block_entity_type) = block.block_entity_type {
-            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
-            quote! { #block_entity_type }
-        } else {
-            quote! { u16::MAX }
         };
 
         let collision_shapes = self
@@ -779,7 +771,6 @@ impl BlockState {
             .outline_shapes
             .iter()
             .map(|shape_id| LitInt::new(&shape_id.to_string(), Span::call_site()));
-        let piston_behavior = &block.piston_behavior.to_tokens();
         let sound_type = self.sound_type.unwrap_or(block.sound_type);
         let sound_type = LitInt::new(&sound_type.to_string(), Span::call_site());
 
@@ -788,15 +779,11 @@ impl BlockState {
                 id: #id,
                 state_flags: #state_flags,
                 side_flags: #side_flags,
-                instrument: NoteblockInstrument::#instrument,
                 luminance: #luminance,
-                piston_behavior: #piston_behavior,
-                hardness: #hardness,
                 collision_shapes: &[#(#collision_shapes),*],
                 outline_shapes: &[#(#outline_shapes),*],
                 opacity: #opacity,
                 sound_type: #sound_type,
-                block_entity_type: #block_entity_type,
             }
         });
         tokens
@@ -983,6 +970,14 @@ impl ToTokens for Block {
         } else {
             quote! { None }
         };
+        let instrument = format_ident!("{}", self.instrument.to_upper_camel_case());
+        let piston_behavior = self.piston_behavior.to_tokens();
+        let block_entity_type = if let Some(block_entity_type) = self.block_entity_type {
+            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
+            quote! { #block_entity_type }
+        } else {
+            quote! { u16::MAX }
+        };
         tokens.extend(quote! {
             Block {
                 id: #id,
@@ -1002,6 +997,9 @@ impl ToTokens for Block {
                 flammable: #flammable,
                 experience: #experience,
                 loot_table: #loot_table,
+                instrument: NoteblockInstrument::#instrument,
+                piston_behavior: #piston_behavior,
+                block_entity_type: #block_entity_type,
             }
         });
     }
