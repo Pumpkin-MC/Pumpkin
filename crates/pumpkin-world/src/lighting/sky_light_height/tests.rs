@@ -1,5 +1,7 @@
 //! tests for the sky light cut height.
 
+use std::sync::Arc;
+
 use super::{SPREAD_SCALES, SkyLightHeight, SkyLightHeightMigration, SkyLightTier};
 use crate::ProtoChunk;
 use crate::chunk::format::anvil::SingleChunkDataSerializer;
@@ -686,7 +688,7 @@ fn build_proto(shape: &Shape) -> ProtoChunk {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
         Seed(42),
         Dimension::OVERWORLD,
     )));

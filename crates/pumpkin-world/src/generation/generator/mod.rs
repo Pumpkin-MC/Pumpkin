@@ -716,15 +716,15 @@ impl WorldGenerator {
 }
 
 pub struct VanillaGenerator {
-    pub random_config: GlobalRandomConfig,
-    pub base_router: ProtoNoiseRouters,
+    pub random_config: Arc<GlobalRandomConfig>,
+    pub base_router: Arc<ProtoNoiseRouters>,
     pub dimension: Dimension,
     pub settings: &'static NoiseSettings,
     pub surface_rule: &'static MaterialRule,
     pub biome_supplier: crate::biome::ActiveBiomeSupplier,
     pub biome_mixer_seed: i64,
 
-    pub terrain_cache: TerrainCache,
+    pub terrain_cache: Arc<TerrainCache>,
 
     pub default_block: &'static BlockState,
 
@@ -737,6 +737,28 @@ pub struct VanillaGenerator {
 }
 
 impl VanillaGenerator {
+    /// Shares vanilla sampling data while isolating worker-dependent structure placement.
+    #[must_use]
+    pub fn for_new_worldgen_worker(&self) -> Self {
+        Self {
+            random_config: self.random_config.clone(),
+            base_router: self.base_router.clone(),
+            dimension: self.dimension.clone(),
+            settings: self.settings,
+            surface_rule: self.surface_rule,
+            biome_supplier: self.biome_supplier,
+            biome_mixer_seed: self.biome_mixer_seed,
+            terrain_cache: self.terrain_cache.clone(),
+            default_block: self.default_block,
+            global_structure_cache: self.global_structure_cache.for_new_generator(),
+            structure_calculator: StructurePlacementCalculator::new(self.random_config.seed as i64),
+            structure_allowed_biomes: self.structure_allowed_biomes.clone(),
+            enabled_structure_sets: self.enabled_structure_sets.clone(),
+            uniform_carvers: self.uniform_carvers,
+            possible_biomes: self.possible_biomes.clone(),
+        }
+    }
+
     /// Whether `/locate` may look for `key` through the set at `set_index`, like vanilla
     /// `ChunkGeneratorStructureState.getPlacementsForStructure`: the set has to generate in
     /// this dimension and one of the structure's own biomes has to be possible here.
@@ -926,14 +948,14 @@ impl VanillaGenerator {
         };
 
         Self {
-            random_config,
-            base_router,
+            random_config: Arc::new(random_config),
+            base_router: Arc::new(base_router),
             dimension,
             settings,
             surface_rule,
             biome_supplier,
             biome_mixer_seed,
-            terrain_cache,
+            terrain_cache: Arc::new(terrain_cache),
             default_block,
             global_structure_cache,
             structure_calculator: StructurePlacementCalculator::new(seed.0 as i64),
@@ -1254,5 +1276,29 @@ mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(original, shared));
+    }
+}
+
+#[cfg(test)]
+mod worker_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_worker_does_not_reuse_old_structure_rejections() {
+        let original = VanillaGenerator::new(Seed(42), Dimension::OVERWORLD);
+        let key = StructureKeys::BuriedTreasure;
+        original
+            .global_structure_cache
+            .get_or_compute_structure_start(key, 0, 0, || None);
+        let replacement = original.for_new_worldgen_worker();
+        let mut recomputed = false;
+        replacement
+            .global_structure_cache
+            .get_or_compute_structure_start(key, 0, 0, || {
+                recomputed = true;
+                None
+            });
+        assert!(recomputed);
+        assert!(Arc::ptr_eq(&original.base_router, &replacement.base_router));
     }
 }

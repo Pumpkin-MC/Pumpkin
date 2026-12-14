@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::coordination::GeneratorSnapshot;
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -15,7 +16,10 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
-    IO(Chunk),
+    IO {
+        chunk: Chunk,
+        generator: Arc<GeneratorSnapshot>,
+    },
     Generation(Cache),
     GenerationFailure {
         pos: ChunkPos,
@@ -55,8 +59,8 @@ fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfi
     !has_complex_light
 }
 
-fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChunk {
-    ProtoChunk::from_chunk_data(chunk, &level.world_gen.load())
+fn load_proto_chunk(chunk: &crate::chunk::ChunkData, generator: &GeneratorSnapshot) -> ProtoChunk {
+    ProtoChunk::from_chunk_data(chunk, &generator.generator)
 }
 
 /// Rebuilds the stored heightmaps from the blocks. Older builds saved them transposed,
@@ -78,7 +82,11 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
     crate::lighting::SkyLightHeightMigration::discard_persisted(chunk);
 }
 
-fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
+fn process_loaded_chunk(
+    chunk: Arc<crate::chunk::ChunkData>,
+    level: &Level,
+    generator: &GeneratorSnapshot,
+) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
         let needs_relight = needs_relighting(&chunk, level.lighting_config);
@@ -89,7 +97,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
 
             // Heightmaps come back rebuilt from the blocks, so the relight starts from the
             // real column tops.
-            let mut proto = load_proto_chunk(&chunk, level);
+            let mut proto = load_proto_chunk(&chunk, generator);
 
             // Dark, like a freshly generated chunk: the light pass fills the sky above each
             // column top, and anything it does not reach must stay unlit.
@@ -107,7 +115,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
             Chunk::Level(chunk)
         }
     } else {
-        let proto = load_proto_chunk(&chunk, level);
+        let proto = load_proto_chunk(&chunk, generator);
         Chunk::Proto(Box::new(proto))
     }
 }
@@ -166,9 +174,12 @@ pub async fn io_read_work(
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
-                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
+                    let generator = level.world_gen_snapshot();
+                    let snapshot = generator.clone();
+                    let result =
+                        run_cpu(move || process_loaded_chunk(chunk, &level, &snapshot)).await;
                     let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
+                        Ok(chunk) => RecvChunk::IO { chunk, generator },
                         Err(err) => RecvChunk::GenerationFailure {
                             pos,
                             stage: StagedChunkEnum::Empty,
@@ -180,15 +191,14 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                    let generator = level.world_gen_snapshot();
+                    let chunk = Chunk::Proto(Box::new(ProtoChunk::new(
+                        pos.x,
+                        pos.y,
+                        &generator.generator,
+                    )));
                     if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
+                        .send((pos, RecvChunk::IO { chunk, generator }))
                         .is_err()
                     {
                         break;
@@ -233,7 +243,7 @@ pub async fn io_write_work(
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
                         temp.upgrade_to_level_chunk(
-                            level_for_upgrade.world_gen.load().dimension(),
+                            level_for_upgrade.world_gen().dimension(),
                             &level_for_upgrade.lighting_config,
                         );
                         let Chunk::Level(chunk) = temp else { panic!() };
@@ -296,6 +306,7 @@ pub fn run_generation(
     mut cache: Cache,
     stage: StagedChunkEnum,
     level: &Level,
+    generator: &GeneratorSnapshot,
 ) -> RecvChunk {
     let portal = level.world_portal.load_full();
     let Some(portal_ref) = portal.as_deref() else {
@@ -310,7 +321,7 @@ pub fn run_generation(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cache.advance(
             stage,
-            &level.world_gen.load(),
+            &generator.generator,
             portal_ref,
             &level.lighting_config,
         );
@@ -411,7 +422,7 @@ mod tests {
     /// Both have to hold for the sky under a roof to stay dark: the relight starts unlit,
     /// and it reads the column tops from the blocks, not from the stale heightmaps.
     #[tokio::test]
-    async fn a_relit_chunk_stays_dark_under_its_roof() {
+    async fn a_relit_chunk_preserves_spawns_and_stays_dark_under_its_roof() {
         use crate::chunk_system::generation_cache::Cache;
         use crate::lighting::LightEngine;
 
@@ -426,10 +437,20 @@ mod tests {
         light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
         light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
         drop(light);
-        let center = process_loaded_chunk(Arc::new(chunk), &level);
+        let chunk = Arc::new(chunk);
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        nbt.put_string("id", "minecraft:villager".to_owned());
+        chunk.generation_entities.lock().unwrap().push(
+            crate::generation::entity::GeneratedEntity {
+                nbt,
+                biome: &pumpkin_data::chunk::Biome::PLAINS,
+                spawn: crate::generation::entity::GenerationSpawn::Structure { finalize: true },
+            },
+        );
+        let center = process_loaded_chunk(chunk.clone(), &level, &level.world_gen_snapshot());
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
-        let world_gen = level.world_gen.load();
+        let world_gen = level.world_gen();
         let mut cache = Cache::new(-1, -1, 3);
         let mut center = Some(center);
         for x in -1..=1 {
@@ -469,6 +490,22 @@ mod tests {
         );
         assert_eq!(sky(ROOF_Y - 1), 0, "sky light got in under the roof");
         assert_eq!(sky(0), 0, "sky light got in under the roof");
+        cache.chunks[4].get_proto_chunk_mut().stage = StagedChunkEnum::Lighting;
+        ProtoChunk::spawn_mobs(
+            &mut cache,
+            &crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+        );
+        cache.chunks[4].upgrade_to_level_chunk(
+            &pumpkin_data::dimension::Dimension::OVERWORLD,
+            &LightingEngineConfig::Default,
+        );
+        let Chunk::Level(rebuilt) = &cache.chunks[4] else {
+            panic!("the relit chunk was not published");
+        };
+        let pending = chunk.take_generated_entities();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].nbt.get_string("id"), Some("minecraft:villager"));
+        assert!(rebuilt.take_generated_entities().is_empty());
     }
 
     /// A lit chunk is not relit, but its stale heightmaps are still rebuilt, saved, and the
@@ -488,7 +525,9 @@ mod tests {
         chunk.sky_light_height_cache.store(0, Relaxed);
         assert!(SkyLightHeightMigration::fast_load_flag(&chunk));
 
-        let Chunk::Level(loaded) = process_loaded_chunk(Arc::new(chunk), &level) else {
+        let Chunk::Level(loaded) =
+            process_loaded_chunk(Arc::new(chunk), &level, &level.world_gen_snapshot())
+        else {
             panic!("a lit chunk must stay a level chunk");
         };
         let min_y = loaded.section.min_y;

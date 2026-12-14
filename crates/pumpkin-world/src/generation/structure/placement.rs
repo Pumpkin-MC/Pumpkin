@@ -192,6 +192,14 @@ impl GlobalStructureCache {
         chunks
     }
 
+    /// Creates independent placement caches for a new terrain generator.
+    #[must_use]
+    pub fn for_new_generator(&self) -> Self {
+        self.stronghold_job.as_ref().map_or_else(Self::new, |job| {
+            Self::with_background_strongholds(job.seed, job.placement, &job.multi_noise)
+        })
+    }
+
     /// Forgets the memoized structure starts, for when the terrain or biomes they were
     /// checked against change. Chunks that already recorded their starts keep them.
     pub fn clear_structure_starts(&self) {

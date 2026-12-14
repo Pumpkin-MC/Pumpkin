@@ -88,7 +88,7 @@ impl DynamicLightEngine {
         seen: &mut FxHashSet<BlockPos>,
     ) {
         let config = cursor.level.lighting_config;
-        let has_skylight = cursor.level.world_gen.load().dimension().has_skylight;
+        let has_skylight = cursor.level.world_gen().dimension().has_skylight;
         while *budget > 0 {
             let Some(pos) = self.nodes_to_check.pop() else {
                 break;

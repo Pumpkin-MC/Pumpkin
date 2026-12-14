@@ -1,0 +1,1115 @@
+//! Collects random ticks and scheduled block and fluid ticks when `region_tick_scheduler` is enabled.
+//!
+//! Each 32 by 32 chunk cell has a `RegionOwner` that prevents two operations from changing
+//! its scheduler state at the same time. Small sample batches run on the calling worker;
+//! larger batches use the CPU worker pool. Scheduled queues advance after all samples are
+//! ready. The world tick waits for the results before running gameplay callbacks.
+//!
+//! Per-chunk random streams follow active-chunk iteration order, regardless of completion
+//! order. Enabling this path changes the random stream but preserves uniform sampling,
+//! section filtering, scheduled delays, and tick priority. Byte limits cover pending batches
+//! and results; chunk data remains in the shared chunk cache.
+//! These cell owners protect scheduler data. Gameplay uses separate owners for connected
+//! groups of cells so interactions between chunks can run together.
+
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use dashmap::{DashMap, DashSet};
+use pumpkin_data::block_properties::has_random_ticks;
+use pumpkin_scheduler::{CpuExecutor, CpuWorkClass, RegionOwner, SchedulerError};
+use pumpkin_util::{
+    math::{position::BlockPos, vector2::Vector2},
+    random::{RandomImpl, xoroshiro128::Xoroshiro},
+};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use tokio::sync::Semaphore;
+
+use crate::{
+    chunk::{ChunkData, palette::has_random_ticking_fluid},
+    level::{RandomTickSample, SyncChunk, TickData},
+    region::{REGION_CHUNKS, next_region_route},
+};
+
+// Cell boundaries apply to tick scheduler; gameplay keeps its existing dependencies.
+const MAXIMUM_REGIONS: usize = 4096;
+const REGION_BYTES: usize = 64 * 1024 * 1024;
+const WORLD_BYTES: usize = 256 * 1024 * 1024;
+const INLINE_SAMPLES: usize = 4096;
+static TICK_WORKERS: OnceLock<Result<TickWorkerPool, String>> = OnceLock::new();
+
+type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
+
+/// Limits the number of chunk-sampling jobs submitted to the shared CPU worker pool.
+struct TickWorkerPool {
+    executor: CpuExecutor,
+    job_slots: Arc<Semaphore>,
+    #[cfg(test)]
+    max_concurrent_jobs: usize,
+}
+
+impl TickWorkerPool {
+    fn get() -> Result<&'static Self, SchedulerError> {
+        TICK_WORKERS
+            .get_or_init(|| {
+                let threads = std::thread::available_parallelism()
+                    .map_or(1, NonZeroUsize::get)
+                    .clamp(1, 4);
+                Ok(Self {
+                    executor: CpuExecutor::shared(CpuWorkClass::Simulation)
+                        .map_err(|err| err.to_string())?,
+                    job_slots: Arc::new(Semaphore::new(threads)),
+                    #[cfg(test)]
+                    max_concurrent_jobs: threads,
+                })
+            })
+            .as_ref()
+            .map_err(|err| SchedulerError::Backend(err.clone()))
+    }
+}
+
+struct ChunkTickInput {
+    position: Vector2<i32>,
+    chunk: SyncChunk,
+    random_rank: Option<usize>,
+    scheduled: bool,
+    seed: u64,
+}
+
+struct ChunkTickBatch {
+    input: ChunkTickInput,
+    samples: std::ops::Range<usize>,
+}
+
+#[derive(Default)]
+struct RegionTickBatch {
+    chunks: Vec<ChunkTickBatch>,
+    samples: Vec<RandomTickSample>,
+    // Keep the batch counted against memory limits until its buffers are dropped.
+    memory_permit: Option<TickBytePermit>,
+}
+
+#[derive(Clone, Copy)]
+struct TickBatchCost {
+    bytes: usize,
+    samples: usize,
+}
+
+/// Tracks memory held by sampling jobs and their results for one cell.
+#[derive(Default)]
+struct TickMemoryUsage {
+    buffered_bytes: Arc<AtomicUsize>,
+}
+
+type TickOwner = RegionOwner<TickMemoryUsage>;
+
+/// Reserves space in the world and cell memory limits; dropping it releases that space.
+struct TickBytePermit {
+    world: Arc<AtomicUsize>,
+    region: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl TickBytePermit {
+    fn acquire(
+        world: &Arc<AtomicUsize>,
+        owner: &TickOwner,
+        bytes: usize,
+    ) -> Result<Self, SchedulerError> {
+        let region = owner.step(owner.route(), None, |state, _| state.buffered_bytes.clone())?;
+        let reserve = |used: &AtomicUsize, maximum: usize| {
+            used.try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(bytes).filter(|used| *used <= maximum)
+            })
+        };
+        reserve(world, WORLD_BYTES).map_err(|_| {
+            SchedulerError::Backend("world tick batch byte capacity is full".into())
+        })?;
+        if reserve(&region, REGION_BYTES).is_err() {
+            world.fetch_sub(bytes, Ordering::Release);
+            return Err(SchedulerError::QueueBytesFull {
+                domain: owner.domain(),
+            });
+        }
+        Ok(Self {
+            world: world.clone(),
+            region,
+            bytes,
+        })
+    }
+}
+
+impl Drop for TickBytePermit {
+    fn drop(&mut self) {
+        self.region.fetch_sub(self.bytes, Ordering::Release);
+        self.world.fetch_sub(self.bytes, Ordering::Release);
+    }
+}
+
+/// Chunk inputs waiting to be sampled, with their memory already counted against the limits.
+type PendingTickBatch = (
+    TickOwner,
+    Vec<ChunkTickInput>,
+    TickBatchCost,
+    TickBytePermit,
+);
+
+enum TickTask {
+    Ready(RegionTickBatch),
+    Pending(
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<RegionTickBatch, SchedulerError>> + Send>,
+        >,
+    ),
+}
+
+/// Builds random-tick samples and collects due block and fluid ticks from chunk queues.
+/// Only one collection runs at a time. Shutdown waits for it to finish updating those
+/// queues before clearing the regions' scheduler state.
+pub struct RegionTickScheduler {
+    tick_lock: Arc<Semaphore>,
+    owners: Mutex<FxHashMap<Vector2<i32>, TickOwner>>,
+    buffered_bytes: Arc<AtomicUsize>,
+}
+
+impl Default for RegionTickScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RegionTickScheduler {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tick_lock: Arc::new(Semaphore::new(1)),
+            owners: Mutex::new(FxHashMap::default()),
+            buffered_bytes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub async fn tick(
+        &self,
+        loaded: Arc<LoadedChunks>,
+        scheduled: Arc<DashSet<Vector2<i32>>>,
+        active: &FxHashSet<Vector2<i32>>,
+        speed: i64,
+        seed: u64,
+    ) -> Result<TickData, SchedulerError> {
+        let _tick_guard = self
+            .tick_lock
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| SchedulerError::Stopped)?;
+        let result = self.run_tick(loaded, scheduled, active, speed, seed).await;
+        if result.is_err() {
+            self.clear_owners();
+        }
+        result
+    }
+
+    async fn run_tick(
+        &self,
+        loaded: Arc<LoadedChunks>,
+        scheduled: Arc<DashSet<Vector2<i32>>>,
+        active: &FxHashSet<Vector2<i32>>,
+        speed: i64,
+        seed: u64,
+    ) -> Result<TickData, SchedulerError> {
+        let pending_batches = self.collect_batches(&loaded, &scheduled, active, speed, seed)?;
+        let mut pending = Vec::with_capacity(pending_batches.len());
+        for (owner, inputs, cost, memory_permit) in pending_batches {
+            let task = schedule_tick(&owner, inputs, cost, memory_permit, speed)?;
+            pending.push((owner, task));
+        }
+        // No region consumes scheduled queues until every read-only calculation succeeds.
+        let mut batches = Vec::with_capacity(pending.len());
+        let mut failure = None;
+        let results =
+            futures::future::join_all(pending.into_iter().map(|(owner, task)| async move {
+                let batch = match task {
+                    TickTask::Ready(batch) => Ok(batch),
+                    TickTask::Pending(handle) => handle.await,
+                };
+                (owner, batch)
+            }))
+            .await;
+        for (owner, batch) in results {
+            match batch {
+                Ok(batch) => batches.push((owner, batch)),
+                Err(err) => failure = Some(err),
+            }
+        }
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        Ok(Self::finish_tick(
+            batches,
+            &loaded,
+            &scheduled,
+            active.len(),
+            speed,
+        ))
+    }
+
+    fn collect_batches(
+        &self,
+        loaded: &LoadedChunks,
+        scheduled: &DashSet<Vector2<i32>>,
+        active: &FxHashSet<Vector2<i32>>,
+        speed: i64,
+        seed: u64,
+    ) -> Result<Vec<PendingTickBatch>, SchedulerError> {
+        let groups = collect_tick_inputs(loaded, scheduled, active, seed);
+        let batches = self.batches(groups)?;
+        let mut retained = 0usize;
+        let mut pending_batches = Vec::with_capacity(batches.len());
+        for (owner, inputs) in batches {
+            let cost = tick_batch_cost(&inputs, speed).ok_or_else(|| {
+                SchedulerError::Backend("world tick batch byte capacity is full".into())
+            })?;
+            retained = retained
+                .checked_add(cost.bytes)
+                .filter(|&bytes| bytes <= WORLD_BYTES)
+                .ok_or_else(|| {
+                    SchedulerError::Backend("world tick batch byte capacity is full".into())
+                })?;
+            if cost.bytes > REGION_BYTES {
+                return Err(SchedulerError::QueueBytesFull {
+                    domain: owner.domain(),
+                });
+            }
+            let memory_permit = TickBytePermit::acquire(&self.buffered_bytes, &owner, cost.bytes)?;
+            pending_batches.push((owner, inputs, cost, memory_permit));
+        }
+        Ok(pending_batches)
+    }
+
+    /// Collects tick data without waiting for an asynchronous driver on a CPU worker.
+    pub fn tick_sync(
+        &self,
+        loaded: &LoadedChunks,
+        scheduled: &DashSet<Vector2<i32>>,
+        active: &FxHashSet<Vector2<i32>>,
+        speed: i64,
+        seed: u64,
+    ) -> Result<TickData, SchedulerError> {
+        let _tick_guard = self
+            .tick_lock
+            .try_acquire()
+            .map_err(|_| SchedulerError::Stopped)?;
+        let result = (|| {
+            let pending_batches = self.collect_batches(loaded, scheduled, active, speed, seed)?;
+            let samples = pending_batches
+                .iter()
+                .fold(0usize, |total, (_, _, cost, _)| {
+                    total.saturating_add(cost.samples)
+                });
+            let sample = |(owner, inputs, _, memory_permit): PendingTickBatch| {
+                let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    owner.step(owner.route(), None, |_, _| {
+                        sample_with_permit(inputs, speed, memory_permit)
+                    })
+                }))
+                .map_err(|_| SchedulerError::Backend("region tick task panicked".into()))??;
+                Ok((owner, batch))
+            };
+            let batches: Result<Vec<_>, SchedulerError> = if samples <= INLINE_SAMPLES {
+                pending_batches.into_iter().map(sample).collect()
+            } else {
+                use rayon::prelude::*;
+                pending_batches.into_par_iter().map(sample).collect()
+            };
+            Ok(Self::finish_tick(
+                batches?,
+                loaded,
+                scheduled,
+                active.len(),
+                speed,
+            ))
+        })();
+        if result.is_err() {
+            self.clear_owners();
+        }
+        result
+    }
+
+    fn finish_tick(
+        mut batches: Vec<(TickOwner, RegionTickBatch)>,
+        loaded: &LoadedChunks,
+        scheduled: &DashSet<Vector2<i32>>,
+        active_count: usize,
+        speed: i64,
+    ) -> TickData {
+        let mut ticks = TickData::default();
+        let mut locations = vec![None; active_count];
+        for (region, (owner, batch)) in batches.iter_mut().enumerate() {
+            let committed = owner.step(owner.route(), None, |_, _token| {
+                commit_ticks(
+                    batch,
+                    loaded,
+                    scheduled,
+                    speed,
+                    &mut ticks,
+                    &mut locations,
+                    region,
+                );
+            });
+            if let Err(err) = committed {
+                // The stopped owner did not run the update. Apply this batch before returning.
+                owner.stop();
+                let route = owner.route();
+                tracing::warn!("Region tick owner {route:?} stopped before commit: {err}");
+                commit_ticks(
+                    batch,
+                    loaded,
+                    scheduled,
+                    speed,
+                    &mut ticks,
+                    &mut locations,
+                    region,
+                );
+            }
+        }
+        ticks
+            .random_ticks
+            .reserve(batches.iter().map(|(_, batch)| batch.samples.len()).sum());
+        for (region, chunk) in locations.into_iter().flatten() {
+            let batch = &batches[region].1;
+            ticks
+                .random_ticks
+                .extend_from_slice(&batch.samples[batch.chunks[chunk].samples.clone()]);
+        }
+        ticks.block_ticks.sort_unstable();
+        ticks.fluid_ticks.sort_unstable();
+        ticks
+    }
+
+    fn batches(
+        &self,
+        groups: FxHashMap<Vector2<i32>, Vec<ChunkTickInput>>,
+    ) -> Result<Vec<(TickOwner, Vec<ChunkTickInput>)>, SchedulerError> {
+        if groups.len() > MAXIMUM_REGIONS {
+            return Err(SchedulerError::Backend(
+                "too many active tick scheduler regions".into(),
+            ));
+        }
+        let batches = {
+            let mut owners = self
+                .owners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owners.retain(|cell, owner| {
+                let keep = groups.contains_key(cell);
+                if !keep {
+                    owner.stop();
+                }
+                keep
+            });
+            let mut batches = Vec::with_capacity(groups.len());
+            for (cell, inputs) in groups {
+                if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(cell) {
+                    // IDs are never reused when a cell leaves and later re-enters the active set.
+                    entry.insert(RegionOwner::new(
+                        next_region_route()?,
+                        TickMemoryUsage::default(),
+                    ));
+                }
+                let owner = owners[&cell].clone();
+                batches.push((owner, inputs));
+            }
+            batches
+        };
+        Ok(batches)
+    }
+
+    #[cfg(test)]
+    pub fn region_count(&self) -> usize {
+        self.owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    fn clear_owners(&self) {
+        for (_, owner) in self
+            .owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            owner.stop();
+        }
+    }
+
+    pub fn run_serial<T>(&self, tick: impl FnOnce() -> T) -> Option<T> {
+        let _permit = self.tick_lock.try_acquire().ok()?;
+        self.clear_owners();
+        Some(tick())
+    }
+
+    pub async fn shutdown(&self) {
+        if let Ok(_permit) = self.tick_lock.acquire().await {
+            self.tick_lock.close();
+            self.clear_owners();
+        }
+    }
+}
+
+fn collect_tick_inputs(
+    loaded: &LoadedChunks,
+    scheduled: &DashSet<Vector2<i32>>,
+    active: &FxHashSet<Vector2<i32>>,
+    seed: u64,
+) -> FxHashMap<Vector2<i32>, Vec<ChunkTickInput>> {
+    let mut groups: FxHashMap<_, Vec<ChunkTickInput>> = FxHashMap::default();
+    let mut scheduled_positions: FxHashSet<_> = scheduled.iter().map(|pos| *pos).collect();
+    let mut add = |input: ChunkTickInput| {
+        let cell = Vector2::new(
+            input.position.x.div_euclid(REGION_CHUNKS),
+            input.position.y.div_euclid(REGION_CHUNKS),
+        );
+        groups.entry(cell).or_default().push(input);
+    };
+    let mut random = Xoroshiro::from_seed(seed);
+    for (rank, position) in active.iter().enumerate() {
+        if let Some(chunk) = loaded.get(position) {
+            add(ChunkTickInput {
+                position: *position,
+                chunk: chunk.value().clone(),
+                random_rank: Some(rank),
+                scheduled: scheduled_positions.remove(position),
+                seed: u64::from_ne_bytes(random.next_i64().to_ne_bytes()),
+            });
+        }
+    }
+    // Scheduled clocks also advance outside the current random-ticking area.
+    for position in scheduled_positions {
+        if let Some(chunk) = loaded.get(&position) {
+            add(ChunkTickInput {
+                position,
+                chunk: chunk.value().clone(),
+                random_rank: None,
+                scheduled: true,
+                seed: 0,
+            });
+        } else {
+            // Remove the old marker before checking again, preserving a concurrent producer.
+            scheduled.remove(&position);
+            if let Some(chunk) = loaded.get(&position)
+                && (chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks())
+            {
+                scheduled.insert(position);
+            }
+        }
+    }
+    groups
+}
+
+fn schedule_tick(
+    owner: &TickOwner,
+    inputs: Vec<ChunkTickInput>,
+    cost: TickBatchCost,
+    memory_permit: TickBytePermit,
+    speed: i64,
+) -> Result<TickTask, SchedulerError> {
+    // Tiny plugin-free calculations can finish in the owner's current turn.
+    // Suspending through Tokio and Rayon costs more than sampling these batches.
+    if cost.samples <= INLINE_SAMPLES {
+        let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.step(owner.route(), None, |_, _| {
+                sample_with_permit(inputs, speed, memory_permit)
+            })
+        }))
+        .map_err(|_| SchedulerError::Backend("region tick task panicked".into()))??;
+        Ok(TickTask::Ready(batch))
+    } else {
+        Ok(TickTask::Pending(Box::pin(submit_tick(
+            owner.clone(),
+            inputs,
+            memory_permit,
+            TickWorkerPool::get()?,
+            speed,
+        ))))
+    }
+}
+
+fn tick_batch_cost(inputs: &Vec<ChunkTickInput>, speed: i64) -> Option<TickBatchCost> {
+    let speed = usize::try_from(speed).ok()?;
+    let samples = inputs.iter().try_fold(0usize, |samples, input| {
+        let sections = if input.random_rank.is_some() {
+            input.chunk.section.count
+        } else {
+            0
+        };
+        samples.checked_add(sections.checked_mul(speed)?)
+    })?;
+    let sample_capacity = if samples == 0 {
+        0
+    } else {
+        samples.max(4).checked_next_power_of_two()?
+    };
+    let bytes = inputs
+        .capacity()
+        .checked_mul(size_of::<ChunkTickInput>())?
+        .checked_add(inputs.len().checked_mul(size_of::<ChunkTickBatch>())?)?
+        .checked_add(sample_capacity.checked_mul(size_of::<RandomTickSample>())?)?;
+    Some(TickBatchCost { bytes, samples })
+}
+
+fn sample_chunks(inputs: Vec<ChunkTickInput>, speed: i64) -> RegionTickBatch {
+    let mut samples = Vec::new();
+    let chunks = inputs
+        .into_iter()
+        .map(|input| {
+            let start = samples.len();
+            if input.random_rank.is_some() {
+                sample_seeded(&input.chunk, speed, input.seed, &mut samples);
+            }
+            ChunkTickBatch {
+                input,
+                samples: start..samples.len(),
+            }
+        })
+        .collect();
+    RegionTickBatch {
+        chunks,
+        samples,
+        memory_permit: None,
+    }
+}
+
+fn sample_with_permit(
+    inputs: Vec<ChunkTickInput>,
+    speed: i64,
+    memory_permit: TickBytePermit,
+) -> RegionTickBatch {
+    let mut batch = sample_chunks(inputs, speed);
+    batch.memory_permit = Some(memory_permit);
+    batch
+}
+
+async fn submit_tick(
+    owner: TickOwner,
+    inputs: Vec<ChunkTickInput>,
+    memory_permit: TickBytePermit,
+    cpu: &'static TickWorkerPool,
+    speed: i64,
+) -> Result<RegionTickBatch, SchedulerError> {
+    let route = owner.route();
+    let revision = owner.step(route, None, |_, token| token.revision())?;
+    let permit = cpu
+        .job_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| SchedulerError::Stopped)?;
+    let batch = cpu
+        .executor
+        .run(move || {
+            let _permit = permit;
+            sample_with_permit(inputs, speed, memory_permit)
+        })
+        .await?;
+    owner.step(route, Some(revision), |_, _| batch)
+}
+
+fn commit_ticks(
+    batch: &mut RegionTickBatch,
+    loaded: &LoadedChunks,
+    scheduled: &DashSet<Vector2<i32>>,
+    speed: i64,
+    ticks: &mut TickData,
+    locations: &mut [Option<(usize, usize)>],
+    region: usize,
+) {
+    for (index, chunk) in batch.chunks.iter_mut().enumerate() {
+        let input = &chunk.input;
+        if input.scheduled {
+            scheduled.remove(&input.position);
+        }
+        if let Some(current) = loaded.get(&input.position) {
+            if let Some(rank) = input.random_rank {
+                if !Arc::ptr_eq(current.value(), &input.chunk) {
+                    // A replaced chunk cannot use samples from the former instance.
+                    let start = batch.samples.len();
+                    sample_seeded(current.value(), speed, input.seed, &mut batch.samples);
+                    chunk.samples = start..batch.samples.len();
+                }
+                locations[rank] = Some((region, index));
+            }
+            if input.scheduled {
+                collect_scheduled(current.value(), scheduled, input.position, ticks);
+            }
+        }
+    }
+}
+
+fn sample_seeded(chunk: &ChunkData, speed: i64, seed: u64, output: &mut Vec<RandomTickSample>) {
+    let mut random = Xoroshiro::from_seed(seed);
+    sample_chunk(
+        chunk,
+        speed,
+        || u32::from_ne_bytes(random.next_i32().to_ne_bytes()),
+        output,
+    );
+}
+
+pub fn sample_chunk(
+    chunk: &ChunkData,
+    speed: i64,
+    mut random: impl FnMut() -> u32,
+    output: &mut Vec<RandomTickSample>,
+) {
+    let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
+    if mask == 0 {
+        return;
+    }
+    let sections = chunk
+        .section
+        .block_sections
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (i, section) in sections.iter().enumerate() {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let y_base = chunk.section.min_y + i as i32 * 16;
+        for _ in 0..speed {
+            let r = random();
+            let x = (r & 0xF) as usize;
+            let y = ((r >> 4) & 0xF) as usize;
+            let z = ((r >> 8) & 0xF) as usize;
+            let state = section.get(x, y, z);
+            let tick_block = has_random_ticks(state);
+            let tick_fluid = has_random_ticking_fluid(state);
+            if tick_block || tick_fluid {
+                output.push(RandomTickSample {
+                    position: BlockPos::new(
+                        chunk.x * 16 + x as i32,
+                        y_base + y as i32,
+                        chunk.z * 16 + z as i32,
+                    ),
+                    tick_block,
+                    tick_fluid,
+                });
+            }
+        }
+    }
+}
+
+pub fn step_scheduled(
+    loaded: &LoadedChunks,
+    scheduled: &DashSet<Vector2<i32>>,
+    position: Vector2<i32>,
+    ticks: &mut TickData,
+) {
+    // Producers insert after enqueueing. Removing before draining prevents losing their marker.
+    scheduled.remove(&position);
+    if let Some(chunk) = loaded.get(&position) {
+        collect_scheduled(chunk.value(), scheduled, position, ticks);
+    }
+}
+
+fn collect_scheduled(
+    chunk: &ChunkData,
+    scheduled: &DashSet<Vector2<i32>>,
+    position: Vector2<i32>,
+    ticks: &mut TickData,
+) {
+    ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
+    ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
+    if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
+        scheduled.insert(position);
+    }
+}
+
+impl Drop for RegionTickScheduler {
+    fn drop(&mut self) {
+        self.clear_owners();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        chunk::{
+            ChunkSections,
+            palette::{BiomePalette, BlockPalette},
+        },
+        tick::{ScheduledTick, TickPriority},
+    };
+    use pumpkin_data::{Block, fluid::Fluid};
+    use pumpkin_scheduler::{RegionDomainId, RegionRoute};
+    use std::time::Duration;
+
+    type Fixture = (
+        Arc<LoadedChunks>,
+        Arc<DashSet<Vector2<i32>>>,
+        FxHashSet<Vector2<i32>>,
+    );
+
+    fn fixture() -> Fixture {
+        let loaded = Arc::new(LoadedChunks::default());
+        let scheduled = Arc::new(DashSet::new());
+        let mut active = FxHashSet::default();
+        for (i, (x, z)) in [
+            (-65, 0),
+            (-1, -33),
+            (0, 0),
+            (31, 31),
+            (32, 32),
+            (64, 0),
+            (1000, -1000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut chunk = ChunkData::empty(x, z);
+            chunk.section = ChunkSections::from_palettes(
+                vec![
+                    BlockPalette::Homogeneous(Block::GRASS_BLOCK.default_state.id),
+                    BlockPalette::Homogeneous(Block::LAVA.default_state.id),
+                    BlockPalette::Homogeneous(Block::STONE.default_state.id),
+                ]
+                .into_boxed_slice(),
+                vec![BiomePalette::default(); 3].into_boxed_slice(),
+                -32,
+            );
+            chunk.block_ticks.schedule_tick(
+                &ScheduledTick {
+                    position: BlockPos::new(x * 16, 0, z * 16),
+                    value: &Block::STONE,
+                    delay: (i % 3) as u8,
+                    priority: if i % 2 == 0 {
+                        TickPriority::High
+                    } else {
+                        TickPriority::Low
+                    },
+                },
+                20 - i as u64,
+            );
+            chunk.fluid_ticks.schedule_tick(
+                &ScheduledTick {
+                    position: BlockPos::new(x * 16, 1, z * 16),
+                    value: &Fluid::LAVA,
+                    delay: (i % 2) as u8,
+                    priority: TickPriority::Normal,
+                },
+                i as u64,
+            );
+            let pos = Vector2::new(x, z);
+            loaded.insert(pos, Arc::new(chunk));
+            scheduled.insert(pos);
+            if i < 6 {
+                active.insert(pos);
+            }
+        }
+        scheduled.insert(Vector2::new(99, 99));
+        (loaded, scheduled, active)
+    }
+
+    fn replay(workers: usize, speed: i64, synchronous: bool) -> Vec<Vec<RandomTickSample>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (loaded, scheduled, active) = fixture();
+                let (reference_loaded, reference_scheduled, _) = fixture();
+                let scheduler = RegionTickScheduler::new();
+                let cpu = rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap();
+                let mut trace = Vec::new();
+                for tick in 0..5 {
+                    let seed = 123 + tick;
+                    let mut expected = TickData::default();
+                    let mut random = Xoroshiro::from_seed(seed);
+                    for pos in &active {
+                        sample_seeded(
+                            reference_loaded.get(pos).unwrap().value(),
+                            speed,
+                            u64::from_ne_bytes(random.next_i64().to_ne_bytes()),
+                            &mut expected.random_ticks,
+                        );
+                    }
+                    let positions: Vec<_> = reference_scheduled.iter().map(|pos| *pos).collect();
+                    for pos in positions {
+                        step_scheduled(&reference_loaded, &reference_scheduled, pos, &mut expected);
+                    }
+                    expected.block_ticks.sort_unstable();
+                    expected.fluid_ticks.sort_unstable();
+                    let actual = if synchronous {
+                        cpu.install(|| {
+                            scheduler.tick_sync(&loaded, &scheduled, &active, speed, seed)
+                        })
+                    } else {
+                        scheduler
+                            .tick(loaded.clone(), scheduled.clone(), &active, speed, seed)
+                            .await
+                    }
+                    .unwrap();
+                    assert_eq!(actual.random_ticks, expected.random_ticks);
+                    assert_eq!(actual.random_ticks.len(), 6 * 2 * speed as usize);
+                    let block_trace = |ticks: &TickData| {
+                        ticks
+                            .block_ticks
+                            .iter()
+                            .map(|tick| {
+                                (
+                                    tick.position,
+                                    tick.priority,
+                                    tick.sub_tick_order,
+                                    tick.value.id,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let fluid_trace = |ticks: &TickData| {
+                        ticks
+                            .fluid_ticks
+                            .iter()
+                            .map(|tick| {
+                                (
+                                    tick.position,
+                                    tick.priority,
+                                    tick.sub_tick_order,
+                                    tick.value.id,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(block_trace(&actual), block_trace(&expected));
+                    assert_eq!(fluid_trace(&actual), fluid_trace(&expected));
+                    let expected_blocks = [3, 2, 2, 0, 0];
+                    let expected_fluids = [4, 3, 0, 0, 0];
+                    assert_eq!(actual.block_ticks.len(), expected_blocks[tick as usize]);
+                    assert_eq!(actual.fluid_ticks.len(), expected_fluids[tick as usize]);
+                    trace.push(actual.random_ticks);
+                }
+                assert!(scheduled.is_empty());
+                scheduler.shutdown().await;
+                assert!(matches!(
+                    scheduler.tick(loaded, scheduled, &active, 7, 1).await,
+                    Err(SchedulerError::Stopped)
+                ));
+                trace
+            })
+    }
+
+    #[test]
+    fn replay_preserves_random_order_and_due_ticks_across_worker_counts() {
+        for speed in [7, 2048] {
+            let expected = replay(1, speed, false);
+            assert_eq!(expected, replay(4, speed, false));
+            assert_eq!(expected, replay(1, speed, true));
+            assert_eq!(expected, replay(4, speed, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_tick_leaves_due_work_for_the_next_attempt() {
+        let (loaded, scheduled, active) = fixture();
+        let scheduler = RegionTickScheduler::new();
+        assert!(matches!(
+            scheduler
+                .tick(loaded.clone(), scheduled.clone(), &active, i64::MAX, 1)
+                .await,
+            Err(SchedulerError::Backend(_))
+        ));
+        let ticks = scheduler
+            .tick(loaded, scheduled, &active, 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(ticks.block_ticks.len(), 3);
+        assert_eq!(ticks.fluid_ticks.len(), 4);
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reloaded_chunk_recomputes_samples_and_consumes_only_the_new_queues() {
+        let (loaded, scheduled, _) = fixture();
+        let position = Vector2::new(0, 0);
+        let old = loaded.get(&position).unwrap().value().clone();
+        let mut samples = Vec::new();
+        sample_seeded(&old, 1, 0, &mut samples);
+        let mut batch = RegionTickBatch {
+            chunks: vec![ChunkTickBatch {
+                input: ChunkTickInput {
+                    position,
+                    chunk: old.clone(),
+                    random_rank: Some(0),
+                    scheduled: true,
+                    seed: 0,
+                },
+                samples: 0..samples.len(),
+            }],
+            samples,
+            memory_permit: None,
+        };
+        let replacement = ChunkData::empty_sync(0, 0);
+        loaded.insert(position, replacement);
+        let mut ticks = TickData::default();
+        let mut locations = vec![None];
+        commit_ticks(
+            &mut batch,
+            &loaded,
+            &scheduled,
+            1,
+            &mut ticks,
+            &mut locations,
+            0,
+        );
+        assert!(batch.chunks[0].samples.is_empty());
+        assert!(ticks.block_ticks.is_empty());
+        assert!(old.block_ticks.has_ticks());
+        assert!(!scheduled.contains(&position));
+    }
+
+    #[tokio::test]
+    async fn leaving_and_reentering_a_cell_invalidates_its_former_owner() {
+        let (loaded, scheduled, active) = fixture();
+        let scheduler = RegionTickScheduler::new();
+        scheduler
+            .tick(loaded.clone(), scheduled.clone(), &active, 0, 1)
+            .await
+            .unwrap();
+        let cell = Vector2::new(0, 0);
+        let former = scheduler.owners.lock().unwrap()[&cell].clone();
+        scheduler
+            .tick(
+                Arc::new(LoadedChunks::default()),
+                Arc::new(DashSet::new()),
+                &FxHashSet::default(),
+                0,
+                1,
+            )
+            .await
+            .unwrap();
+        scheduler
+            .tick(loaded, scheduled, &active, 0, 1)
+            .await
+            .unwrap();
+        let current = scheduler.owners.lock().unwrap()[&cell].clone();
+        assert_ne!(former.route(), current.route());
+        assert!(matches!(
+            former.step(former.route(), None, |_, _| ()),
+            Err(SchedulerError::Stopped)
+        ));
+        assert!(matches!(
+            current.step(former.route(), None, |_, _| ()),
+            Err(SchedulerError::StaleRegion { .. })
+        ));
+        scheduler.shutdown().await;
+    }
+    #[tokio::test]
+    async fn shutdown_waits_for_pending_tick_to_commit() {
+        let cpu = TickWorkerPool::get().unwrap();
+        let permits = cpu
+            .job_slots
+            .clone()
+            .acquire_many_owned(cpu.max_concurrent_jobs as u32)
+            .await
+            .unwrap();
+        let (loaded, scheduled, active) = fixture();
+        let scheduler = Arc::new(RegionTickScheduler::new());
+        let work = scheduler.clone();
+        let pending =
+            tokio::spawn(async move { work.tick(loaded, scheduled, &active, 2048, 0).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while scheduler.region_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let stopping = scheduler.clone();
+        let shutdown = tokio::spawn(async move {
+            stopping.shutdown().await;
+        });
+        tokio::task::yield_now().await;
+        assert!(!shutdown.is_finished());
+        assert!(
+            scheduler
+                .run_serial(|| panic!("entered compatibility while a region tick was pending"))
+                .is_none()
+        );
+        drop(permits);
+        let ticks = tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ticks.block_ticks.len(), 3);
+        assert_eq!(ticks.fluid_ticks.len(), 4);
+        shutdown.await.unwrap();
+        assert_eq!(scheduler.region_count(), 0);
+    }
+    #[test]
+    fn retained_tick_bytes_survive_owner_retirement_until_the_job_finishes() {
+        let world = Arc::new(AtomicUsize::new(0));
+        let owner = RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(100),
+                generation: 1,
+            },
+            TickMemoryUsage::default(),
+        );
+        let permit = TickBytePermit::acquire(&world, &owner, REGION_BYTES).unwrap();
+        assert!(matches!(
+            TickBytePermit::acquire(&world, &owner, 1),
+            Err(SchedulerError::QueueBytesFull { .. })
+        ));
+        owner.stop();
+        assert_eq!(world.load(Ordering::Acquire), REGION_BYTES);
+        drop(permit);
+        assert_eq!(world.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn region_byte_rejection_cannot_consume_another_admitted_regions_ticks() {
+        let loaded = Arc::new(LoadedChunks::default());
+        let scheduled = Arc::new(DashSet::new());
+        let mut active = FxHashSet::default();
+        for (x, sections) in [(0, 1), (32, 3)] {
+            let mut chunk = ChunkData::empty(x, 0);
+            chunk.section = ChunkSections::new(sections, 0);
+            chunk.block_ticks.schedule_tick(
+                &ScheduledTick {
+                    position: BlockPos::new(x * 16, 0, 0),
+                    value: &Block::STONE,
+                    delay: 0,
+                    priority: TickPriority::Normal,
+                },
+                0,
+            );
+            let position = Vector2::new(x, 0);
+            loaded.insert(position, Arc::new(chunk));
+            scheduled.insert(position);
+            active.insert(position);
+        }
+        let scheduler = RegionTickScheduler::new();
+        assert!(matches!(
+            scheduler
+                .tick(loaded.clone(), scheduled.clone(), &active, 1_000_000, 0)
+                .await,
+            Err(SchedulerError::QueueBytesFull { .. })
+        ));
+        let ticks = scheduler
+            .tick(loaded, scheduled, &active, 0, 0)
+            .await
+            .unwrap();
+        assert_eq!(ticks.block_ticks.len(), 2);
+        scheduler.shutdown().await;
+    }
+}

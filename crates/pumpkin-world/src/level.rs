@@ -1,6 +1,8 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::coordination::{GeneratorSnapshot, WorldCoordinator};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
+use crate::tick::region::{RegionTickScheduler, sample_chunk, step_scheduled};
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
@@ -9,7 +11,6 @@ use crate::{
             Dirtiable, FileIO, LoadedData,
             file_manager::{ChunkFileManager, LevelFileIO},
         },
-        palette::has_random_ticking_fluid,
     },
     generation::get_world_gen_with_all_settings,
     tick::{OrderedTick, ScheduledTick, TickPriority, order},
@@ -21,7 +22,7 @@ use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
+use pumpkin_data::{Block, BlockStateId, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashSet};
@@ -89,6 +90,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) regions: Arc<crate::region::RegionDirectory>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
@@ -98,7 +100,8 @@ pub struct Level {
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
 
-    pub world_gen: ArcSwap<WorldGenerator>,
+    coordinator: WorldCoordinator,
+    region_tick_scheduler: Option<RegionTickScheduler>,
 
     /// Handles runtime lighting updates
     pub light_engine: DynamicLightEngine,
@@ -126,13 +129,14 @@ pub struct Level {
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+#[derive(Default)]
 pub struct TickData {
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RandomTickSample {
     pub position: BlockPos,
     pub tick_block: bool,
@@ -165,13 +169,43 @@ impl Level {
 
     /// Opens a level with the generator selected by the caller.
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder_with_generator(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
         generator: Option<&Generator>,
+    ) -> Arc<Self> {
+        Self::open(level_config, root_folder, seed, dimension, generator, None)
+    }
+
+    /// Opens a level with its generator configured before any chunks start loading.
+    #[must_use]
+    pub fn from_root_folder_with_world_gen(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Arc<WorldGenerator>,
+    ) -> Arc<Self> {
+        Self::open(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            None,
+            Some(generator),
+        )
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn open(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+        prepared: Option<Arc<WorldGenerator>>,
     ) -> Arc<Self> {
         crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
@@ -250,16 +284,18 @@ impl Level {
         }
 
         let seed = Seed(seed as u64);
-        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen_with_all_settings(
-            seed,
-            dimension,
-            is_flat,
-            flat_layers,
-            flat_biome,
-            generator_settings_name.as_deref(),
-            biome_source.as_ref(),
-            structure_overrides.as_deref(),
-        ));
+        let world_gen: Arc<WorldGenerator> = prepared.unwrap_or_else(|| {
+            Arc::from(get_world_gen_with_all_settings(
+                seed,
+                dimension,
+                is_flat,
+                flat_layers,
+                flat_biome,
+                generator_settings_name.as_deref(),
+                biome_source.as_ref(),
+                structure_overrides.as_deref(),
+            ))
+        });
         if let Some(cache) = world_gen.global_structure_cache() {
             cache.ensure_strongholds_generated();
         }
@@ -317,7 +353,10 @@ impl Level {
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
-            world_gen: ArcSwap::new(world_gen),
+            coordinator: WorldCoordinator::new(world_gen),
+            region_tick_scheduler: level_config
+                .region_tick_scheduler
+                .then(RegionTickScheduler::new),
             level_folder,
             lighting_config: level_config.lighting,
             light_engine: DynamicLightEngine::new(),
@@ -326,6 +365,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            regions: Arc::default(),
             loaded_entity_chunks: Arc::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
@@ -368,13 +408,76 @@ impl Level {
             .and_then(Weak::upgrade)
     }
 
-    pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) {
-        self.world_gen.store(generator);
+    /// Commits a generator change from a synchronous caller.
+    /// Async callers should use `update_world_gen` to avoid blocking a runtime worker.
+    pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) -> Result<(), String> {
+        let runtime = self.world_runtime()?;
+        let update = self.update_world_gen(None, move |_| Ok((generator, ())));
+        match tokio::runtime::Handle::try_current() {
+            Ok(current)
+                if current.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread =>
+            {
+                Err("synchronous generator changes require a multithreaded runtime".to_string())
+            }
+            Ok(_) => tokio::task::block_in_place(|| runtime.block_on(update)),
+            Err(_) => runtime.block_on(update),
+        }
+    }
+
+    fn world_runtime(&self) -> Result<tokio::runtime::Handle, String> {
+        self.rt_handle
+            .get()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .ok_or_else(|| "world coordination requires an active runtime".to_string())
+    }
+
+    /// Queues a generator configuration update on this world's scheduler.
+    ///
+    /// Compile the generator before calling this method. An expected revision rejects
+    /// the update if its source configuration has changed in the meantime.
+    pub async fn update_world_gen<T: Send + 'static>(
+        &self,
+        expected_revision: Option<u64>,
+        update: impl FnOnce(&Arc<WorldGenerator>) -> Result<(Arc<WorldGenerator>, T), String>
+        + Send
+        + 'static,
+    ) -> Result<T, String> {
+        self.coordinator
+            .update(&self.world_runtime()?, expected_revision, update)
+            .await
+    }
+
+    /// Changes shared world settings while excluding generator updates and unloading.
+    /// The operation must not call plugins, wait for work, or call this method recursively.
+    pub fn coordinate_world_sync<T>(&self, operation: impl FnOnce() -> T) -> Result<T, String> {
+        self.coordinator.coordinate(operation)
+    }
+
+    /// Limits queued compilation work, then applies the result on the world's scheduler.
+    /// Cancelling the caller does not free a compilation slot until the worker finishes.
+    /// Unloading or a changed configuration can prevent the result from being applied.
+    pub async fn prepare_world_gen_update<P: Send + 'static, T: Send + 'static>(
+        &self,
+        expected_revision: Option<u64>,
+        prepare: impl FnOnce() -> Result<P, String> + Send + 'static,
+        update: impl FnOnce(&Arc<WorldGenerator>, P) -> Result<(Arc<WorldGenerator>, T), String>
+        + Send
+        + 'static,
+    ) -> Result<T, String> {
+        self.coordinator
+            .prepare_update(&self.world_runtime()?, expected_revision, prepare, update)
+            .await
     }
 
     #[must_use]
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
-        self.world_gen.load_full()
+        self.coordinator.snapshot().generator.clone()
+    }
+
+    #[must_use]
+    pub fn world_gen_snapshot(&self) -> Arc<GeneratorSnapshot> {
+        self.coordinator.snapshot()
     }
 
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
@@ -417,8 +520,13 @@ impl Level {
     }
 
     pub async fn shutdown(&self) {
+        self.regions.close_and_wait().await;
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
+        self.coordinator.stop();
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            scheduler.shutdown().await;
+        }
         self.cancel_token.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
@@ -630,88 +738,58 @@ impl Level {
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
     ) -> TickData {
-        let samples_per_section = random_tick_speed.max(0);
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            match scheduler.tick_sync(
+                &self.loaded_chunks,
+                &self.chunks_with_scheduled_ticks,
+                active_chunks,
+                random_tick_speed.max(0),
+                rand::random(),
+            ) {
+                Ok(ticks) => return ticks,
+                Err(err) => warn!("Failed to collect region ticks before commit: {err}"),
+            }
+            return scheduler
+                .run_serial(|| self.get_tick_data_serial(active_chunks, random_tick_speed))
+                .unwrap_or_default();
+        }
+        self.get_tick_data_serial(active_chunks, random_tick_speed)
+    }
 
+    fn get_tick_data_serial(
+        &self,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+        random_tick_speed: i64,
+    ) -> TickData {
         let mut ticks = TickData {
-            block_ticks: Vec::new(),
-            fluid_ticks: Vec::new(),
             random_ticks: Vec::with_capacity(active_chunks.len() * 3),
+            ..TickData::default()
         };
-
-        // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
-                let chunk = chunk.value();
-                let chunk_x_base = chunk.x * 16;
-                let chunk_z_base = chunk.z * 16;
-                let section_count = chunk.section.count;
-
-                // Use the bitmask to skip sections
-                let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
-                if mask != 0 {
-                    let sections = chunk
-                        .section
-                        .block_sections
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let min_y = chunk.section.min_y;
-
-                    for i in 0..section_count {
-                        if (mask & (1 << i)) == 0 {
-                            continue;
-                        }
-                        let y_base = min_y + (i as i32 * 16);
-                        for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
-                            let x_offset = (r & 0xF) as usize;
-                            let z_offset = (r >> 8 & 0xF) as usize;
-                            let y_in_section = ((r >> 4) & 0xF) as usize;
-
-                            let block_state_id = sections[i].get(x_offset, y_in_section, z_offset);
-                            let tick_block = has_random_ticks(block_state_id);
-                            let tick_fluid = has_random_ticking_fluid(block_state_id);
-                            if tick_block || tick_fluid {
-                                ticks.random_ticks.push(RandomTickSample {
-                                    position: BlockPos::new(
-                                        chunk_x_base + x_offset as i32,
-                                        y_base + y_in_section as i32,
-                                        chunk_z_base + z_offset as i32,
-                                    ),
-                                    tick_block,
-                                    tick_fluid,
-                                });
-                            }
-                        }
-                    }
-                }
+                sample_chunk(
+                    chunk.value(),
+                    random_tick_speed.max(0),
+                    rand::random,
+                    &mut ticks.random_ticks,
+                );
             }
         }
-
-        // 2. Process chunks with scheduled ticks
-        // We collect keys first to avoid holding DashSet shard lock while accessing loaded_chunks (deadlock risk)
-        let scheduled_chunk_pos: Vec<_> = self
+        let scheduled: Vec<_> = self
             .chunks_with_scheduled_ticks
             .iter()
-            .map(|p| *p)
+            .map(|pos| *pos)
             .collect();
-        for pos in scheduled_chunk_pos {
-            if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                let chunk = chunk.value();
-                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
-
-                // Remove from set if it no longer has ticks
-                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
-                }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
-            }
+        for pos in scheduled {
+            step_scheduled(
+                &self.loaded_chunks,
+                &self.chunks_with_scheduled_ticks,
+                pos,
+                &mut ticks,
+            );
         }
-
         ticks.block_ticks.sort_unstable();
         ticks.fluid_ticks.sort_unstable();
-
         ticks
     }
 
@@ -772,6 +850,7 @@ impl Level {
         }
         let chunk = self.fetch_chunk(pos).await;
         if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+            self.regions.chunk_changed(pos);
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -804,6 +883,29 @@ impl Level {
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+    }
+
+    #[must_use]
+    pub fn regions(&self) -> &crate::region::RegionDirectory {
+        &self.regions
+    }
+
+    /// Publishes region membership between synchronous gameplay phases.
+    pub async fn maintain_regions(&self) -> Result<(), pumpkin_scheduler::SchedulerError> {
+        self.regions
+            .maintain(|position| self.is_chunk_loaded(&position))
+            .await
+    }
+
+    /// Updates the region map for these loaded chunks before gameplay locks their regions.
+    pub async fn maintain_regions_for(
+        &self,
+        chunks: impl IntoIterator<Item = Vector2<i32>>,
+    ) -> Result<(), pumpkin_scheduler::SchedulerError> {
+        for chunk in chunks {
+            self.regions.chunk_changed(chunk);
+        }
+        self.maintain_regions().await
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
@@ -1124,9 +1226,8 @@ impl Level {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
         let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
-            let world_gen = self.world_gen.load();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
+            let world_gen = self.world_gen();
+            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &*world_gen else {
                 return Box::new([]);
             };
             let references = crate::ProtoChunk::structure_references_in_chunk(
@@ -1273,6 +1374,43 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn region_tick_bridge_drains_due_work_once_through_region_owners() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            region_tick_scheduler: true,
+            ..LevelConfig::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let active: FxHashSet<_> = [Vector2::new(-33, 0), Vector2::new(32, 0)]
+            .into_iter()
+            .collect();
+        for pos in &active {
+            level
+                .loaded_chunks
+                .insert(*pos, ChunkData::empty_sync(pos.x, pos.y));
+            level.schedule_block_tick(
+                &Block::STONE,
+                BlockPos::new(pos.x * 16, 0, pos.y * 16),
+                0,
+                TickPriority::Normal,
+            );
+        }
+        let first = level.get_tick_data(&active, 0);
+        assert_eq!(first.block_ticks.len(), 2);
+        assert_eq!(
+            level.region_tick_scheduler.as_ref().unwrap().region_count(),
+            2
+        );
+        assert!(level.get_tick_data(&active, 0).block_ticks.is_empty());
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {

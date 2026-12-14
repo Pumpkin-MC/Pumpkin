@@ -7,6 +7,7 @@ use pumpkin_util::{
 };
 
 pub mod order;
+pub mod region;
 pub mod scheduler;
 
 const MAX_TICK_DELAY: usize = 1 << 8;

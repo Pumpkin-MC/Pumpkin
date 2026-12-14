@@ -1,6 +1,8 @@
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{EdgeKey, NodeKey};
+use crate::coordination::GeneratorSnapshot;
 use slotmap::Key;
+use std::sync::Arc;
 
 pub struct ChunkHolder {
     pub target_stage: StagedChunkEnum,
@@ -11,6 +13,7 @@ pub struct ChunkHolder {
     pub dependency_stage: StagedChunkEnum,
     pub current_stage: StagedChunkEnum,
     pub chunk: Option<Chunk>,
+    pub generator: Option<Arc<GeneratorSnapshot>>,
     pub occupied: NodeKey,
     pub occupied_by: EdgeKey,
     pub public: bool,
@@ -24,6 +27,7 @@ impl Default for ChunkHolder {
             dependency_stage: StagedChunkEnum::None,
             current_stage: StagedChunkEnum::None,
             chunk: None,
+            generator: None,
             occupied: NodeKey::null(),
             occupied_by: EdgeKey::null(),
             public: false,
