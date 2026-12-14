@@ -24,6 +24,7 @@ use wasmtime::{
 use super::{
     DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
     RuntimeSpawner, SpawnError, SpawnFuture,
+    chain::{ReentryContext, scope},
 };
 
 struct TestHostState;
@@ -841,6 +842,74 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
     for store in [driver, other] {
         store
             .shutdown(|_| Box::pin(async move { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_of_a_finished_root_waits_for_admission() {
+    let policy = LegacySyncReentry::new();
+    let finished = legacy_store(test_store(), &policy).await;
+    let holder = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+
+    // A job that outlived its root (cancelled waiter, abandoned call) still holds this copy.
+    let stale = finished
+        .call_guest(|_| Box::pin(async { Ok(ReentryContext::current()) }))
+        .await
+        .expect("finished root")
+        .expect("a guest call runs in a chain");
+
+    let holding = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (started, done) = (Arc::clone(&holding), Arc::clone(&release));
+    let holder_call = holder.clone();
+    let root = tokio::spawn(async move {
+        holder_call
+            .call_guest(move |_| {
+                Box::pin(async move {
+                    started.notify_one();
+                    done.notified().await;
+                    Ok(())
+                })
+            })
+            .await
+    });
+    holding.notified().await;
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let entered_in_guest = Arc::clone(&entered);
+    let other_call = other.clone();
+    let stale_call = scope(
+        stale,
+        other_call.call_guest(move |_| {
+            Box::pin(async move {
+                entered_in_guest.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }),
+    );
+    tokio::pin!(stale_call);
+    assert!(
+        timeout(Duration::from_millis(100), &mut stale_call)
+            .await
+            .is_err(),
+        "a context whose root ended entered while another root held the admission"
+    );
+    assert!(!entered.load(Ordering::SeqCst));
+
+    release.notify_one();
+    root.await.expect("holder task").expect("holder root");
+    timeout(Duration::from_secs(2), stale_call)
+        .await
+        .expect("stale context call after the holder released")
+        .expect("stale context call failed");
+    assert!(entered.load(Ordering::SeqCst));
+
+    for store in [finished, holder, other] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
             .await
             .expect("shut down test store");
     }

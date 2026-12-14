@@ -25,10 +25,14 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
+    /// Chain of the root that holds the permit, 0 while free. A copied context
+    /// stays valid only as long as its root.
+    active_chain: AtomicU64,
     gate: Arc<Semaphore>,
 }
 
 pub struct RootAdmissionGuard {
+    state: Arc<RootAdmissionState>,
     context: ReentryContext,
     acquired_at: Instant,
     permit: Option<OwnedSemaphorePermit>,
@@ -40,6 +44,7 @@ impl RootAdmission {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
+                active_chain: AtomicU64::new(0),
                 gate: Arc::new(Semaphore::new(1)),
             }),
         }
@@ -56,6 +61,7 @@ impl RootAdmission {
 
     pub fn admits(&self, context: ReentryContext) -> bool {
         context.admission_id == self.state.id
+            && context.chain_id == self.state.active_chain.load(Ordering::Acquire)
     }
 
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
@@ -80,7 +86,12 @@ impl RootAdmission {
             "Acquired legacy Wasm plugin root admission"
         );
 
+        self.state
+            .active_chain
+            .store(context.chain_id, Ordering::Release);
+
         Ok(RootAdmissionGuard {
+            state: Arc::clone(&self.state),
             context,
             acquired_at,
             permit: Some(permit),
@@ -101,6 +112,13 @@ impl Drop for RootAdmissionGuard {
             wasm_plugin_chain_id = self.context.chain_id,
             wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
             "Releasing legacy Wasm plugin root admission"
+        );
+        // Before the permit: the next root must not see this chain as active.
+        let _ = self.state.active_chain.compare_exchange(
+            self.context.chain_id,
+            0,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
         );
         drop(self.permit.take());
     }
