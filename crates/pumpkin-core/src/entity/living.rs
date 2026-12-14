@@ -2260,9 +2260,11 @@ impl LivingEntity {
 
                 let mut velo = self.entity.velocity.load();
 
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                if let Some(mob) = caller.get_mob() {
+                    mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                } else {
+                    velo.y += 0.04;
+                }
 
                 self.entity.velocity.store(velo);
             } else if (on_ground || in_water && fluid_height <= swim_height)

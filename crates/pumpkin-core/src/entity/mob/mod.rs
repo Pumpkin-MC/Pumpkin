@@ -2363,6 +2363,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn on_jump_from_ground(&self) {}
 
+    /// Vanilla `jumpInLiquid`. `only_lava` is false when the mob also touches water.
+    fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, _only_lava: bool) {
+        velocity.y += self.fluid_jump_velocity();
+    }
+
     fn travel_in_water(&self, caller: &dyn EntityBase, gravity: f64, falling: bool) {
         self.get_mob_entity()
             .living_entity

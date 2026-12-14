@@ -124,6 +124,11 @@ pub trait CubeMob: Mob {
     fn get_jump_delay(&self) -> i32 {
         self.get_random().random_range(0..20) + 10
     }
+
+    /// How much of the target squish is left after a tick.
+    fn squish_decay(&self) -> f32 {
+        0.6
+    }
 }
 
 /// Registers the move control, goals and targets shared by slimes and magma cubes.
@@ -362,7 +367,8 @@ pub fn tick_cube_mob(cube: &dyn CubeMob) {
     }
 
     data.was_on_ground.store(on_ground, Ordering::Relaxed);
-    data.target_squish.store(data.target_squish.load() * 0.6);
+    data.target_squish
+        .store(data.target_squish.load() * cube.squish_decay());
 }
 
 pub struct CubeMobMoveControl {

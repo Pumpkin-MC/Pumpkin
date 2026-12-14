@@ -228,3 +228,41 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
     })?;
     Ok(())
 }
+
+pub(super) async fn test_magma_cube_leaps_in_lava(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(ARENA_SIZE, 7, ARENA_SIZE).await?;
+    test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
+        .await?;
+    for (x, y, z) in
+        (2..=6).flat_map(|x| (1..=5).flat_map(move |y| (2..=6).map(move |z| (x, y, z))))
+    {
+        let wall = x == 2 || x == 6 || z == 2 || z == 6;
+        test.set_block_default(
+            &BlockPos::new(x, y, z),
+            if wall { &Block::STONE } else { &Block::LAVA },
+        )
+        .await?;
+    }
+
+    let handle = test
+        .spawn_entity("minecraft:magma_cube", Vector3::new(4.5, 2.5, 4.5))
+        .await?;
+    let magma_cube = server_world(&test)?
+        .get_entity_by_id(handle.entity_id())
+        .ok_or_else(|| GameTestError::World("Spawned magma cube is missing".to_string()))?;
+    cube(magma_cube.as_ref())?.set_size(2, true);
+
+    // Swimming up like other mobs never gets faster than about 0.04.
+    let surface = test.absolute_vec(Vector3::new(0.0, 4.0, 0.0)).y;
+    test.succeed_when(move |test| {
+        let magma_cube = magma_cube.clone();
+        async move {
+            let entity = magma_cube.get_entity();
+            test.assert_true(
+                entity.pos.load().y < surface && entity.velocity.load().y > 0.1,
+                "The magma cube has not leapt up inside the lava",
+            )
+        }
+    })?;
+    Ok(())
+}

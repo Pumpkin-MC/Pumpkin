@@ -1,6 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::{attributes::Attributes, sound::Sound};
+use pumpkin_util::math::vector3::Vector3;
+use rand::RngExt;
 
 use crate::entity::{
     Entity, EntityBase,
@@ -49,7 +51,7 @@ impl CubeMob for MagmaCubeEntity {
         let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
         let living = &self.get_mob_entity().living_entity;
         living.set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
-        living.set_attribute_base(&Attributes::ARMOR, f64::from(actual_size * 3));
+        living.set_attribute_base(&Attributes::ARMOR, f64::from(size.saturating_mul(3)));
     }
 
     fn can_deal_damage(&self) -> bool {
@@ -58,6 +60,14 @@ impl CubeMob for MagmaCubeEntity {
 
     fn get_attack_damage(&self) -> f32 {
         self.slime.get_attack_damage() + 2.0
+    }
+
+    fn get_jump_delay(&self) -> i32 {
+        (self.get_random().random_range(0..20) + 10) * 4
+    }
+
+    fn squish_decay(&self) -> f32 {
+        0.9
     }
 }
 
@@ -104,7 +114,7 @@ impl Mob for MagmaCubeEntity {
         &self,
         passenger: &dyn crate::entity::EntityBase,
         index: usize,
-    ) -> Option<pumpkin_util::math::vector3::Vector3<f64>> {
+    ) -> Option<Vector3<f64>> {
         self.slime.mob_passenger_attachment_point(passenger, index)
     }
 
@@ -135,6 +145,23 @@ impl Mob for MagmaCubeEntity {
 
     fn on_jump_from_ground(&self) {
         cube_mob::jump_from_ground(self);
+        let velocity = &self.get_entity().velocity;
+        velocity.store(
+            velocity
+                .load()
+                .add_raw(0.0, f64::from(self.get_size() as f32 * 0.1), 0.0),
+        );
+    }
+
+    fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, only_lava: bool) {
+        if only_lava {
+            velocity.y = f64::from(0.22 + self.get_size() as f32 * 0.05);
+            self.get_entity()
+                .velocity_dirty
+                .store(true, Ordering::SeqCst);
+        } else {
+            velocity.y += self.fluid_jump_velocity();
+        }
     }
 
     fn post_tick(&self) {
@@ -155,5 +182,43 @@ impl Mob for MagmaCubeEntity {
 
     fn mob_push(&self, entity: &dyn EntityBase) {
         cube_mob::push(self, entity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::entity::EntityType;
+
+    use super::*;
+    use crate::entity::ai::test_support::world;
+
+    #[tokio::test]
+    async fn jumps_grow_with_the_size() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cube = MagmaCubeEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::MAGMA_CUBE,
+        ));
+        cube.set_size(4, true);
+        cube.on_jump_from_ground();
+        let from_ground = cube.get_entity().velocity.load().y;
+        let mut in_lava = Vector3::new(0.0, -1.0, 0.0);
+        cube.jump_in_liquid(&mut in_lava, true);
+        let mut in_water = Vector3::default();
+        cube.jump_in_liquid(&mut in_water, false);
+        let delays: Vec<_> = (0..200).map(|_| cube.get_jump_delay()).collect();
+        world.level.shutdown().await;
+
+        assert!((from_ground - 0.82).abs() < 1.0e-6);
+        assert!((in_lava.y - 0.42).abs() < 1.0e-6);
+        assert!((in_water.y - 0.04).abs() < 1.0e-6);
+        assert!(
+            delays
+                .iter()
+                .all(|delay| (40..=116).contains(delay) && delay % 4 == 0)
+        );
+        Ok(())
     }
 }
