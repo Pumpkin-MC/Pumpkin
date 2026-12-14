@@ -166,7 +166,8 @@ pub struct LivingEntity {
     pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
-    pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
+    pub(crate) equipment_attribute_modifier_ids:
+        std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
 }
 
 pub(crate) fn is_allowed_by_team_rules(

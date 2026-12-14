@@ -5,23 +5,24 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 
-use crate::entity::living::LivingEntity;
 use crate::entity::EntityBase;
+use crate::entity::living::LivingEntity;
 use std::sync::atomic::Ordering;
 
 use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use super::{
-    AttributeInstance, attribute_modifier_slot_matches, attributes_by_id, get_attribute_behaviour, Modifier, ModifierOperation, ModifierSpec, bedrock_attribute_update,
-    bedrock_synced_attributes, java_attribute_update,
+    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_modifier_slot_matches,
+    attributes_by_id, bedrock_attribute_update, bedrock_synced_attributes, get_attribute_behaviour,
+    java_attribute_update,
 };
-use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
 use crate::plugin::api::events::entity::{
     AttributeAction, AttributeCause, AttributeItemCause, EntityAttributeChangeEvent,
 };
+use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
 
 impl LivingEntity {
     /// Applies item `attribute_modifiers` for the given slots and notifies clients.

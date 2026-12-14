@@ -378,16 +378,25 @@ const BEDROCK_ATTRIBUTE_NAMES: &[(&Attributes, &str)] = &[
     (&Attributes::MOVEMENT_SPEED, "minecraft:movement"),
     (&Attributes::ATTACK_DAMAGE, "minecraft:attack_damage"),
     (&Attributes::FOLLOW_RANGE, "minecraft:follow_range"),
-    (&Attributes::KNOCKBACK_RESISTANCE, "minecraft:knockback_resistance"),
+    (
+        &Attributes::KNOCKBACK_RESISTANCE,
+        "minecraft:knockback_resistance",
+    ),
     (&Attributes::LUCK, "minecraft:luck"),
     (&Attributes::JUMP_STRENGTH, "minecraft:horse.jump_strength"),
     (
         &Attributes::SPAWN_REINFORCEMENTS,
         "minecraft:zombie.spawn_reinforcements",
     ),
-    (&Attributes::FRICTION_MODIFIER, "minecraft:friction_modifier"),
+    (
+        &Attributes::FRICTION_MODIFIER,
+        "minecraft:friction_modifier",
+    ),
     (&Attributes::BOUNCINESS, "minecraft:bounciness"),
-    (&Attributes::AIR_DRAG_MODIFIER, "minecraft:air_drag_modifier"),
+    (
+        &Attributes::AIR_DRAG_MODIFIER,
+        "minecraft:air_drag_modifier",
+    ),
 ];
 
 /// Bedrock name of `attribute`, `None` for a Java-only one.
@@ -667,7 +676,12 @@ mod tests {
             &Attributes::SCALE,
             &Attributes::WATER_MOVEMENT_EFFICIENCY,
         ] {
-            assert_eq!(bedrock_attribute_name(java_only), None, "{}", java_only.name);
+            assert_eq!(
+                bedrock_attribute_name(java_only),
+                None,
+                "{}",
+                java_only.name
+            );
         }
         let mut names: Vec<&str> = BEDROCK_ATTRIBUTE_NAMES
             .iter()

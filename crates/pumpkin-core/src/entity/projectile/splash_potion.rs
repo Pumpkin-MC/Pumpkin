@@ -428,8 +428,16 @@ mod tests {
 
     #[test]
     fn splash_strength_uses_the_gap_between_boxes() {
-        let potion = BoundingBox::new(Vector3::new(-0.125, 0.0, -0.125), Vector3::new(0.125, 0.25, 0.125));
-        let target_at = |x: f64| BoundingBox::new(Vector3::new(x - 0.3, 0.0, -0.3), Vector3::new(x + 0.3, 1.8, 0.3));
+        let potion = BoundingBox::new(
+            Vector3::new(-0.125, 0.0, -0.125),
+            Vector3::new(0.125, 0.25, 0.125),
+        );
+        let target_at = |x: f64| {
+            BoundingBox::new(
+                Vector3::new(x - 0.3, 0.0, -0.3),
+                Vector3::new(x + 0.3, 1.8, 0.3),
+            )
+        };
         assert_eq!(splash_scale(&potion, &target_at(0.3)), Some(1.0));
         // The centre is 2.425 away but the gap is 2.0.
         assert_eq!(splash_scale(&potion, &target_at(2.425)), Some(0.5));
