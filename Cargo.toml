@@ -121,7 +121,7 @@ assert_is_empty = "allow"
 version = "0.3.0+26.4-26.70"
 edition = "2024"
 rust-version = "1.97"
-license = "GPL-3.0"
+license = "GPL-3.0-only"
 
 [profile.release]
 lto = true
