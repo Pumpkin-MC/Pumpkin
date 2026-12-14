@@ -126,9 +126,15 @@ impl BlockBehaviour for LeavesBlock {
             };
             // Removed, not broken. Vanilla drops first; removing first keeps a drop listener
             // from replacing the leaf before it's gone.
-            args.world
-                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
-            drop_rolled_loot(args.world, args.block, args.position, true, &params, items);
+            if args
+                .world
+                .set_block_state_if(args.position, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                    id == state_id
+                })
+                .is_some()
+            {
+                drop_rolled_loot(args.world, args.block, args.position, true, &params, items);
+            }
         }
     }
 

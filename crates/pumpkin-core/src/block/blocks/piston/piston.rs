@@ -150,7 +150,9 @@ impl PistonBlock {
                     format!("{dir:?}"),
                     affected,
                 );
-            if world.fire_block_event(pos, block, event).is_none() {
+            if world.fire_block_event(pos, block, event).is_none()
+                || world.get_block_state_id(pos) != state.id
+            {
                 return false;
             }
 
@@ -234,7 +236,9 @@ impl PistonBlock {
             format!("{dir:?}"),
             pulled_blocks,
         );
-        if world.fire_block_event(pos, block, event).is_none() {
+        if world.fire_block_event(pos, block, event).is_none()
+            || world.get_block_state_id(pos) != state.id
+        {
             return false;
         }
 

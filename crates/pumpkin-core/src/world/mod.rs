@@ -3392,22 +3392,7 @@ impl World {
         let biome = self.get_biome(&top_pos);
 
         if self.should_freeze_at(biome, &below_pos) {
-            let allow = self.server.upgrade().is_none_or(|server| {
-                let mut event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                    self.clone(),
-                    below_pos,
-                    &Block::ICE,
-                );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                !event.cancelled
-            });
-            if allow {
-                self.set_block_state(
-                    &below_pos,
-                    Block::ICE.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
-            }
+            crate::block::fluid::form_from_fluid(self, &below_pos, &Block::WATER, &Block::ICE);
         }
 
         if !self.is_raining() {
@@ -3433,18 +3418,15 @@ impl World {
                 Some(Block::SNOW.default_state.id)
             };
             if let Some(new_state_id) = next_snow_state {
-                let allow = self.server.upgrade().is_none_or(|server| {
-                    let mut event =
-                        crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                            self.clone(),
-                            top_pos,
-                            &Block::SNOW,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    !event.cancelled
-                });
-                if allow {
-                    self.set_block_state(&top_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                    self.clone(),
+                    top_pos,
+                    &Block::SNOW,
+                );
+                if self.fire_block_event(&top_pos, top_block, event).is_some() {
+                    self.set_block_state_if(&top_pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                        id == top_state_id
+                    });
                 }
             }
         }
@@ -7842,6 +7824,7 @@ impl World {
     where
         E: crate::plugin::api::events::Payload + crate::plugin::api::events::Cancellable + 'static,
     {
+        // TODO: skip the state reads when no handler listens; this runs on every fluid spread.
         let state_id = self.get_block_state_id(position);
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);

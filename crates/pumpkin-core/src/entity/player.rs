@@ -2258,6 +2258,8 @@ impl Player {
         if current.are_equal(before) {
             return Some(after.clone());
         }
+        // TODO: a listener that put a new stack of the same item in the slot is taken for an
+        // edit and still shrinks; telling them apart needs a slot revision.
         let only_shrunk = after.is_empty() || after.are_items_and_components_equal(before);
         if !only_shrunk || current.item != before.item || after.item_count >= before.item_count {
             return None;
@@ -4190,7 +4192,7 @@ impl Player {
     }
 
     /// Clears normal and delayed mining state and stops its break animation, without sending
-    /// block updates.
+    /// block updates. Call it before the player leaves its world, the stop goes there.
     pub(crate) fn reset_mining(&self) {
         let world = self.world();
         if self.has_delayed_destroy.swap(false, Ordering::Relaxed) {
