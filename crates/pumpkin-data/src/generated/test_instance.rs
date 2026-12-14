@@ -609,6 +609,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:simulated_player_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_lifecycle.json"
         )),
+        "pumpkin:simulated_player_slot_change_stops_item_use" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_slot_change_stops_item_use.json"
+        )),
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
         )),
@@ -997,6 +1000,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",
         "pumpkin:simulated_player_lifecycle",
+        "pumpkin:simulated_player_slot_change_stops_item_use",
         "pumpkin:sleep_skips_daytime_thunderstorm",
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_pushed_up_launches_entities",

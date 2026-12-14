@@ -6914,9 +6914,8 @@ impl World {
         }
         if is_new_block
             && old_block != &Block::CREAKING_HEART
-            && old_block.default_state.block_entity_type != u16::MAX
-            && old_block.default_state.block_entity_type
-                != new_block.default_state.block_entity_type
+            && old_block.has_block_entity()
+            && old_block.block_entity_type != new_block.block_entity_type
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
@@ -6946,7 +6945,7 @@ impl World {
             );
         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && is_new_block
-            && new_block.default_state.block_entity_type != u16::MAX
+            && new_block.has_block_entity()
             && self.get_block_entity(position).is_none()
             && let Some(entity) =
                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
@@ -7169,7 +7168,7 @@ impl World {
         let block_entity = cause
             .filter(|_| heart.is_none())
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block_state.block_entity_type != u16::MAX)
+            .filter(|_| broken_block.has_block_entity())
             .and_then(|player| {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
@@ -8539,7 +8538,7 @@ impl World {
                     relative.y,
                     relative.z as usize,
                 )?;
-                if state.to_state().block_entity_type == u16::MAX {
+                if !state.to_block().has_block_entity() {
                     return None;
                 }
                 self.promote_block_entity(chunk, pos).or_else(|| {
