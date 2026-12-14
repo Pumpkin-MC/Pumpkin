@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -337,10 +338,9 @@ fn in_cloud(cloud: Vector3<f64>, target: Vector3<f64>, radius: f32) -> bool {
 }
 
 impl EntityBase for AreaEffectCloudEntity {
-    fn ignores_piston_push(&self) -> bool {
-        true
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
     }
-
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn init_data_tracker(&self) {

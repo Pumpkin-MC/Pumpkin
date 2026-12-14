@@ -127,6 +127,7 @@ impl SpawnRuleLevel for World {
 
 /// State shared by every mob of one spawn group (vanilla `SpawnGroupData`).
 pub enum SpawnGroupData {
+    WolfPack(pumpkin_data::wolf_variant::WolfVariant),
     Ageable {
         group_size: u32,
         should_spawn_baby: bool,
@@ -234,7 +235,8 @@ impl MobEntity {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EntitySpawnReason {
     Natural,
-    ChunkGeneration,
+    /// The biome at the spawn position is only available in the generation region.
+    ChunkGeneration(&'static Biome),
     Spawner,
     Structure,
     Breeding,

@@ -232,6 +232,9 @@ pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound)
         || entity
             .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
             .is_some_and(|spawner| spawner.delay_changed(saved))
+        || entity
+            .downcast_ref::<piston::PistonBlockEntity>()
+            .is_some_and(|moving| moving.progress_changed(saved))
 }
 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).

@@ -2113,6 +2113,42 @@ pub trait Mob: EntityBase + Send + Sync {
             && self.can_use_slot(slot)
     }
 
+    fn equip_body_armor(&self, player: &Arc<Player>, stack: &mut ItemStack) {
+        let mob = self.get_mob_entity();
+        let living = &mob.living_entity;
+        let equipped = stack.copy_with_count(1);
+        {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if equipment
+                .equipment
+                .get(&EquipmentSlot::BODY)
+                .is_some_and(|item| {
+                    !item.is_empty() && self.is_equippable_in_slot(item, &EquipmentSlot::BODY)
+                })
+            {
+                return;
+            }
+            equipment.put(&EquipmentSlot::BODY, equipped.clone());
+        };
+        mob.set_guaranteed_drop(&EquipmentSlot::BODY);
+        stack.decrement_unless_creative(player.gamemode.load(), 1);
+        let equip_sound = equipped
+            .get_data_component::<EquippableImpl>()
+            .and_then(|equippable| equippable.equip_sound.clone());
+        living.send_equipment_changes(&[(EquipmentSlot::BODY, equipped)]);
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if let Some(sound) = equip_sound
+            && !entity.is_silent()
+        {
+            world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
+        }
+        world.emit_game_event(GameEvent::Equip.name(), entity.pos.load());
+    }
+
     fn is_saddled(&self) -> bool {
         self.get_mob_entity()
             .living_entity

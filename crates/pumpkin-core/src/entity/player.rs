@@ -102,13 +102,33 @@ impl JavaPlayer<'_> {
     }
 
     pub fn set_scoreboard(&self, scoreboard: Option<Scoreboard>) {
-        *self
-            .0
+        let player = self.0;
+        let world = player.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = player
             .custom_scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            scoreboard.map(CustomScoreboard::Java);
-        self.0.send_scoreboard();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = match custom.as_ref() {
+            Some(CustomScoreboard::Java(board)) => board,
+            Some(CustomScoreboard::Bedrock(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
+            _ => &shared,
+        };
+        if player.can_receive_scoreboard_updates() {
+            previous.remove_from_java_player(player);
+            scoreboard
+                .as_ref()
+                .unwrap_or(&shared)
+                .send_to_player(player);
+        }
+        *custom = scoreboard.map(CustomScoreboard::Java);
     }
 
     pub fn reset_scoreboard(&self) {
@@ -142,13 +162,41 @@ impl BedrockPlayer<'_> {
     }
 
     pub fn set_scoreboard(&self, scoreboard: Option<BedrockScoreboard>) {
-        *self
-            .0
+        let player = self.0;
+        let world = player.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = player
             .custom_scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            scoreboard.map(CustomScoreboard::Bedrock);
-        self.0.send_scoreboard();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ready = player.can_receive_scoreboard_updates();
+        match custom.as_ref() {
+            Some(CustomScoreboard::Bedrock(previous)) => {
+                if ready && let Some(client) = player.client.bedrock() {
+                    previous.remove_from_bedrock_client(client);
+                }
+            }
+            Some(CustomScoreboard::Java(_)) if scoreboard.is_none() => {
+                *custom = None;
+                return;
+            }
+            None if scoreboard.is_none() => return,
+            _ => {
+                if ready && let Some(client) = player.client.bedrock() {
+                    shared.remove_from_bedrock_client(client);
+                }
+            }
+        }
+        *custom = scoreboard.map(CustomScoreboard::Bedrock);
+        if ready {
+            match custom.as_ref() {
+                Some(CustomScoreboard::Bedrock(board)) => board.send_to_player(player),
+                _ => shared.send_to_player(player),
+            }
+        }
     }
 
     pub fn reset_scoreboard(&self) {
@@ -344,7 +392,7 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -4231,6 +4279,10 @@ impl Player {
         on_ground: bool,
         horizontal_collision: bool,
     ) {
+        // Vanilla `setOnGroundWithMovement` / `doCheckFallDamage`
+        self.living_entity
+            .entity
+            .check_supporting_block(self, on_ground, movement);
         // Vanilla `handlePlayerKnownMovement`
         let last_move = self.living_entity.entity.movement.swap(movement);
         if self.is_flying()
@@ -4244,7 +4296,7 @@ impl Player {
             && on_ground
             && fall_distance > 0.0
         {
-            let pos = self.living_entity.entity.get_pos_with_y_offset(0.2).0;
+            let pos = self.living_entity.entity.get_on_pos_legacy();
             let on_state = self.world().get_block_state(&pos);
             let centered = Vector3::new(
                 f64::from(pos.0.x) + 0.5,
@@ -4998,6 +5050,14 @@ impl Player {
     }
 
     pub fn reset_scoreboard(&self) {
+        if let Some(java) = self.as_java() {
+            java.reset_scoreboard();
+            return;
+        }
+        if let Some(bedrock) = self.as_bedrock() {
+            bedrock.reset_scoreboard();
+            return;
+        }
         *self
             .custom_scoreboard
             .lock()
@@ -5005,11 +5065,115 @@ impl Player {
         self.send_scoreboard();
     }
 
+    /// Locks the plugin's Java scoreboard, switching from the shared board on first use.
+    pub fn lock_or_create_java_scoreboard(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        self.lock_or_create_scoreboard(CustomScoreboard::Java(Scoreboard::new()))
+    }
+
+    /// Locks the plugin's Bedrock scoreboard, switching from the shared board on first use.
+    pub fn lock_or_create_bedrock_scoreboard(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        self.lock_or_create_scoreboard(CustomScoreboard::Bedrock(BedrockScoreboard::default()))
+    }
+
+    fn lock_or_create_scoreboard(
+        &self,
+        board: CustomScoreboard,
+    ) -> std::sync::MutexGuard<'_, Option<CustomScoreboard>> {
+        let kind = std::mem::discriminant(&board);
+        let matches_board = |custom: &Option<CustomScoreboard>| {
+            custom
+                .as_ref()
+                .is_some_and(|existing| std::mem::discriminant(existing) == kind)
+        };
+        let custom = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches_board(&custom) {
+            return custom;
+        }
+        drop(custom);
+
+        // Shared broadcasts hold this lock while checking each player's custom board.
+        let world = self.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches_board(&custom) {
+            if self.can_receive_scoreboard_updates() {
+                if self.client.java().is_some() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Java(_)) => shared.remove_from_java_player(self),
+                        (Some(CustomScoreboard::Java(previous)), CustomScoreboard::Bedrock(_)) => {
+                            previous.remove_from_java_player(self);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
+                    }
+                } else if let Some(client) = self.client.bedrock() {
+                    match (custom.as_ref(), &board) {
+                        (_, CustomScoreboard::Bedrock(_)) => {
+                            shared.remove_from_bedrock_client(client);
+                        }
+                        (Some(CustomScoreboard::Bedrock(previous)), CustomScoreboard::Java(_)) => {
+                            previous.remove_from_bedrock_client(client);
+                            shared.send_to_player(self);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            *custom = Some(board);
+        }
+        custom
+    }
+
+    pub(crate) fn uses_shared_java_scoreboard(&self) -> bool {
+        self.client.java().is_some()
+            && !matches!(
+                *self
+                    .custom_scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(CustomScoreboard::Java(_))
+            )
+    }
+
+    pub(crate) fn uses_shared_bedrock_scoreboard(&self) -> bool {
+        self.client.bedrock().is_some()
+            && !matches!(
+                *self
+                    .custom_scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(CustomScoreboard::Bedrock(_))
+            )
+    }
+
+    pub(crate) fn can_receive_scoreboard_updates(&self) -> bool {
+        self.world()
+            .server
+            .upgrade()
+            .is_none_or(|server| server.has_scoreboard_recipient(self))
+    }
+
     pub fn send_scoreboard(&self) {
         let guard = self
             .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.can_receive_scoreboard_updates() {
+            return;
+        }
         match guard.as_ref() {
             Some(CustomScoreboard::Java(custom))
                 if matches!(self.client.as_ref(), ClientPlatform::Java(_)) =>
@@ -8161,80 +8325,6 @@ impl Player {
         }
     }
 
-    /// Returns the main non-air `BlockPos` underneath the player.
-    pub fn get_supporting_block_pos(&self) -> Option<BlockPos> {
-        let entity = self.get_entity();
-        let entity_pos = entity.pos.load();
-        let aabb = entity.bounding_box.load();
-        let world = self.world();
-
-        // Create the thin bounding box directly underneath the entity's feet
-        let footprint = BoundingBox::new(
-            Vector3::new(aabb.min.x, aabb.min.y - 1.0e-6, aabb.min.z),
-            Vector3::new(aabb.max.x, aabb.min.y, aabb.max.z),
-        );
-
-        let min_pos = footprint.min_block_pos();
-        let max_pos = footprint.max_block_pos();
-
-        let mut closest_candidate = None;
-        let mut min_dist_sq = f64::MAX;
-
-        // Iterate through candidates
-        for pos in BlockPos::iterate(min_pos, max_pos) {
-            let (_, state) = world.get_block_and_state(&pos);
-
-            // Only consider physical blocks
-            if state.is_air() {
-                continue;
-            }
-
-            // Calculate distance squared from the block's center to the entity's position
-            let block_center_x = f64::from(pos.0.x) + 0.5;
-            let block_center_y = f64::from(pos.0.y) + 0.5;
-            let block_center_z = f64::from(pos.0.z) + 0.5;
-
-            let dx = block_center_x - entity_pos.x;
-            let dy = block_center_y - entity_pos.y;
-            let dz = block_center_z - entity_pos.z;
-            let dist_sq = dx * dx + dy * dy + dz * dz;
-
-            // Pick the block with the smallest distance
-            if dist_sq < min_dist_sq {
-                min_dist_sq = dist_sq;
-                closest_candidate = Some(pos);
-            } else if (dist_sq - min_dist_sq).abs() < f64::EPSILON {
-                // If the distance is the same, pick the block with the smallest y, then z, then x
-                if let Some(best_pos) = closest_candidate {
-                    let is_smaller = pos.0.y < best_pos.0.y
-                        || (pos.0.y == best_pos.0.y && pos.0.z < best_pos.0.z)
-                        || (pos.0.y == best_pos.0.y
-                            && pos.0.z == best_pos.0.z
-                            && pos.0.x < best_pos.0.x);
-
-                    if is_smaller {
-                        closest_candidate = Some(pos);
-                    }
-                }
-            }
-        }
-
-        // Return the closest block if we found one
-        if closest_candidate.is_some() {
-            return closest_candidate;
-        }
-
-        // Fallback to the block directly underneath the player's position if no candidates were found
-        let fallback_pos = BlockPos::new(
-            entity_pos.x.floor() as i32,
-            (entity_pos.y - 0.2).floor() as i32,
-            entity_pos.z.floor() as i32,
-        );
-
-        let state = world.get_block_state(&fallback_pos);
-        (!state.is_air()).then_some(fallback_pos)
-    }
-
     pub fn get_command_source(self: &Arc<Self>, server: &Arc<Server>) -> CommandSource {
         CommandSender::Player(self.clone()).into_source(server)
     }
@@ -8498,6 +8588,13 @@ impl NBTStorageInit for EnderChestInventory {}
 impl EntityBase for Player {
     fn get_gravity(&self) -> f64 {
         self.living_entity.get_gravity()
+    }
+
+    /// The client moves the player itself; only pistons and shulkers move it on the server.
+    fn move_by(&self, _caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        if mover != MoverType::SelfMove {
+            self.apply_pushed_move(mover, motion);
+        }
     }
 
     fn can_hit(&self) -> bool {

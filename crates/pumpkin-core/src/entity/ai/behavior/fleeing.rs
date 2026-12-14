@@ -1,8 +1,6 @@
 use pumpkin_data::entity::EntityType;
 
-use crate::entity::ai::goal::avoid_entity::{
-    AvoidEntityGoal, ThreatFilter, ThreatSelector, not_spectator,
-};
+use crate::entity::ai::goal::avoid_entity::{AvoidEntityGoal, ThreatSelector, not_spectator};
 use crate::entity::ai::goal::goal_selector::GoalSelector;
 use crate::entity::ai::goal::revenge::MobFilter;
 use crate::entity::ai::target_match::TargetMatch;
@@ -18,7 +16,7 @@ pub struct Flee {
     sprint_speed: f64,
     when: Option<MobFilter>,
     keep_when: bool,
-    confirm: Option<ThreatFilter>,
+    confirm: Option<ThreatSelector>,
     selector: Option<ThreatSelector>,
     drop_target: bool,
 }
@@ -70,7 +68,7 @@ impl Flee {
 
     /// See [`AvoidEntityGoal::confirmed_by`].
     #[must_use]
-    pub const fn confirmed_by(mut self, filter: ThreatFilter) -> Self {
+    pub const fn confirmed_by(mut self, filter: ThreatSelector) -> Self {
         self.confirm = Some(filter);
         self
     }
