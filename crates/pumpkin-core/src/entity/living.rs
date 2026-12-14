@@ -411,12 +411,8 @@ impl LivingEntity {
         }
     }
 
-    const PREVENT_AREA_FALL_DAMAGE_BLOCKS: [&'static Block; 4] = [
-        &Block::COBWEB,
-        &Block::LADDER,
-        &Block::POWDER_SNOW,
-        &Block::SLIME_BLOCK,
-    ];
+    const PREVENT_AREA_FALL_DAMAGE_BLOCKS: [&'static Block; 3] =
+        [&Block::COBWEB, &Block::LADDER, &Block::POWDER_SNOW];
 
     fn hurt_sound_for_entity(entity_type: &'static EntityType) -> Sound {
         entity_type.hurt_sound.unwrap_or(Sound::EntityGenericHurt)
@@ -2152,7 +2148,7 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
     }
 
-    fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
+    pub(crate) fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
         let final_gravity = if self.entity.has_no_gravity() {
             0.0
         } else {
@@ -2241,33 +2237,25 @@ impl LivingEntity {
         }
 
         if self.jumping.load(SeqCst) && should_swim_in_fluids {
-            let in_lava = self.entity.touching_lava.load(SeqCst);
-
-            let in_water = self.entity.touching_water.load(SeqCst);
-
-            let fluid_height = if in_lava {
-                self.entity.lava_height.load()
-            } else {
-                self.entity.water_height.load()
-            };
-
-            let swim_height = self.get_swim_height();
-
             let on_ground = self.entity.on_ground.load(SeqCst);
-
-            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
-                // Swim upward
-
+            let threshold = if on_ground {
+                self.get_swim_height()
+            } else {
+                0.0
+            };
+            let in_lava = self.entity.lava_height.load() > threshold;
+            let in_water = self.entity.water_height.load() > threshold;
+            if in_water || in_lava {
                 let mut velo = self.entity.velocity.load();
 
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                if let Some(mob) = caller.get_mob() {
+                    mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                } else {
+                    velo.y += 0.04;
+                }
 
                 self.entity.velocity.store(velo);
-            } else if (on_ground || in_water && fluid_height <= swim_height)
-                && self.jumping_cooldown.load(SeqCst) == 0
-            {
+            } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
                 self.jump(caller);
 
                 self.jumping_cooldown.store(10, SeqCst);
@@ -2292,7 +2280,7 @@ impl LivingEntity {
             self.travel(caller);
         }
 
-        let suffocating = self.entity.tick_block_collisions(caller);
+        let suffocating = self.entity.apply_effects_from_blocks(caller);
 
         if suffocating && self.entity.pose.load() != EntityPose::Sleeping {
             caller.damage(caller, 1.0, DamageType::IN_WALL);
@@ -2399,6 +2387,14 @@ impl LivingEntity {
         f64::from((1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0))
     }
 
+    /// Vanilla `LivingEntity.getAirDrag`.
+    pub(crate) fn get_air_drag(&self, caller: &dyn EntityBase) -> f64 {
+        Self::compute_modified_friction(
+            if caller.is_flutterer() { 0.91 } else { 0.98 },
+            self.get_attribute_value(&Attributes::AIR_DRAG_MODIFIER) as f32,
+        )
+    }
+
     /// `getFrictionInfluencedSpeed`.
     pub(crate) fn friction_influenced_speed(speed: f64, block_friction: f64) -> f64 {
         if block_friction > Self::FRICTION_SPEED_THRESHOLD {
@@ -2412,8 +2408,9 @@ impl LivingEntity {
         if self.entity.on_ground.load(Relaxed) {
             Self::compute_modified_friction(
                 self.entity
-                    .get_block_with_y_offset(0.500_001)
-                    .1
+                    .world
+                    .load()
+                    .get_block(&self.entity.get_block_pos_below_that_affects_my_movement())
                     .slipperiness,
                 self.get_attribute_value(&Attributes::FRICTION_MODIFIER) as f32,
             )
@@ -2666,10 +2663,10 @@ impl LivingEntity {
             let x_hit = (velo.x - moved.x).abs() >= 1.0e-5;
             let z_hit = (velo.z - moved.z).abs() >= 1.0e-5;
             if x_hit || z_hit {
-                let bounce = if self.entity.is_sneaking() {
+                let bounce = if caller.is_suppressing_bounce() {
                     0.0
                 } else {
-                    -self.get_attribute_value(&Attributes::BOUNCINESS)
+                    -super::bouncy::entity_bounciness(caller)
                 };
                 if x_hit {
                     velo.x *= bounce;
@@ -2799,8 +2796,12 @@ impl LivingEntity {
         }
     }
 
-    fn jump(&self, caller: &dyn EntityBase) {
+    pub(super) fn jump(&self, caller: &dyn EntityBase) {
         let mob = caller.get_mob();
+        if let Some(cube) = mob.and_then(crate::entity::mob::Mob::as_cube_mob) {
+            crate::entity::mob::cube_mob::jump_from_ground(cube);
+            return;
+        }
         self.jump_from_ground(mob.map_or(1.0, crate::entity::mob::Mob::jump_power_multiplier));
         if let Some(mob) = mob {
             mob.on_jump_from_ground();
@@ -2886,7 +2887,7 @@ impl LivingEntity {
                 return;
             }
             let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_pos_with_y_offset(0.2).0);
+            let block = world.get_block(&self.entity.get_on_pos_legacy());
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
@@ -3233,7 +3234,13 @@ impl LivingEntity {
                 }
             }
 
-            self.reset_effects_and_attributes();
+            // Vanilla keeps the effects until the removal, where split cubes copy them.
+            if dyn_self
+                .get_mob()
+                .is_none_or(|mob| mob.as_cube_mob().is_none())
+            {
+                self.reset_effects_and_attributes();
+            }
         }
     }
 
@@ -3336,7 +3343,25 @@ impl LivingEntity {
                     player.send_system_message(&final_death_message);
                 }
             }
-        } else if self.entity.custom_name.load().is_some() {
+            return;
+        }
+
+        if show_death_messages
+            && let Some(owner) = dyn_self
+                .get_mob()
+                .and_then(|mob| mob.as_tamable())
+                .and_then(super::passive::tamable::TamableAnimal::get_owner)
+            && let Some(server) = world.server.upgrade()
+            && let Some(player) = server.get_player_by_uuid(owner)
+        {
+            player.send_system_message(&Self::get_death_message(
+                dyn_self,
+                damage_type,
+                source,
+                cause,
+            ));
+        }
+        if self.entity.custom_name.load().is_some() {
             let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
             tracing::info!(
                 "Named entity {} died: {}",
@@ -3450,9 +3475,8 @@ impl LivingEntity {
                 .map(|mob| mob.death_loot_table_seed.load(Relaxed))
                 .filter(|seed| *seed != 0)
                 .unwrap_or_else(rand::random);
-            let pos = self.entity.block_pos.load();
             for stack in crate::world::loot::generate_loot_from_handle(&loot_table, seed, params) {
-                world.drop_stack(&pos, stack);
+                self.entity.spawn_at_location(stack);
             }
         }
     }
@@ -3937,7 +3961,6 @@ impl LivingEntity {
             return false;
         }
         if result != DamageResult::Untouched {
-            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
             if result == DamageResult::Broken {
                 world.send_entity_status(
                     &self.entity,
@@ -3945,6 +3968,8 @@ impl LivingEntity {
                     ActorEventID::None,
                 );
             }
+            // The client looks up the old stack when handling the break event.
+            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
         }
         *expected = updated;
         result != DamageResult::Broken && !expected.is_empty()
@@ -4157,9 +4182,9 @@ impl LivingEntity {
         Self::death_sound_for_entity(self.entity.entity_type)
     }
 
-    fn hurt_sound(&self, entity: &dyn EntityBase) -> Sound {
+    fn hurt_sound(&self, entity: &dyn EntityBase, damage_type: DamageType) -> Sound {
         if let Some(sound_source) = entity.get_mob().and_then(|x| x.as_custom_sound())
-            && let Some(audio) = sound_source.hurt_sound()
+            && let Some(audio) = sound_source.hurt_sound_for_damage(damage_type)
         {
             return audio;
         }
@@ -4763,7 +4788,7 @@ impl LivingEntity {
                 mob.reset_ambient_sound_time();
             }
             if !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_HURT_SOUND) {
-                self.make_voice_sound(caller, self.hurt_sound(caller));
+                self.make_voice_sound(caller, self.hurt_sound(caller, damage_type));
             }
             self.play_secondary_hurt_sound(caller, damage_type);
         }
@@ -5085,7 +5110,7 @@ impl EntityBase for LivingEntity {
                 }
             }
 
-            let suffocating = self.entity.tick_block_collisions(caller);
+            let suffocating = self.entity.apply_effects_from_blocks(caller);
             // Vanilla `LivingEntity.isInWall`: sleeping entities are never in a wall.
             if suffocating
                 && !caller
@@ -5113,40 +5138,6 @@ impl EntityBase for LivingEntity {
             }
         } else if self.is_auto_spin_attack() {
             self.stop_auto_spin_attack();
-        }
-
-        // Fetch supporting blocks for players or other entities
-        let supporting_pos = caller.get_player().map_or_else(
-            || self.entity.get_supporting_block_pos(),
-            super::player::Player::get_supporting_block_pos,
-        );
-
-        // Notify the block under the entity each tick if a supporting block position is found
-        if caller.is_affected_by_blocks()
-            && let Some(supporting) = supporting_pos
-        {
-            let world = self.entity.world.load_full();
-            let (block, state) = world.get_block_and_state(&supporting);
-
-            world
-                .block_registry
-                .on_entity_step(block, &world, caller, &supporting, state, false);
-
-            // Check slightly below supporting_pos for additional supporting blocks (blocks under carpets and the like)
-            if !block.is_solid() {
-                let below_supporting = supporting.down();
-                let (below_block, below_state) = world.get_block_and_state(&below_supporting);
-
-                // If block is not air, notify it as well
-                world.block_registry.on_entity_step(
-                    below_block,
-                    &world,
-                    caller,
-                    &below_supporting,
-                    below_state,
-                    true, // below supporting block
-                );
-            }
         }
 
         let current_block_pos = self.entity.block_pos.load();
