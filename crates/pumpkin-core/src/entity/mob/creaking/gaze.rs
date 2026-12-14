@@ -98,7 +98,7 @@ impl CreakingEntity {
         eligible && self.is_looking_at_me(player)
     }
 
-    fn check_can_move(&self, world: &World) -> bool {
+    fn check_can_move(&self, world: &World) -> (bool, Option<i32>) {
         let active = self.is_active();
         let mut has_potential_target = false;
         for player in self.potential_targets() {
@@ -107,19 +107,22 @@ impl CreakingEntity {
                 continue;
             }
             if active {
-                return false;
+                return (false, None);
             }
+            let viewer_id = player.get_entity().entity_id;
             let result = self.mob_entity.change_brain_target(
                 self,
                 Some(player),
                 TargetReason::ClosestPlayer,
             );
             if !self.is_live_in_world(world) {
-                return self.can_move();
+                return (self.can_move(), None);
             }
             if result != BrainCallbackResult::Interrupted && self.mob_entity.get_target().is_some()
             {
-                return !self.update_active_state(world, true, Sound::EntityCreakingActivate);
+                let activated =
+                    self.update_active_state(world, true, Sound::EntityCreakingActivate);
+                return (!activated, Some(viewer_id));
             }
         }
 
@@ -134,7 +137,7 @@ impl CreakingEntity {
                 self.update_active_state(world, false, Sound::EntityCreakingDeactivate);
             }
         }
-        true
+        (true, None)
     }
 
     fn update_active_state(&self, world: &World, active: bool, sound: Sound) -> bool {
@@ -161,31 +164,38 @@ impl CreakingEntity {
 
     pub(super) fn update_gaze(&self) {
         let world = self.get_entity().world.load_full();
-        let was_active = self.is_active();
-        let now_can_move = self.check_can_move(&world);
+        let (now_can_move, activating_player) = self.check_can_move(&world);
         if now_can_move == self.can_move() || !self.is_live_in_world(&world) {
             return;
         }
+        // Only the initiating gaze can ignore a disguise on the activation tick.
+        let still_valid = || {
+            if !self.is_live_in_world(&world) {
+                return false;
+            }
+            let watched = self.is_active()
+                && self.potential_targets().any(|player| {
+                    self.is_watching(&player, true)
+                        || (Some(player.get_entity().entity_id) == activating_player
+                            && self.is_watching(&player, false))
+                });
+            watched != now_can_move
+        };
         self.emit_entity_action();
-        if !self.is_live_in_world(&world) {
-            return;
-        }
-        // A listener can turn a watcher away. Do not repeat target or activation events.
-        let watched = self.is_active()
-            && self
-                .potential_targets()
-                .any(|player| self.is_watching(&player, was_active));
-        if watched == now_can_move {
+        if !still_valid() {
             return;
         }
         self.bedrock_sound(if now_can_move { "unfreeze" } else { "freeze" });
+        if !still_valid() {
+            return;
+        }
         if now_can_move {
             self.make_sound(Sound::EntityCreakingUnfreeze);
         } else {
             self.mob_entity.stop_in_place();
             self.make_sound(Sound::EntityCreakingFreeze);
         }
-        if self.is_live_in_world(&world) {
+        if still_valid() {
             self.set_can_move(now_can_move);
         }
     }
@@ -390,6 +400,70 @@ mod tests {
         creaking.set_tearing_down();
         pose(CreakingState::Twitching);
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn distant_watcher_keeps_creaking_frozen_after_activation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let position = Vector3::new(8.5, 64.0, 14.5);
+        world.level.loaded_chunks.insert(
+            position.to_block_pos().chunk_position(),
+            ChunkData::empty_sync(0, 0),
+        );
+        let near = server
+            .spawn_simulated_player(
+                &world,
+                "Near",
+                position.add_raw(0.0, 0.0, -4.0),
+                GameMode::Survival,
+            )
+            .await?;
+        let far = server
+            .spawn_simulated_player(
+                &world,
+                "Far",
+                position.add_raw(0.0, 0.0, -13.0),
+                GameMode::Survival,
+            )
+            .await?;
+        for viewer in [near.player(), far.player()] {
+            viewer.get_entity().head_yaw.store(0.0);
+            viewer.get_entity().pitch.store(0.0);
+        }
+        let creaking =
+            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+        world.add_entity_silent(creaking.clone());
+        creaking.mob_entity.with_brain(creaking.as_ref(), |brain| {
+            brain.set(types::NEAREST_PLAYERS, vec![far.player().clone()]);
+        });
+        creaking.update_gaze();
+        assert!(!creaking.is_active());
+        let observer = Arc::new(GazeObserver {
+            turn_away: Some(near.player().clone()),
+            ..Default::default()
+        });
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        creaking.mob_entity.with_brain(creaking.as_ref(), |brain| {
+            brain.set(
+                types::NEAREST_PLAYERS,
+                vec![near.player().clone(), far.player().clone()],
+            );
+        });
+        creaking.update_gaze();
+        assert_eq!(observer.actions.load(Relaxed), 2);
+        assert!(creaking.is_active());
+        assert!(!creaking.can_move());
+        server.shutdown().await;
         Ok(())
     }
 

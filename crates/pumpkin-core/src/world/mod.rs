@@ -677,28 +677,19 @@ impl World {
             &mut newly_active,
         );
 
-        for pos in newly_active {
-            loaded_for_poi.insert(pos);
-            if self.level.is_chunk_loaded(&pos) && tracker.loaded_active_chunks.insert(pos) {
-                migrations.push(pos);
+        // An active position can unload and reload between drains. Deduplicate only
+        // within this pass so the replacement chunk gets its own migration.
+        for change in self.level.loaded_chunk_changes() {
+            if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
+                newly_active.push(pos);
             }
         }
-        for change in self.level.loaded_chunk_changes() {
-            match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
-                    loaded_for_poi.insert(pos);
-                    if active_chunks.contains(&pos)
-                        && self.level.is_chunk_loaded(&pos)
-                        && tracker.loaded_active_chunks.insert(pos)
-                    {
-                        migrations.push(pos);
-                    }
-                }
-                pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
-                    if !self.level.is_chunk_loaded(&pos) {
-                        tracker.loaded_active_chunks.remove(&pos);
-                    }
-                }
+        for pos in newly_active {
+            if loaded_for_poi.insert(pos)
+                && active_chunks.contains(&pos)
+                && self.level.is_chunk_loaded(&pos)
+            {
+                migrations.push(pos);
             }
         }
         let activated = migrations.len();
@@ -6880,7 +6871,7 @@ impl World {
         self: &Arc<Self>,
         position: &BlockPos,
         change: BlockChange,
-        block_state_id: BlockStateId,
+        mut block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
         let replaced_block_state_id = change.previous;
@@ -6900,7 +6891,9 @@ impl World {
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
                 return replaced_block_state_id;
             };
-            if current != block_state_id {
+            if current.to_block() != new_block
+                || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
+            {
                 // The nested write only saw the intermediate state, not the outgoing heart.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
@@ -6912,6 +6905,8 @@ impl World {
                 }
                 return replaced_block_state_id;
             }
+            // A same-block update skips placement, so finish it with the latest state.
+            block_state_id = current;
         }
         if is_new_block
             && old_block != &Block::CREAKING_HEART
@@ -8780,21 +8775,36 @@ impl World {
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
-        if self
-            .level
-            .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
-                chunk
-                    .pending_block_entities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(block_pos, nbt.clone());
-                chunk.mark_dirty(true);
-            })
-            .is_some()
-        {
-            self.pending_block_entity_migrations
-                .push(block_pos.chunk_position());
-        }
+        self.store_block_entity_nbt(block_pos, nbt, None);
+    }
+
+    fn store_block_entity_nbt(
+        &self,
+        block_pos: BlockPos,
+        nbt: &NbtCompound,
+        expected: Option<&Arc<dyn BlockEntity>>,
+    ) {
+        let chunk_pos = block_pos.chunk_position();
+        self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let mut pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A listener or a concurrent removal can detach the entity during serialization.
+            if let Some(expected) = expected
+                && !self
+                    .get_live_block_entity(&block_pos)
+                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
+            {
+                return;
+            }
+            pending.insert(block_pos, nbt.clone());
+            chunk
+                .block_entity_snapshot_revision
+                .fetch_add(1, Ordering::Release);
+            chunk.mark_dirty(true);
+            self.pending_block_entity_migrations.push(chunk_pos);
+        });
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
@@ -8910,7 +8920,7 @@ impl World {
             block_pos,
             block_entity_nbt.as_ref(),
         ) {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
+            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
@@ -10567,6 +10577,73 @@ mod tests {
             .downcast_ref::<CreakingHeartBlockEntity>()
             .ok_or("wrong original type")?;
         assert!(!original.destroy_protector(&world, None, None, None));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn heart_replacement_keeps_the_updated_furnace_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::FurnaceLikeProperties;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk.clone());
+        world.set_block_state(
+            &pos,
+            Block::CREAKING_HEART.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let detached = world.get_block_entity(&pos).ok_or("missing heart")?;
+        let furnace = Block::FURNACE.default_state.id;
+        let change = world
+            .write_block_state_if(&pos, furnace, |_| true)
+            .ok_or("missing chunk")?;
+        let mut props = FurnaceLikeProperties::from_state_id(furnace);
+        props.lit = true;
+        let lit = props.to_state_id(&Block::FURNACE);
+        world.set_block_state(&pos, lit, BlockFlags::NOTIFY_ALL);
+        world.on_block_state_set(&pos, change, furnace, BlockFlags::NOTIFY_ALL);
+        assert_eq!(world.get_block_state_id(&pos), lit);
+        let placed = world.get_live_block_entity(&pos).ok_or("missing furnace")?;
+        assert_eq!(placed.resource_location(), "minecraft:furnace");
+
+        // A late migration snapshot must not restore the removed heart.
+        world.update_block_entity(&detached);
+        assert!(
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&pos)
+                .is_none_or(|nbt| nbt.get_string("id") == Some(placed.resource_location()))
+        );
+        // A listener that placed a whole new furnace already initialized its inventory.
+        world.set_block_state(
+            &pos,
+            Block::CREAKING_HEART.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let change = world
+            .write_block_state_if(&pos, furnace, |_| true)
+            .ok_or("missing chunk")?;
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&pos, lit, BlockFlags::NOTIFY_ALL);
+        let nested = world
+            .get_live_block_entity(&pos)
+            .ok_or("missing nested furnace")?;
+        world.on_block_state_set(&pos, change, furnace, BlockFlags::NOTIFY_ALL);
+        assert!(
+            world
+                .get_live_block_entity(&pos)
+                .is_some_and(|live| std::sync::Arc::ptr_eq(&live, &nested))
+        );
         world.level.shutdown().await;
         Ok(())
     }
