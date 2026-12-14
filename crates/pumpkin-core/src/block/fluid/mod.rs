@@ -21,10 +21,8 @@ use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
-/// Fires `BlockFormEvent` for the fluid block at `pos` turning into `formed`, and places the
-/// listener's block only if the fluid is still in the state it had. Returns `None` once it is
-/// placed, else whether the fluid is still there: a listener's edit that keeps it lets it flow
-/// on, while a cancel or a replacement stops it.
+/// Fires `BlockFormEvent` and places the listener's block if the fluid is unchanged.
+/// Returns `None` once placed, else whether the fluid is still there.
 pub(crate) fn form_from_fluid(
     world: &Arc<World>,
     pos: &BlockPos,
