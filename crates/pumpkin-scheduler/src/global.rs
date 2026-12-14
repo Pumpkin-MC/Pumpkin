@@ -43,6 +43,7 @@ struct Shared {
     wake: AtomicWaker,
     owner: Arc<()>,
     config: SchedulerConfig,
+    domain: ExecutionDomain,
 }
 
 impl Shared {
@@ -81,22 +82,22 @@ impl ArcWake for TaskSignal {
     }
 }
 
-/// Global domain scheduler with bounded admission, driven by one injected executor task
+/// A bounded queue of global tasks, polled by an executor supplied by the application.
 ///
-/// Admission and wakeups append to a FIFO queue. Each turn polls one future
-/// once; a pending task releases the domain until it is woken. Duplicate wakes
-/// coalesce, including wakes during a poll. Nested calls use the same queue and
-/// capacity as roots, so an awaiting parent does not prevent its child running
+/// Tasks and wakeups are added to a FIFO queue. Each poll advances one task. If a task
+/// returns `Pending`, the scheduler can poll another task until the first is woken. Duplicate
+/// wakeups are combined, including wakeups during a poll. Child tasks share the queue and its
+/// capacity with their parents, so a parent waiting for a child does not block it.
 ///
-/// Returning `Pending` permits interleaving, including unrelated chains. Callers must
-/// revalidate state after suspension and must not hold domain locks or borrows
-/// across it. CPU-heavy work belongs on the application's CPU executor. Turn
-/// budgets yield between polls and diagnose slow polls, but cannot preempt one
+/// Tasks can interleave, including unrelated call chains. Recheck state after each await and
+/// do not hold domain locks or borrows across it. Run CPU-heavy work on the application's CPU
+/// executor. Turn budgets yield between polls and report slow polls, but cannot interrupt a poll
+/// that is already running.
 ///
-/// Capacity includes ready, running, and pending work. A full queue rejects
-/// immediately, including child requests; callers must handle that error.
-/// The injected executor owns the driver's lifetime. Dropping it fails pending
-/// handles and closes admission; graceful draining is not provided here
+/// Capacity counts ready, running, and pending tasks. A full queue rejects new tasks immediately,
+/// including child tasks, so callers must handle the error. The injected executor controls the
+/// driver's lifetime. Dropping it fails pending handles and stops new tasks; the queue does not
+/// drain gracefully.
 #[derive(Clone)]
 pub struct GlobalScheduler {
     shared: Arc<Shared>,
@@ -104,6 +105,14 @@ pub struct GlobalScheduler {
 
 impl GlobalScheduler {
     pub fn start(
+        config: SchedulerConfig,
+        executor: &dyn TaskExecutor,
+    ) -> Result<Self, SchedulerError> {
+        Self::start_domain(ExecutionDomain::Global, config, executor)
+    }
+
+    pub(crate) fn start_domain(
+        domain: ExecutionDomain,
         config: SchedulerConfig,
         executor: &dyn TaskExecutor,
     ) -> Result<Self, SchedulerError> {
@@ -119,6 +128,7 @@ impl GlobalScheduler {
             wake: AtomicWaker::new(),
             owner: Arc::new(()),
             config,
+            domain,
         });
         executor.spawn(Box::pin(Driver {
             shared: Arc::clone(&shared),
@@ -129,6 +139,19 @@ impl GlobalScheduler {
         Ok(Self { shared })
     }
 
+    /// Stops accepting tasks and drops outstanding work between polls.
+    /// A poll already running may finish; application state needs its own shutdown gate.
+    pub fn stop(&self) {
+        let tasks = {
+            let mut queue = self.shared.lock();
+            queue.state = SchedulerState::Stopped;
+            queue.ready.clear();
+            std::mem::take(&mut queue.tasks)
+        };
+        drop(tasks);
+        self.shared.wake.wake();
+    }
+
     pub fn submit<T: Send + 'static>(
         &self,
         request: TaskRequest<T>,
@@ -137,8 +160,9 @@ impl GlobalScheduler {
             domain,
             parent,
             work,
+            retained_bytes: _,
         } = request;
-        if domain != ExecutionDomain::Global {
+        if domain != self.shared.domain {
             return Err(SchedulerError::UnsupportedDomain { domain });
         }
         let (result, receiver) = oneshot::channel();
@@ -170,6 +194,7 @@ impl GlobalScheduler {
                 chain: parent.as_ref().map_or(id, TaskContext::chain),
                 parent: parent.as_ref().map(TaskContext::id),
                 owner: Arc::clone(&self.shared.owner),
+                domain,
             };
             let task_context = context.clone();
             let future = Box::pin(async move {
@@ -220,7 +245,11 @@ impl SchedulerService for GlobalScheduler {
 
     fn snapshot(&self) -> SchedulerSnapshot {
         let queue = self.shared.lock();
-        let running = usize::from(queue.running.is_some());
+        let running = usize::from(
+            queue
+                .running
+                .is_some_and(|id| queue.tasks.contains_key(&id)),
+        );
         let ready = queue
             .ready
             .iter()
@@ -251,6 +280,9 @@ impl Future for Driver {
         for _ in 0..self.shared.config.turns_per_poll().get() {
             let next = {
                 let mut queue = self.shared.lock();
+                if queue.state == SchedulerState::Stopped {
+                    return Poll::Ready(());
+                }
                 queue.ready.pop_front().and_then(|id| {
                     let entry = queue.tasks.get_mut(&id)?;
                     entry.queued = false;
@@ -285,10 +317,14 @@ impl Future for Driver {
                 }
             }
             if slow {
-                tracing::warn!(task_id = id.get(), ?elapsed, "global domain task was slow:");
+                tracing::warn!(
+                    "Scheduler task {} in {:?} had a slow poll: {elapsed:?}",
+                    id.get(),
+                    self.shared.domain
+                );
             }
             if let Poll::Ready(complete) = result {
-                // Release admission before a waiter observes completion
+                // Free the queue slot before returning the result to a waiting caller.
                 complete();
             }
         }

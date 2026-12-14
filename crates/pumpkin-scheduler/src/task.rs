@@ -9,7 +9,7 @@ use futures::channel::oneshot;
 
 use crate::{ExecutionDomain, SchedulerError};
 
-/// Identity assigned to one admitted task within a scheduler
+/// Identifies one task accepted by a scheduler.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SchedulerTaskId(pub(crate) u64);
 
@@ -20,15 +20,16 @@ impl SchedulerTaskId {
     }
 }
 
-/// Owned causal metadata preserved across suspension and worker moves
+/// Identifies a task and the task that called it, even when it resumes on another worker.
 ///
-/// A child inherits this chain only while it's parent is still valid
+/// A child can use its parent's context only while that parent is still active.
 #[derive(Clone, Debug)]
 pub struct TaskContext {
     pub(crate) id: SchedulerTaskId,
     pub(crate) chain: SchedulerTaskId,
     pub(crate) parent: Option<SchedulerTaskId>,
     pub(crate) owner: Arc<()>,
+    pub(crate) domain: ExecutionDomain,
 }
 
 impl TaskContext {
@@ -46,17 +47,18 @@ impl TaskContext {
     }
     #[must_use]
     pub const fn domain(&self) -> ExecutionDomain {
-        ExecutionDomain::Global
+        self.domain
     }
 }
 
 pub type TaskFuture<T> = Pin<Box<dyn Future<Output = Result<T, SchedulerError>> + Send + 'static>>;
 pub type TaskWork<T = ()> = Box<dyn FnOnce(TaskContext) -> TaskFuture<T> + Send + 'static>;
 
-/// Owned asynchronous work. The factory itself runs on the Global domain scheduler driver
+/// A request for owned asynchronous work. Its factory runs on the selected scheduler.
 pub struct TaskRequest<T = ()> {
     pub(crate) domain: ExecutionDomain,
     pub(crate) parent: Option<TaskContext>,
+    pub(crate) retained_bytes: usize,
     pub(crate) work: TaskWork<T>,
 }
 
@@ -69,6 +71,7 @@ impl<T> TaskRequest<T> {
         Self {
             domain,
             parent: None,
+            retained_bytes: std::mem::size_of::<F>().saturating_add(std::mem::size_of::<Fut>()),
             work: Box::new(move |context| Box::pin(work(context))),
         }
     }
@@ -83,15 +86,23 @@ impl<T> TaskRequest<T> {
         request
     }
 
+    /// Adds `bytes` to the task's estimated retained memory.
+    /// Region queues enforce a byte limit; Global and World queues limit task counts.
+    #[must_use]
+    pub const fn with_retained_bytes(mut self, bytes: usize) -> Self {
+        self.retained_bytes = self.retained_bytes.saturating_add(bytes);
+        self
+    }
+
     #[must_use]
     pub const fn domain(&self) -> ExecutionDomain {
         self.domain
     }
 }
 
-/// Awaitable owned result
+/// An awaitable handle to an owned task's result.
 ///
-/// Note: Dropping the handle does not cancel it's active work
+/// Dropping the handle does not cancel its active work.
 #[must_use = "await the handle to observe task completion or failure"]
 pub struct TaskHandle<T = ()> {
     pub(crate) context: TaskContext,
