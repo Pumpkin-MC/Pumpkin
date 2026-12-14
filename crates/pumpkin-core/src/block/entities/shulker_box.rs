@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -289,7 +290,7 @@ impl ShulkerBoxBlockEntity {
                 size.z + PUSH_MARGIN,
             );
             for other in world.get_all_at_box(&area) {
-                if other.is_spectator() || other.ignores_piston_push() {
+                if other.is_spectator() || other.piston_push_reaction() == PistonBehavior::Ignore {
                     continue;
                 }
                 if let Some(shulker) = other.cast_any().downcast_ref::<ShulkerEntity>() {

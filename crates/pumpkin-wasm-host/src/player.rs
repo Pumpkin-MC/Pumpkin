@@ -4704,7 +4704,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
         };
 
         if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {
-            client.send_packet(&packet).await;
+            in_active_context(accessor, client.send_packet(&packet)).await?;
         }
 
         Ok(())
@@ -4718,7 +4718,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
         let player = accessor.get_res(&player)?.clone();
 
         if let Some(bytes) = crate::generated_packets::serialize_bedrock_packet(&packet) {
-            player.client.send_packet_now_data(bytes).await;
+            in_active_context(accessor, player.client.send_packet_now_data(bytes)).await?;
         }
         Ok(())
     }
@@ -4748,12 +4748,11 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 }
             };
 
-            client
-                .send_packet(&CModalFormRequest {
-                    form_id: pumpkin_protocol::codec::var_uint::VarUInt(form_id),
-                    form_ui_json: form_json.to_string(),
-                })
-                .await;
+            let packet = CModalFormRequest {
+                form_id: pumpkin_protocol::codec::var_uint::VarUInt(form_id),
+                form_ui_json: form_json.to_string(),
+            };
+            in_active_context(accessor, client.send_packet(&packet)).await?;
 
             Ok(form_id)
         } else {
@@ -4804,7 +4803,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                     resource_packs: entries,
                 };
 
-            client.send_packet(&packs_info).await;
+            in_active_context(accessor, client.send_packet(&packs_info)).await?;
         }
         Ok(())
     }
