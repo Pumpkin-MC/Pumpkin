@@ -36,16 +36,56 @@ const IRON_GOLEM_FULL: [&str; 3] = ["~^~", "###", "~#~"];
 const COPPER_GOLEM_BASE: [&str; 2] = [" ", "#"];
 const COPPER_GOLEM_FULL: [&str; 2] = ["^", "#"];
 
-pub struct GolemPattern {
-    entity_type: &'static EntityType,
+pub(super) struct SummonPattern {
     rows: &'static [&'static str],
     origin: BlockPos,
-    forwards: BlockDirection,
+    pub(super) forwards: BlockDirection,
     up: BlockDirection,
 }
 
-impl GolemPattern {
-    fn block_pos(&self, right: i32, down: i32) -> BlockPos {
+impl SummonPattern {
+    pub(super) fn find(
+        origin: &BlockPos,
+        rows: &'static [&'static str],
+        cell_matches: impl Fn(u8, &BlockPos) -> bool,
+    ) -> Option<Self> {
+        let dist = rows.len().max(rows[0].len()) as i32;
+        for z in 0..dist {
+            for y in 0..dist {
+                for x in 0..dist {
+                    let test_pos = origin.offset(Vector3::new(x, y, z));
+                    for forwards in BlockDirection::all() {
+                        for up in BlockDirection::all() {
+                            if up == forwards || up == forwards.opposite() {
+                                continue;
+                            }
+                            let pattern = SummonPattern {
+                                rows,
+                                origin: test_pos,
+                                forwards,
+                                up,
+                            };
+                            let matched = rows.iter().enumerate().all(|(down, row)| {
+                                row.bytes().enumerate().all(|(right, cell)| {
+                                    cell_matches(
+                                        cell,
+                                        &pattern.block_pos(right as i32, down as i32),
+                                    )
+                                })
+                            });
+                            if matched {
+                                return Some(pattern);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub(super) fn block_pos(&self, right: i32, down: i32) -> BlockPos {
         let up = self.up.to_offset();
         let right_vector = self.forwards.to_offset().cross(&up);
         self.origin.offset(up * -down + right_vector * right)
@@ -54,6 +94,57 @@ impl GolemPattern {
     fn cells(&self) -> impl Iterator<Item = BlockPos> + '_ {
         let width = self.rows[0].len() as i32;
         (0..width).flat_map(move |x| (0..self.rows.len() as i32).map(move |y| self.block_pos(x, y)))
+    }
+
+    pub(super) fn spawn(
+        &self,
+        world: &Arc<World>,
+        entity: Arc<dyn EntityBase>,
+        range: f64,
+    ) -> bool {
+        let bounds = entity.get_entity().bounding_box.load().expand_all(range);
+        let kind = entity.get_entity().entity_type;
+        let cells: Vec<_> = self
+            .cells()
+            .map(|pos| (pos, world.get_block_state_id(&pos)))
+            .collect();
+        if !world.spawn_entity_with(entity, || {
+            // A spawn listener may have replaced part of the structure.
+            if cells
+                .iter()
+                .any(|(pos, state)| world.get_block_state_id_if_loaded(pos) != Some(*state))
+            {
+                return false;
+            }
+            for (pos, state) in &cells {
+                world.set_block_state(
+                    pos,
+                    Block::AIR.default_state.id,
+                    BlockFlags::NOTIFY_LISTENERS,
+                );
+                world.sync_world_event(
+                    WorldEvent::ParticlesAndSoundDestroyBlock,
+                    *pos,
+                    i32::from(state.as_u16()),
+                );
+            }
+            true
+        }) {
+            return false;
+        }
+
+        let entity_type = format!("minecraft:{}", kind.resource_name);
+        for player in world.get_players_at_box(&bounds) {
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::SummonedEntity {
+                    entity_type: entity_type.clone(),
+                },
+            );
+        }
+        for (pos, _) in &cells {
+            world.update_neighbors(pos, None);
+        }
+        true
     }
 }
 
@@ -80,43 +171,10 @@ fn find_pattern(
     origin: &BlockPos,
     entity_type: &'static EntityType,
     rows: &'static [&'static str],
-) -> Option<GolemPattern> {
-    let dist = rows.len().max(rows[0].len()) as i32;
-    for z in 0..dist {
-        for y in 0..dist {
-            for x in 0..dist {
-                let test_pos = origin.offset(Vector3::new(x, y, z));
-                for forwards in BlockDirection::all() {
-                    for up in BlockDirection::all() {
-                        if up == forwards || up == forwards.opposite() {
-                            continue;
-                        }
-                        let pattern = GolemPattern {
-                            entity_type,
-                            rows,
-                            origin: test_pos,
-                            forwards,
-                            up,
-                        };
-                        let matched = rows.iter().enumerate().all(|(down, row)| {
-                            row.bytes().enumerate().all(|(right, cell)| {
-                                cell_matches(
-                                    cell,
-                                    world,
-                                    &pattern.block_pos(right as i32, down as i32),
-                                    entity_type,
-                                )
-                            })
-                        });
-                        if matched {
-                            return Some(pattern);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+) -> Option<SummonPattern> {
+    SummonPattern::find(origin, rows, |cell, pos| {
+        cell_matches(cell, world, pos, entity_type)
+    })
 }
 
 #[must_use]
@@ -188,52 +246,17 @@ fn try_spawn_golem(world: &Arc<World>, top_pos: &BlockPos) {
 /// Clears the pattern and spawns `golem`, `false` when a plugin cancels the spawn.
 fn spawn_golem_in_world(
     world: &Arc<World>,
-    pattern: &GolemPattern,
+    pattern: &SummonPattern,
     golem: &Arc<dyn EntityBase>,
     spawn_pos: BlockPos,
 ) -> bool {
-    let cells: Vec<(BlockPos, BlockStateId)> = pattern
-        .cells()
-        .map(|pos| (pos, world.get_block_state_id(&pos)))
-        .collect();
-    for (pos, _) in &cells {
-        world.set_block_state(
-            pos,
-            Block::AIR.default_state.id,
-            BlockFlags::NOTIFY_LISTENERS,
-        );
-    }
-
     let entity = golem.get_entity();
     entity.set_pos(Vector3::new(
         f64::from(spawn_pos.0.x) + 0.5,
         f64::from(spawn_pos.0.y) + 0.05,
         f64::from(spawn_pos.0.z) + 0.5,
     ));
-    if !world.spawn_entity(golem.clone()) {
-        return false;
-    }
-    for (pos, state_id) in &cells {
-        world.sync_world_event(
-            WorldEvent::ParticlesAndSoundDestroyBlock,
-            *pos,
-            i32::from(state_id.as_u16()),
-        );
-    }
-
-    let entity_type = format!("minecraft:{}", pattern.entity_type.resource_name);
-    for player in world.get_players_at_box(&entity.bounding_box.load().expand_all(5.0)) {
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::SummonedEntity {
-                entity_type: entity_type.clone(),
-            },
-        );
-    }
-
-    for (pos, _) in &cells {
-        world.update_neighbors(pos, None);
-    }
-    true
+    pattern.spawn(world, golem.clone(), 5.0)
 }
 
 pub struct CarvedPumpkinBlock;
@@ -261,5 +284,99 @@ impl BlockBehaviour for CarvedPumpkinBlock {
             return;
         }
         try_spawn_golem(args.world, args.position);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use crate::plugin::{
+        EventPriority, EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent,
+    };
+    use crate::server::Server;
+    use futures::future::BoxFuture;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::Difficulty;
+    use pumpkin_world::chunk::ChunkData;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelSummon(AtomicUsize);
+
+    impl EventRwHandler<EntitySpawnEvent> for CancelSummon {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_summons_leave_the_structure_intact() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.set_difficulty(Difficulty::Normal);
+        world.level.loaded_chunks.insert(
+            BlockPos::new(8, 64, 8).chunk_position(),
+            ChunkData::empty_sync(0, 0),
+        );
+        let listener = Arc::new(CancelSummon(AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        for (index, base) in [
+            &Block::SNOW_BLOCK,
+            &Block::IRON_BLOCK,
+            &Block::COPPER_BLOCK,
+            &Block::SOUL_SAND,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let z = 2 + index as i32 * 3;
+            let head = BlockPos::new(8, 66, z);
+            let mut blocks = vec![(BlockPos::new(8, 65, z), base)];
+            if base != &Block::COPPER_BLOCK {
+                blocks.push((BlockPos::new(8, 64, z), base));
+            }
+            if base == &Block::IRON_BLOCK || base == &Block::SOUL_SAND {
+                for x in [7, 9] {
+                    blocks.push((BlockPos::new(x, 65, z), base));
+                }
+            }
+            if base == &Block::SOUL_SAND {
+                for x in 7..=9 {
+                    blocks.push((BlockPos::new(x, 66, z), &Block::WITHER_SKELETON_SKULL));
+                }
+            } else {
+                blocks.push((head, &Block::CARVED_PUMPKIN));
+            }
+            for (pos, block) in &blocks {
+                world.set_block_state(pos, block.default_state.id, BlockFlags::empty());
+            }
+            if base == &Block::SOUL_SAND {
+                crate::block::blocks::wither_skull::check_spawn(&world, &head);
+                assert!(world.get_block_entity(&head).is_some());
+            }
+            assert_eq!(listener.0.load(Ordering::Relaxed), index + 1);
+            for (pos, block) in blocks {
+                assert_eq!(world.get_block_state_id(&pos), block.default_state.id);
+            }
+        }
+        assert!(world.entities.load().is_empty());
+        server.shutdown().await;
+        Ok(())
     }
 }
