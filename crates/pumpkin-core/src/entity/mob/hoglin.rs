@@ -9,7 +9,6 @@ use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
@@ -138,10 +137,7 @@ impl HoglinEntity {
     }
 
     fn convert_to_zoglin(&self) {
-        let world = self.mob_entity.living_entity.entity.world.load();
-        if world.level_info.load().difficulty != Difficulty::Peaceful {
-            self.make_sound(Sound::EntityHoglinConvertedToZombified);
-        }
+        self.make_sound(Sound::EntityHoglinConvertedToZombified);
         conversion::convert_to(
             self,
             &EntityType::ZOGLIN,

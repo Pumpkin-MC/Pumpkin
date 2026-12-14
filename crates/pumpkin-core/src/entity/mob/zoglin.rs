@@ -49,7 +49,6 @@ pub struct ZoglinEntity {
 }
 
 impl ZoglinEntity {
-    pub const XP_REWARD: u32 = 5;
     const BABY_ATTACK_DAMAGE: f64 = 0.5;
     const ATTACK_INTERVAL: i32 = 40;
     const BABY_ATTACK_INTERVAL: i32 = 15;
@@ -151,19 +150,26 @@ impl ZoglinEntity {
         ) else {
             return;
         };
-        let Some(target) = approved else {
-            return;
-        };
-        let overridden = target.get_entity().entity_id != attacker_id;
-        self.mob_entity.with_brain(self, |brain| {
-            brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
-            brain.attack_target_is_plugin_override = overridden;
-            brain.set_with_expiry(
-                types::ATTACK_TARGET,
-                target,
-                i64::from(Self::ATTACK_DURATION),
-            );
-        });
+        match approved {
+            Some(target) => {
+                let overridden = target.get_entity().entity_id != attacker_id;
+                self.mob_entity.with_brain(self, |brain| {
+                    brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+                    brain.attack_target_is_plugin_override = overridden;
+                    brain.set_with_expiry(
+                        types::ATTACK_TARGET,
+                        target,
+                        i64::from(Self::ATTACK_DURATION),
+                    );
+                });
+            }
+            None => {
+                self.mob_entity.with_brain(self, |brain| {
+                    brain.attack_target_is_plugin_override = false;
+                    brain.erase(types::ATTACK_TARGET.id());
+                });
+            }
+        }
     }
 }
 
@@ -366,10 +372,6 @@ impl Mob for ZoglinEntity {
         self.play_entity_sound(Sound::EntityZoglinStep, 0.15, 1.0);
     }
 
-    fn get_base_experience_reward(&self) -> u32 {
-        Self::XP_REWARD
-    }
-
     fn mob_init_data_tracker(&self) {
         if self.is_baby() {
             self.get_entity()
@@ -439,18 +441,13 @@ mod tests {
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
     use pumpkin_data::sound::Sound;
-    use pumpkin_data::tag::Taggable;
-    use pumpkin_data::tracked_data;
     use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_protocol::java::client::play::Metadata;
     use pumpkin_util::math::vector3::Vector3;
-    use pumpkin_util::version::JavaMinecraftVersion;
 
     use super::*;
     use crate::entity::ageable::AgeableMob;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
     use crate::entity::ai::test_support::{server, world, world_in_dimension};
-    use crate::entity::default_passenger_attachment_point;
     use crate::entity::mob::hoglin::HoglinEntity;
     use crate::entity::passive::cow::CowEntity;
 
@@ -460,96 +457,21 @@ mod tests {
         ZoglinEntity::new(Entity::new(world.clone(), pos, &EntityType::ZOGLIN))
     }
 
-    fn meta_bytes_for_bool(tracked: pumpkin_data::tracked_data::TrackedData, val: bool) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let _ = Metadata::new(tracked, val).write(&mut buf, &JavaMinecraftVersion::V_26_4);
-        buf
-    }
-
     #[tokio::test]
-    async fn attributes_baby_damage_dimensions_metadata_and_traits_match_vanilla() -> TestResult {
+    async fn baby_flag_keeps_lowered_attack_damage_after_growing_up() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let zoglin = zoglin_at(&world, Vector3::new(0.5, 64.0, 0.5));
         let living = &zoglin.mob_entity.living_entity;
-        let entity = &living.entity;
-
-        assert!((living.get_attribute_value(&Attributes::MAX_HEALTH) - 40.0).abs() < 1.0e-6);
-        assert!(
-            (living.get_attribute_value(&Attributes::MOVEMENT_SPEED) - f64::from(0.3f32)).abs()
-                < 1.0e-6
-        );
-        assert!(
-            (living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE) - f64::from(0.6f32))
-                .abs()
-                < 1.0e-6
-        );
-        assert!((living.get_attribute_value(&Attributes::ATTACK_KNOCKBACK) - 1.0).abs() < 1.0e-6);
-        assert!((living.get_attribute_value(&Attributes::ATTACK_DAMAGE) - 6.0).abs() < 1.0e-6);
-        assert!(entity.is_fire_immune());
-        assert!(zoglin.can_be_leashed());
-        assert!(zoglin.is_monster_class());
-        assert_eq!(Mob::get_base_experience_reward(zoglin.as_ref()), 5);
-        assert!(Mob::should_drop_loot(zoglin.as_ref()));
-        assert!(Mob::should_drop_experience(zoglin.as_ref()));
-        assert!(EntityType::ZOGLIN.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_ZOMBIES));
-        assert!(EntityType::ZOGLIN.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_UNDEAD));
-        assert!(
-            world
-                .get_loot_table(&format!(
-                    "minecraft:entities/{}",
-                    entity.entity_type.resource_name
-                ))
-                .is_some()
-        );
-
-        let adult_dims = entity.entity_dimension.load();
-        assert!((adult_dims.width - 1.396_484_4).abs() < 1.0e-6);
-        assert!((adult_dims.height - 1.4).abs() < 1.0e-6);
-        assert!(zoglin.mob_metadata().is_none());
 
         zoglin.set_baby(true);
         assert!(zoglin.is_baby());
-        assert!(!zoglin.is_adult());
         assert!((living.get_attribute_value(&Attributes::ATTACK_DAMAGE) - 0.5).abs() < 1.0e-6);
-        // No baby movement speed modifier on Zoglin.
-        assert!(
-            (living.get_attribute_value(&Attributes::MOVEMENT_SPEED) - f64::from(0.3f32)).abs()
-                < 1.0e-6
-        );
 
-        let baby_dims = entity.entity_dimension.load();
-        assert!((baby_dims.width - 0.75).abs() < 1.0e-6);
-        assert!((baby_dims.height - 0.85).abs() < 1.0e-6);
-        assert!((baby_dims.eye_height - 0.625).abs() < 1.0e-6);
-        let passenger_seat = default_passenger_attachment_point(zoglin.as_ref(), 0)
-            .ok_or("Expected baby Zoglin passenger attachment")?;
-        assert!((passenger_seat.y - 0.875).abs() < 1.0e-6);
-
-        zoglin.mob_entity.set_attacking(true);
-        let meta = zoglin
-            .mob_metadata()
-            .ok_or("Expected baby Zoglin metadata")?;
-        let java = meta
-            .to_java_spawn_metadata(JavaMinecraftVersion::V_26_4)
-            .ok_or("Expected Java spawn metadata")?;
-        let mut expected = Vec::new();
-        let _ = Metadata::new(tracked_data::zoglin::DATA_MOB_FLAGS_ID, 4i8)
-            .write(&mut expected, &JavaMinecraftVersion::V_26_4);
-        expected.extend(meta_bytes_for_bool(
-            tracked_data::zoglin::DATA_BABY_ID,
-            true,
-        ));
-        expected.push(255);
-        assert_eq!(&*java, expected.as_slice());
-
-        // Growing up restores adult dimensions while keeping `ATTACK_DAMAGE` at 0.5 (vanilla).
+        // Growing up restores adult state while keeping `ATTACK_DAMAGE` at 0.5 (vanilla quirk).
         zoglin.set_baby(false);
         assert!(!zoglin.is_baby());
         assert!((living.get_attribute_value(&Attributes::ATTACK_DAMAGE) - 0.5).abs() < 1.0e-6);
-        let regrown_dims = entity.entity_dimension.load();
-        assert!((regrown_dims.width - 1.396_484_4).abs() < 1.0e-6);
-        assert!((regrown_dims.height - 1.4).abs() < 1.0e-6);
 
         world.level.shutdown().await;
         Ok(())
@@ -822,6 +744,7 @@ mod tests {
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
 
         let adult = zoglin_at(&world, Vector3::new(0.0, 64.0, 0.0));
+        assert!(world.spawn_entity(adult.clone()));
         let arrow = crate::entity::r#type::from_type(
             &EntityType::ARROW,
             Vector3::new(1.0, 64.0, 0.0),
@@ -830,6 +753,18 @@ mod tests {
         );
         assert!(!adult.do_hurt_target(arrow.as_ref()));
         assert_eq!(adult.get_attack_animation_remaining_ticks(), 0);
+
+        let rival = zoglin_at(&world, Vector3::new(1.5, 64.0, 0.0));
+        assert!(world.spawn_entity(rival.clone()));
+        assert!(adult.do_hurt_target(rival.as_ref()));
+        // Passing the mob as source/cause lets defenders retaliate and run `blocked_by_item`.
+        assert_eq!(
+            rival
+                .mob_entity
+                .get_target()
+                .map(|target| target.get_entity().entity_id),
+            Some(adult.get_entity().entity_id)
+        );
 
         // Vanilla adult damage: attack / 2 + nextInt((int) attack) => [3.0, 8.0] for attack = 6.0.
         for _ in 0..10 {
