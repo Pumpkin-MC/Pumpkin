@@ -1,4 +1,3 @@
-use pumpkin_data::damage::DamageType;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::math::vector3::Vector3;

@@ -2023,7 +2023,7 @@ impl Player {
                         if other.entity_id == victim_entity.entity_id
                             || other.entity_id == attacker_entity.entity_id
                             || other_victim.get_living_entity().is_none()
-                            || attacker_entity.is_allied_to(other_victim.as_ref())
+                            || (self as &dyn EntityBase).is_allied_to(other_victim.as_ref())
                             || other_victim
                                 .cast_any()
                                 .downcast_ref::<crate::entity::decoration::armor_stand::ArmorStandEntity>()
@@ -2044,8 +2044,8 @@ impl Player {
                                 );
                             }
                         }
-                        let damage = (sweep_damage + enchanted as f32)
-                            * attack_cooldown_progress as f32;
+                        let damage =
+                            (sweep_damage + enchanted as f32) * attack_cooldown_progress as f32;
                         if other_victim.damage_with_context(
                             other_victim.as_ref(),
                             damage,

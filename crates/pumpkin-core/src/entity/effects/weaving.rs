@@ -1,4 +1,3 @@
-use pumpkin_data::damage::DamageType;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_util::math::position::BlockPos;

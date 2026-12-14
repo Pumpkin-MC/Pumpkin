@@ -723,8 +723,10 @@ impl LivingEntity {
             self.entity.entity_id.into(),
             pumpkin_protocol::codec::var_int::VarInt(i32::from(effect_type.id)),
         );
-        let be_packet =
-            crate::entity::effects::bedrock_remove_effect_packet(self.entity.entity_id, effect_type);
+        let be_packet = crate::entity::effects::bedrock_remove_effect_packet(
+            self.entity.entity_id,
+            effect_type,
+        );
         self.for_self_and_passengers(|player| match &be_packet {
             Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
             None => player.try_send_client_packet(&je_packet),

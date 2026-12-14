@@ -49,7 +49,8 @@ impl AttributeInstance {
                 .map(|m| m.amount)
         };
         let base = of(ModifierOperation::Add).fold(self.base_value, |base, amount| base + amount);
-        let value = of(ModifierOperation::MultiplyBase).fold(base, |value, amount| value + base * amount);
+        let value =
+            of(ModifierOperation::MultiplyBase).fold(base, |value, amount| value + base * amount);
         of(ModifierOperation::MultiplyTotal).fold(value, |value, amount| value * (1.0 + amount))
     }
 
