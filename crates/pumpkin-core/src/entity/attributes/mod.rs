@@ -14,13 +14,11 @@ pub mod max_health;
 mod modifier;
 pub mod movement_speed;
 mod nbt;
-mod registry;
 mod sync;
 
 pub use instance::AttributeInstance;
 pub use modifier::{Modifier, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
-pub use registry::{AttributeBuilder, AttributeRegistry};
 pub use sync::{
     bedrock_attribute_name, bedrock_attribute_update, bedrock_synced_attributes,
     java_attribute_update,
