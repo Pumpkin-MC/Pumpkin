@@ -266,7 +266,7 @@ fn counted_down(effect: &Effect) -> CountDown {
 pub const LEVITATION_SPEED_PER_LEVEL: f64 = 0.05;
 /// Jump boost's extra jump power per level.
 const JUMP_BOOST_PER_LEVEL: f32 = 0.1;
-/// Resistance takes damage in 25ths, 5 of them per level.
+/// Resistance reduces damage in steps of 1/25, 5 steps per level.
 pub(crate) const RESISTANCE_STEPS: i32 = 25;
 pub(crate) const RESISTANCE_STEPS_PER_LEVEL: i32 = 5;
 
@@ -342,7 +342,7 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_INVERTED_HEALING_AND_HARM)
     }
 
-    /// Vanilla `applyInstantenousEffect`. False for effects that are not instantaneous.
+    /// Vanilla `applyInstantaneousEffect`. False for effects that are not instantaneous.
     /// `scale` from splash distance or 1 when drunk, `None` for an added effect,
     /// whose heal never goes negative. With a `source`, harm is indirect magic
     /// credited to it and its owner.
