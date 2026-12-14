@@ -1,7 +1,7 @@
 use crate::entity::effects::EffectSource;
 use pumpkin_data::block_state::PistonBehavior;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
@@ -259,14 +259,13 @@ impl AreaEffectCloudEntity {
     /// Applies the effects to every living entity in the cloud that is not on cooldown.
     fn apply_to_victims(&self, age: i32, mut radius: f32) {
         let effects = Self::lock_effects(&self.effects);
-        let mut victims = self
-            .reapplication_map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        victims.retain(|_, until| age < *until);
-        if effects.is_empty() {
-            victims.clear();
-            return;
+        {
+            let mut victims = self.victims();
+            victims.retain(|_, until| age < *until);
+            if effects.is_empty() {
+                victims.clear();
+                return;
+            }
         }
 
         let pos = self.entity.pos.load();
@@ -279,7 +278,7 @@ impl AreaEffectCloudEntity {
         let owner = self.owner.get(&world);
         for target in world.get_all_at_box(&search_box) {
             let target_entity = target.get_entity();
-            if victims.contains_key(&target_entity.entity_id)
+            if self.victims().contains_key(&target_entity.entity_id)
                 || *target_entity.entity_type == EntityType::ENDER_DRAGON
                 || !is_affected_by_potions(target.as_ref())
             {
@@ -296,10 +295,8 @@ impl AreaEffectCloudEntity {
                 continue;
             }
 
-            victims.insert(
-                target_entity.entity_id,
-                age + Self::lock(&self.reapplication_delay),
-            );
+            let delay = Self::lock(&self.reapplication_delay);
+            self.victims().insert(target_entity.entity_id, age + delay);
             PotionContents::apply_effects_to(
                 living,
                 effects.clone(),
@@ -335,6 +332,13 @@ impl AreaEffectCloudEntity {
                 }
             }
         }
+    }
+
+    /// Never held across `apply_effects_to`, whose plugin events may read the cooldowns.
+    fn victims(&self) -> MutexGuard<'_, HashMap<i32, i32>> {
+        self.reapplication_map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn lock_effects(effects: &Mutex<Vec<EffectEntry>>) -> Vec<EffectEntry> {

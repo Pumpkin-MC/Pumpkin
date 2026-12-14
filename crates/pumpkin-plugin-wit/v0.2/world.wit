@@ -681,7 +681,7 @@ interface %world {
 
         /// Sets the specialized mob-specific data for this mob.
         /// Returns false if the provided data variant is incompatible with this mob.
-        set-mob-data: func(data: mob-data) -> bool;
+        set-mob-data: async func(data: mob-data) -> bool;
 
         /// Sets the number of freeze ticks on this entity (0 to 140).
         set-freeze-ticks: func(ticks: s32);

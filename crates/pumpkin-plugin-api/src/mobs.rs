@@ -103,8 +103,8 @@ macro_rules! define_mob_wrapper {
             }
 
             /// Updates the underlying data record for this mob.
-            pub fn set_data(&self, data: $data_ty) -> bool {
-                self.mob.set_mob_data(MobData::$variant(data))
+            pub async fn set_data(&self, data: $data_ty) -> bool {
+                self.mob.set_mob_data(MobData::$variant(data)).await
             }
         }
 

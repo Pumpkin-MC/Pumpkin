@@ -91,6 +91,7 @@ define_bindings! {
         "pumpkin:plugin/world@0.2.0.[method]living-entity.set-attribute-base": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]living-entity.set-max-health": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]mob.clear-ai-goals": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]mob.set-mob-data": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.create-explosion": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.save": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.set-block": async | store | trappable,
