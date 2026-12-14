@@ -21,6 +21,7 @@ mod furnace_smelting;
 mod ghast;
 mod goat;
 mod golems;
+mod guardian;
 mod lamps_bulbs_and_noteblocks_extended;
 mod leashed_bucket;
 mod loot_tables;
@@ -101,6 +102,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
         register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
         register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);
+        register_test_function("pumpkin:guardian_beam_hurts_squid", guardian::test_guardian_beam_hurts_squid);
+        register_test_function("pumpkin:guardian_thorns_hurt_a_melee_attacker", guardian::test_guardian_thorns_hurt_a_melee_attacker);
         register_test_function("pumpkin:polar_bear_cub_defense_and_target_lifecycle", polar_bear::test_polar_bear_cub_defense_and_target_lifecycle);
         register_test_function("pumpkin:magma_cube_leaps_in_lava", slime::test_magma_cube_leaps_in_lava);
         register_test_function("pumpkin:slime_hurts_iron_golem_on_contact", slime::test_slime_hurts_iron_golem_on_contact);

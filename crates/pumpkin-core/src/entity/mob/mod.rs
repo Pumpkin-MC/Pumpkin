@@ -1290,9 +1290,13 @@ impl MobEntity {
             return false;
         }
 
-        let attack_damage: f32 =
+        let weapon = self.living_entity.weapon_item(caller);
+        let attack_damage = crate::enchantment::EnchantmentHelper::modify_damage_against(
+            &weapon,
             self.living_entity
-                .get_attribute_value(&Attributes::ATTACK_DAMAGE) as f32;
+                .get_attribute_value(&Attributes::ATTACK_DAMAGE),
+            Some(target.get_entity().entity_type),
+        ) as f32;
 
         let damaged = target.damage_with_context(
             target,
@@ -1305,7 +1309,6 @@ impl MobEntity {
 
         if damaged {
             // Vanilla `Mob.doHurtTarget` then `LivingEntity.causeExtraKnockback`.
-            let weapon = self.living_entity.held_item(caller);
             let knockback = crate::enchantment::EnchantmentHelper::modify_knockback(
                 &weapon,
                 self.living_entity
@@ -2671,6 +2674,15 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Called after the damage events accept a hit, before shields and the hurt cooldown.
     fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {}
+
+    fn on_damage_attempt_with_context(
+        &self,
+        damage_type: DamageType,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        self.on_damage_attempt(damage_type, cause);
+    }
 
     fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {}
 

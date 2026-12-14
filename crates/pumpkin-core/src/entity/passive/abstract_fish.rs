@@ -22,8 +22,8 @@ pub struct FishData {
 }
 
 const WATER_ACCELERATION: f32 = 0.01;
-const WATER_FRICTION: f64 = 0.9;
-const SINK_SPEED: f64 = 0.005;
+pub(crate) const WATER_FRICTION: f64 = 0.9;
+pub(crate) const SINK_SPEED: f64 = 0.005;
 const FLOP_HORIZONTAL: f32 = 0.05;
 const FLOP_VERTICAL: f32 = 0.4;
 
