@@ -18,6 +18,7 @@ use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
+use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
@@ -522,15 +523,10 @@ impl World {
             server.scoreboard.clone()
         });
 
+        let dimension_folder = &level.level_folder.dim_folder;
         let forced_chunks: FxHashSet<_> =
-            pumpkin_world::world_info::data_files::read_forced_chunks(
-                &level.level_folder.dim_folder,
-            )
-            .into_iter()
-            .collect();
-        let raids = raid::Raids::from_save_data(pumpkin_world::world_info::data_files::read_raids(
-            &level.level_folder.dim_folder,
-        ));
+            read_forced_chunks(dimension_folder).into_iter().collect();
+        let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
         let mut chunk_loading = level
             .chunk_loading
             .lock()
