@@ -1,3 +1,5 @@
+use pumpkin_data::statistic::CustomStatistic;
+
 use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
 
@@ -26,7 +28,7 @@ impl MobEffect for RaidOmenMobEffect {
             .create_or_extend_raid(&player, raid_pos, &world, Some(amplifier))
             .is_some_and(|(_, triggered)| triggered);
         if triggered {
-            player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
+            player.increment_custom_stat(CustomStatistic::RaidTrigger, 1);
         }
         player.clear_raid_omen_position();
         false

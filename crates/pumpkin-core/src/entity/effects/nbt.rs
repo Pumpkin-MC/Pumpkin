@@ -25,21 +25,16 @@ fn write_effect_details(effect: &Effect, nbt: &mut NbtCompound) {
 }
 
 fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) -> Effect {
-    let show_particles = nbt.get_byte("show_particles").unwrap_or(1) == 1;
-    let amplifier = nbt
-        .get_byte("amplifier")
-        .map(|b| b as u8)
-        .or_else(|| nbt.get_int("amplifier").map(|i| i.clamp(0, 255) as u8))
-        .unwrap_or(0);
+    // Vanilla codecs read any numeric tag; a boolean is any non-zero byte value.
+    let flag = |name| nbt.get_numeric_byte(name).map(|value| value != 0);
+    let show_particles = flag("show_particles").unwrap_or(true);
     Effect {
         effect_type,
-        duration: nbt.get_int("duration").unwrap_or(0),
-        amplifier,
-        ambient: nbt.get_byte("ambient").unwrap_or(0) == 1,
+        duration: nbt.get_numeric_int("duration").unwrap_or(0),
+        amplifier: nbt.get_numeric_byte("amplifier").map_or(0, |value| value as u8),
+        ambient: flag("ambient").unwrap_or(false),
         show_particles,
-        show_icon: nbt
-            .get_byte("show_icon")
-            .map_or(show_particles, |show_icon| show_icon == 1),
+        show_icon: flag("show_icon").unwrap_or(show_particles),
         blend: false,
     }
 }

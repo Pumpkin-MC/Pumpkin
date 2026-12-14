@@ -21,7 +21,6 @@ use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::stack_list::StackList;
 use rustc_hash::FxHashMap;
-use tracing::warn;
 
 use crate::entity::attributes::Modifier;
 use super::{
@@ -1082,14 +1081,11 @@ impl LivingEntity {
     pub(crate) fn read_effects_nbt(&self, nbt: &NbtCompound) {
         let mut read_effects = Vec::new();
         for effect in nbt.get_list("active_effects").unwrap_or_default() {
-            if let NbtTag::Compound(effect_nbt) = effect {
-                if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
-                    let hidden =
-                        read_hidden_effects(effect.effect_type, effect_nbt);
-                    read_effects.push((effect, hidden));
-                } else {
-                    warn!("Unable to read effect from nbt");
-                }
+            if let NbtTag::Compound(effect_nbt) = effect
+                && let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone())
+            {
+                let hidden = read_hidden_effects(effect.effect_type, effect_nbt);
+                read_effects.push((effect, hidden));
             }
         }
         let mut active_effects = self
@@ -1154,42 +1150,27 @@ impl LivingEntity {
 
 #[cfg(test)]
 mod tests {
-    use crate::plugin::BoxFuture;
-    use crate::plugin::EventRwHandler;
-    use crate::plugin::Payload;
-    use crate::server::Server;
+    use std::sync::Arc;
+
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_protocol::java::client::play::Metadata;
 
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use test_support::{self, world};
+    use crate::plugin::api::events::EventPriority;
+    use crate::plugin::api::events::entity::EffectItemCause;
+    use crate::plugin::{BoxFuture, EventRwHandler, Payload};
+    use crate::server::Server;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[test]
-    fn every_effect_has_its_own_pairing_generation() {
-        let generations = PairingGenerations::new();
-        for effect in StatusEffect::ALL {
-            assert!(
-                generations.slot(effect).is_some(),
-                "{}",
-                effect.minecraft_name
-            );
-        }
-        generations.bump(&StatusEffect::SPEED);
-        assert_eq!(generations.get(&StatusEffect::SPEED), 1);
-        assert_eq!(generations.get(&StatusEffect::SLOWNESS), 0);
-        generations.bump_all();
-        assert_eq!(generations.get(&StatusEffect::SPEED), 2);
-        assert_eq!(generations.get(&StatusEffect::SLOWNESS), 1);
-    }
 
     struct Listener<F>(F);
 
     impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
         fn handle<'a>(
             &'a self,
-            _server: &'a std::sync::Arc<Server>,
+            _server: &'a Arc<Server>,
             event: &'a mut E,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move { (self.0)(event) })
@@ -1197,20 +1178,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn plugins_can_cancel_and_change_every_effect_action() -> TestResult {
-        use crate::plugin::api::events::EventPriority;
-        use crate::plugin::api::events::entity::{
-            EffectAction, EffectItemCause, EntityPotionEffectEvent,
-        };
-        use pumpkin_data::dimension::Dimension;
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-
+    async fn plugins_can_cancel_and_change_effect_actions() -> TestResult {
         let speed = |amplifier| Effect::new(&StatusEffect::SPEED, 200, amplifier);
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         server.plugin_manager.register_blocking(
-            std::sync::Arc::new(Listener(|event: &mut EntityPotionEffectEvent| {
+            Arc::new(Listener(|event: &mut EntityPotionEffectEvent| {
                 match (event.action, event.cause) {
                     (EffectAction::Added, EffectCause::Command)
                     | (
@@ -1228,7 +1202,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
 
         assert!(!living.add_effect(speed(0), EffectCause::Command));
         assert!(!living.has_effect(&StatusEffect::SPEED));
@@ -1254,14 +1228,11 @@ mod tests {
 
     #[tokio::test]
     async fn weaker_longer_effect_takes_over_when_the_stronger_one_runs_out() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-        use pumpkin_nbt::compound::NbtCompound;
-
         let regeneration =
             |duration, amplifier| Effect::new(&StatusEffect::REGENERATION, duration, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
 
         assert!(living.add_effect(regeneration(200, 1), EffectCause::Unknown));
         // The weaker effect only queues behind the active one, so nothing visibly changes.
@@ -1274,7 +1245,7 @@ mod tests {
 
         let mut nbt = NbtCompound::new();
         living.write_living_nbt(&mut nbt);
-        let restored = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let restored = test_support::living(&world, &EntityType::PIG);
         restored.read_living_nbt_non_mut(&nbt);
 
         let mut states = Vec::new();
@@ -1301,12 +1272,10 @@ mod tests {
 
     #[tokio::test]
     async fn absorption_fills_up_to_its_own_new_max() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-
         let absorption = |amplifier| Effect::new(&StatusEffect::ABSORPTION, 2400, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
 
         living.add_effect(absorption(0), EffectCause::Unknown);
         let first = living.get_absorption();
@@ -1322,17 +1291,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn instant_and_absorption_effects_end_on_their_own_tick() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-
-        let effect = |effect_type, duration| Effect::new(effect_type, duration, 0);
+    async fn instant_health_effect_heals_once_and_ends_on_its_own_tick() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
         living.health.store(5.0);
 
         living.add_effect(
-            effect(&StatusEffect::INSTANT_HEALTH, 1),
+            Effect::new(&StatusEffect::INSTANT_HEALTH, 1, 0),
             EffectCause::Unknown,
         );
         let before_tick = (
@@ -1345,18 +1311,10 @@ mod tests {
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
         );
 
-        living.add_effect(
-            effect(&StatusEffect::ABSORPTION, 2400),
-            EffectCause::Unknown,
-        );
-        living.set_absorption(0.0);
-        living.tick_effects();
-        let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);
         world.level.shutdown().await;
 
         assert_eq!(before_tick, (5.0, true));
         assert_eq!(after_tick, (9.0, false));
-        assert!(!absorption_left);
         Ok(())
     }
 

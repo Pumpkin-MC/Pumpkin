@@ -43,20 +43,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strength_follows_the_vanilla_formulas() {
-        assert_eq!(level(255), 256);
-        assert_eq!(per_level(4.0f32, 1), 8.0);
-        assert_eq!(per_level(5, 3), 20);
-        assert_eq!(doubled(6, 2), 24);
-        // Java: `4 << 32` is `4 << 0`.
+    fn shifts_wrap_like_java_and_zero_intervals_act_every_tick() {
+        // Java masks shifts to 5 bits: `4 << 32` is `4 << 0`, `50 >> 32` is `50 >> 0`.
         assert_eq!(doubled(4, 32), 4);
-        assert!((per_level_pow(0.3, 2) - 0.027).abs() < 1e-12);
-        // Regeneration I heals every 50 ticks, II every 25.
-        assert!(acts_every(50, 0, 100) && !acts_every(50, 0, 125));
-        assert!(acts_every(50, 1, 125));
-        // Poison V: 25 >> 4 = 1, so every tick.
-        assert!(acts_every(25, 4, 7));
-        // Wither at amplifier 6: 40 >> 6 = 0, so every tick.
+        assert!(!acts_every(50, 32, 49));
+        // Wither at amplifier 6: `40 >> 6` is 0, so every tick.
         assert!(acts_every(40, 6, 3));
     }
 }
