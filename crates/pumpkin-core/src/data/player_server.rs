@@ -283,6 +283,38 @@ mod test {
     }
 
     #[tokio::test]
+    async fn player_data_storage_loads_previous_save_when_data_file_is_corrupt() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_path_buf();
+        let storage = PlayerDataStorage::new(path.clone(), true);
+        let uuid = Uuid::new_v4();
+
+        for level in [1, 2] {
+            let mut nbt = NbtCompound::new();
+            nbt.put_int("level", level);
+            storage.save_player_data(&uuid, nbt).unwrap();
+        }
+        std::fs::write(storage.get_player_data_path(&uuid), b"torn write").unwrap();
+
+        let (success, loaded_data) = storage.load_player_data(&uuid).unwrap();
+        assert!(success);
+        assert_eq!(loaded_data.get_int("level").unwrap(), 1);
+
+        let corrupted_copies = std::fs::read_dir(&path)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{uuid}_corrupted_"))
+            })
+            .count();
+        assert_eq!(corrupted_copies, 1);
+    }
+
+    #[tokio::test]
     async fn server_player_data_new() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().to_path_buf();
