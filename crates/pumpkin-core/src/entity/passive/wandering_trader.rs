@@ -153,6 +153,7 @@ pub struct WanderingTraderEntity {
     pub despawn_delay: AtomicI32,
     pub wander_target: std::sync::Mutex<Option<BlockPos>>,
     pub offers: std::sync::Mutex<Vec<pumpkin_protocol::java::client::play::MerchantOffer>>,
+    pub trades_generated: AtomicBool,
     pub merchant_inventory: Arc<SimpleInventory>,
     pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
     pub is_trading: AtomicBool,
@@ -170,6 +171,7 @@ impl WanderingTraderEntity {
             despawn_delay: AtomicI32::new(DEFAULT_DESPAWN_DELAY),
             wander_target: std::sync::Mutex::new(None),
             offers: std::sync::Mutex::new(Vec::new()),
+            trades_generated: AtomicBool::new(false),
             merchant_inventory: Arc::new(SimpleInventory::new(3)),
             trading_player: std::sync::Mutex::new(None),
             is_trading: AtomicBool::new(false),
@@ -334,6 +336,7 @@ impl WanderingTraderEntity {
         } else {
             add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
         }
+        self.trades_generated.store(true, Ordering::Relaxed);
     }
 
     pub fn open_trading_screen(&self, player: &Arc<Player>) {
@@ -745,6 +748,7 @@ impl Mob for WanderingTraderEntity {
         if let Some(offers_compound) = nbt.get_compound("Offers")
             && let Some(recipes) = offers_compound.get_list("Recipes")
         {
+            self.trades_generated.store(true, Ordering::Relaxed);
             let mut offers = self
                 .offers
                 .lock()
@@ -836,19 +840,14 @@ impl Mob for WanderingTraderEntity {
         );
 
         let has_offers = {
-            let mut offers = self
+            if !self.trades_generated.load(Ordering::Relaxed) {
+                self.generate_trades();
+            }
+            !self
                 .offers
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if offers.is_empty() {
-                drop(offers);
-                self.generate_trades();
-                offers = self
-                    .offers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            !offers.is_empty()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
         };
 
         if !has_offers {
