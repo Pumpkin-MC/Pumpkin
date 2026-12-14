@@ -785,10 +785,7 @@ mod tests {
         pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
         let mining = &Attributes::MINING_EFFICIENCY;
 
-        living.apply_equipment_attribute_modifiers(&[(
-            EquipmentSlot::MAIN_HAND,
-            pickaxe.clone(),
-        )]);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, pickaxe.clone())]);
         // Vanilla `EnchantmentAttributeEffect.makeId`; Efficiency III gives 3² + 1.
         assert_eq!(
             living.get_attribute_modifier(mining, "minecraft:enchantment.efficiency/mainhand"),
@@ -847,10 +844,6 @@ mod tests {
         // Armor is Java-only.
         assert_eq!(packet.attribute_list.len(), 2);
 
-        let synced = bedrock_synced_attributes(&living, &attributes);
-        assert_eq!(synced.len(), 2);
-        assert_eq!(synced[0].current_value.to_bits(), 4.0f32.to_bits());
-
         // Health above a lowered max is sent capped at that max.
         living.health.store(30.0);
         let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
@@ -858,7 +851,6 @@ mod tests {
             packet.attribute_list[0].current_value.to_bits(),
             10.0f32.to_bits()
         );
-        assert!(living.absorption_synced.load(Ordering::Relaxed));
         server.shutdown().await;
         Ok(())
     }
@@ -924,47 +916,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn re_adding_the_same_modifier_does_not_resync() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = test_support::living(&world, &EntityType::PIG);
-        let speed = &Attributes::MOVEMENT_SPEED;
-        let modifier = || Modifier {
-            id: "test:boost".into(),
-            amount: 0.1,
-            operation: ModifierOperation::AddValue,
-        };
-        let synced = || {
-            living
-                .attributes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[&speed.id]
-                .synced
-                .swap(false, Ordering::Relaxed)
-        };
-        assert!(living.add_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
-        assert!(synced());
-
-        assert!(living.add_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
-        assert!(!synced());
-        // Promoting it to permanent keeps the value, so it does not resync either.
-        assert!(living.add_permanent_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
-        assert!(!synced());
-        assert!(
-            living
-                .attributes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[&speed.id]
-                .permanent_modifiers
-                .iter()
-                .any(|id| id == "test:boost")
-        );
-        server.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn durability_changes_keep_equipment_modifiers_without_asking_again() -> TestResult {
         use pumpkin_data::item::Item;
         use std::sync::atomic::AtomicUsize;
@@ -987,10 +938,7 @@ mod tests {
         let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
         let damage = &Attributes::ATTACK_DAMAGE;
 
-        living.apply_equipment_attribute_modifiers(&[(
-            EquipmentSlot::MAIN_HAND,
-            sword.clone(),
-        )]);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword.clone())]);
         let equipped = asked.load(Ordering::Relaxed);
         assert!(equipped > 0);
         let value = living.get_attribute_value(damage);

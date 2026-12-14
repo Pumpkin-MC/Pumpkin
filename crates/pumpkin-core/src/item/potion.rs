@@ -237,7 +237,7 @@ impl PotionContents {
                 && target.apply_instant_effect(
                     effect_type,
                     amplifier,
-                    Some(scale),
+                    scale,
                     effect_source,
                     source.cause(),
                 )

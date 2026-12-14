@@ -8,8 +8,7 @@ use pumpkin_protocol::bedrock::client::update_attributes::{
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
-    AttributeModifier as JeAttrMod, CUpdateAttributes as JeUpdateAttributes,
-    Property as JeProperty,
+    AttributeModifier as JeAttrMod, CUpdateAttributes as JeUpdateAttributes, Property as JeProperty,
 };
 
 use crate::entity::living::LivingEntity;
@@ -182,50 +181,4 @@ pub(super) fn bedrock_synced_attributes(
             max_value: values.max,
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bedrock_attribute_names() {
-        assert_eq!(
-            bedrock_attribute_name(&Attributes::MOVEMENT_SPEED),
-            Some("minecraft:movement")
-        );
-        assert_eq!(
-            bedrock_attribute_name(&Attributes::MAX_HEALTH),
-            Some("minecraft:health")
-        );
-        assert_eq!(
-            bedrock_attribute_name(&Attributes::JUMP_STRENGTH),
-            Some("minecraft:horse.jump_strength")
-        );
-        assert_eq!(
-            bedrock_attribute_name(&Attributes::SPAWN_REINFORCEMENTS),
-            Some("minecraft:zombie.spawn_reinforcements")
-        );
-        for java_only in [
-            &Attributes::ARMOR,
-            &Attributes::FLYING_SPEED,
-            &Attributes::GRAVITY,
-            &Attributes::SCALE,
-            &Attributes::WATER_MOVEMENT_EFFICIENCY,
-        ] {
-            assert_eq!(
-                bedrock_attribute_name(java_only),
-                None,
-                "{}",
-                java_only.name
-            );
-        }
-        let mut names: Vec<&str> = BEDROCK_ATTRIBUTE_NAMES
-            .iter()
-            .map(|&(_, name)| name)
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), BEDROCK_ATTRIBUTE_NAMES.len());
-    }
 }

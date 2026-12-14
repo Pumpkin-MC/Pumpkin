@@ -18,8 +18,7 @@ impl MobEffect for AbsorptionMobEffect {
         let granted = strength::per_level(ABSORPTION_PER_LEVEL, amplifier);
         living.set_absorption(
             living
-                .absorption
-                .load()
+                .get_absorption()
                 .max(granted)
                 .min(living.get_max_absorption()),
         );

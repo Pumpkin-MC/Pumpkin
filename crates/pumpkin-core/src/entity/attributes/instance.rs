@@ -138,6 +138,12 @@ mod tests {
         instance.add_or_replace_modifier(modifier(0.25));
         assert!(instance.synced.load(Ordering::Relaxed));
         assert!((instance.sanitized_value(&Attributes::MAX_HEALTH) - 1.25).abs() < f64::EPSILON);
+
+        // Promoting it to permanent keeps the value, so it does not resync either.
+        instance.synced.store(false, Ordering::Relaxed);
+        instance.add_or_replace_permanent_modifier(modifier(0.25));
+        assert!(!instance.synced.load(Ordering::Relaxed));
+        assert_eq!(instance.permanent_modifiers, ["test:boost"]);
     }
 
     #[test]

@@ -141,11 +141,6 @@ impl Default for PairingGenerations {
         Self::new()
     }
 }
-/// Instant health heals, and instant damage hurts, `base << amplifier`.
-const INSTANT_HEAL_BASE: i32 = 4;
-const INSTANT_DAMAGE_BASE: i32 = 6;
-/// Absorption granted per level when the effect is added.
-const ABSORPTION_PER_LEVEL: f32 = 4.0;
 
 struct MergedEffect {
     active: Effect,
@@ -370,75 +365,34 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_INVERTED_HEALING_AND_HARM)
     }
 
-    /// Vanilla `applyInstantaneousEffect`. False for effects that are not instantaneous.
-    /// `scale` from splash distance or 1 when drunk, `None` for an added effect,
-    /// whose heal never goes negative. With a `source`, harm is indirect magic
-    /// credited to it and its owner.
+    /// Vanilla `applyInstantaneousEffect` at `scale`. False for effects that are not instantaneous.
     ///
-    /// Instant effects other than heal and harm, like saturation, used to be added as
-    /// effects, so plugins still get the `EntityPotionEffectEvent` for them, with `cause`:
-    /// cancelled, they do nothing; approved, they tick once with the approved amplifier.
+    /// Saturation fires the add event with `cause`, as it did when it was added as an effect.
     pub fn apply_instant_effect(
         &self,
         effect_type: &'static StatusEffect,
         amplifier: u8,
-        scale: Option<f64>,
+        scale: f64,
         source: Option<EffectSource<'_>>,
         cause: EffectCause,
     ) -> bool {
         if !effect_type.instantaneous {
             return false;
         }
-        let is_harm = if effect_type == &StatusEffect::INSTANT_DAMAGE {
-            true
-        } else if effect_type == &StatusEffect::INSTANT_HEALTH {
-            false
-        } else {
-            let effect = Effect {
-                effect_type,
-                duration: 1,
-                amplifier,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            };
-            if let Some((_, amplifier)) = self.add_event(&effect, cause)
-                && let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
-            {
-                mob_effect.apply_effect_tick(self, amplifier);
-            }
-            return true;
-        };
-        let scaled = |base: i32| {
-            let doubled = strength::doubled(base, amplifier);
-            scale.map_or(doubled, |scale| (scale * f64::from(doubled) + 0.5) as i32) as f32
-        };
-        if is_harm == self.is_inverted_heal_and_harm() {
-            let amount = scaled(INSTANT_HEAL_BASE);
-            self.heal(if scale.is_none() {
-                amount.max(0.0)
-            } else {
-                amount
-            });
-        } else if let Some(dyn_self) = self
-            .entity
-            .world
-            .load()
-            .get_entity_by_id(self.entity.entity_id)
+        let amplifier = if effect_type == &StatusEffect::INSTANT_HEALTH
+            || effect_type == &StatusEffect::INSTANT_DAMAGE
         {
-            let (damage_type, direct, owner) = source
-                .map_or((DamageType::MAGIC, None, None), |s| {
-                    (DamageType::INDIRECT_MAGIC, Some(s.direct), s.owner)
-                });
-            dyn_self.damage_with_context(
-                &*dyn_self,
-                scaled(INSTANT_DAMAGE_BASE),
-                damage_type,
-                None,
-                direct,
-                owner,
-            );
+            amplifier
+        } else {
+            let Some((_, amplifier)) =
+                self.add_event(&Effect::new(effect_type, 1, amplifier), cause)
+            else {
+                return true;
+            };
+            amplifier
+        };
+        if let Some(mob_effect) = get_mob_effect(effect_type) {
+            mob_effect.apply_instantaneous_effect(self, amplifier, scale, source);
         }
         true
     }
@@ -454,7 +408,7 @@ impl LivingEntity {
             .map(|effect| (effect.effect_type, effect.amplifier))
             .collect();
         for (effect_type, amplifier) in effects {
-            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
+            if let Some(mob_effect) = get_mob_effect(effect_type) {
                 mob_effect.on_mob_removed(self, amplifier);
             }
         }
@@ -565,15 +519,9 @@ impl LivingEntity {
             self.refresh_effect(&merged.active, merged.added);
         }
 
-        // Runs on every add, after the new max absorption is in place.
-        if effect_type == &StatusEffect::ABSORPTION {
-            let granted = strength::per_level(ABSORPTION_PER_LEVEL, amplifier);
-            self.set_absorption(
-                self.absorption
-                    .load()
-                    .max(granted)
-                    .min(self.get_max_absorption()),
-            );
+        // After the new max absorption is in place.
+        if let Some(mob_effect) = get_mob_effect(effect_type) {
+            mob_effect.on_effect_started(self, amplifier);
         }
 
         if !merged.changed {
@@ -600,11 +548,6 @@ impl LivingEntity {
                 1.0,
                 1.0,
             );
-        }
-        if merged.added
-            && let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
-        {
-            mob_effect.on_effect_added(self, amplifier);
         }
         self.trigger_effects_changed(source);
         self.sync_effect_particles();
@@ -1006,7 +949,7 @@ impl LivingEntity {
                 };
                 if !has_remaining_duration(effect) {
                     TickStep::Expired
-                } else if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
+                } else if let Some(mob_effect) = get_mob_effect(effect_type)
                     .filter(|mob_effect| {
                         let tick_duration = if effect.duration == INFINITE_DURATION {
                             entity_age

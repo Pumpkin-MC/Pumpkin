@@ -10,7 +10,7 @@ use crate::plugin::api::events::entity::AttributeCause;
 const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:sprinting",
-    0.3_f32 as f64,
+    0.3f32 as f64,
     ModifierOperation::AddMultipliedTotal,
 );
 
