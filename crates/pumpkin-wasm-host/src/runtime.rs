@@ -355,6 +355,7 @@ fn new_engine(cache_dir: &Path) -> Result<Engine, PluginInitError> {
     let mut config = wasmtime::Config::new();
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
+    config.wasm_component_model_async_stackful(true);
     config.concurrency_support(true);
 
     let mut cache_config = CacheConfig::new();
