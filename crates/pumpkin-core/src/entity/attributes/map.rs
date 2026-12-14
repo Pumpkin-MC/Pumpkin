@@ -109,12 +109,11 @@ mod tests {
         assert_eq!(map.value(&Attributes::LUCK).to_bits(), 3.0f64.to_bits());
 
         // Sanitized like vanilla: armor is capped at 30.
-        {
-            let mut instances = map.write().unwrap();
-            let armor = instances.get_mut(&Attributes::ARMOR.id).unwrap();
-            armor.base_value = 100.0;
-            armor.mark_dirty();
-        }
+        let mut instances = map.write().unwrap();
+        let armor = instances.get_mut(&Attributes::ARMOR.id).unwrap();
+        armor.base_value = 100.0;
+        armor.mark_dirty();
+        drop(instances);
         assert_eq!(
             map.value(&Attributes::ARMOR).to_bits(),
             Attributes::ARMOR.max_value.to_bits()
