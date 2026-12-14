@@ -11,8 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod data_files;
 
-// Constraint: disk biome palette serialization changed in 1.21.5
-pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4435; // 1.21.9
+pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
@@ -670,7 +669,11 @@ pub enum WorldInfoError {
     MissingWorldSeed,
     #[error("Serialization error: {0}")]
     SerializationError(String),
-    #[error("Unsupported world data version: {0}")]
+    #[error(
+        "Unsupported world data version {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        expected = MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        mc_version = CURRENT_MC_VERSION
+    )]
     UnsupportedDataVersion(i32),
     #[error("Unsupported world level version: {0}")]
     UnsupportedLevelVersion(i32),
