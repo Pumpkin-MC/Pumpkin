@@ -22,7 +22,7 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
-    gate: Arc<Semaphore>,
+    gate: Option<Arc<Semaphore>>,
 }
 
 pub struct RootAdmissionGuard {
@@ -33,13 +33,25 @@ pub struct RootAdmissionGuard {
 
 impl RootAdmission {
     pub fn new() -> Self {
+        Self::with_serialization(true)
+    }
+
+    pub fn concurrent() -> Self {
+        Self::with_serialization(false)
+    }
+
+    fn with_serialization(serialized: bool) -> Self {
         Self {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
-                gate: Arc::new(Semaphore::new(1)),
+                gate: serialized.then(|| Arc::new(Semaphore::new(1))),
             }),
         }
+    }
+
+    pub fn is_concurrent(&self) -> bool {
+        self.state.gate.is_none()
     }
 
     pub fn root_context(&self) -> ReentryContext {
@@ -58,29 +70,32 @@ impl RootAdmission {
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
         let context = self.root_context();
         let waiting_since = Instant::now();
-        tracing::trace!(
-            wasm_plugin_admission_id = context.admission_id,
-            wasm_plugin_chain_id = context.chain_id,
-            "Waiting for legacy Wasm plugin root admission"
-        );
-
-        let permit = Arc::clone(&self.state.gate)
-            .acquire_owned()
-            .await
-            .map_err(|_| wasmtime::Error::msg("Wasm plugin root admission is closed"))?;
+        let permit = if let Some(gate) = &self.state.gate {
+            tracing::trace!(
+                "Waiting for plugin call chain {} in admission {}",
+                context.chain_id,
+                context.admission_id
+            );
+            Some(
+                Arc::clone(gate)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| wasmtime::Error::msg("Plugin root admission is closed"))?,
+            )
+        } else {
+            None
+        };
         let acquired_at = Instant::now();
         tracing::trace!(
-            wasm_plugin_admission_id = context.admission_id,
-            wasm_plugin_chain_id = context.chain_id,
-            wasm_plugin_admission_wait_micros =
-                acquired_at.duration_since(waiting_since).as_micros(),
-            "Acquired legacy Wasm plugin root admission"
+            "Admitted plugin call chain {} after {} microseconds",
+            context.chain_id,
+            acquired_at.duration_since(waiting_since).as_micros()
         );
 
         Ok(RootAdmissionGuard {
             context,
             acquired_at,
-            permit: Some(permit),
+            permit,
         })
     }
 }
@@ -94,10 +109,9 @@ impl RootAdmissionGuard {
 impl Drop for RootAdmissionGuard {
     fn drop(&mut self) {
         tracing::trace!(
-            wasm_plugin_admission_id = self.context.admission_id,
-            wasm_plugin_chain_id = self.context.chain_id,
-            wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
-            "Releasing legacy Wasm plugin root admission"
+            "Finished plugin call chain {} after {} microseconds",
+            self.context.chain_id,
+            self.acquired_at.elapsed().as_micros()
         );
         drop(self.permit.take());
     }
