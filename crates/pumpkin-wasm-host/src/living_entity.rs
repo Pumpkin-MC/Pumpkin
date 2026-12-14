@@ -346,7 +346,7 @@ impl HostLivingEntity for PluginHostState {
                     .modifiers
                     .iter()
                     .map(|m| WitAttributeModifier {
-                        id: m.id.clone(),
+                        id: m.id.to_string(),
                         amount: m.amount,
                         operation: to_wit_modifier_op(m.operation),
                     })

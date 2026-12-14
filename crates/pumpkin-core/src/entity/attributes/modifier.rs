@@ -1,4 +1,5 @@
 use pumpkin_data::attributes::Attributes;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
 #[repr(i8)]
@@ -38,9 +39,13 @@ impl From<pumpkin_data::data_component_impl::Operation> for ModifierOperation {
     }
 }
 
+/// A modifier id: borrowed for the fixed ids of code and data (no allocation), owned only
+/// for ids built at runtime or read from saves and plugins.
+pub type ModifierId = Cow<'static, str>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
-    pub id: Box<str>,
+    pub id: ModifierId,
     pub amount: f64,
     pub operation: ModifierOperation,
 }
@@ -83,7 +88,7 @@ impl ModifierSpec {
     #[must_use]
     pub fn modifier(&self, amount: f64) -> Modifier {
         Modifier {
-            id: self.id.into(),
+            id: Cow::Borrowed(self.id),
             amount,
             operation: self.operation,
         }

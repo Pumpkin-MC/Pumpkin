@@ -13,9 +13,9 @@ use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as B
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use super::{
-    ATTRIBUTE_COUNT,     AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_modifier_slot_matches,
-    attributes_by_id, bedrock_attribute_update, bedrock_synced_attributes, get_attribute_behaviour,
-    java_attribute_update,
+    ATTRIBUTE_COUNT, AttributeInstance, Modifier, ModifierOperation, ModifierSpec,
+    attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
+    bedrock_synced_attributes, get_attribute_behaviour, java_attribute_update,
 };
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
@@ -272,17 +272,15 @@ impl LivingEntity {
         // One slot per attribute plus absorption, on the stack.
         let mut changed = StackList::<&'static Attributes, { ATTRIBUTE_COUNT + 1 }>::collect(
             &Attributes::ALL[0],
-            self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(_, instance)| {
-                instance.synced.load(Ordering::Relaxed)
-                    && instance.synced.swap(false, Ordering::Relaxed)
-            })
-            .filter_map(|(id, _)| attributes_by_id(*id))
-            ,
+            self.attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, instance)| {
+                    instance.synced.load(Ordering::Relaxed)
+                        && instance.synced.swap(false, Ordering::Relaxed)
+                })
+                .filter_map(|(id, _)| attributes_by_id(*id)),
         );
         // Bedrock also resyncs absorption, which it carries on `MAX_ABSORPTION`:
         // one list, Java sends its first `java_len` entries.

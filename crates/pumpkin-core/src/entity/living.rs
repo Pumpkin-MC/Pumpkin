@@ -66,7 +66,8 @@ use rand::RngExt;
 use std::sync::RwLock;
 
 /// Attribute id and modifier id of each modifier an equipment slot added.
-pub(crate) type EquipmentModifierIds = FxHashMap<EquipmentSlot, Vec<(u8, Box<str>)>>;
+pub(crate) type EquipmentModifierIds =
+    FxHashMap<EquipmentSlot, Vec<(u8, crate::entity::attributes::ModifierId)>>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {

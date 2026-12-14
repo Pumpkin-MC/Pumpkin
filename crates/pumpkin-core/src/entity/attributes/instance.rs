@@ -9,7 +9,7 @@ use super::{Modifier, ModifierOperation};
 pub struct AttributeInstance {
     pub base_value: f64,
     pub modifiers: Vec<Modifier>,
-    pub permanent_modifiers: Vec<Box<str>>,
+    pub permanent_modifiers: Vec<super::ModifierId>,
     pub cached_value: AtomicU64,
     pub dirty: AtomicBool,
     /// Vanilla `AttributeMap.attributesToUpdate` membership, drained by the owner's tick.
