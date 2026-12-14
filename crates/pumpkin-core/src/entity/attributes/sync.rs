@@ -133,7 +133,7 @@ pub fn java_attribute_update(
                     let modifiers = instance
                         .modifiers
                         .iter()
-                        .map(|m| JeAttrMod::new(m.id.to_string(), m.amount, m.operation as i8))
+                        .map(|m| JeAttrMod::new(m.id.clone(), m.amount, m.operation as i8))
                         .collect();
                     (instance.base_value, modifiers)
                 },
@@ -167,7 +167,7 @@ pub fn bedrock_attribute_update(
             default_min_value: values.default_min,
             default_max_value: values.default_max,
             default_value: values.default,
-            name: values.name.to_owned(),
+            name: values.name.into(),
             modifiers: Vec::new(),
         })
         .collect();
@@ -187,7 +187,7 @@ pub fn bedrock_synced_attributes(
         .iter()
         .filter_map(|attribute| bedrock_attribute_values(living, attribute))
         .map(|values| SyncedAttribute {
-            attribute_name: values.name.to_owned(),
+            attribute_name: values.name.into(),
             min_value: values.min,
             current_value: values.current,
             max_value: values.max,

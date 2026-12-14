@@ -4132,7 +4132,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.1,
-                        name: "minecraft:movement".to_string(),
+                        name: "minecraft:movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4142,7 +4142,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.02,
-                        name: "minecraft:underwater_movement".to_string(),
+                        name: "minecraft:underwater_movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4152,7 +4152,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 1.0,
                         default_value: 0.08,
-                        name: "minecraft:gravity".to_string(),
+                        name: "minecraft:gravity".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4162,7 +4162,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 400.0,
                         default_value: 400.0,
-                        name: "minecraft:air".to_string(),
+                        name: "minecraft:air".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4172,7 +4172,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:health".to_string(),
+                        name: "minecraft:health".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4182,7 +4182,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:player.hunger".to_string(),
+                        name: "minecraft:player.hunger".into(),
                         modifiers: Vec::new(),
                     },
                 ],
