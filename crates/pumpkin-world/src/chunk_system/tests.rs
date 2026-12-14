@@ -515,3 +515,170 @@ fn center_chunk_pyramid_prioritized_ahead_of_outer_rings() {
         "Inner ring Full chunks must not be preempted by outer-ring Empty tasks"
     );
 }
+
+mod generator_changes {
+    use super::*;
+    use crate::{
+        ProtoChunk,
+        generation::generator::{CustomChunkGenerator, VanillaGenerator, WorldGenerator},
+        level::Level,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::{Arc, Condvar, Mutex};
+    use tokio::sync::{mpsc, oneshot};
+
+    const SURFACE_LEVEL: i8 = 48;
+
+    fn request_surface(level: &Level, pos: ChunkPos) {
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.add_ticket(pos, SURFACE_LEVEL);
+        loading.send_change();
+    }
+
+    #[derive(Default)]
+    struct Pause {
+        released: Mutex<bool>,
+        wake: Condvar,
+    }
+
+    impl Pause {
+        fn release(&self) {
+            *self.released.lock().unwrap() = true;
+            self.wake.notify_all();
+        }
+    }
+
+    struct ReleaseOnDrop(Arc<Pause>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    struct Generator {
+        dimension: Dimension,
+        version: u64,
+        fail_noise: bool,
+        pause: Option<Arc<Pause>>,
+        started: Mutex<Option<oneshot::Sender<()>>>,
+        surfaces: mpsc::UnboundedSender<(i32, u64)>,
+    }
+
+    impl CustomChunkGenerator for Generator {
+        fn dimension(&self) -> &Dimension {
+            &self.dimension
+        }
+        fn seed(&self) -> u64 {
+            self.version
+        }
+        fn step_to_noise_with_vanilla(
+            &self,
+            chunk: &mut ProtoChunk,
+            _vanilla: Option<&VanillaGenerator>,
+            _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+        ) -> bool {
+            if chunk.x == 0
+                && chunk.z == 0
+                && let Some(pause) = &self.pause
+            {
+                let started = self.started.lock().unwrap().take();
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
+                let released = pause.released.lock().unwrap();
+                drop(
+                    pause
+                        .wake
+                        .wait_while(released, |released| !*released)
+                        .unwrap(),
+                );
+            }
+            if self.fail_noise {
+                return false;
+            }
+            chunk.stage = StagedChunkEnum::Noise;
+            true
+        }
+        fn step_to_surface(&self, chunk: &mut ProtoChunk) {
+            let _ = self.surfaces.send((chunk.x, self.version));
+            chunk.stage = StagedChunkEnum::Surface;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunks_keep_their_generator_when_it_changes_between_stages() {
+        check_generator_change(false, 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_noise_retries_with_the_replacement_generator() {
+        check_generator_change(true, 2).await;
+    }
+
+    async fn check_generator_change(fail_noise: bool, expected_version: u64) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = 0;
+        dimension.height = 16;
+        let (started, entered_noise) = oneshot::channel();
+        let (surfaces, mut completed) = mpsc::unbounded_channel();
+        let pause = Arc::new(Pause::default());
+        let _release = ReleaseOnDrop(pause.clone());
+        let original = Arc::new(WorldGenerator::Custom(Arc::new(Generator {
+            dimension: dimension.clone(),
+            version: 1,
+            fail_noise,
+            pause: Some(pause.clone()),
+            started: Mutex::new(Some(started)),
+            surfaces: surfaces.clone(),
+        })));
+        let level = Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            folder.path().to_path_buf(),
+            1,
+            dimension.clone(),
+        )
+        .unwrap();
+        level
+            .update_world_gen(None, move |_| Ok((original, ())))
+            .await
+            .unwrap();
+        level.world_portal.store(Arc::new(Some(Arc::new(
+            crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+        ))));
+        request_surface(&level, ChunkPos::new(0, 0));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            entered_noise.await.unwrap();
+            let replacement = Arc::new(WorldGenerator::Custom(Arc::new(Generator {
+                dimension,
+                version: 2,
+                fail_noise: false,
+                pause: None,
+                started: Mutex::new(None),
+                surfaces,
+            })));
+            level
+                .update_world_gen(None, move |_| Ok((replacement, ())))
+                .await
+                .unwrap();
+            pause.release();
+            loop {
+                if let Some((0, version)) = completed.recv().await {
+                    assert_eq!(version, expected_version);
+                    break;
+                }
+            }
+            request_surface(&level, ChunkPos::new(100, 0));
+            loop {
+                if let Some((100, version)) = completed.recv().await {
+                    assert_eq!(version, 2);
+                    break;
+                }
+            }
+        })
+        .await;
+        pause.release();
+        level.shutdown().await;
+        result.unwrap();
+    }
+}

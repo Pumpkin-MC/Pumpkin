@@ -1,0 +1,1376 @@
+//! This module groups chunks, entities, and players into regions that can tick
+//! independently of one another.
+//!
+//! Two players exploring distant parts of the world rarely affect each other.
+//! If a block update near one player takes longer than a tick, the server can
+//! keep ticking the area around the other player. Work that affects both areas
+//! needs access to both regions before it can run.
+//!
+//! # How regions are formed
+//!
+//! The world is divided into cells of 32 by 32 chunks. A cell is occupied as
+//! long as it contains a loaded chunk, an entity, or a player. Occupied cells
+//! that share an edge or a corner belong to the same region. A chain of such
+//! cells can cover any number of chunks.
+//!
+//! As the two players approach each other, loading a single chunk can fill the
+//! gap between their regions. The regions then merge. When the players move
+//! apart again, the region can split once the cells connecting them are empty.
+//! A farm that keeps chunks loaded between the players can keep them in the
+//! same region even after they leave.
+//!
+//! # Changes to the region map
+//!
+//! Chunks can load and entities can move while a tick is in progress.
+//! [`RegionDirectory`] records these changes as they happen. Between gameplay
+//! phases, [`Level::maintain_regions`](crate::level::Level::maintain_regions)
+//! applies the changes together. When a merge or split replaces a region,
+//! its scheduler stops accepting work and waits for running operations to
+//! finish before the replacement regions become available.
+//!
+//! An entity can reach its destination before the map reflects the move.
+//! Until the transfer takes effect, the original region still controls access
+//! to the entity. An interaction at the destination may therefore need both
+//! the original region and the one containing the destination.
+
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::{num::NonZeroUsize, time::Duration};
+
+use pumpkin_scheduler::{
+    RegionContext, RegionDomainId, RegionOwner, RegionRoute, RegionScheduler, SchedulerConfig,
+    SchedulerError,
+};
+use pumpkin_util::math::vector2::Vector2;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+pub(crate) const REGION_CHUNKS: i32 = 32;
+static NEXT_REGION: AtomicU64 = AtomicU64::new(1);
+type ChunkPos = Vector2<i32>;
+type CellPos = Vector2<i32>;
+
+pub(crate) fn next_region_route() -> Result<RegionRoute, SchedulerError> {
+    let id = NEXT_REGION
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| SchedulerError::RegionIdsExhausted)?;
+    Ok(RegionRoute {
+        id: RegionDomainId::new(id),
+        generation: 1,
+    })
+}
+
+pub(crate) const fn cell_at(chunk: ChunkPos) -> CellPos {
+    Vector2::new(
+        chunk.x.div_euclid(REGION_CHUNKS),
+        chunk.y.div_euclid(REGION_CHUNKS),
+    )
+}
+
+fn neighbors(cell: CellPos) -> impl Iterator<Item = CellPos> {
+    (-1..=1).flat_map(move |dx| {
+        (-1..=1).filter_map(move |dz| {
+            if dx == 0 && dz == 0 {
+                return None;
+            }
+            Some(Vector2::new(
+                cell.x.checked_add(dx)?,
+                cell.y.checked_add(dz)?,
+            ))
+        })
+    })
+}
+
+/// Identifies a player or another entity in this world's region map.
+///
+/// Use the same variant and entity ID when registering, moving, and removing
+/// a member. The directory tracks its cell separately so the key stays valid
+/// when the member moves.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RegionMember {
+    Entity(i32),
+    Player(i32),
+}
+
+/// A copy of the chunks and members assigned to one region at the time of lookup.
+///
+/// Use [`RegionDirectory::snapshots`] to inspect the published map. A snapshot
+/// does not keep a region alive. Look up the route again before scheduling
+/// work if a chunk has unloaded or a member has moved in the meantime.
+#[derive(Clone, Debug)]
+pub struct RegionSnapshot {
+    pub route: RegionRoute,
+    /// Coordinates of the region's 32 by 32 chunk cells.
+    pub cells: Vec<Vector2<i32>>,
+    pub loaded_chunks: Vec<ChunkPos>,
+    pub entities: Vec<i32>,
+    pub players: Vec<i32>,
+}
+
+#[derive(Default)]
+struct Changes {
+    closed: bool,
+    chunks: FxHashSet<ChunkPos>,
+    members: FxHashMap<RegionMember, CellPos>,
+    dirty_members: FxHashSet<RegionMember>,
+    moving: FxHashSet<RegionMember>,
+}
+
+#[derive(Default)]
+struct Cell {
+    chunks: FxHashSet<ChunkPos>,
+    members: FxHashSet<RegionMember>,
+    region: Option<RegionDomainId>,
+}
+
+impl Cell {
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty() && self.members.is_empty()
+    }
+}
+
+/// The server's timing information for one tick.
+///
+/// Pass the same values to every region in the world. A server catching up
+/// after a stall can start several ticks in quick succession. Keeping both
+/// start times lets a delayed region resume at the configured tick rate
+/// while other regions follow the server's schedule.
+#[derive(Clone, Copy)]
+pub struct RegionTickTime {
+    pub scheduled: std::time::Instant,
+    pub now: std::time::Instant,
+    pub interval: Duration,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RegionClock {
+    next: Option<std::time::Instant>,
+    interval: Duration,
+    delayed: bool,
+}
+
+impl RegionClock {
+    fn advance(&mut self, time: RegionTickTime, busy: bool) -> bool {
+        if self.interval != time.interval {
+            self.next = None;
+            self.interval = time.interval;
+        }
+        if busy {
+            self.delayed = true;
+            return false;
+        }
+        let start = time.scheduled.max(time.now);
+        if self.next.is_some_and(|deadline| start < deadline) {
+            return false;
+        }
+        // A server catching up can issue several ticks back to back. A region
+        // that just became available should resume at the configured rate.
+        let base = if std::mem::take(&mut self.delayed)
+            && start.duration_since(time.scheduled) >= time.interval
+        {
+            start
+        } else {
+            self.next.unwrap_or(time.scheduled).max(time.scheduled)
+        };
+        self.next = base.checked_add(time.interval);
+        true
+    }
+}
+
+/// Selects the regions to skip during a tick or while finishing a late tick.
+///
+/// [`RegionDirectory::begin_tick_except`] returns the exclusions for the new
+/// tick. If a callback misses its deadline, [`RegionDirectory::defer_regions`]
+/// adds its regions to those exclusions and returns a separate filter for
+/// the remaining work. That filter skips everything *except* the late regions.
+///
+/// In both cases, [`contains_chunk`](Self::contains_chunk) means the chunk
+/// should be skipped. It tests cell coordinates so a split cannot cause a
+/// scheduled tick queue to advance twice.
+#[derive(Default, Clone)]
+pub struct DeferredRegions {
+    // A continuation runs only the cells that missed a phase.
+    only: bool,
+    cells: FxHashSet<CellPos>,
+    routes: FxHashSet<RegionRoute>,
+}
+
+impl DeferredRegions {
+    fn insert(&mut self, region: &Region) {
+        self.routes.insert(region.scheduler.route());
+        self.cells.extend(&region.cells);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.only && self.routes.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains_chunk(&self, chunk: ChunkPos) -> bool {
+        self.only != self.cells.contains(&cell_at(chunk))
+    }
+
+    #[must_use]
+    pub fn contains(&self, route: RegionRoute) -> bool {
+        self.only != self.routes.contains(&route)
+    }
+}
+
+struct Region {
+    clock: RegionClock,
+    scheduler: Arc<RegionScheduler<()>>,
+    cells: FxHashSet<CellPos>,
+    ready: bool,
+}
+
+#[derive(Default)]
+struct Directory {
+    cells: FxHashMap<CellPos, Cell>,
+    members: FxHashMap<RegionMember, CellPos>,
+    regions: FxHashMap<RegionDomainId, Region>,
+    shared_clock: Option<RegionClock>,
+    clock_owners: Vec<Arc<RegionScheduler<()>>>,
+    closing: Option<Arc<[Arc<RegionScheduler<()>>]>>,
+}
+
+struct Component {
+    cells: FxHashSet<CellPos>,
+    previous: FxHashSet<RegionDomainId>,
+}
+
+struct TopologyUpdate {
+    regions: Vec<Region>,
+    retiring: FxHashSet<RegionDomainId>,
+}
+
+/// Maps positions and registered members to the regions responsible for them.
+///
+/// Each level has one directory. Use [`region_at`](Self::region_at) for work
+/// at a fixed position and [`published_region_for_member`](Self::published_region_for_member)
+/// for work on a particular entity or player. For an interaction that can
+/// reach beyond a single position, include every region it can affect.
+///
+/// Looking up a route does not lock the region. A merge or split can retire
+/// that route before work starts. If [`scheduler`](Self::scheduler) reports a
+/// stale route, resolve the affected positions and members again.
+#[derive(Default)]
+pub struct RegionDirectory {
+    revision: AtomicU64,
+    moved_members: AtomicBool,
+    changes: Mutex<Changes>,
+    maintenance: futures::lock::Mutex<Option<TopologyUpdate>>,
+    directory: RwLock<Directory>,
+}
+
+struct RestoreChanges<'a> {
+    directory: &'a RegionDirectory,
+    chunks: Vec<ChunkPos>,
+    members: Vec<RegionMember>,
+    applied: bool,
+}
+
+impl Drop for RestoreChanges<'_> {
+    fn drop(&mut self) {
+        if !self.applied {
+            let mut changes = self
+                .directory
+                .changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !changes.closed {
+                changes.chunks.extend(self.chunks.iter().copied());
+                changes.dirty_members.extend(self.members.iter().copied());
+            }
+        }
+    }
+}
+
+impl RegionDirectory {
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed
+    }
+
+    #[must_use]
+    pub fn contains_context(&self, context: &RegionContext) -> bool {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory
+            .regions
+            .values()
+            .map(|region| &region.scheduler)
+            .chain(directory.closing.iter().flat_map(|owners| owners.iter()))
+            .any(|owner| context.contains_route(owner.route()))
+    }
+
+    /// Advances the region clocks when no earlier tick is still running.
+    ///
+    /// Busy regions share a short timeout so a brief operation can finish
+    /// without postponing a whole tick. Use [`Self::begin_tick_except`] if
+    /// any callbacks from an earlier tick are still outstanding.
+    pub async fn begin_tick(&self, time: RegionTickTime) -> DeferredRegions {
+        self.begin_tick_except(time, &FxHashSet::default()).await
+    }
+
+    /// Excludes late regions from the current tick and returns a filter for resuming them.
+    ///
+    /// Use the returned filter for the phases these regions still have to
+    /// run. Taking both sets from the same update keeps a callback that
+    /// finishes just after the deadline from running the next phase twice.
+    pub fn defer_regions(
+        &self,
+        deferred: &mut DeferredRegions,
+        routes: &FxHashSet<RegionRoute>,
+    ) -> DeferredRegions {
+        let mut remaining = DeferredRegions {
+            only: true,
+            ..DeferredRegions::default()
+        };
+        let mut directory = self
+            .directory
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.split_clock();
+        for route in routes {
+            if let Some(region) = directory.regions.get_mut(&route.id)
+                && region.scheduler.route() == *route
+            {
+                region.clock.delayed = true;
+                if !deferred.contains(*route) {
+                    remaining.insert(region);
+                    deferred.insert(region);
+                }
+            }
+        }
+        remaining
+    }
+
+    /// Advances the clocks of regions that are due and returns the regions to skip.
+    ///
+    /// Include all unfinished turns in `running`. A turn may be waiting for a
+    /// worker or another region between callbacks. Its region can be unlocked
+    /// during that wait even though the turn still has work to do.
+    pub async fn begin_tick_except(
+        &self,
+        time: RegionTickTime,
+        running: &FxHashSet<RegionRoute>,
+    ) -> DeferredRegions {
+        let mut deferred = DeferredRegions::default();
+        let mut busy = Vec::new();
+        {
+            let mut directory = self
+                .directory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // In steady state every region has the same deadline. Check the
+            // published owners without taking their locks or rewriting each clock.
+            if let Some(mut clock) = directory.shared_clock
+                && running.is_empty()
+                && directory
+                    .clock_owners
+                    .iter()
+                    .all(|scheduler| !scheduler.owner().has_active_operation())
+                && clock.advance(time, false)
+            {
+                directory.shared_clock = Some(clock);
+                return deferred;
+            }
+            directory.split_clock();
+            for region in directory.regions.values_mut() {
+                if !region.ready || running.contains(&region.scheduler.route()) {
+                    region.clock.delayed = true;
+                    deferred.insert(region);
+                } else if region.scheduler.owner().has_active_operation() {
+                    if region.clock.delayed {
+                        deferred.insert(region);
+                    } else {
+                        busy.push((
+                            region.scheduler.clone(),
+                            region.scheduler.owner().completed_operations(),
+                        ));
+                    }
+                } else if !region.clock.advance(time, false) {
+                    deferred.insert(region);
+                }
+            }
+            if deferred.is_empty()
+                && busy.is_empty()
+                && let Some(first) = directory.regions.values().next()
+                && directory
+                    .regions
+                    .values()
+                    .all(|region| region.clock == first.clock)
+            {
+                directory.shared_clock = Some(first.clock);
+                if directory.clock_owners.is_empty() {
+                    directory.clock_owners = directory
+                        .regions
+                        .values()
+                        .map(|region| region.scheduler.clone())
+                        .collect();
+                }
+            }
+        }
+        if !busy.is_empty() {
+            let idle = futures::future::join_all(
+                busy.iter()
+                    .map(|(region, _)| region.owner().wait_until_idle()),
+            );
+            let _ = tokio::time::timeout(time.interval.min(Duration::from_millis(1)), idle).await;
+            let mut directory = self
+                .directory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (scheduler, completed) in busy {
+                // Several short jobs can run back to back. Only postpone the tick
+                // if the same job held the region for the entire wait.
+                let owner = scheduler.owner();
+                let stalled = owner.is_busy() && owner.completed_operations() == completed;
+                if let Some(region) = directory.regions.get_mut(&scheduler.route().id)
+                    && region.scheduler.route() == scheduler.route()
+                    && (!region.ready || !region.clock.advance(time, stalled))
+                {
+                    deferred.insert(region);
+                }
+            }
+        }
+        deferred
+    }
+
+    /// Returns the revision of the published region map.
+    ///
+    /// Rebuild cached groups when this changes. A member can switch regions
+    /// without changing either region's boundaries. Changes to an entity's
+    /// velocity or passengers do not, by themselves, change the revision.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn has_multiple_regions(&self) -> bool {
+        self.directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .regions
+            .values()
+            .filter(|region| region.ready)
+            .nth(1)
+            .is_some()
+    }
+
+    /// True only while this exact owner covers the entire published world.
+    #[must_use]
+    pub fn is_only_region(&self, route: RegionRoute) -> bool {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.regions.len() == 1
+            && directory
+                .regions
+                .get(&route.id)
+                .is_some_and(|region| region.ready && region.scheduler.route() == route)
+    }
+
+    /// Include the new owners of a late turn's cells after a split or merge.
+    pub fn current_routes(&self, selection: &DeferredRegions, routes: &mut FxHashSet<RegionRoute>) {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        routes.extend(
+            selection
+                .cells
+                .iter()
+                .filter_map(|cell| directory.route_at(*cell)),
+        );
+    }
+
+    /// Adds the current routes of the selected cells after a split or merge.
+    ///
+    /// Keep the original routes too. A late tick can still hold work scheduled
+    /// against the previous map.
+    pub fn refresh_routes(&self, selection: &mut DeferredRegions) {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        selection.routes.extend(
+            selection
+                .cells
+                .iter()
+                .filter_map(|cell| directory.route_at(*cell)),
+        );
+    }
+
+    /// Resolves a published route. Retired handles remain revoked after a merge or split.
+    pub fn owner(&self, route: RegionRoute) -> Result<RegionOwner<()>, SchedulerError> {
+        Ok(self.scheduler(route)?.owner().clone())
+    }
+
+    /// Resolves a position and its scheduler under the same directory read lock.
+    #[must_use]
+    pub fn scheduler_at(&self, chunk: ChunkPos) -> Option<Arc<RegionScheduler<()>>> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = directory.cells.get(&cell_at(chunk))?.region?;
+        let region = directory.regions.get(&id)?;
+        region.ready.then(|| region.scheduler.clone())
+    }
+
+    /// A retired route cannot accept requests for its replacement.
+    pub fn scheduler(
+        &self,
+        route: RegionRoute,
+    ) -> Result<Arc<RegionScheduler<()>>, SchedulerError> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory
+            .regions
+            .get(&route.id)
+            .filter(|region| region.ready && region.scheduler.route() == route)
+            .map(|region| region.scheduler.clone())
+            .ok_or(SchedulerError::StaleRegion {
+                region: route.id,
+                generation: route.generation,
+            })
+    }
+
+    /// Checks ownership before committing a short change to this region.
+    pub fn step<R>(
+        &self,
+        context: &RegionContext,
+        operation: impl FnOnce() -> R,
+    ) -> Result<R, SchedulerError> {
+        self.owner(context.route())?
+            .step_in(context, None, |(), _| operation())
+    }
+
+    pub(crate) fn chunk_changed(&self, position: ChunkPos) {
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !changes.closed {
+            changes.chunks.insert(position);
+        }
+    }
+
+    /// Registers a member with its current chunk read under the membership lock.
+    ///
+    /// The callback must only read the member's position.
+    pub fn add_member(&self, member: RegionMember, position: impl FnOnce() -> ChunkPos) {
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changes.closed {
+            return;
+        }
+        let cell = cell_at(position());
+        if changes.members.insert(member, cell) != Some(cell) {
+            // A remove and re-add can move a member before the old cell is published.
+            changes.moving.insert(member);
+            self.moved_members.store(true, Ordering::Release);
+            changes.dirty_members.insert(member);
+        }
+    }
+
+    /// Updates an existing registration. Movement cannot register a removed entity again.
+    ///
+    /// The position callback must only read the member's current chunk.
+    pub fn move_member(&self, member: RegionMember, position: impl FnOnce() -> ChunkPos) {
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changes.closed {
+            return;
+        }
+        let cell = cell_at(position());
+        if let Some(previous) = changes.members.get_mut(&member)
+            && *previous != cell
+        {
+            *previous = cell;
+            changes.dirty_members.insert(member);
+            changes.moving.insert(member);
+            self.moved_members.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn remove_member(&self, member: RegionMember) {
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changes.members.remove(&member).is_some() {
+            changes.dirty_members.insert(member);
+        }
+    }
+
+    /// Returns the published owner of the containing cell, including its unloaded positions.
+    #[must_use]
+    pub fn region_at(&self, chunk: ChunkPos) -> Option<RegionRoute> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.route_at(cell_at(chunk))
+    }
+
+    /// Looks up all chunks in a batch under one read lock. If a chunk has no
+    /// route yet, update the region map and look up the whole batch again.
+    pub fn resolve_routes(&self, routes: &mut FxHashMap<ChunkPos, Option<RegionRoute>>) {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (chunk, route) in routes {
+            *route = directory.route_at(cell_at(*chunk));
+        }
+    }
+
+    /// Looks up the region at the member's most recently recorded position.
+    ///
+    /// During a transfer this can be the destination, or `None` if that cell
+    /// has no published region yet. Use [`Self::published_region_for_member`]
+    /// to find the region that currently controls access to the member.
+    #[must_use]
+    pub fn region_for_member(&self, member: RegionMember) -> Option<RegionRoute> {
+        let cell = *self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .members
+            .get(&member)?;
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.route_at(cell)
+    }
+
+    /// Returns the region currently responsible for the member's state.
+    ///
+    /// After [`Self::move_member`], this continues to report the source region
+    /// until the directory applies the move.
+    #[must_use]
+    pub fn published_region_for_member(&self, member: RegionMember) -> Option<RegionRoute> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.route_at(*directory.members.get(&member)?)
+    }
+
+    /// Checks whether the member's region covers all occupied cells in reach.
+    ///
+    /// A `false` result means the caller must check the full set of routes.
+    /// For example, a large search can stay within one region even though
+    /// it extends beyond the member's immediate neighbors.
+    #[must_use]
+    pub fn covers_member_area(
+        &self,
+        route: RegionRoute,
+        member: RegionMember,
+        min: ChunkPos,
+        max: ChunkPos,
+    ) -> bool {
+        if self.moved_members.load(Ordering::Acquire) {
+            return false;
+        }
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(&origin) = directory.members.get(&member) else {
+            return false;
+        };
+        let min = cell_at(min);
+        let max = cell_at(max);
+        // Occupied adjacent cells, including the diagonals, share an owner.
+        let adjacent =
+            |cell: CellPos| cell.x.abs_diff(origin.x) <= 1 && cell.y.abs_diff(origin.y) <= 1;
+        adjacent(min) && adjacent(max) && directory.route_at(origin) == Some(route)
+    }
+
+    /// Lists the regions that may be needed for an inclusive rectangle of chunks.
+    ///
+    /// An entity's bounding box can extend outside the cell it moved into.
+    /// Until the directory applies pending transfers, the result also includes
+    /// their source regions, even if those regions lie outside the rectangle.
+    #[must_use]
+    pub fn routes_in_area(&self, min: ChunkPos, max: ChunkPos) -> Vec<RegionRoute> {
+        let min = cell_at(min);
+        let max = cell_at(max);
+        let changes = self.moved_members.load(Ordering::Acquire).then(|| {
+            self.changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = i64::from(max.x) - i64::from(min.x) + 1;
+        let height = i64::from(max.y) - i64::from(min.y) + 1;
+        let mut ids = FxHashSet::default();
+        if width <= 0 || height <= 0 {
+            return Vec::new();
+        }
+        if width.saturating_mul(height) <= directory.cells.len() as i64 {
+            for x in min.x..=max.x {
+                for z in min.y..=max.y {
+                    if let Some(route) = directory.route_at(Vector2::new(x, z)) {
+                        ids.insert(route.id);
+                    }
+                }
+            }
+        } else {
+            for (pos, cell) in &directory.cells {
+                if pos.x >= min.x
+                    && pos.x <= max.x
+                    && pos.y >= min.y
+                    && pos.y <= max.y
+                    && let Some(id) = cell.region
+                {
+                    ids.insert(id);
+                }
+            }
+        }
+        directory.include_moving_members(changes.as_deref(), &mut ids);
+        directory.routes_for_ids(ids)
+    }
+
+    /// Collects each owner once, including the previous owners of moving entities.
+    /// A missing chunk route means the caller cannot safely narrow the reservation.
+    pub fn routes_for_chunks(
+        &self,
+        chunks: impl IntoIterator<Item = ChunkPos>,
+    ) -> Option<Vec<RegionRoute>> {
+        let changes = self.moved_members.load(Ordering::Acquire).then(|| {
+            self.changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ids = FxHashSet::default();
+        for chunk in chunks {
+            ids.insert(directory.route_at(cell_at(chunk))?.id);
+        }
+        if !ids.is_empty() {
+            directory.include_moving_members(changes.as_deref(), &mut ids);
+        }
+        Some(directory.routes_for_ids(ids))
+    }
+
+    /// Returns owners only when every cell in the rectangle has a published owner.
+    #[must_use]
+    pub fn owners_in_area(&self, min: ChunkPos, max: ChunkPos) -> Option<Vec<RegionRoute>> {
+        {
+            let (min, max) = (cell_at(min), cell_at(max));
+            let directory = self
+                .directory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let width = i64::from(max.x) - i64::from(min.x) + 1;
+            let height = i64::from(max.y) - i64::from(min.y) + 1;
+            if width <= 0
+                || height <= 0
+                || width.saturating_mul(height) > directory.cells.len() as i64
+            {
+                return None;
+            }
+            for x in min.x..=max.x {
+                for z in min.y..=max.y {
+                    directory.route_at(Vector2::new(x, z))?;
+                }
+            }
+        }
+        Some(self.routes_in_area(min, max))
+    }
+
+    /// Takes one snapshot for work that needs every published region. The
+    /// scheduler orders the owners before acquiring them.
+    #[must_use]
+    pub fn owners(&self) -> Vec<RegionOwner<()>> {
+        self.directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .regions
+            .values()
+            .filter(|region| region.ready)
+            .map(|region| region.scheduler.owner().clone())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn routes(&self) -> Vec<RegionRoute> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut routes: Vec<_> = directory
+            .regions
+            .values()
+            .filter(|region| region.ready)
+            .map(|region| region.scheduler.route())
+            .collect();
+        routes.sort_unstable_by_key(|route| route.id);
+        routes
+    }
+
+    #[must_use]
+    pub fn is_current(&self, route: RegionRoute) -> bool {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory
+            .regions
+            .get(&route.id)
+            .is_some_and(|region| region.ready && region.scheduler.route() == route)
+    }
+
+    /// Copies published membership. Existing snapshots remain unchanged after a merge or split.
+    #[must_use]
+    pub fn snapshots(&self) -> Vec<RegionSnapshot> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut snapshots: Vec<_> = directory
+            .regions
+            .values()
+            .filter(|region| region.ready)
+            .map(|region| {
+                let mut snapshot = RegionSnapshot {
+                    route: region.scheduler.route(),
+                    cells: region.cells.iter().copied().collect(),
+                    loaded_chunks: Vec::new(),
+                    entities: Vec::new(),
+                    players: Vec::new(),
+                };
+                for cell in &region.cells {
+                    if let Some(cell) = directory.cells.get(cell) {
+                        snapshot.loaded_chunks.extend(&cell.chunks);
+                        for member in &cell.members {
+                            match *member {
+                                RegionMember::Entity(id) => snapshot.entities.push(id),
+                                RegionMember::Player(id) => snapshot.players.push(id),
+                            }
+                        }
+                    }
+                }
+                snapshot.cells.sort_unstable_by_key(|pos| (pos.x, pos.y));
+                snapshot
+                    .loaded_chunks
+                    .sort_unstable_by_key(|pos| (pos.x, pos.y));
+                snapshot.entities.sort_unstable();
+                snapshot.players.sort_unstable();
+                snapshot
+            })
+            .collect();
+        snapshots.sort_unstable_by_key(|snapshot| snapshot.route.id);
+        snapshots
+    }
+
+    /// Publishes queued changes after affected owners have finished their current work.
+    /// Callers must release this directory's owners first to avoid waiting on themselves.
+    // ASYNC: Waits for running region operations before changing the region map.
+    pub(crate) async fn maintain(
+        &self,
+        is_loaded: impl Fn(ChunkPos) -> bool,
+    ) -> Result<(), SchedulerError> {
+        if let Some(context) = RegionContext::current()
+            && self.contains_context(&context)
+        {
+            return Err(SchedulerError::RegionBusy {
+                region: context.route().id,
+            });
+        }
+        let mut pending = self.maintenance.lock().await;
+        self.publish_regions(&mut pending).await?;
+        let (chunks, members) = {
+            let mut changes = self
+                .changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if changes.closed {
+                return Err(SchedulerError::Stopped);
+            }
+            if changes.chunks.is_empty() && changes.dirty_members.is_empty() {
+                changes.moving.clear();
+                self.moved_members.store(false, Ordering::Release);
+                return Ok(());
+            }
+            let chunks: Vec<_> = changes.chunks.drain().collect();
+            let Changes {
+                members: registered,
+                dirty_members,
+                ..
+            } = &mut *changes;
+            let members: Vec<_> = dirty_members
+                .drain()
+                .map(|member| (member, registered.get(&member).copied()))
+                .collect();
+            (chunks, members)
+        };
+        // If this task is cancelled while waiting for the regions, the next
+        // update must still see the pending chunk and member changes.
+        let mut restore = RestoreChanges {
+            directory: self,
+            chunks: chunks.clone(),
+            members: members.iter().map(|(member, _)| *member).collect(),
+            applied: false,
+        };
+        // Load and unload notifications can arrive out of order. The cache has the latest state.
+        let chunks: Vec<_> = chunks
+            .into_iter()
+            .map(|pos| (pos, is_loaded(pos)))
+            .collect();
+        let plan = self.update_directory(chunks, members).await;
+        restore.applied = true;
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                drop(self.close_inner());
+                return Err(error);
+            }
+        };
+        if plan.regions.is_empty() && plan.retiring.is_empty() {
+            let mut changes = self
+                .changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if changes.dirty_members.is_empty() {
+                changes.moving.clear();
+                self.moved_members.store(false, Ordering::Release);
+            }
+            return Ok(());
+        }
+        // Keep the plan in the directory when an awaiting caller is cancelled.
+        *pending = Some(plan);
+        self.publish_regions(&mut pending).await
+    }
+
+    async fn update_directory(
+        &self,
+        chunks: Vec<(ChunkPos, bool)>,
+        members: Vec<(RegionMember, Option<CellPos>)>,
+    ) -> Result<TopologyUpdate, SchedulerError> {
+        let owners = {
+            let directory = self
+                .directory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut routes = FxHashSet::default();
+            for (member, destination) in &members {
+                for cell in [directory.members.get(member).copied(), *destination]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(route) = directory.route_at(cell) {
+                        routes.insert(route.id);
+                    }
+                }
+            }
+            routes
+                .into_iter()
+                .filter_map(|id| {
+                    directory
+                        .regions
+                        .get(&id)
+                        .map(|region| region.scheduler.owner().clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let apply = || {
+            let changes = self
+                .changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if changes.closed {
+                return Err(SchedulerError::Stopped);
+            }
+            let mut directory = self
+                .directory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.revision.fetch_add(1, Ordering::Release);
+            directory.split_clock();
+            directory.update(chunks, members).inspect(|plan| {
+                for id in &plan.retiring {
+                    if let Some(region) = directory.regions.get_mut(id) {
+                        region.ready = false;
+                    }
+                }
+            })
+        };
+        if owners.is_empty() {
+            apply()
+        } else {
+            RegionOwner::run_group(owners, |context| async move {
+                let _invocation = context.retain()?;
+                apply()
+            })
+            .await
+        }
+    }
+
+    async fn publish_regions(
+        &self,
+        pending: &mut Option<TopologyUpdate>,
+    ) -> Result<(), SchedulerError> {
+        let Some(plan) = pending.as_ref() else {
+            return Ok(());
+        };
+        let owners: Vec<_> = {
+            let directory = self
+                .directory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            plan.retiring
+                .iter()
+                .filter_map(|id| {
+                    directory
+                        .regions
+                        .get(id)
+                        .map(|region| region.scheduler.clone())
+                })
+                .collect()
+        };
+        // State steps may query the directory. Wait for them without holding its lock.
+        for owner in &owners {
+            owner.stop();
+        }
+        for owner in owners {
+            owner.owner().join().await;
+        }
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changes.closed {
+            drop(changes);
+            *pending = None;
+            return Err(SchedulerError::Stopped);
+        }
+        let mut directory = self
+            .directory
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        directory.split_clock();
+        directory.clock_owners.clear();
+        let plan = pending.take().ok_or(SchedulerError::Stopped)?;
+        self.revision.fetch_add(1, Ordering::Release);
+        for id in plan.retiring {
+            directory.regions.remove(&id);
+        }
+        for region in plan.regions {
+            let id = region.scheduler.route().id;
+            for cell in &region.cells {
+                if let Some(cell) = directory.cells.get_mut(cell) {
+                    cell.region = Some(id);
+                }
+            }
+            directory.regions.insert(id, region);
+        }
+        if changes.dirty_members.is_empty() {
+            changes.moving.clear();
+            self.moved_members.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Stops accepting changes and retires every region in this world.
+    ///
+    /// This returns without waiting for running operations to finish.
+    pub fn close(&self) {
+        drop(self.close_inner());
+    }
+
+    pub(crate) async fn close_and_wait(&self) {
+        let owners = self.close_inner();
+        for owner in owners.iter() {
+            owner.owner().join().await;
+        }
+    }
+
+    fn close_inner(&self) -> Arc<[Arc<RegionScheduler<()>>]> {
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        changes.closed = true;
+        changes.chunks.clear();
+        changes.members.clear();
+        changes.dirty_members.clear();
+        let owners = {
+            let mut directory = self
+                .directory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(owners) = &directory.closing {
+                owners.clone()
+            } else {
+                self.revision.fetch_add(1, Ordering::Release);
+                directory.cells.clear();
+                directory.members.clear();
+                directory.clock_owners.clear();
+                directory.shared_clock = None;
+                let owners: Arc<[_]> = std::mem::take(&mut directory.regions)
+                    .into_values()
+                    .map(|region| region.scheduler)
+                    .collect();
+                directory.closing = Some(owners.clone());
+                owners
+            }
+        };
+        drop(changes);
+        for owner in owners.iter() {
+            owner.stop();
+        }
+        owners
+    }
+}
+
+impl Drop for RegionDirectory {
+    fn drop(&mut self) {
+        for region in self
+            .directory
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .regions
+            .values()
+        {
+            region.scheduler.stop();
+        }
+    }
+}
+
+impl Directory {
+    fn split_clock(&mut self) {
+        if let Some(clock) = self.shared_clock.take() {
+            for region in self.regions.values_mut() {
+                region.clock = clock;
+            }
+        }
+    }
+
+    fn include_moving_members(
+        &self,
+        changes: Option<&Changes>,
+        ids: &mut FxHashSet<RegionDomainId>,
+    ) {
+        if let Some(changes) = changes {
+            for member in &changes.moving {
+                if let Some(cell) = changes.members.get(member)
+                    && let Some(previous) = self.members.get(member)
+                    && *previous != *cell
+                    && let Some(route) = self.route_at(*previous)
+                    && self.route_at(*cell) != Some(route)
+                {
+                    // Until handoff, even a body extending outside its new cell belongs to the source.
+                    ids.insert(route.id);
+                }
+            }
+        }
+    }
+
+    fn routes_for_ids(&self, ids: FxHashSet<RegionDomainId>) -> Vec<RegionRoute> {
+        let mut routes: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| self.regions.get(&id))
+            .filter(|region| region.ready)
+            .map(|region| region.scheduler.route())
+            .collect();
+        routes.sort_unstable_by_key(|route| route.id);
+        routes
+    }
+
+    fn route_at(&self, cell: CellPos) -> Option<RegionRoute> {
+        let region = self.regions.get(&self.cells.get(&cell)?.region?)?;
+        region.ready.then(|| region.scheduler.route())
+    }
+
+    fn remember_region(&self, cell: CellPos, affected: &mut FxHashSet<RegionDomainId>) {
+        if let Some(id) = self.cells.get(&cell).and_then(|cell| cell.region) {
+            affected.insert(id);
+        }
+    }
+
+    fn update(
+        &mut self,
+        chunks: Vec<(ChunkPos, bool)>,
+        members: Vec<(RegionMember, Option<CellPos>)>,
+    ) -> Result<TopologyUpdate, SchedulerError> {
+        let mut touched = FxHashSet::default();
+        for (pos, _) in &chunks {
+            touched.insert(cell_at(*pos));
+        }
+        for (member, next) in &members {
+            if let Some(previous) = self.members.get(member) {
+                touched.insert(*previous);
+            }
+            if let Some(next) = next {
+                touched.insert(*next);
+            }
+        }
+        let existing: FxHashSet<_> = touched
+            .iter()
+            .copied()
+            .filter(|cell| self.cells.contains_key(cell))
+            .collect();
+        let mut affected = FxHashSet::default();
+        for cell in &touched {
+            self.remember_region(*cell, &mut affected);
+            for neighbor in neighbors(*cell) {
+                self.remember_region(neighbor, &mut affected);
+            }
+        }
+        for (pos, loaded) in chunks {
+            if loaded {
+                self.cells
+                    .entry(cell_at(pos))
+                    .or_default()
+                    .chunks
+                    .insert(pos);
+            } else if let Some(cell) = self.cells.get_mut(&cell_at(pos)) {
+                cell.chunks.remove(&pos);
+            }
+        }
+        for (member, next) in members {
+            if let Some(previous) = self.members.remove(&member)
+                && let Some(cell) = self.cells.get_mut(&previous)
+            {
+                cell.members.remove(&member);
+            }
+            if let Some(next) = next {
+                self.members.insert(member, next);
+                self.cells.entry(next).or_default().members.insert(member);
+            }
+        }
+        for cell in &touched {
+            if self.cells.get(cell).is_some_and(Cell::is_empty) {
+                self.cells.remove(cell);
+            }
+        }
+        if touched
+            .iter()
+            .all(|cell| existing.contains(cell) == self.cells.contains_key(cell))
+        {
+            return Ok(TopologyUpdate {
+                regions: Vec::new(),
+                retiring: FxHashSet::default(),
+            });
+        }
+        self.rebuild(touched, affected)
+    }
+
+    fn rebuild(
+        &mut self,
+        touched: FxHashSet<CellPos>,
+        mut affected: FxHashSet<RegionDomainId>,
+    ) -> Result<TopologyUpdate, SchedulerError> {
+        let mut candidates: FxHashSet<_> = affected
+            .iter()
+            .flat_map(|id| self.regions[id].cells.iter().copied())
+            .filter(|cell| self.cells.contains_key(cell))
+            .collect();
+        candidates.extend(
+            touched
+                .into_iter()
+                .filter(|cell| self.cells.contains_key(cell)),
+        );
+        let mut components = Vec::new();
+        while let Some(start) = candidates.iter().next().copied() {
+            candidates.remove(&start);
+            let mut pending = vec![start];
+            let mut component = Component {
+                cells: FxHashSet::default(),
+                previous: FxHashSet::default(),
+            };
+            while let Some(cell) = pending.pop() {
+                component.cells.insert(cell);
+                if let Some(id) = self.cells[&cell].region {
+                    component.previous.insert(id);
+                }
+                for neighbor in neighbors(cell) {
+                    if candidates.remove(&neighbor) {
+                        pending.push(neighbor);
+                    }
+                }
+            }
+            components.push(component);
+        }
+        // A region can grow or shrink without changing its route. Reuse
+        // the route only when one old region maps to one connected group.
+        let mut occurrences: FxHashMap<RegionDomainId, usize> = FxHashMap::default();
+        for component in &components {
+            for id in &component.previous {
+                *occurrences.entry(*id).or_default() += 1;
+            }
+        }
+        let mut regions = Vec::new();
+        for component in components {
+            if component.previous.len() == 1 {
+                let id = *component
+                    .previous
+                    .iter()
+                    .next()
+                    .ok_or(SchedulerError::Stopped)?;
+                if occurrences[&id] == 1 {
+                    let region = self.regions.get_mut(&id).ok_or(SchedulerError::Stopped)?;
+                    region.cells = component.cells;
+                    for cell in &region.cells {
+                        self.cells
+                            .get_mut(cell)
+                            .ok_or(SchedulerError::Stopped)?
+                            .region = Some(id);
+                    }
+                    affected.remove(&id);
+                    continue;
+                }
+            }
+            let route = next_region_route()?;
+            regions.push(Region {
+                clock: RegionClock::default(),
+                scheduler: Arc::new(RegionScheduler::new(
+                    route,
+                    (),
+                    SchedulerConfig::new(
+                        NonZeroUsize::new(128).unwrap_or(NonZeroUsize::MIN),
+                        NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN),
+                        Duration::from_millis(10),
+                    ),
+                    NonZeroUsize::new(1024 * 1024).unwrap_or(NonZeroUsize::MIN),
+                )),
+                cells: component.cells,
+                ready: true,
+            });
+        }
+        Ok(TopologyUpdate {
+            regions,
+            retiring: affected,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

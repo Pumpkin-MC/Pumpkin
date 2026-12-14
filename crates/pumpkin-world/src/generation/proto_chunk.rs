@@ -184,6 +184,9 @@ pub struct ProtoChunk {
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pending_template_entities: Vec<(NbtCompound, bool)>,
+    entities_generated: bool,
+    // Relighting shares this batch with the loaded chunk so consumed spawns cannot be replayed.
+    pub(crate) generation_entities: Arc<Mutex<Vec<super::entity::GeneratedEntity>>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub sky_light_height: u32,
     /// `PumpkinCustomData` carried through generation so a chunk that is loaded, demoted
@@ -526,6 +529,8 @@ impl ProtoChunk {
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
             pending_template_entities: Vec::new(),
+            entities_generated: false,
+            generation_entities: Arc::default(),
             fluid_ticks: Vec::new(),
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
@@ -578,6 +583,7 @@ impl ProtoChunk {
         crate::lighting::SkyLightHeightMigration::persist_locked(chunk_data, &mut custom_data);
         proto_chunk.custom_data = custom_data.clone();
         drop(custom_data);
+        proto_chunk.generation_entities = chunk_data.generation_entities.clone();
         proto_chunk.preserved_tags = chunk_data
             .preserved_tags
             .lock()
@@ -621,6 +627,7 @@ impl ProtoChunk {
                 })
                 .collect();
         }
+        proto_chunk.entities_generated = saved_stage >= StagedChunkEnum::Spawn;
         // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
         // (older builds wrote them transposed), and the light pass reads them as column tops.
         if saved_stage >= StagedChunkEnum::Carvers {
@@ -1605,6 +1612,11 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        // Relighting a populated chunk must not generate a second spawn batch.
+        if chunk.entities_generated {
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),
@@ -1614,7 +1626,7 @@ impl ProtoChunk {
         let x = chunk.x;
         let z = chunk.z;
 
-        block_registry.spawn_mobs_for_chunk_generation(cache, biome, x, z);
+        let mut entities = block_registry.generate_mob_spawns(cache, biome, x, z);
 
         let center = cache.get_center_chunk_mut();
         let piece_entities = center
@@ -1622,17 +1634,26 @@ impl ProtoChunk {
             .into_iter()
             .map(|nbt| (nbt, true));
         let template_entities = center.take_pending_template_entities().into_iter();
-        let entities = piece_entities
-            .chain(template_entities)
-            .map(|(nbt, finalize)| {
-                let entity_biome = structure_entity_position(&nbt)
-                    .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
-                (nbt, entity_biome, finalize)
-            })
-            .collect();
-        block_registry.spawn_structure_entities(entities);
-
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+        entities.extend(
+            piece_entities
+                .chain(template_entities)
+                .map(|(nbt, finalize)| {
+                    let entity_biome = structure_entity_position(&nbt)
+                        .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
+                    super::entity::GeneratedEntity {
+                        nbt,
+                        biome: entity_biome,
+                        spawn: super::entity::GenerationSpawn::Structure { finalize },
+                    }
+                }),
+        );
+        let center = cache.get_center_chunk_mut();
+        *center
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = entities;
+        center.entities_generated = true;
+        center.stage = StagedChunkEnum::Spawn;
     }
 
     #[must_use]

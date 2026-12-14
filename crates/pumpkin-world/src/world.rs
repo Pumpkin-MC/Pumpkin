@@ -1,7 +1,6 @@
 use crate::generation::proto_chunk::GenerationCache;
 use bitflags::bitflags;
 use pumpkin_data::{Block, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome};
-use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use thiserror::Error;
 
@@ -74,15 +73,13 @@ pub trait WorldPortalExt: Send + Sync {
         rotation: Rotation,
     ) -> &'static BlockState;
 
-    fn spawn_mobs_for_chunk_generation(
+    fn generate_mob_spawns(
         &self,
         cache: &mut dyn GenerationCache,
         biome: &'static Biome,
         chunk_x: i32,
         chunk_z: i32,
-    );
-
-    fn spawn_structure_entities(&self, _entities: Vec<(NbtCompound, &'static Biome, bool)>) {}
+    ) -> Vec<crate::generation::entity::GeneratedEntity>;
 }
 
 pub trait BlockAccessor: Send + Sync {

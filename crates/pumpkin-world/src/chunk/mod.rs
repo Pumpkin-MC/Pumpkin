@@ -10,10 +10,10 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
 pub mod format;
@@ -168,6 +168,9 @@ pub struct ChunkData {
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
+    // Shared with proto-chunk rebuilds so relighting cannot replay consumed spawns.
+    pub(crate) generation_entities:
+        Arc<std::sync::Mutex<Vec<crate::generation::entity::GeneratedEntity>>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
     pub status: ChunkStatus,
@@ -875,6 +878,21 @@ impl ChunkSections {
 }
 
 impl ChunkData {
+    /// Consumes pending spawns once, including across relights, and marks the chunk dirty.
+    /// Live entity activation must happen after releasing the chunk's data lock.
+    pub fn take_generated_entities(&self) -> Vec<crate::generation::entity::GeneratedEntity> {
+        let entities = std::mem::take(
+            &mut *self
+                .generation_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !entities.is_empty() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
+        entities
+    }
+
     #[must_use]
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
@@ -886,6 +904,7 @@ impl ChunkData {
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
+            generation_entities: Arc::default(),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
             status: ChunkStatus::Full,
