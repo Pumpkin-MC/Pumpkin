@@ -67,7 +67,9 @@ fn bedrock_attribute_values(
             name,
             min: 0.0,
             max,
-            current: living.health.load(),
+            // Health is clamped only on the next tick after the max drops, and Bedrock
+            // rejects a current value above the max it is sent with.
+            current: living.health.load().clamp(0.0, max),
             default_min: 0.0,
             default_max: max,
             default: max,

@@ -1,3 +1,4 @@
+use crate::entity::attributes::CancelledChange;
 use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
@@ -65,6 +66,8 @@ pub struct RavagerEntity {
     attack_tick: AtomicI32,
     stunned_tick: AtomicI32,
     roar_tick: AtomicI32,
+    /// A speed change plugins cancelled, so it is not asked for again every tick.
+    cancelled_speed: CancelledChange,
 }
 
 impl RavagerEntity {
@@ -77,6 +80,7 @@ impl RavagerEntity {
             attack_tick: AtomicI32::new(0),
             stunned_tick: AtomicI32::new(0),
             roar_tick: AtomicI32::new(0),
+            cancelled_speed: CancelledChange::new(),
         };
         let mob_arc = Arc::new(ravager);
         let mob_weak: Weak<dyn Mob> = {
@@ -298,11 +302,15 @@ impl Mob for RavagerEntity {
             current_speed + (goal_speed - current_speed) * 0.1
         };
         if target_speed != current_speed {
-            living.set_attribute_base(
-                &Attributes::MOVEMENT_SPEED,
-                target_speed,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
+            // A cancelled step leaves the speed as it was, so the same step comes up again
+            // until the goal changes; it is asked for once.
+            self.cancelled_speed.attempt(target_speed.to_bits(), || {
+                living.set_attribute_base(
+                    &Attributes::MOVEMENT_SPEED,
+                    target_speed,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
+                )
+            });
         }
 
         let entity = &living.entity;

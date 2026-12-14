@@ -94,7 +94,10 @@ pub enum EffectMobCause {
 ///
 /// Cancelling keeps the current state. For `Added` and `Changed`, `duration` and `amplifier`
 /// may be changed; for `Removed` and `Cleared` they show the effect being removed.
-/// Cancelling an `Expiration` keeps the effect, and the event fires again next tick.
+/// Cancelling a `Removed` `Expiration` keeps the effect, and the event fires again next tick.
+/// When a queued weaker effect is to take over, a `Changed` `Expiration` comes first:
+/// cancelling it drops the queued effect, and a cancelled `Removed` `Expiration` after it
+/// keeps the active effect without bringing the queue back.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityPotionEffectEvent {

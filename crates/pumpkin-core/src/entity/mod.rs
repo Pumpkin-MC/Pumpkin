@@ -332,6 +332,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
+        // Restoring saved state is no change for plugins to veto, like a baby's speed bonus.
+        let _loading = self
+            .get_living_entity()
+            .map(crate::entity::living::LivingEntity::load_nbt);
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
         if let Some(living) = self.get_living_entity() {

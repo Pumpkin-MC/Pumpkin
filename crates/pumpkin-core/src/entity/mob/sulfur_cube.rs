@@ -39,7 +39,7 @@ use crate::entity::ai::control::look_control::LookControl;
 use crate::entity::ai::control::{Control, LookControlTrait, MoveControlTrait};
 use crate::entity::ai::goal::tempt::TemptGoal;
 use crate::entity::ai::goal::{Controls, Goal};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::Modifier;
 use crate::entity::bucketable::Bucketable;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::item::ItemEntity;
@@ -442,7 +442,7 @@ impl SulfurCubeEntity {
                     Modifier {
                         id: modifier.id.into(),
                         amount: modifier.amount,
-                        operation: ModifierOperation::from(modifier.operation),
+                        operation: modifier.operation,
                     },
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );

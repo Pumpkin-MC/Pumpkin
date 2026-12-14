@@ -1833,27 +1833,6 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         Ok(())
     }
 
-    fn remove_effect(
-        &mut self,
-        player: Resource<Player>,
-        effect: pumpkin::plugin::status_effect::StatusEffectType,
-    ) -> wasmtime::Result<()> {
-        let player = self.get(&player)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        if let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        {
-            player.remove_effect(status_effect, EffectCause::Plugin);
-        }
-        Ok(())
-    }
-
-    fn clear_effects(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
-        let player = self.get(&player)?;
-        player.remove_all_effects(EffectCause::Plugin);
-        Ok(())
-    }
-
     fn has_effect(
         &mut self,
         player: Resource<Player>,
@@ -2493,16 +2472,6 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     fn get_max_health(&mut self, player: Resource<Player>) -> wasmtime::Result<f32> {
         let player = self.get(&player)?;
         Ok(player.living_entity.get_max_health())
-    }
-
-    fn set_max_health(
-        &mut self,
-        player: Resource<Player>,
-        max_health: f32,
-    ) -> wasmtime::Result<()> {
-        let player = self.get(&player)?;
-        player.set_max_health(max_health, AttributeCause::Plugin);
-        Ok(())
     }
 
     fn get_food_level(&mut self, player: Resource<Player>) -> wasmtime::Result<u8> {
@@ -3571,6 +3540,47 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         run_blocking(accessor, move || {
             player.add_effect(effect, EffectCause::Plugin);
+        })
+        .await
+    }
+
+    async fn remove_effect(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        effect: pumpkin::plugin::status_effect::StatusEffectType,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
+        let Some(status_effect) =
+            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
+        else {
+            return Ok(());
+        };
+        run_blocking(accessor, move || {
+            player.remove_effect(status_effect, EffectCause::Plugin);
+        })
+        .await
+    }
+
+    async fn clear_effects(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        run_blocking(accessor, move || {
+            player.remove_all_effects(EffectCause::Plugin);
+        })
+        .await
+    }
+
+    async fn set_max_health(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        max_health: f32,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        run_blocking(accessor, move || {
+            player.set_max_health(max_health, AttributeCause::Plugin);
         })
         .await
     }

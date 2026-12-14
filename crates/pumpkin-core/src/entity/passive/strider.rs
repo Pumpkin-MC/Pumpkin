@@ -53,7 +53,7 @@ pub const SUFFOCATING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:suffocating",
     -0.340_000_003_576_278_7,
-    ModifierOperation::MultiplyBase,
+    ModifierOperation::AddMultipliedBase,
 );
 const STRIDER_LIQUID_COLLISION_SHAPE: BoundingBox =
     BoundingBox::new_array([0.0, 0.0, 0.0], [1.0, 0.5, 1.0]);

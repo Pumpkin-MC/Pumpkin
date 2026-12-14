@@ -411,7 +411,11 @@ mod tests {
     use pumpkin_data::packet::clientbound::play::UPDATE_ATTRIBUTES;
     use pumpkin_util::version::JavaMinecraftVersion;
 
-    use crate::{ClientPacket, VarInt, packet::MultiVersionJavaPacket, ser::NetworkReadExt};
+    use std::borrow::Cow;
+
+    use crate::{
+        ClientPacket, ServerPacket, VarInt, packet::MultiVersionJavaPacket, ser::NetworkReadExt,
+    };
 
     use super::{AttributeModifier, CUpdateAttributes, Property};
 
@@ -483,5 +487,27 @@ mod tests {
     fn armor_attribute_encodes_for_26_4() {
         let version = JavaMinecraftVersion::V_26_4;
         assert_armor_attribute_payload(&encoded_armor_attributes(version), version);
+    }
+
+    #[test]
+    fn borrowed_modifier_id_round_trips_for_26_4() {
+        let version = JavaMinecraftVersion::V_26_4;
+        let bytes = encoded_armor_attributes(version);
+        let packet = CUpdateAttributes::read(&mut bytes.as_slice(), &version).unwrap();
+
+        assert_eq!(packet.entity_id, VarInt(1));
+        let [property] = packet.properties.as_slice() else {
+            panic!("expected one property, got {}", packet.properties.len());
+        };
+        assert_eq!(property.id, VarInt(i32::from(Attributes::ARMOR.id)));
+        assert_eq!(property.value.to_bits(), 0.0f64.to_bits());
+        let [modifier] = property.modifiers.as_slice() else {
+            panic!("expected one modifier, got {}", property.modifiers.len());
+        };
+        // Written from a borrowed id, read back as an owned one with the same text.
+        assert!(matches!(modifier.id, Cow::Owned(_)));
+        assert_eq!(modifier.id, "minecraft:armor.chestplate");
+        assert_eq!(modifier.amount.to_bits(), 8.0f64.to_bits());
+        assert_eq!(modifier.operation, 0);
     }
 }

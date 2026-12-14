@@ -1,3 +1,4 @@
+use crate::entity::attributes::CancelledChange;
 use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -38,7 +39,7 @@ const ATTACKING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:attacking",
     0.05,
-    ModifierOperation::Add,
+    ModifierOperation::AddValue,
 );
 const FIRST_ANGER_SOUND_DELAY: std::ops::RangeInclusive<i32> = 0..=20;
 const ALERT_INTERVAL: std::ops::RangeInclusive<i32> = 80..=120;
@@ -50,6 +51,8 @@ pub struct ZombifiedPiglinEntity {
     neutral_data: NeutralData,
     play_first_anger_sound_in: AtomicI32,
     ticks_until_next_alert: AtomicI32,
+    /// An attacking speed change plugins cancelled, asked for again once anger changes.
+    cancelled_attacking_speed: CancelledChange,
 }
 
 impl ZombifiedPiglinEntity {
@@ -66,6 +69,7 @@ impl ZombifiedPiglinEntity {
             neutral_data: NeutralData::default(),
             play_first_anger_sound_in: AtomicI32::new(0),
             ticks_until_next_alert: AtomicI32::new(0),
+            cancelled_attacking_speed: CancelledChange::new(),
         })
     }
 
@@ -113,11 +117,14 @@ impl ZombifiedPiglinEntity {
         let angry = self.is_angry();
         // An angry baby keeps whatever it had.
         if !angry || !self.entity.is_baby() {
-            living.toggle_modifier(
-                &ATTACKING_SPEED,
-                angry,
-                AttributeCause::Mob(AttributeMobCause::Behavior),
-            );
+            self.cancelled_attacking_speed
+                .attempt(u64::from(angry), || {
+                    living.toggle_modifier(
+                        &ATTACKING_SPEED,
+                        angry,
+                        AttributeCause::Mob(AttributeMobCause::Behavior),
+                    )
+                });
         }
     }
 }

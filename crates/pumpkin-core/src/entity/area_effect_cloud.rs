@@ -16,6 +16,11 @@ use crate::item::potion::{
     PotionApplicationSource, PotionContents, PotionEffectEntry as EffectEntry,
 };
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::potion::Effect;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
+
+use crate::entity::{NBTStorage, NBTStorageInit};
 
 /// Vanilla `AreaEffectCloud.DEFAULT_LINGERING_DURATION`.
 const LINGERING_DURATION: i32 = 600;
@@ -193,6 +198,12 @@ impl AreaEffectCloudEntity {
         *value
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn store<T>(slot: &Mutex<T>, value: T) {
+        *slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
     }
 
     /// Vanilla `setRadius`: clamped and synced.
@@ -447,6 +458,101 @@ impl EntityBase for AreaEffectCloudEntity {
         }
     }
 
+    /// Vanilla `AreaEffectCloud.addAdditionalSaveData`.
+    // TODO: `custom_particle` and `potion_duration_scale` are not saved yet; the scale is a
+    // plain field set at creation, so a reloaded cloud applies unscaled durations.
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("Age", Self::lock(&self.age));
+        nbt.put_int("Duration", Self::lock(&self.duration));
+        nbt.put_int("WaitTime", Self::lock(&self.wait_time));
+        nbt.put_int("ReapplicationDelay", Self::lock(&self.reapplication_delay));
+        nbt.put_int("DurationOnUse", Self::lock(&self.duration_on_use));
+        nbt.put_float("RadiusOnUse", Self::lock(&self.radius_on_use));
+        nbt.put_float("RadiusPerTick", Self::lock(&self.radius_on_tick));
+        nbt.put_float("Radius", Self::lock(&self.radius));
+        self.owner.write_nbt(nbt, "Owner");
+        let effects = Self::lock_effects(&self.effects);
+        if !effects.is_empty() {
+            let custom_effects = effects
+                .into_iter()
+                .map(
+                    |(effect_type, duration, amplifier, ambient, show_particles, show_icon)| {
+                        let mut effect_nbt = NbtCompound::new();
+                        Effect {
+                            effect_type,
+                            duration,
+                            amplifier,
+                            ambient,
+                            show_particles,
+                            show_icon,
+                            blend: false,
+                        }
+                        .write_nbt(&mut effect_nbt);
+                        NbtTag::Compound(effect_nbt)
+                    },
+                )
+                .collect();
+            let mut potion_contents = NbtCompound::new();
+            potion_contents.put_list("custom_effects", custom_effects);
+            nbt.put("potion_contents", NbtTag::Compound(potion_contents));
+        }
+    }
+
+    /// Vanilla `AreaEffectCloud.readAdditionalSaveData`.
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        Self::store(&self.age, nbt.get_int("Age").unwrap_or(0));
+        // Vanilla's default is infinite, but Pumpkin saved clouds without their state
+        // before: such a cloud gets a lingering potion's lifetime instead of staying forever.
+        Self::store(
+            &self.duration,
+            nbt.get_int("Duration").unwrap_or(LINGERING_DURATION),
+        );
+        Self::store(
+            &self.wait_time,
+            nbt.get_int("WaitTime").unwrap_or(Self::DEFAULT_WAIT_TIME),
+        );
+        Self::store(
+            &self.reapplication_delay,
+            nbt.get_int("ReapplicationDelay")
+                .unwrap_or(Self::DEFAULT_REAPPLICATION_DELAY),
+        );
+        Self::store(
+            &self.duration_on_use,
+            nbt.get_int("DurationOnUse").unwrap_or(0),
+        );
+        Self::store(
+            &self.radius_on_use,
+            nbt.get_float("RadiusOnUse").unwrap_or(0.0),
+        );
+        Self::store(
+            &self.radius_on_tick,
+            nbt.get_float("RadiusPerTick").unwrap_or(0.0),
+        );
+        self.set_radius(nbt.get_float("Radius").unwrap_or(Self::DEFAULT_RADIUS));
+        self.owner.read_nbt(nbt, "Owner");
+        let effects: Vec<EffectEntry> = nbt
+            .get_compound("potion_contents")
+            .and_then(|contents| contents.get_list("custom_effects"))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|tag| match tag {
+                NbtTag::Compound(effect_nbt) => Effect::create_from_nbt(&mut effect_nbt.clone()),
+                _ => None,
+            })
+            .map(|effect| {
+                (
+                    effect.effect_type,
+                    effect.duration,
+                    effect.amplifier,
+                    effect.ambient,
+                    effect.show_particles,
+                    effect.show_icon,
+                )
+            })
+            .collect();
+        Self::store(&self.effects, effects);
+    }
+
     fn get_entity(&self) -> &Entity {
         &self.entity
     }
@@ -464,6 +570,71 @@ impl EntityBase for AreaEffectCloudEntity {
 mod tests {
     use super::in_cloud;
     use pumpkin_util::math::vector3::Vector3;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saved_clouds_keep_their_state_and_old_ones_expire()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{AreaEffectCloudEntity, LINGERING_DURATION};
+        use crate::entity::{Entity, EntityBase};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let new_cloud = || {
+            AreaEffectCloudEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::AREA_EFFECT_CLOUD,
+            ))
+        };
+        let fields = |cloud: &std::sync::Arc<dyn EntityBase>| {
+            cloud
+                .cast_any()
+                .downcast_ref::<AreaEffectCloudEntity>()
+                .map(|cloud| {
+                    (
+                        AreaEffectCloudEntity::lock(&cloud.duration),
+                        AreaEffectCloudEntity::lock(&cloud.age),
+                        AreaEffectCloudEntity::lock(&cloud.radius_on_tick),
+                        AreaEffectCloudEntity::lock_effects(&cloud.effects),
+                    )
+                })
+        };
+
+        let original = new_cloud();
+        if let Some(cloud) = original.cast_any().downcast_ref::<AreaEffectCloudEntity>() {
+            AreaEffectCloudEntity::store(&cloud.duration, 300);
+            AreaEffectCloudEntity::store(&cloud.age, 42);
+            AreaEffectCloudEntity::store(&cloud.radius_on_tick, -0.01);
+            AreaEffectCloudEntity::store(
+                &cloud.effects,
+                vec![(&StatusEffect::POISON, 200, 1, false, true, true)],
+            );
+        }
+        let mut saved = NbtCompound::new();
+        original.write_custom_nbt(&mut saved);
+
+        let restored = new_cloud();
+        restored.read_custom_nbt(&saved);
+        let (duration, age, radius_on_tick, effects) = fields(&restored).ok_or("not a cloud")?;
+        assert_eq!((duration, age), (300, 42));
+        assert_eq!(radius_on_tick.to_bits(), (-0.01f32).to_bits());
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].0.id, StatusEffect::POISON.id);
+        assert_eq!((effects[0].1, effects[0].2), (200, 1));
+
+        // Saved before clouds kept their state: finite, not infinite.
+        let legacy = new_cloud();
+        legacy.read_custom_nbt(&NbtCompound::new());
+        let (duration, ..) = fields(&legacy).ok_or("not a cloud")?;
+        assert_eq!(duration, LINGERING_DURATION);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn cloud_reach_is_horizontal_without_falloff() {

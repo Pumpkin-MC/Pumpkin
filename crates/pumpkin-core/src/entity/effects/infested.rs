@@ -67,7 +67,9 @@ impl InfestedMobEffect {
             .velocity
             .store(Vector3::new(f64::from(rx), f64::from(vy), f64::from(rz)));
 
-        world.spawn_entity(silverfish.clone());
-        silverfish.play_entity_sound(Sound::EntitySilverfishHurt, 1.0, 1.0);
+        // A spawn a plugin cancels makes no sound either.
+        if world.spawn_entity(silverfish.clone()) {
+            silverfish.play_entity_sound(Sound::EntitySilverfishHurt, 1.0, 1.0);
+        }
     }
 }

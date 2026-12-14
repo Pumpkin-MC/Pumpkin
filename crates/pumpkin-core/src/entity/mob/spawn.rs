@@ -190,7 +190,7 @@ impl MobEntity {
                     id: RANDOM_SPAWN_BONUS_ID.into(),
                     // Triangle distribution around 0.
                     amount: 0.114_85 * f64::from(rng.random::<f32>() - rng.random::<f32>()),
-                    operation: ModifierOperation::MultiplyBase,
+                    operation: ModifierOperation::AddMultipliedBase,
                 },
                 AttributeCause::Mob(AttributeMobCause::Spawn),
             );

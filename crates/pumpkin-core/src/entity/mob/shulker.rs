@@ -50,7 +50,7 @@ const COVERED_ARMOR: ModifierSpec = ModifierSpec::new(
     &Attributes::ARMOR,
     "minecraft:covered",
     20.0,
-    ModifierOperation::Add,
+    ModifierOperation::AddValue,
 )
 .permanent();
 const MAX_SCALE: f32 = 3.0;

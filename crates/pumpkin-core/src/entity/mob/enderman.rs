@@ -59,7 +59,7 @@ const ATTACKING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:attacking",
     0.15,
-    ModifierOperation::Add,
+    ModifierOperation::AddValue,
 );
 
 pub const MAX_TELEPORT_RADIUS: i32 = 32;

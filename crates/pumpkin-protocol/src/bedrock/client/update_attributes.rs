@@ -64,3 +64,85 @@ impl AttributeModifier {
     pub const OPERAND_MAX: i32 = 1;
     pub const OPERAND_CURRENT: i32 = 2;
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::{AttributeData, AttributeModifier};
+    use crate::bedrock::client::add_actor::SyncedAttribute;
+    use crate::serial::PacketWrite;
+
+    fn encoded(value: &impl PacketWrite) -> Vec<u8> {
+        let mut buf = Vec::new();
+        value.write(&mut buf).unwrap();
+        buf
+    }
+
+    /// A length-prefixed string, as the `String` fields wrote it before.
+    fn string(text: &str) -> Vec<u8> {
+        encoded(&text.to_owned())
+    }
+
+    fn attribute(name: Cow<'static, str>, modifier: Cow<'static, str>) -> AttributeData {
+        AttributeData {
+            min_value: 0.0,
+            max_value: 20.0,
+            current_value: 4.0,
+            default_min_value: 0.0,
+            default_max_value: 20.0,
+            default_value: 20.0,
+            name,
+            modifiers: vec![AttributeModifier {
+                id: modifier.clone(),
+                name: modifier,
+                amount: 2.0,
+                operation: AttributeModifier::OPERATION_ADDITION,
+                operand: AttributeModifier::OPERAND_CURRENT,
+                is_serializable: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn borrowed_and_owned_names_encode_as_plain_strings() {
+        let borrowed = encoded(&attribute(
+            Cow::Borrowed("minecraft:health"),
+            Cow::Borrowed("test:boost"),
+        ));
+        let owned = encoded(&attribute(
+            Cow::Owned("minecraft:health".to_owned()),
+            Cow::Owned("test:boost".to_owned()),
+        ));
+        assert_eq!(borrowed, owned);
+
+        // The name follows the six floats.
+        let name = string("minecraft:health");
+        assert_eq!(&borrowed[6 * 4..6 * 4 + name.len()], name.as_slice());
+        // Modifier id and name come right after the modifier count (one byte).
+        let modifier = string("test:boost");
+        let start = 6 * 4 + name.len() + 1;
+        assert_eq!(
+            &borrowed[start..start + modifier.len()],
+            modifier.as_slice()
+        );
+        let start = start + modifier.len();
+        assert_eq!(
+            &borrowed[start..start + modifier.len()],
+            modifier.as_slice()
+        );
+    }
+
+    #[test]
+    fn synced_attribute_name_encodes_as_a_plain_string() {
+        let synced = encoded(&SyncedAttribute {
+            attribute_name: Cow::Borrowed("minecraft:absorption"),
+            min_value: 0.0,
+            current_value: 2.0,
+            max_value: 16.0,
+        });
+        let name = string("minecraft:absorption");
+        assert_eq!(&synced[..name.len()], name.as_slice());
+        assert_eq!(synced.len(), name.len() + 3 * 4);
+    }
+}

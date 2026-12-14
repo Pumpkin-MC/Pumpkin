@@ -42,7 +42,7 @@ const BABY_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:baby",
     0.2,
-    ModifierOperation::MultiplyBase,
+    ModifierOperation::AddMultipliedBase,
 );
 const BABY_CONVERT_PROBABILITY: f32 = 0.2;
 

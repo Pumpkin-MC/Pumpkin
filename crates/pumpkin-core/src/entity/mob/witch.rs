@@ -48,7 +48,7 @@ const DRINKING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:drinking",
     -0.25,
-    ModifierOperation::Add,
+    ModifierOperation::AddValue,
 );
 /// `NearestHealableRaiderTargetGoal.DEFAULT_COOLDOWN`.
 const HEAL_RAIDERS_COOLDOWN: i32 = 200;

@@ -59,7 +59,7 @@ const BABY_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:baby",
     0.5,
-    ModifierOperation::MultiplyBase,
+    ModifierOperation::AddMultipliedBase,
 );
 const REINFORCEMENT_CALLER_CHARGE_ID: &str = "minecraft:reinforcement_caller_charge";
 const REINFORCEMENT_CALLEE_CHARGE_ID: &str = "minecraft:reinforcement_callee_charge";
@@ -358,7 +358,7 @@ impl ZombieEntityBase {
             Modifier {
                 id: RANDOM_SPAWN_BONUS_ID.into(),
                 amount: knockback_bonus,
-                operation: ModifierOperation::Add,
+                operation: ModifierOperation::AddValue,
             },
             AttributeCause::Mob(AttributeMobCause::Spawn),
         );
@@ -369,7 +369,7 @@ impl ZombieEntityBase {
                 Modifier {
                     id: ZOMBIE_RANDOM_SPAWN_BONUS_ID.into(),
                     amount: follow_range_modifier,
-                    operation: ModifierOperation::MultiplyTotal,
+                    operation: ModifierOperation::AddMultipliedTotal,
                 },
                 AttributeCause::Mob(AttributeMobCause::Spawn),
             );
@@ -382,7 +382,7 @@ impl ZombieEntityBase {
                 Modifier {
                     id: LEADER_ZOMBIE_BONUS_ID.into(),
                     amount: reinforcement_bonus,
-                    operation: ModifierOperation::Add,
+                    operation: ModifierOperation::AddValue,
                 },
                 AttributeCause::Mob(AttributeMobCause::Spawn),
             );
@@ -392,7 +392,7 @@ impl ZombieEntityBase {
                 Modifier {
                     id: LEADER_ZOMBIE_BONUS_ID.into(),
                     amount: health_bonus,
-                    operation: ModifierOperation::MultiplyTotal,
+                    operation: ModifierOperation::AddMultipliedTotal,
                 },
                 AttributeCause::Mob(AttributeMobCause::Spawn),
             );
@@ -550,7 +550,7 @@ impl ZombieEntityBase {
                 Modifier {
                     id: REINFORCEMENT_CALLER_CHARGE_ID.into(),
                     amount: existing - REINFORCEMENT_CHARGE,
-                    operation: ModifierOperation::Add,
+                    operation: ModifierOperation::AddValue,
                 },
                 AttributeCause::Mob(AttributeMobCause::Behavior),
             );
@@ -562,7 +562,7 @@ impl ZombieEntityBase {
                     Modifier {
                         id: REINFORCEMENT_CALLEE_CHARGE_ID.into(),
                         amount: -f64::from(REINFORCEMENT_CHARGE as f32),
-                        operation: ModifierOperation::Add,
+                        operation: ModifierOperation::AddValue,
                     },
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );

@@ -174,3 +174,52 @@ pub(super) async fn test_shulker_bullet_damage_and_levitation(
         .then_succeed();
     Ok(())
 }
+
+/// A lingering cloud waits out its `WaitTime`, then gives what is inside it its effect.
+pub(super) async fn test_lingering_cloud_applies_effect_after_waiting(
+    helper: GameTestContext,
+) -> GameTestResult<()> {
+    helper.set_dimensions(5, 5, 5).await?;
+    helper.build_floor(5, 5, &Block::STONE).await?;
+    let origin = BlockPos::new(2, 1, 2);
+    helper
+        .execute_command(
+            &origin,
+            r#"summon minecraft:cow ~ ~ ~ {NoAI:1b,NoGravity:1b,Invulnerable:1b,Tags:["lingering_cloud_target"]}"#,
+        )
+        .await?;
+    helper
+        .execute_command(
+            &origin,
+            r#"summon minecraft:area_effect_cloud ~ ~ ~ {Radius:2.0f,Duration:200,WaitTime:10,potion_contents:{custom_effects:[{id:"minecraft:speed",duration:200}]}}"#,
+        )
+        .await?;
+    let has_speed = r#"execute if data entity @e[type=minecraft:cow,tag=lingering_cloud_target,distance=..2,limit=1] active_effects[{id:"minecraft:speed"}]"#;
+    helper
+        .start_sequence()
+        .then_idle(4)
+        .then_execute(move |helper| async move {
+            let health = helper
+                .execute_command(&origin, "data get entity @e[type=minecraft:cow,tag=lingering_cloud_target,distance=..2,limit=1] Health")
+                .await?;
+            helper.assert_true(health == 10, "the cow must stand in the cloud")?;
+            // A path matching nothing fails the command: no effect yet.
+            let speed = helper
+                .execute_command(&origin, has_speed)
+                .await
+                .unwrap_or(0);
+            helper.assert_true(
+                speed == 0,
+                "the cloud must not apply its effect while waiting",
+            )
+        })
+        .then_wait_until(move |helper| async move {
+            let speed = helper.execute_command(&origin, has_speed).await?;
+            helper.assert_true(
+                speed == 1,
+                "the cloud must apply its effect once it is active",
+            )
+        })
+        .then_succeed();
+    Ok(())
+}

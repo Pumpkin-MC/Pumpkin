@@ -234,7 +234,13 @@ impl PotionContents {
             // Instant effects apply once; arrows add them as 1-tick effects instead, like
             // vanilla `Arrow.doPostHurtEffects`.
             if let Some(scale) = source.instant_scale(distance_scale)
-                && target.apply_instant_effect(effect_type, amplifier, Some(scale), effect_source)
+                && target.apply_instant_effect(
+                    effect_type,
+                    amplifier,
+                    Some(scale),
+                    effect_source,
+                    source.cause(),
+                )
             {
                 continue;
             }

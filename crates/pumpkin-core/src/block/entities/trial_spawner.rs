@@ -957,16 +957,26 @@ impl TrialSpawner {
                 }
             }
 
-            if let Some((player, has_bad_omen)) = ominous_player {
-                if has_bad_omen && let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) {
-                    let amplifier = crate::entity::effects::strength::level(bad_omen.amplifier);
-                    let duration = 18000 * amplifier;
-                    player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
-                    player.add_effect(
-                        Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),
-                        EffectCause::Omen,
-                    );
+            // A plugin keeping the bad omen stops the conversion: no trial omen, not ominous.
+            let ominous_player = ominous_player.filter(|(player, has_bad_omen)| {
+                if !has_bad_omen {
+                    return true;
                 }
+                let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) else {
+                    return true;
+                };
+                let amplifier = crate::entity::effects::strength::level(bad_omen.amplifier);
+                let duration = 18000 * amplifier;
+                if !player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen) {
+                    return false;
+                }
+                player.add_effect(
+                    Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),
+                    EffectCause::Omen,
+                );
+                true
+            });
+            if let Some((player, _)) = ominous_player {
                 let eye_pos = player.eye_position();
                 let eye_block_pos = BlockPos::floored(eye_pos.x, eye_pos.y, eye_pos.z);
                 world.sync_world_event(

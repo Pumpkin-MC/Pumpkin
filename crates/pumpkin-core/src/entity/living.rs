@@ -98,8 +98,10 @@ pub struct LivingEntity {
     pub absorption: AtomicCell<f32>,
     /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
     pub(crate) absorption_synced: AtomicBool,
-    /// Frozen ticks the powder snow slow was last set for, so unchanged ticks skip it.
+    /// Frozen ticks the powder snow slow was last asked for, so unchanged ticks skip it.
     pub(crate) powder_snow_slow_ticks: AtomicI32,
+    /// Set while the entity reads its saved NBT: restoring attributes asks no plugin.
+    pub(crate) loading_nbt: AtomicBool,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -466,6 +468,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             absorption_synced: AtomicBool::new(false),
             powder_snow_slow_ticks: AtomicI32::new(0),
+            loading_nbt: AtomicBool::new(false),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -2679,6 +2682,7 @@ impl LivingEntity {
                 caller,
                 &death_protection.death_effects,
                 EffectCause::Item(EffectItemCause::Totem),
+                EffectCause::Item(EffectItemCause::Totem),
             );
             self.entity.world.load().send_entity_status(
                 &self.entity,
@@ -4424,20 +4428,29 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
+        // Only milk clears as `Milk`; another item with a clear effect stays `Food`.
+        let clear_cause = if item.item == &pumpkin_data::item::Item::MILK_BUCKET {
+            EffectCause::Item(EffectItemCause::Milk)
+        } else {
+            EffectCause::Item(EffectItemCause::Food)
+        };
         self.apply_consume_effects_slice(
             caller,
             &consumable.effects,
             EffectCause::Item(EffectItemCause::Food),
+            clear_cause,
         );
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    /// `cause` is `Food` for consumables (milk clears as `Milk`) and `Totem` for death protection.
+    /// `cause` is `Food` for consumables and `Totem` for death protection; `clear_cause` is
+    /// the one for clearing every effect (`Milk` for milk).
     fn apply_consume_effects_slice(
         &self,
         caller: &dyn EntityBase,
         effects: &[ConsumeEffect],
         cause: EffectCause,
+        clear_cause: EffectCause,
     ) {
         for consume_effect in effects {
             match consume_effect {
@@ -4471,13 +4484,7 @@ impl LivingEntity {
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes(
-                        if cause == EffectCause::Item(EffectItemCause::Food) {
-                            EffectCause::Item(EffectItemCause::Milk)
-                        } else {
-                            cause
-                        },
-                    );
+                    self.reset_effects_and_attributes(clear_cause);
                 }
                 ConsumeEffect::RemoveEffects(idset) => {
                     if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {

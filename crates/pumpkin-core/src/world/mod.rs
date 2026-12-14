@@ -5079,6 +5079,12 @@ impl World {
 
         let data_kept = u8::from(alive);
 
+        // The dead player is removed as killed (vanilla `removePlayerImmediately`), while it is
+        // still where it died: oozing and weaving act there, not at the respawn point.
+        if !alive {
+            player.living_entity.trigger_on_death_mob_effects();
+        }
+
         let server = self.server.upgrade();
         let default_world = server
             .as_ref()
@@ -5319,9 +5325,7 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
-        // The dead player is removed as killed.
         if !alive {
-            player.living_entity.trigger_on_death_mob_effects();
             player.living_entity.clear_attribute_modifiers();
             player
                 .living_entity

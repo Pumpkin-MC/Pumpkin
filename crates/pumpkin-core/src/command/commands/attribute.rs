@@ -151,7 +151,11 @@ impl CommandExecutor for BaseSetExecutor {
         if !living.set_attribute_base(&attribute, value, AttributeCause::Command) {
             return Ok(0);
         }
+        // A plugin may have changed the value: report the one set.
+        let value = living.get_attribute_base(&attribute);
 
+        // TODO: vanilla `AttributeCommand` sends every success with `broadcast = false`; the
+        // set, reset, add and remove paths here broadcast to operators.
         context.source.send_feedback(
             TextComponent::translate_cross(
                 translation::java::COMMANDS_ATTRIBUTE_BASE_VALUE_SET_SUCCESS,
@@ -165,7 +169,8 @@ impl CommandExecutor for BaseSetExecutor {
             true,
         );
 
-        Ok(value as i32)
+        // Vanilla `setAttributeBase` returns 1.
+        Ok(1)
     }
 }
 
@@ -197,6 +202,8 @@ impl CommandExecutor for BaseResetExecutor {
         if !living.set_attribute_base(&attribute, default_val, AttributeCause::Command) {
             return Ok(0);
         }
+        // A plugin may have changed the value: report the one set.
+        let default_val = living.get_attribute_base(&attribute);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -211,7 +218,8 @@ impl CommandExecutor for BaseResetExecutor {
             true,
         );
 
-        Ok(default_val as i32)
+        // Vanilla `resetAttributeBase` returns 1.
+        Ok(1)
     }
 }
 
@@ -449,17 +457,18 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                         argument(ARG_VALUE, DoubleArgumentType::any())
                                             .then(literal("add_value").executes(
                                                 ModifierAddExecutor {
-                                                    operation: ModifierOperation::Add,
+                                                    operation: ModifierOperation::AddValue,
                                                 },
                                             ))
                                             .then(literal("add_multiplied_base").executes(
                                                 ModifierAddExecutor {
-                                                    operation: ModifierOperation::MultiplyBase,
+                                                    operation: ModifierOperation::AddMultipliedBase,
                                                 },
                                             ))
                                             .then(literal("add_multiplied_total").executes(
                                                 ModifierAddExecutor {
-                                                    operation: ModifierOperation::MultiplyTotal,
+                                                    operation:
+                                                        ModifierOperation::AddMultipliedTotal,
                                                 },
                                             )),
                                     ),

@@ -2103,12 +2103,15 @@ impl Player {
                             Some(self),
                         ) {
                             // Vanilla knocks each back by 0.4; `handle_knockback` halves.
-                            combat::handle_knockback(
-                                attacker_entity,
-                                other_victim.as_ref(),
-                                0.8,
-                                damage,
-                            );
+                            // Off in the config like the main victim's knockback.
+                            if config.knockback {
+                                combat::handle_knockback(
+                                    attacker_entity,
+                                    other_victim.as_ref(),
+                                    0.8,
+                                    damage,
+                                );
+                            }
                             crate::enchantment::EnchantmentHelper::on_post_attack(
                                 self,
                                 other_victim.as_ref(),

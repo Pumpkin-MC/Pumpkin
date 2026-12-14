@@ -849,7 +849,10 @@ interface event {
     ///
     /// Cancelling keeps the current state. For `added` and `changed`, `duration` and `amplifier`
     /// may be changed; for `removed` and `cleared` they show the effect being removed.
-    /// Cancelling an `expiration` keeps the effect, and the event fires again next tick.
+    /// Cancelling a `removed` `expiration` keeps the effect, and the event fires again next
+    /// tick. When a queued weaker effect is to take over, a `changed` `expiration` comes
+    /// first: cancelling it drops the queued effect, and a cancelled `removed` `expiration`
+    /// after it keeps the active effect without bringing the queue back.
     record entity-potion-effect-event {
         entity-id: s32,
         effect-name: string,

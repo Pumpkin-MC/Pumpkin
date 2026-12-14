@@ -19,7 +19,7 @@ use pumpkin_util::stack_list::StackList;
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::Modifier;
 use crate::entity::effects::strength;
 use crate::entity::living::LivingEntity;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
@@ -227,6 +227,26 @@ enum CountDown {
     Takeover { current: Effect, next: Effect },
 }
 
+/// How often a takeover asks plugins again when its queue changed meanwhile.
+const TAKEOVER_ATTEMPTS: u8 = 3;
+
+/// What [`LivingEntity::take_over`] did.
+enum TakeOver {
+    /// The downgraded effect, a resend and whether it expired; `None` when it went away.
+    Done(Option<(Option<Effect>, Option<Effect>, bool)>),
+    /// The queue's head is no longer the candidate plugins approved.
+    HeadChanged { current: Effect, next: Effect },
+}
+
+/// Whether two effects are the same instance, as far as an approval is concerned.
+const fn same_effect(a: &Effect, b: &Effect) -> bool {
+    a.duration == b.duration
+        && a.amplifier == b.amplifier
+        && a.ambient == b.ambient
+        && a.show_particles == b.show_particles
+        && a.show_icon == b.show_icon
+}
+
 /// Counts `effect_type` and its queue down one tick, under both effect locks. `None` when
 /// it is not active.
 fn count_down_locked(
@@ -346,12 +366,17 @@ impl LivingEntity {
     /// `scale` from splash distance or 1 when drunk, `None` for an added effect,
     /// whose heal never goes negative. With a `source`, harm is indirect magic
     /// credited to it and its owner.
+    ///
+    /// Instant effects other than heal and harm, like saturation, used to be added as
+    /// effects, so plugins still get the `EntityPotionEffectEvent` for them, with `cause`:
+    /// cancelled, they do nothing; approved, they tick once with the approved amplifier.
     pub fn apply_instant_effect(
         &self,
         effect_type: &'static StatusEffect,
         amplifier: u8,
         scale: Option<f64>,
         source: Option<EffectSource<'_>>,
+        cause: EffectCause,
     ) -> bool {
         if !effect_type.instantaneous {
             return false;
@@ -361,8 +386,24 @@ impl LivingEntity {
         } else if effect_type == &StatusEffect::INSTANT_HEALTH {
             false
         } else {
-            // Other instant effects, like saturation, tick once.
-            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
+            let effect = Effect {
+                effect_type,
+                duration: 1,
+                amplifier,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            };
+            let old = self.get_effect(effect_type);
+            let action = if old.is_some() {
+                EffectAction::Changed
+            } else {
+                EffectAction::Added
+            };
+            if let Some((_, amplifier)) = self.effect_event(&effect, old.as_ref(), action, cause)
+                && let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
+            {
                 mob_effect.apply_effect_tick(self, amplifier);
             }
             return true;
@@ -422,8 +463,17 @@ impl LivingEntity {
         self.remove_all_effects(cause);
     }
 
-    // canBeAffected
+    /// Vanilla `canBeAffected`, with the wither's and the dragon's refusal of every effect,
+    /// so an area effect cloud skips the same entities adding the effect would.
     pub(crate) fn can_be_affected(&self, effect: &Effect) -> bool {
+        if self
+            .entity
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| !behavior.accepts_effects())
+        {
+            return false;
+        }
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -466,33 +516,44 @@ impl LivingEntity {
 
     pub fn add_effect_with_source(
         &self,
-        mut effect: Effect,
+        effect: Effect,
         source: Option<&dyn EntityBase>,
         cause: EffectCause,
     ) -> bool {
-        if !self.can_be_affected(&effect)
-            || self
-                .entity
-                .behavior
-                .as_ref()
-                .is_some_and(|behavior| !behavior.accepts_effects())
-        {
-            return false;
-        }
+        self.approve_effect_add(effect, cause)
+            .is_some_and(|effect| self.add_approved_effect(effect, source))
+    }
 
+    /// Asks plugins about adding `effect`, without adding it yet: `None` when the entity
+    /// cannot have it or a plugin cancels, else the effect with the approved duration and
+    /// amplifier, for [`Self::add_approved_effect`]. Lets a caller resolve every veto before
+    /// it commits a change made of several, like bad omen turning into raid omen.
+    pub(crate) fn approve_effect_add(
+        &self,
+        mut effect: Effect,
+        cause: EffectCause,
+    ) -> Option<Effect> {
+        if !self.can_be_affected(&effect) {
+            return None;
+        }
         let old = self.get_effect(effect.effect_type);
         let action = if old.is_some() {
             EffectAction::Changed
         } else {
             EffectAction::Added
         };
-        let Some((duration, amplifier)) = self.effect_event(&effect, old.as_ref(), action, cause)
-        else {
-            return false;
-        };
+        let (duration, amplifier) = self.effect_event(&effect, old.as_ref(), action, cause)?;
         effect.duration = duration;
         effect.amplifier = amplifier;
+        Some(effect)
+    }
 
+    /// Adds an effect [`Self::approve_effect_add`] approved, without asking again.
+    pub(crate) fn add_approved_effect(
+        &self,
+        effect: Effect,
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
         let effect_type = effect.effect_type;
         let amplifier = effect.amplifier;
         let merged = self.merge_effect(effect);
@@ -617,11 +678,10 @@ impl LivingEntity {
     fn refresh_effect(&self, effect: &Effect, added: bool) {
         if !effect.effect_type.attribute_modifiers.is_empty() {
             for m in effect.effect_type.attribute_modifiers {
-                let op = ModifierOperation::from(m.operation);
                 let mod_inst = Modifier {
                     id: m.id.into(),
                     amount: strength::per_level(m.base_value, effect.amplifier),
-                    operation: op,
+                    operation: m.operation,
                 };
                 self.add_permanent_attribute_modifier(
                     m.attribute,
@@ -725,12 +785,15 @@ impl LivingEntity {
 
     /// Vanilla `PlayerList.sendActiveEffects`: every effect of this entity, to `player`.
     pub fn send_active_effects_to(&self, player: &crate::entity::player::Player) {
-        for effect in self
+        // Copied out, so nothing that runs while sending waits on the lock.
+        let effects: Vec<Effect> = self
             .active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-        {
+            .cloned()
+            .collect();
+        for effect in &effects {
             let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
                 self.entity.entity_id,
                 effect,
@@ -788,6 +851,18 @@ impl LivingEntity {
         action: EffectAction,
         cause: EffectCause,
     ) -> bool {
+        self.approve_effect_removal(effect_type, action, cause)
+            && self.remove_approved_effect(effect_type)
+    }
+
+    /// Asks plugins about removing `effect_type`, and its attribute modifiers, without
+    /// removing it yet: `false` when the entity does not have it or a plugin cancels.
+    pub(crate) fn approve_effect_removal(
+        &self,
+        effect_type: &'static StatusEffect,
+        action: EffectAction,
+        cause: EffectCause,
+    ) -> bool {
         // Removing an absent effect changes nothing.
         let Some(current) = self.get_effect(effect_type) else {
             return false;
@@ -798,7 +873,16 @@ impl LivingEntity {
         {
             return false;
         }
+        // Its modifiers go with it, so every veto is resolved first: a vetoed modifier keeps
+        // the effect too, rather than outliving it.
+        effect_type.attribute_modifiers.iter().all(|modifier| {
+            self.approves_modifier_removal(modifier.attribute, modifier.id, AttributeCause::Effect)
+        })
+    }
 
+    /// Removes an effect [`Self::approve_effect_removal`] approved, without asking again.
+    /// `false` when it went away meanwhile.
+    pub(crate) fn remove_approved_effect(&self, effect_type: &'static StatusEffect) -> bool {
         let succeeded = {
             let mut active = self
                 .active_effects
@@ -838,7 +922,7 @@ impl LivingEntity {
         }
 
         for m in effect_type.attribute_modifiers {
-            self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
+            self.remove_modifier_unchecked(m.attribute, m.id);
         }
         // Vanilla `onEffectsRemoved` refreshes at once, clamping health and absorption.
         if !effect_type.attribute_modifiers.is_empty()
@@ -987,17 +1071,36 @@ impl LivingEntity {
     fn finish_count_down(&self, effect_type: &'static StatusEffect, count_down: CountDown) -> bool {
         let (downgraded, resend, expired) = match count_down {
             CountDown::Done { resend, expired } => (false, resend, expired),
-            CountDown::Takeover { current, next } => {
+            CountDown::Takeover {
+                mut current,
+                mut next,
+            } => {
                 // Asked outside the locks; a cancelled takeover drops the queue and lets it
-                // expire.
-                let approved = self.effect_event(
-                    &next,
-                    Some(&current),
-                    EffectAction::Changed,
-                    EffectCause::Expiration,
-                );
-                let Some((downgraded, resend, expired)) = self.take_over(effect_type, approved)
-                else {
+                // expire. A queue changed meanwhile asks again about its new head, a few times
+                // at most before it counts as cancelled.
+                let mut attempts = TAKEOVER_ATTEMPTS;
+                let taken = loop {
+                    attempts -= 1;
+                    let approved = self
+                        .effect_event(
+                            &next,
+                            Some(&current),
+                            EffectAction::Changed,
+                            EffectCause::Expiration,
+                        )
+                        .map(|approved| (&next, approved));
+                    match self.take_over(effect_type, approved, attempts == 0) {
+                        TakeOver::Done(taken) => break taken,
+                        TakeOver::HeadChanged {
+                            current: now,
+                            next: head,
+                        } => {
+                            current = now;
+                            next = head;
+                        }
+                    }
+                };
+                let Some((downgraded, resend, expired)) = taken else {
                     return false;
                 };
                 if let Some(effect) = &downgraded {
@@ -1017,13 +1120,17 @@ impl LivingEntity {
         changed
     }
 
-    /// Replaces a run-out effect with the first queued one when `approved`, else drops the
-    /// queue. `None` when the effect went away meanwhile.
+    /// Replaces a run-out effect with the first queued one when `approved` for that very
+    /// candidate, else drops the queue. When the queue's head is no longer the approved
+    /// candidate, the approval is not applied to it: `HeadChanged` asks about the new head,
+    /// unless `last_attempt`, which drops the queue. `Done(None)` when the effect went away
+    /// meanwhile.
     fn take_over(
         &self,
         effect_type: &'static StatusEffect,
-        approved: Option<(i32, u8)>,
-    ) -> Option<(Option<Effect>, Option<Effect>, bool)> {
+        approved: Option<(&Effect, (i32, u8))>,
+        last_attempt: bool,
+    ) -> TakeOver {
         let mut effects = self
             .active_effects
             .lock()
@@ -1032,12 +1139,28 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let effect = effects.get_mut(&effect_type)?;
+        let Some(effect) = effects.get_mut(&effect_type) else {
+            return TakeOver::Done(None);
+        };
         let mut downgraded = None;
         if effect.duration == 0
             && let Some(hidden) = hidden_effects.get_mut(&effect_type)
         {
-            if let Some((duration, amplifier)) = approved
+            let head_changed = matches!(
+                (approved, hidden.first()),
+                (Some((candidate, _)), Some(head)) if !same_effect(candidate, head)
+            );
+            if head_changed
+                && !last_attempt
+                && let Some(head) = hidden.first()
+            {
+                return TakeOver::HeadChanged {
+                    current: effect.clone(),
+                    next: head.clone(),
+                };
+            }
+            if let Some((_, (duration, amplifier))) = approved
+                && !head_changed
                 && !hidden.is_empty()
             {
                 self.invalidate_pairing_effect(effect_type);
@@ -1055,9 +1178,9 @@ impl LivingEntity {
             }
         }
         let CountDown::Done { resend, expired } = counted_down(effect) else {
-            return None;
+            return TakeOver::Done(None);
         };
-        Some((downgraded, resend, expired))
+        TakeOver::Done(Some((downgraded, resend, expired)))
     }
 
     pub(crate) fn read_effects_nbt(&self, nbt: &NbtCompound) {

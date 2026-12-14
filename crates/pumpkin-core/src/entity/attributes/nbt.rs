@@ -20,7 +20,7 @@ impl AttributeInstance {
                 let mut tag = NbtCompound::new();
                 tag.put_string("id", modifier.id.to_string());
                 tag.put_double("amount", modifier.amount);
-                tag.put_string("operation", modifier.operation.name().to_string());
+                tag.put_string("operation", modifier.operation.to_name().to_string());
                 NbtTag::Compound(tag)
             })
             .collect();

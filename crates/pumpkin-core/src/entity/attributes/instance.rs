@@ -48,10 +48,12 @@ impl AttributeInstance {
                 .filter(move |m| m.operation == operation)
                 .map(|m| m.amount)
         };
-        let base = of(ModifierOperation::Add).fold(self.base_value, |base, amount| base + amount);
-        let value =
-            of(ModifierOperation::MultiplyBase).fold(base, |value, amount| value + base * amount);
-        of(ModifierOperation::MultiplyTotal).fold(value, |value, amount| value * (1.0 + amount))
+        let base =
+            of(ModifierOperation::AddValue).fold(self.base_value, |base, amount| base + amount);
+        let value = of(ModifierOperation::AddMultipliedBase)
+            .fold(base, |value, amount| value + base * amount);
+        of(ModifierOperation::AddMultipliedTotal)
+            .fold(value, |value, amount| value * (1.0 + amount))
     }
 
     /// Computes and caches the attribute value clamped to `attribute.min_value..=attribute.max_value`
@@ -139,7 +141,7 @@ mod tests {
         let modifier = |amount| Modifier {
             id: "test:boost".into(),
             amount,
-            operation: ModifierOperation::Add,
+            operation: ModifierOperation::AddValue,
         };
         let mut instance = AttributeInstance::new(1.0);
         instance.add_or_replace_modifier(modifier(0.5));
@@ -162,7 +164,7 @@ mod tests {
         let sprinting_mod = Modifier {
             id: "minecraft:sprinting".into(),
             amount: 0.300_000_011_920_928_96,
-            operation: ModifierOperation::MultiplyTotal,
+            operation: ModifierOperation::AddMultipliedTotal,
         };
 
         instance.add_or_replace_modifier(sprinting_mod);
@@ -182,12 +184,12 @@ mod tests {
         instance.add_or_replace_modifier(Modifier {
             id: "add_1".into(),
             amount: 2.0,
-            operation: ModifierOperation::Add,
+            operation: ModifierOperation::AddValue,
         });
         instance.add_or_replace_modifier(Modifier {
             id: "add_2".into(),
             amount: 3.0,
-            operation: ModifierOperation::Add,
+            operation: ModifierOperation::AddValue,
         });
         assert!((instance.value() - 15.0).abs() < f64::EPSILON);
 
@@ -195,12 +197,12 @@ mod tests {
         instance.add_or_replace_modifier(Modifier {
             id: "mul_base_1".into(),
             amount: 0.5,
-            operation: ModifierOperation::MultiplyBase,
+            operation: ModifierOperation::AddMultipliedBase,
         });
         instance.add_or_replace_modifier(Modifier {
             id: "mul_base_2".into(),
             amount: 0.2,
-            operation: ModifierOperation::MultiplyBase,
+            operation: ModifierOperation::AddMultipliedBase,
         });
         assert!((instance.value() - 25.5).abs() < f64::EPSILON);
 
@@ -208,12 +210,12 @@ mod tests {
         instance.add_or_replace_modifier(Modifier {
             id: "mul_total_1".into(),
             amount: 0.1,
-            operation: ModifierOperation::MultiplyTotal,
+            operation: ModifierOperation::AddMultipliedTotal,
         });
         instance.add_or_replace_modifier(Modifier {
             id: "mul_total_2".into(),
             amount: 0.2,
-            operation: ModifierOperation::MultiplyTotal,
+            operation: ModifierOperation::AddMultipliedTotal,
         });
         assert!((instance.value() - 33.66).abs() < 1e-9);
     }
@@ -225,14 +227,14 @@ mod tests {
         armor.add_or_replace_modifier(Modifier {
             id: "overflow".into(),
             amount: 50.0,
-            operation: ModifierOperation::Add,
+            operation: ModifierOperation::AddValue,
         });
         assert!((armor.sanitized_value(&Attributes::ARMOR) - 30.0).abs() < f64::EPSILON);
 
         armor.add_or_replace_modifier(Modifier {
             id: "underflow".into(),
             amount: -100.0,
-            operation: ModifierOperation::Add,
+            operation: ModifierOperation::AddValue,
         });
         assert!((armor.sanitized_value(&Attributes::ARMOR) - 0.0).abs() < f64::EPSILON);
 

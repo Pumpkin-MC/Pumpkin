@@ -67,7 +67,7 @@ const EVIL_ATTACK_POWER: ModifierSpec = ModifierSpec::new(
     &Attributes::ATTACK_DAMAGE,
     "minecraft:evil",
     5.0,
-    ModifierOperation::Add,
+    ModifierOperation::AddValue,
 );
 const EVIL_ARMOR_VALUE: f64 = 8.0;
 const MORE_CARROTS_DELAY: i32 = 40;

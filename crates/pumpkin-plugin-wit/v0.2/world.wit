@@ -582,7 +582,7 @@ interface %world {
         get-health: func() -> f32;
         set-health: func(health: f32);
         get-max-health: func() -> f32;
-        set-max-health: func(max-health: f32);
+        set-max-health: async func(max-health: f32);
         heal: async func(amount: f32);
         damage: async func(amount: f32, damage-type: damage-type);
         is-dead: func() -> bool;
@@ -602,12 +602,12 @@ interface %world {
         // Attributes
         get-attribute-value: func(attr: attribute) -> f64;
         get-attribute-base: func(attr: attribute) -> f64;
-        set-attribute-base: func(attr: attribute, value: f64);
-        add-attribute-modifier: func(attr: attribute, modifier: attribute-modifier);
-        remove-attribute-modifier: func(attr: attribute, id: string);
+        set-attribute-base: async func(attr: attribute, value: f64);
+        add-attribute-modifier: async func(attr: attribute, modifier: attribute-modifier);
+        remove-attribute-modifier: async func(attr: attribute, id: string);
         get-attribute-modifiers: func(attr: attribute) -> list<attribute-modifier>;
-        reset-attribute: func(attr: attribute);
-        reset-all-attributes: func();
+        reset-attribute: async func(attr: attribute);
+        reset-all-attributes: async func();
 
         // Equipment
         get-equipment: func(slot: equipment-slot) -> option<item-stack>;
@@ -618,7 +618,7 @@ interface %world {
         /// Gives a status effect to this living entity.
         add-effect: async func(effect: status-effect-instance);
         /// Removes a status effect from this living entity. Returns true if an effect was removed.
-        remove-effect: func(effect: status-effect-type) -> bool;
+        remove-effect: async func(effect: status-effect-type) -> bool;
         /// Checks if this living entity currently has the specified status effect.
         has-effect: func(effect: status-effect-type) -> bool;
         /// Gets the active instance of the specified status effect on this living entity, if present.

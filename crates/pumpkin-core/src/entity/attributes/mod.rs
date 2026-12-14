@@ -29,6 +29,37 @@ pub use sync::{
 /// How many attributes exist: the capacity of per-tick scratch lists over them.
 pub const ATTRIBUTE_COUNT: usize = Attributes::ALL.len();
 
+/// Remembers the last change plugins cancelled, so behaviour that asks for a change every
+/// tick asks again only once it wants something else.
+pub struct CancelledChange(std::sync::atomic::AtomicU64);
+
+impl CancelledChange {
+    const NONE: u64 = u64::MAX;
+
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(Self::NONE))
+    }
+
+    /// Runs `change`, which returns whether it was applied, for the change `key` names,
+    /// unless that very change was cancelled last time.
+    pub fn attempt(&self, key: u64, change: impl FnOnce() -> bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.0.load(Relaxed) == key {
+            return;
+        }
+        let applied = change();
+        self.0
+            .store(if applied { Self::NONE } else { key }, Relaxed);
+    }
+}
+
+impl Default for CancelledChange {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Behaviour an attribute has beyond its value, like `MobEffect` for effects.
 pub trait AttributeBehaviour: Send + Sync {
     /// Vanilla `LivingEntity.onAttributeUpdated`, after the attribute's value changed.
@@ -88,5 +119,35 @@ pub const fn attribute_modifier_slot_matches(
         ),
         AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
         AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CancelledChange;
+
+    #[test]
+    fn a_cancelled_change_is_asked_again_only_once_it_differs() {
+        let change = CancelledChange::new();
+        let mut asked = 0;
+        change.attempt(1, || {
+            asked += 1;
+            false
+        });
+        change.attempt(1, || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1);
+        change.attempt(2, || {
+            asked += 1;
+            true
+        });
+        // Applied: the same change may be asked for again.
+        change.attempt(2, || {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 3);
     }
 }

@@ -99,7 +99,7 @@ mod tests {
             .add_or_replace_modifier(Modifier {
                 id: "test:armor".into(),
                 amount: 2.0,
-                operation: ModifierOperation::Add,
+                operation: ModifierOperation::AddValue,
             });
         assert_eq!(map.value(&Attributes::ARMOR).to_bits(), 6.0f64.to_bits());
 

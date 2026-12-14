@@ -13,7 +13,14 @@ impl MobEffect for HealOrHarmMobEffect {
     }
 
     fn apply_effect_tick(&self, living: &LivingEntity, amplifier: u8) -> bool {
-        living.apply_instant_effect(self.effect_type, amplifier, None, None);
+        // Heal and harm fire no effect event, so the cause is never read.
+        living.apply_instant_effect(
+            self.effect_type,
+            amplifier,
+            None,
+            None,
+            crate::plugin::api::events::entity::entity_potion_effect::EffectCause::Unknown,
+        );
         true
     }
 }
