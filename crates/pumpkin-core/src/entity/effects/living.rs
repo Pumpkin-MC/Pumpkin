@@ -2,7 +2,6 @@
 
 use crate::entity::player::Player;
 use crate::plugin::api::events::entity::AttributeCause;
-use pumpkin_data::attributes::Attributes;
 use pumpkin_protocol::bedrock::client::CMobEffect;
 use pumpkin_protocol::java::client::play::CRemoveMobEffect;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -18,6 +17,7 @@ use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::stack_list::StackList;
@@ -25,7 +25,10 @@ use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use crate::entity::attributes::Modifier;
-use crate::entity::effects::strength;
+use super::{
+    MobEffect, bedrock_remove_effect_packet, effect_update_packets, get_mob_effect,
+    read_hidden_effects, strength, write_hidden_effects,
+};
 use crate::entity::living::LivingEntity;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
@@ -211,7 +214,7 @@ const fn tick_down_duration(effect: &mut Effect) {
 enum TickStep {
     Expired,
     /// Its tick behaviour is due, with this amplifier.
-    Apply(&'static dyn crate::entity::effects::MobEffect, u8),
+    Apply(&'static dyn MobEffect, u8),
     /// Counted down already.
     Counted(CountDown),
 }
@@ -414,17 +417,8 @@ impl LivingEntity {
         }
     }
 
-    /// Vanilla `canBeAffected`, with the wither's and the dragon's refusal of every effect,
-    /// so an area effect cloud skips the same entities adding the effect would.
+    /// Vanilla `canBeAffected`: the entity type's immunity tags.
     pub(crate) fn can_be_affected(&self, effect: &Effect) -> bool {
-        if self
-            .entity
-            .behavior
-            .as_ref()
-            .is_some_and(|behavior| !behavior.accepts_effects())
-        {
-            return false;
-        }
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -499,7 +493,12 @@ impl LivingEntity {
     /// cannot have it or a plugin cancels, else the effect with the approved duration and
     /// amplifier, for [`Self::add_approved_effect`].
     fn approve_effect_add(&self, mut effect: Effect, cause: EffectCause) -> Option<Effect> {
-        if !self.can_be_affected(&effect) {
+        let refuses_effects = self
+            .entity
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| !behavior.accepts_effects());
+        if refuses_effects || !self.can_be_affected(&effect) {
             return None;
         }
         let (duration, amplifier) = self.add_event(&effect, cause)?;
@@ -620,101 +619,69 @@ impl LivingEntity {
         }
     }
 
+    /// Vanilla `onEffectAdded`, or `onEffectUpdated` with its attribute refresh.
     fn refresh_effect(&self, effect: &Effect, added: bool) {
-        if !effect.effect_type.attribute_modifiers.is_empty() {
-            for m in effect.effect_type.attribute_modifiers {
-                let mod_inst = Modifier {
-                    id: m.id.into(),
-                    amount: strength::per_level(m.base_value, effect.amplifier),
-                    operation: m.operation,
-                };
-                self.add_permanent_attribute_modifier(
-                    m.attribute,
-                    mod_inst,
-                    AttributeCause::Effect,
-                );
-            }
-
-            let mut touched_attrs: Vec<Attributes> = Vec::new();
-            for m in effect.effect_type.attribute_modifiers {
-                if !touched_attrs.iter().any(|a| a.id == m.attribute.id) {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-            let touches_max_health = touched_attrs
-                .iter()
-                .any(|a| a.id == Attributes::MAX_HEALTH.id);
-            let touches_max_absorption = touched_attrs
-                .iter()
-                .any(|a| a.id == Attributes::MAX_ABSORPTION.id);
-
-            if touches_max_health {
-                let max_health = self.get_max_health();
-                if self.health.load() > max_health {
-                    self.set_health(max_health);
-                }
-            }
-            if touches_max_absorption {
-                let max_absorption = self.get_max_absorption();
-                if self.absorption.load() > max_absorption {
-                    self.set_absorption(max_absorption);
-                }
-            }
+        let modifiers = effect.effect_type.attribute_modifiers;
+        for m in modifiers {
+            let modifier = Modifier {
+                id: m.id.into(),
+                amount: strength::per_level(m.base_value, effect.amplifier),
+                operation: m.operation,
+            };
+            self.add_permanent_attribute_modifier(m.attribute, modifier, AttributeCause::Effect);
         }
-
+        if !added && !modifiers.is_empty() {
+            self.refresh_dirty_attributes_now();
+        }
         self.send_effect_update(effect, added);
     }
 
-    /// `added` marks a newly added effect, which the client blends in.
+    /// Vanilla `refreshDirtyAttributes` outside the tick: clamps health and absorption at once.
+    fn refresh_dirty_attributes_now(&self) {
+        if let Some(caller) = self
+            .entity
+            .world
+            .load()
+            .get_entity_by_id(self.entity.entity_id)
+        {
+            self.refresh_dirty_attributes(caller.as_ref());
+        }
+    }
+
+    /// `added` marks a newly added effect, which the entity's own client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
         let bedrock_event = if added {
             CMobEffect::EVENT_ADD
         } else {
             CMobEffect::EVENT_MODIFY
         };
-        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
-            self.entity.entity_id,
-            effect,
-            added,
-            bedrock_event,
+        let id = self.entity.entity_id;
+        let (je_packet, be_packet) = effect_update_packets(id, effect, added, bedrock_event);
+        // Vanilla `sendEffectToPassengers` never blends.
+        let passenger_packet = added.then(|| effect_update_packets(id, effect, false, bedrock_event).0);
+        self.send_effect_packets(
+            &je_packet,
+            passenger_packet.as_ref().unwrap_or(&je_packet),
+            be_packet.as_ref(),
         );
-        self.for_self_and_passengers(|player| match &be_packet {
-            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
-            None => player.try_send_client_packet(&je_packet),
-        });
-        // Bedrock viewers keep getting other entities' effects.
-        if let Some(be_packet) = &be_packet {
-            let world = self.entity.world.load();
-            world.broadcast_to_chunk_bedrock(self.entity.chunk_pos.load(), be_packet);
-        }
     }
 
-    /// Vanilla `onEffectUpdated` reaches only the entity's own player
-    /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
-    fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
-        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
-            self.entity.entity_id,
-            effect,
-            false,
-            CMobEffect::EVENT_MODIFY,
-        );
-        self.for_self_and_passengers(|player| match &be_packet {
-            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
-            None => player.try_send_client_packet(&je_packet),
-        });
-    }
-
-    /// The players vanilla sends effect packets to: the entity itself and its passengers.
-    fn for_self_and_passengers(&self, mut send: impl FnMut(&Player)) {
-        if let Some(player) = self
-            .entity
-            .world
-            .load()
-            .get_player_by_id(self.entity.entity_id)
-        {
-            send(&player);
+    /// Sends an effect change to the entity's own player and its Java passengers, as vanilla
+    /// does, and to Bedrock viewers, which show other entities' effects too. Bedrock passengers
+    /// view the entity, so they get it once, with the viewers.
+    fn send_effect_packets<J: ClientPacket>(
+        &self,
+        je_packet: &J,
+        passenger_packet: &J,
+        be_packet: Option<&CMobEffect>,
+    ) {
+        let world = self.entity.world.load();
+        if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+            match be_packet {
+                Some(be_packet) => player.try_enqueue_packet_editioned(je_packet, be_packet),
+                None => player.try_send_client_packet(je_packet),
+            }
         }
-        // Sending only queues packets, so the list is read under its lock instead of cloned.
         for passenger in self
             .entity
             .passengers
@@ -722,9 +689,14 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
         {
-            if let Some(player) = passenger.get_player() {
-                send(player);
+            if let Some(player) = passenger.get_player()
+                && player.client.bedrock().is_none()
+            {
+                player.try_send_client_packet(passenger_packet);
             }
+        }
+        if let Some(be_packet) = be_packet {
+            world.send_to_tracking_players_bedrock(&self.entity, be_packet);
         }
     }
 
@@ -739,7 +711,7 @@ impl LivingEntity {
             .cloned()
             .collect();
         for effect in &effects {
-            let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
+            let (je_packet, be_packet) = effect_update_packets(
                 self.entity.entity_id,
                 effect,
                 false,
@@ -846,46 +818,23 @@ impl LivingEntity {
             return false;
         }
 
-        // Vanilla `onEffectsRemoved`: the entity's own player and its passengers.
         let je_packet = CRemoveMobEffect::new(
             self.entity.entity_id.into(),
-            pumpkin_protocol::codec::var_int::VarInt(i32::from(effect_type.id)),
+            VarInt(i32::from(effect_type.id)),
         );
-        let be_packet = crate::entity::effects::bedrock_remove_effect_packet(
-            self.entity.entity_id,
-            effect_type,
-        );
-        self.for_self_and_passengers(|player| match &be_packet {
-            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
-            None => player.try_send_client_packet(&je_packet),
-        });
-        if let Some(be_packet) = &be_packet {
-            self.entity
-                .world
-                .load()
-                .send_to_tracking_players_bedrock(&self.entity, be_packet);
-        }
+        let be_packet = bedrock_remove_effect_packet(self.entity.entity_id, effect_type);
+        self.send_effect_packets(&je_packet, &je_packet, be_packet.as_ref());
 
         for m in effect_type.attribute_modifiers {
             self.remove_modifier_unchecked(m.attribute, m.id);
         }
-        // Vanilla `onEffectsRemoved` refreshes at once, clamping health and absorption.
-        if !effect_type.attribute_modifiers.is_empty()
-            && let Some(caller) = self
-                .entity
-                .world
-                .load()
-                .get_entity_by_id(self.entity.entity_id)
-        {
-            self.refresh_dirty_attributes(caller.as_ref());
+        if !effect_type.attribute_modifiers.is_empty() {
+            self.refresh_dirty_attributes_now();
         }
 
-        // If invisible effect removed, disable invisibility
         if effect_type == &StatusEffect::INVISIBILITY {
             self.entity.set_invisible(false);
         }
-
-        // If glowing effect removed, disable glowing
         if effect_type == &StatusEffect::GLOWING {
             self.entity.set_glowing_from_effect(false);
         }
@@ -1057,7 +1006,7 @@ impl LivingEntity {
         };
         let changed = downgraded || resend.is_some();
         if let Some(effect) = &resend {
-            self.send_effect_to_self_and_passengers(effect);
+            self.send_effect_update(effect, false);
         }
         if expired {
             self.remove_effect(effect_type, EffectCause::Expiration);
@@ -1134,7 +1083,7 @@ impl LivingEntity {
             if let NbtTag::Compound(effect_nbt) = effect {
                 if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
                     let hidden =
-                        crate::entity::effects::read_hidden_effects(effect.effect_type, effect_nbt);
+                        read_hidden_effects(effect.effect_type, effect_nbt);
                     read_effects.push((effect, hidden));
                 } else {
                     warn!("Unable to read effect from nbt");
@@ -1191,9 +1140,9 @@ impl LivingEntity {
         if !effects_vec.is_empty() {
             let mut effects_list = Vec::with_capacity(effects_vec.len());
             for (effect, hidden) in effects_vec {
-                let mut effect_nbt = pumpkin_nbt::compound::NbtCompound::new();
+                let mut effect_nbt = NbtCompound::new();
                 effect.write_nbt(&mut effect_nbt);
-                crate::entity::effects::write_hidden_effects(&mut effect_nbt, &hidden);
+                write_hidden_effects(&mut effect_nbt, &hidden);
                 effects_list.push(NbtTag::Compound(effect_nbt));
             }
             nbt.put("active_effects", NbtTag::List(effects_list));
