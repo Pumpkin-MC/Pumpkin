@@ -190,7 +190,7 @@ pub fn set_cube_mob_size(cube: &dyn CubeMob, size: i32, update_health: bool) -> 
 /// Reads the size. Runs before the rest of the saved data, so saved attributes and health win.
 pub fn read_cube_mob_size(cube: &dyn CubeMob, nbt: &NbtCompound) {
     cube.set_size(
-        nbt.get_numeric_int("Size").unwrap_or(0).saturating_add(1),
+        nbt.get_numeric_int("Size").unwrap_or(0).wrapping_add(1),
         false,
     );
 }

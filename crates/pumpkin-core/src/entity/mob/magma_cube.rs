@@ -51,7 +51,7 @@ impl CubeMob for MagmaCubeEntity {
         let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
         let living = &self.get_mob_entity().living_entity;
         living.set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
-        living.set_attribute_base(&Attributes::ARMOR, f64::from(size.saturating_mul(3)));
+        living.set_attribute_base(&Attributes::ARMOR, f64::from(size.wrapping_mul(3)));
     }
 
     fn can_deal_damage(&self) -> bool {
