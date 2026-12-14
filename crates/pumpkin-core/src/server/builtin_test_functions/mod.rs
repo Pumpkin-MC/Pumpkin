@@ -36,6 +36,7 @@ mod redstone_lamps_and_bulbs;
 mod redstone_logic_circuits;
 mod redstone_wire_and_power;
 mod scaffolding;
+mod sculk_shrieker;
 mod sheep_shearing;
 mod sign_authorization;
 mod simulated_player;
@@ -84,6 +85,8 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 )]
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
+        register_test_function("pumpkin:shrieker_preserves_placed_state", sculk_shrieker::test_shrieker_preserves_placed_state);
+        register_test_function("pumpkin:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
         register_test_function("pumpkin:allay_interaction", allay_interaction::test_allay_interaction);
         register_test_function("pumpkin:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("pumpkin:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);

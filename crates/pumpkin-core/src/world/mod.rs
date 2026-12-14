@@ -41,6 +41,7 @@ pub mod raid;
 pub mod random_sequences;
 pub mod stopwatches;
 pub mod time;
+pub(crate) mod vibration;
 pub mod village_siege;
 pub mod wandering_trader_spawner;
 
@@ -2111,9 +2112,17 @@ impl World {
         let t_be = std::time::Instant::now();
         block_entities.par_chunks(16).for_each(|batch| {
             for be in batch {
-                be.tick(self);
+                if be.game_event_listener().is_none() {
+                    be.tick(self);
+                }
             }
         });
+        // Vibration receivers can share the same player's warning cooldown.
+        for be in &block_entities {
+            if be.game_event_listener().is_some() {
+                be.tick(self);
+            }
+        }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
@@ -6209,6 +6218,7 @@ impl World {
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }
             self.remove_block_entity(position);

@@ -552,6 +552,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
+        "pumpkin:shrieker_preserves_placed_state" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_preserves_placed_state.json"
+        )),
+        "pumpkin:shrieker_vibration_and_duration" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_vibration_and_duration.json"
+        )),
         "pumpkin:shulker_box_open_blocked" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_blocked.json"
         )),
@@ -900,6 +906,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
+        "pumpkin:shrieker_preserves_placed_state",
+        "pumpkin:shrieker_vibration_and_duration",
         "pumpkin:shulker_box_open_blocked",
         "pumpkin:sign_authorization_click_commands_and_applicators",
         "pumpkin:simulated_player_actions",
