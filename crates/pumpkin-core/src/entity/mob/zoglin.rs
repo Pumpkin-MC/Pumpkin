@@ -138,9 +138,11 @@ impl ZoglinEntity {
             return;
         };
         let attacker_id = attacker_arc.get_entity().entity_id;
-        let previous_id = self
-            .mob_entity
-            .stored_target()
+        let (previous, owner) = self.mob_entity.with_brain(self, |brain| {
+            (brain.get(types::ATTACK_TARGET).cloned(), brain.identity())
+        });
+        let previous_id = previous
+            .as_ref()
             .map(|target| target.get_entity().entity_id);
         let Ok(approved) = resolve_target_change(
             self,
@@ -150,10 +152,21 @@ impl ZoglinEntity {
         ) else {
             return;
         };
-        match approved {
-            Some(target) => {
-                let overridden = target.get_entity().entity_id != attacker_id;
-                self.mob_entity.with_brain(self, |brain| {
+        self.mob_entity.with_brain(self, |brain| {
+            let still_owned = brain.has_identity(&owner)
+                && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
+                    (None, None) => true,
+                    (Some(prev), Some(curr)) => {
+                        prev.get_entity().entity_id == curr.get_entity().entity_id
+                    }
+                    _ => false,
+                };
+            if !still_owned {
+                return;
+            }
+            match approved {
+                Some(target) => {
+                    let overridden = target.get_entity().entity_id != attacker_id;
                     brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
                     brain.attack_target_is_plugin_override = overridden;
                     brain.set_with_expiry(
@@ -161,15 +174,13 @@ impl ZoglinEntity {
                         target,
                         i64::from(Self::ATTACK_DURATION),
                     );
-                });
-            }
-            None => {
-                self.mob_entity.with_brain(self, |brain| {
+                }
+                None => {
                     brain.attack_target_is_plugin_override = false;
                     brain.erase(types::ATTACK_TARGET.id());
-                });
+                }
             }
-        }
+        });
     }
 }
 
@@ -840,9 +851,15 @@ mod tests {
 
         // Zoglins never zombify in the Overworld.
         for _ in 0..310 {
+            adult.mob_tick(adult.as_ref());
             adult.custom_server_ai_step(adult.as_ref());
         }
         assert!(!adult.get_entity().is_removed());
+        assert!(
+            world
+                .get_entity_by_id(adult.get_entity().entity_id)
+                .is_some()
+        );
 
         srv.shutdown().await;
         Ok(())

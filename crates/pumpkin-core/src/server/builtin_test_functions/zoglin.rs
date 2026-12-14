@@ -103,9 +103,10 @@ fn verify_fight_state(
         .mob_entity
         .get_target()
         .map(|t| t.get_entity().entity_id);
-    let cow_hurt = world.get_entity_by_id(cow_id).is_none_or(|e| {
-        e.get_living_entity()
-            .is_some_and(|l| l.health.load() < initial_cow_health)
+    let cow_hurt = world.get_entity_by_id(cow_id).is_some_and(|e| {
+        e.get_living_entity().is_some_and(|l| {
+            l.health.load() < initial_cow_health && l.get_last_hurt_by_mob_id() == Some(attacker_id)
+        })
     });
     let attacking_flag = zoglin_ref.mob_entity.is_attacking();
     test.assert_true(
@@ -182,13 +183,15 @@ pub(super) async fn test_zoglin_parity(test: GameTestContext) -> GameTestResult<
         .spawn_entity("minecraft:cow", Vector3::new(3.5, 1.0, 5.5))
         .await?
         .entity_id();
-    if let Some(cow) = world.get_entity_by_id(cow_id)
-        && let Some(cow_living) = cow.get_living_entity()
-    {
-        cow_living.set_attribute_base(&Attributes::MAX_HEALTH, 100.0);
-        cow_living.set_health(100.0);
-    }
-    let initial_cow_health = 100.0;
+    let cow_entity = world
+        .get_entity_by_id(cow_id)
+        .ok_or_else(|| GameTestError::World("Spawned Cow is missing".to_string()))?;
+    let cow_living = cow_entity
+        .get_living_entity()
+        .ok_or_else(|| GameTestError::World("Spawned Cow is not a LivingEntity".to_string()))?;
+    cow_living.set_attribute_base(&Attributes::MAX_HEALTH, 100.0);
+    cow_living.set_health(100.0);
+    let initial_cow_health = cow_living.health.load();
 
     let world_fight = world.clone();
     let world_convert_spawn = world.clone();
