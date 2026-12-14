@@ -5,6 +5,15 @@ use std::borrow::Cow;
 /// numeric ids and vanilla names.
 pub use pumpkin_data::data_component_impl::Operation as ModifierOperation;
 
+/// A modifier's amount and operation, compared bit for bit: equal values mean re-adding the
+/// modifier changes nothing, so it neither resyncs nor asks plugins.
+pub(super) const fn modifier_value(
+    amount: f64,
+    operation: ModifierOperation,
+) -> (u64, ModifierOperation) {
+    (amount.to_bits(), operation)
+}
+
 /// A modifier id: borrowed for the fixed ids of code and data (no allocation), owned only
 /// for ids built at runtime or read from saves and plugins.
 pub type ModifierId = Cow<'static, str>;

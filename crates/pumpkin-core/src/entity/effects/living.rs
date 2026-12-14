@@ -328,18 +328,7 @@ impl LivingEntity {
         action: EffectAction,
         cause: EffectCause,
     ) -> Option<(i32, u8)> {
-        let unchanged = Some((effect.duration, effect.amplifier));
-        let Some(server) = self.entity.world.load().server.upgrade() else {
-            return unchanged;
-        };
-        if !server
-            .plugin_manager
-            .has_handlers::<EntityPotionEffectEvent>()
-        {
-            return unchanged;
-        }
-        let event = server.plugin_manager.fire_blocking(
-            &server,
+        let Some(event) = self.entity.world.load().plugin_event(|| {
             EntityPotionEffectEvent::new(
                 self.entity.entity_id,
                 effect.effect_type.translation_key.to_string(),
@@ -349,9 +338,23 @@ impl LivingEntity {
                 cause,
                 old.map(|old| old.duration),
                 old.map(|old| old.amplifier),
-            ),
-        );
+            )
+        }) else {
+            return Some((effect.duration, effect.amplifier));
+        };
         (!event.cancelled).then_some((event.duration, event.amplifier))
+    }
+
+    /// The event for giving the entity `effect`: `Changed` when it has the effect, else
+    /// `Added`. `None` when cancelled, else the duration and amplifier to use.
+    fn add_event(&self, effect: &Effect, cause: EffectCause) -> Option<(i32, u8)> {
+        let old = self.get_effect(effect.effect_type);
+        let action = if old.is_some() {
+            EffectAction::Changed
+        } else {
+            EffectAction::Added
+        };
+        self.effect_event(effect, old.as_ref(), action, cause)
     }
 
     /// Undead: healing hurts them, harming heals them.
@@ -395,13 +398,7 @@ impl LivingEntity {
                 show_icon: true,
                 blend: false,
             };
-            let old = self.get_effect(effect_type);
-            let action = if old.is_some() {
-                EffectAction::Changed
-            } else {
-                EffectAction::Added
-            };
-            if let Some((_, amplifier)) = self.effect_event(&effect, old.as_ref(), action, cause)
+            if let Some((_, amplifier)) = self.add_event(&effect, cause)
                 && let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
             {
                 mob_effect.apply_effect_tick(self, amplifier);
@@ -524,36 +521,41 @@ impl LivingEntity {
             .is_some_and(|effect| self.add_approved_effect(effect, source))
     }
 
+    /// Turns `from` into `into` as one change, like bad omen into a raid or trial omen:
+    /// plugins are asked about both halves before either happens, so a veto on one leaves
+    /// `from` as it is. `false` when cancelled or the entity does not have `from`.
+    pub fn convert_effect(
+        &self,
+        from: &'static StatusEffect,
+        into: Effect,
+        cause: EffectCause,
+    ) -> bool {
+        let Some(into) = self.approve_effect_add(into, cause) else {
+            return false;
+        };
+        if !self.approve_effect_removal(from, EffectAction::Removed, cause) {
+            return false;
+        }
+        self.remove_approved_effect(from);
+        self.add_approved_effect(into, None);
+        true
+    }
+
     /// Asks plugins about adding `effect`, without adding it yet: `None` when the entity
     /// cannot have it or a plugin cancels, else the effect with the approved duration and
-    /// amplifier, for [`Self::add_approved_effect`]. Lets a caller resolve every veto before
-    /// it commits a change made of several, like bad omen turning into raid omen.
-    pub(crate) fn approve_effect_add(
-        &self,
-        mut effect: Effect,
-        cause: EffectCause,
-    ) -> Option<Effect> {
+    /// amplifier, for [`Self::add_approved_effect`].
+    fn approve_effect_add(&self, mut effect: Effect, cause: EffectCause) -> Option<Effect> {
         if !self.can_be_affected(&effect) {
             return None;
         }
-        let old = self.get_effect(effect.effect_type);
-        let action = if old.is_some() {
-            EffectAction::Changed
-        } else {
-            EffectAction::Added
-        };
-        let (duration, amplifier) = self.effect_event(&effect, old.as_ref(), action, cause)?;
+        let (duration, amplifier) = self.add_event(&effect, cause)?;
         effect.duration = duration;
         effect.amplifier = amplifier;
         Some(effect)
     }
 
     /// Adds an effect [`Self::approve_effect_add`] approved, without asking again.
-    pub(crate) fn add_approved_effect(
-        &self,
-        effect: Effect,
-        source: Option<&dyn EntityBase>,
-    ) -> bool {
+    fn add_approved_effect(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
         let effect_type = effect.effect_type;
         let amplifier = effect.amplifier;
         let merged = self.merge_effect(effect);
@@ -857,7 +859,7 @@ impl LivingEntity {
 
     /// Asks plugins about removing `effect_type`, and its attribute modifiers, without
     /// removing it yet: `false` when the entity does not have it or a plugin cancels.
-    pub(crate) fn approve_effect_removal(
+    fn approve_effect_removal(
         &self,
         effect_type: &'static StatusEffect,
         action: EffectAction,
@@ -882,7 +884,7 @@ impl LivingEntity {
 
     /// Removes an effect [`Self::approve_effect_removal`] approved, without asking again.
     /// `false` when it went away meanwhile.
-    pub(crate) fn remove_approved_effect(&self, effect_type: &'static StatusEffect) -> bool {
+    fn remove_approved_effect(&self, effect_type: &'static StatusEffect) -> bool {
         let succeeded = {
             let mut active = self
                 .active_effects
@@ -1259,10 +1261,8 @@ impl LivingEntity {
 #[cfg(test)]
 mod tests {
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::Entity;
     use crate::entity::ai::test_support::world;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1331,11 +1331,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
 
         assert!(!living.add_effect(speed(0), EffectCause::Command));
         assert!(!living.has_effect(&StatusEffect::SPEED));
@@ -1368,11 +1364,7 @@ mod tests {
             |duration, amplifier| Effect::new(&StatusEffect::REGENERATION, duration, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
 
         assert!(living.add_effect(regeneration(200, 1), EffectCause::Unknown));
         // The weaker effect only queues behind the active one, so nothing visibly changes.
@@ -1385,11 +1377,7 @@ mod tests {
 
         let mut nbt = NbtCompound::new();
         living.write_living_nbt(&mut nbt);
-        let restored = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let restored = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
         restored.read_living_nbt_non_mut(&nbt);
 
         let mut states = Vec::new();
@@ -1421,11 +1409,7 @@ mod tests {
         let absorption = |amplifier| Effect::new(&StatusEffect::ABSORPTION, 2400, amplifier);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
 
         living.add_effect(absorption(0), EffectCause::Unknown);
         let first = living.get_absorption();
@@ -1447,11 +1431,7 @@ mod tests {
         let effect = |effect_type, duration| Effect::new(effect_type, duration, 0);
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
         living.health.store(5.0);
 
         living.add_effect(

@@ -219,6 +219,30 @@ pub const fn to_wasm_status_effect_type(
     }
 }
 
+/// The server's status effect for a WIT effect type, if it knows the effect.
+#[must_use]
+pub fn status_effect_from_wasm(
+    t: status_effect::StatusEffectType,
+) -> Option<&'static pumpkin_data::effect::StatusEffect> {
+    pumpkin_data::effect::StatusEffect::from_name(from_wasm_status_effect_type(t).to_name())
+}
+
+/// The effect a WIT effect instance describes, if the server knows its type.
+#[must_use]
+pub fn effect_from_wasm(
+    effect: status_effect::StatusEffectInstance,
+) -> Option<pumpkin_data::potion::Effect> {
+    Some(pumpkin_data::potion::Effect {
+        effect_type: status_effect_from_wasm(effect.effect_type)?,
+        duration: effect.duration as i32,
+        amplifier: effect.amplifier,
+        ambient: effect.ambient,
+        show_particles: effect.show_particles,
+        show_icon: effect.show_icon,
+        blend: false,
+    })
+}
+
 #[must_use]
 pub fn to_wasm_status_effect_instance(
     effect: &pumpkin_data::potion::Effect,

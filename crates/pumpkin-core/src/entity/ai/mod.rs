@@ -50,6 +50,18 @@ pub(crate) mod test_support {
         .await
     }
 
+    /// A living entity of `entity_type` at the spawn, not added to the world.
+    pub fn living(
+        world: &Arc<World>,
+        entity_type: &'static pumpkin_data::entity::EntityType,
+    ) -> crate::entity::living::LivingEntity {
+        crate::entity::living::LivingEntity::new(crate::entity::Entity::new(
+            world.clone(),
+            pumpkin_util::math::vector3::Vector3::new(0.5, 64.0, 0.5),
+            entity_type,
+        ))
+    }
+
     pub fn java_sound_recipient(
         server: &Arc<Server>,
         world: &Arc<World>,

@@ -372,10 +372,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
+        let Some(status_effect) = super::status_effect::status_effect_from_wasm(effect) else {
             return Ok(false);
         };
         Ok(entity
@@ -389,10 +386,7 @@ impl HostLivingEntity for PluginHostState {
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<Option<WitStatusEffectInstance>> {
         let entity = self.get(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
+        let Some(status_effect) = super::status_effect::status_effect_from_wasm(effect) else {
             return Ok(None);
         };
         if let Some(living) = entity.get_living_entity()
@@ -460,6 +454,17 @@ impl HostLivingEntity for PluginHostState {
     }
 }
 
+/// Runs `change` on the living entity off the plugin's store, so the events it fires can
+/// reach this plugin's own listeners. `None` when the entity is not a living one.
+async fn with_living<R: Send + 'static>(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    this: &Resource<WitLivingEntity>,
+    change: impl FnOnce(&pumpkin_core::entity::living::LivingEntity) -> R + Send + 'static,
+) -> wasmtime::Result<Option<R>> {
+    let entity = accessor.get_res(this)?;
+    run_blocking(accessor, move || entity.get_living_entity().map(change)).await
+}
+
 impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_equipment(
         accessor: &Accessor<PluginHostState, Self>,
@@ -521,41 +526,25 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
         effect: WitStatusEffectInstance,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect.effect_type);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
+        let Some(effect) = super::status_effect::effect_from_wasm(effect) else {
             return Ok(());
         };
-        let effect = pumpkin_data::potion::Effect {
-            effect_type: status_effect,
-            duration: effect.duration as i32,
-            amplifier: effect.amplifier,
-            ambient: effect.ambient,
-            show_particles: effect.show_particles,
-            show_icon: effect.show_icon,
-            blend: false,
-        };
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.add_effect(effect, EffectCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.add_effect(effect, EffectCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn clear_effects(
         accessor: &Accessor<PluginHostState, Self>,
         this: Resource<WitLivingEntity>,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.reset_effects_and_attributes(EffectCause::Plugin);
-            }
+        with_living(accessor, &this, |living| {
+            living.reset_effects_and_attributes(EffectCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn swing_hand(
@@ -586,13 +575,11 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
         max_health: f32,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.set_max_health(max_health, AttributeCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.set_max_health(max_health, AttributeCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn set_attribute_base(
@@ -601,14 +588,12 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         attr: Attribute,
         value: f64,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
         let attribute = from_wit_attribute(attr);
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.set_attribute_base(attribute, value, AttributeCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.set_attribute_base(attribute, value, AttributeCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn add_attribute_modifier(
@@ -617,19 +602,17 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         attr: Attribute,
         modifier: WitAttributeModifier,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
         let attribute = from_wit_attribute(attr);
         let modifier = pumpkin_core::entity::attributes::Modifier {
             id: modifier.id.into(),
             amount: modifier.amount,
             operation: from_wit_modifier_op(modifier.operation),
         };
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.add_attribute_modifier(attribute, modifier, AttributeCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.add_attribute_modifier(attribute, modifier, AttributeCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn remove_attribute_modifier(
@@ -638,14 +621,12 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         attr: Attribute,
         id: String,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
         let attribute = from_wit_attribute(attr);
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.remove_attribute_modifier(attribute, &id, AttributeCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.remove_attribute_modifier(attribute, &id, AttributeCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn reset_attribute(
@@ -653,27 +634,23 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
         attr: Attribute,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
         let attribute = from_wit_attribute(attr);
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.reset_attribute(attribute, AttributeCause::Plugin);
-            }
+        with_living(accessor, &this, move |living| {
+            living.reset_attribute(attribute, AttributeCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn reset_all_attributes(
         accessor: &Accessor<PluginHostState, Self>,
         this: Resource<WitLivingEntity>,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&this)?;
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                living.reset_effects_and_attributes(EffectCause::Plugin);
-            }
+        with_living(accessor, &this, |living| {
+            living.reset_effects_and_attributes(EffectCause::Plugin);
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn remove_effect(
@@ -681,18 +658,13 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         this: Resource<WitLivingEntity>,
         effect: WitStatusEffectType,
     ) -> wasmtime::Result<bool> {
-        let entity = accessor.get_res(&this)?;
-        let effect_type = super::status_effect::from_wasm_status_effect_type(effect);
-        let Some(status_effect) =
-            pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
-        else {
+        let Some(status_effect) = super::status_effect::status_effect_from_wasm(effect) else {
             return Ok(false);
         };
-        run_blocking(accessor, move || {
-            entity
-                .get_living_entity()
-                .is_some_and(|living| living.remove_effect(status_effect, EffectCause::Plugin))
+        with_living(accessor, &this, move |living| {
+            living.remove_effect(status_effect, EffectCause::Plugin)
         })
         .await
+        .map(|removed| removed.unwrap_or(false))
     }
 }

@@ -4,7 +4,7 @@ use pumpkin_util::Difficulty;
 
 use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
-use crate::plugin::api::events::entity::{EffectAction, EffectCause};
+use crate::plugin::api::events::entity::EffectCause;
 use crate::world::raid::Raid;
 
 pub struct BadOmenMobEffect;
@@ -40,29 +40,21 @@ impl MobEffect for BadOmenMobEffect {
             return true;
         }
 
-        // Both halves are asked about before either happens: a cancelled one leaves bad omen
-        // as it is, to convert on a later tick.
         let raid_omen = Effect::new(
             &StatusEffect::RAID_OMEN,
             Self::RAID_OMEN_DURATION,
             amplifier,
         )
         .blend();
-        let living = &player.living_entity;
-        let Some(raid_omen) = living.approve_effect_add(raid_omen, EffectCause::Omen) else {
-            return true;
-        };
-        if !living.approve_effect_removal(
+        // Converted here rather than by returning false, to keep the omen cause. A cancelled
+        // conversion leaves bad omen as it is, to try again on a later tick.
+        if player.living_entity.convert_effect(
             &StatusEffect::BAD_OMEN,
-            EffectAction::Removed,
+            raid_omen,
             EffectCause::Omen,
         ) {
-            return true;
+            player.set_raid_omen_position(pos);
         }
-        living.add_approved_effect(raid_omen, None);
-        player.set_raid_omen_position(pos);
-        // Removed here rather than by returning false, to keep the omen cause.
-        living.remove_approved_effect(&StatusEffect::BAD_OMEN);
         true
     }
 }

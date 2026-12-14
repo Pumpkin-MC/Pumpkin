@@ -957,7 +957,7 @@ impl TrialSpawner {
                 }
             }
 
-            // A plugin keeping the bad omen stops the conversion: no trial omen, not ominous.
+            // A plugin stopping the conversion keeps the spawner from turning ominous.
             let ominous_player = ominous_player.filter(|(player, has_bad_omen)| {
                 if !has_bad_omen {
                     return true;
@@ -967,14 +967,11 @@ impl TrialSpawner {
                 };
                 let amplifier = crate::entity::effects::strength::level(bad_omen.amplifier);
                 let duration = 18000 * amplifier;
-                if !player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen) {
-                    return false;
-                }
-                player.add_effect(
+                player.living_entity.convert_effect(
+                    &StatusEffect::BAD_OMEN,
                     Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),
                     EffectCause::Omen,
-                );
-                true
+                )
             });
             if let Some((player, _)) = ominous_player {
                 let eye_pos = player.eye_position();

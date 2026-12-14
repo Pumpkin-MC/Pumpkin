@@ -19,6 +19,7 @@ mod sync;
 
 pub use instance::AttributeInstance;
 pub use map::AttributeMap;
+use modifier::modifier_value;
 pub use modifier::{Modifier, ModifierId, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
 pub use sync::{

@@ -90,8 +90,8 @@ impl AttributeInstance {
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
             let old = &self.modifiers[pos];
             // Unchanged modifiers do not resync.
-            if old.amount.to_bits() == modifier.amount.to_bits()
-                && old.operation == modifier.operation
+            if super::modifier_value(old.amount, old.operation)
+                == super::modifier_value(modifier.amount, modifier.operation)
             {
                 return;
             }

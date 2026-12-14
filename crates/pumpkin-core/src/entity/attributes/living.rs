@@ -15,7 +15,7 @@ use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttribute
 use super::{
     ATTRIBUTE_COUNT, AttributeInstance, Modifier, ModifierId, ModifierOperation, ModifierSpec,
     attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
-    bedrock_synced_attributes, get_attribute_behaviour, java_attribute_update,
+    bedrock_synced_attributes, get_attribute_behaviour, java_attribute_update, modifier_value,
 };
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
@@ -546,20 +546,10 @@ impl LivingEntity {
         if self.loading_nbt.load(Ordering::Relaxed) {
             return unchanged;
         }
-        let Some(server) = self.entity.world.load().server.upgrade() else {
-            return unchanged;
-        };
-        if !server
-            .plugin_manager
-            .has_handlers::<EntityAttributeChangeEvent>()
-        {
-            return unchanged;
-        }
         let Some(attribute) = attributes_by_id(attribute.id) else {
             return unchanged;
         };
-        let event = server.plugin_manager.fire_blocking(
-            &server,
+        let Some(event) = self.entity.world.load().plugin_event(|| {
             EntityAttributeChangeEvent::new(
                 self.entity.entity_id,
                 attribute,
@@ -569,8 +559,10 @@ impl LivingEntity {
                 modifier.map(|(id, _)| id.to_owned()),
                 modifier.map(|(_, operation)| operation),
                 old_value,
-            ),
-        );
+            )
+        }) else {
+            return unchanged;
+        };
         (!event.cancelled).then_some(event.value)
     }
 
@@ -628,9 +620,8 @@ impl LivingEntity {
         }
         let old = self.get_attribute_modifier(attribute, &modifier.id);
         // Re-adding the same modifier changes nothing, so plugins are not asked.
-        let unchanged = old.is_some_and(|(amount, operation)| {
-            amount.to_bits() == modifier.amount.to_bits() && operation == modifier.operation
-        });
+        let unchanged = old.map(|(amount, operation)| modifier_value(amount, operation))
+            == Some(modifier_value(modifier.amount, modifier.operation));
         let amount = if unchanged {
             modifier.amount
         } else {
@@ -677,8 +668,8 @@ impl LivingEntity {
         // Already as asked (the vanilla callers' `hasModifier` check): no modifier to build,
         // no plugin event.
         let current = self.get_attribute_modifier(spec.attribute, spec.id);
-        if current.map(|(amount, operation)| (amount.to_bits(), operation))
-            == amount.map(|amount| (amount.to_bits(), spec.operation))
+        if current.map(|(amount, operation)| modifier_value(amount, operation))
+            == amount.map(|amount| modifier_value(amount, spec.operation))
         {
             return true;
         }
@@ -817,10 +808,8 @@ mod tests {
 
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
-    use crate::entity::Entity;
     use crate::plugin::api::events::EventPriority;
     use crate::plugin::api::events::entity::AttributeMobCause;
     use crate::plugin::{BoxFuture, EventRwHandler, Payload};
@@ -844,11 +833,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PLAYER,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
         let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
         pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
         let mining = &Attributes::MINING_EFFICIENCY;
@@ -874,11 +859,7 @@ mod tests {
         );
 
         // Vanilla `AttributeMap.getInstance` is null for an attribute the type lacks.
-        let zombie = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::ZOMBIE,
-        ));
+        let zombie = crate::entity::ai::test_support::living(&world, &EntityType::ZOMBIE);
         zombie.apply_and_send_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::DIAMOND_SWORD),
@@ -899,11 +880,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
         living.health.store(4.0);
         living.set_absorption(2.0);
         let attributes = [
@@ -961,11 +938,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
         let modifier = || Modifier {
             id: "test:boost".into(),
             amount: 0.1,
@@ -1008,11 +981,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
         let speed = &Attributes::MOVEMENT_SPEED;
         let modifier = || Modifier {
             id: "test:boost".into(),
@@ -1067,11 +1036,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PLAYER,
-        ));
+        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
         let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
         let damage = &Attributes::ATTACK_DAMAGE;
 
