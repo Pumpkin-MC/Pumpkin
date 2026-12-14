@@ -1164,7 +1164,7 @@ impl World {
     pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
         let je_packet =
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
-        match crate::entity::effect::bedrock_remove_effect_packet(entity.entity_id, effect_type) {
+        match crate::entity::effects::bedrock_remove_effect_packet(entity.entity_id, effect_type) {
             Some(be_packet) => {
                 self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
             }

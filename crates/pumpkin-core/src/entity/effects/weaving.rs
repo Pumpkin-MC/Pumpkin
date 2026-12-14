@@ -6,7 +6,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 use rustc_hash::FxHashSet;
 
-use crate::entity::effect::MobEffect;
+use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
 
 pub struct WeavingMobEffect;

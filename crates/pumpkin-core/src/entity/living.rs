@@ -27,7 +27,7 @@ use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
-use crate::entity::effect::strength;
+use crate::entity::effects::strength;
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
@@ -63,10 +63,6 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 use std::sync::RwLock;
 
-mod effects;
-
-pub use effects::{EffectSource, INFINITE_DURATION};
-pub(crate) use effects::{RefusesEffects, ends_within};
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -2396,7 +2392,7 @@ impl LivingEntity {
                     .collect()
             };
             for (effect_type, amplifier) in active_effects_vec {
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
                     mob_effect.on_mob_death(self, amplifier, &damage_type);
                 }
             }
@@ -3773,7 +3769,7 @@ impl LivingEntity {
         }
 
         for (effect_type, amplifier) in hurt_effects {
-            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
                 mob_effect.on_mob_hurt(self, amplifier, &damage_type, amount);
             }
         }
@@ -4351,7 +4347,7 @@ impl LivingEntity {
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
             // A player drinker is both source and owner, so harming deals indirect magic.
-            let drinker = caller.get_player().map(|_| EffectSource {
+            let drinker = caller.get_player().map(|_| crate::entity::effects::EffectSource {
                 direct: caller,
                 owner: Some(caller),
             });

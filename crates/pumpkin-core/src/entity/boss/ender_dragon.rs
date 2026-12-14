@@ -239,7 +239,7 @@ pub struct EnderDragonEntity {
 
 impl EnderDragonEntity {
     pub fn new(mut entity: Entity) -> Arc<Self> {
-        entity.behavior = Some(Arc::new(crate::entity::living::RefusesEffects));
+        entity.behavior = Some(Arc::new(crate::entity::effects::RefusesEffects));
         entity.no_physics.store(true, Ordering::Relaxed);
         let base_id = entity.entity_id;
         let dragon_uuid = entity.entity_uuid;

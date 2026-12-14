@@ -1,4 +1,4 @@
-use crate::entity::effect::{MobEffect, strength};
+use crate::entity::effects::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
 
 /// Ticks between heals at level I.

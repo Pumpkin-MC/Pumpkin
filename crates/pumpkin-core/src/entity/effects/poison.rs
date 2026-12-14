@@ -1,6 +1,6 @@
 use pumpkin_data::damage::DamageType;
 
-use crate::entity::effect::{MobEffect, strength};
+use crate::entity::effects::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
 
 /// Vanilla `PoisonMobEffect.DAMAGE_INTERVAL`.

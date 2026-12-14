@@ -4,7 +4,7 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::entity::effect::MobEffect;
+use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::slime::SlimeEntity;
 use crate::entity::r#type::from_type;

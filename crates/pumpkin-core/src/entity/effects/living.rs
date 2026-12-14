@@ -17,9 +17,9 @@ use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use tracing::warn;
 
-use super::LivingEntity;
+use crate::entity::living::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
-use crate::entity::effect::strength;
+use crate::entity::effects::strength;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
@@ -245,7 +245,7 @@ impl LivingEntity {
             false
         } else {
             // Other instant effects, like saturation, tick once.
-            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
                 mob_effect.apply_effect_tick(self, amplifier);
             }
             return true;
@@ -403,7 +403,7 @@ impl LivingEntity {
             );
         }
         if merged.added
-            && let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type)
+            && let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
         {
             mob_effect.on_effect_added(self, amplifier);
         }
@@ -532,7 +532,7 @@ impl LivingEntity {
         } else {
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
         };
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
             self.entity.entity_id,
             effect,
             added,
@@ -549,7 +549,7 @@ impl LivingEntity {
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
     /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
     fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
             self.entity.entity_id,
             effect,
             false,
@@ -702,7 +702,7 @@ impl LivingEntity {
             .cloned()
     }
 
-    pub(super) fn tick_effects(&self) {
+    pub(crate) fn tick_effects(&self) {
         let effect_types: Vec<&'static StatusEffect> = {
             let Ok(effects) = self.active_effects.try_lock() else {
                 return;
@@ -731,7 +731,7 @@ impl LivingEntity {
                     } else {
                         effect.duration
                     };
-                    let mob_effect = crate::entity::effect::get_mob_effect(effect_type)
+                    let mob_effect = crate::entity::effects::get_mob_effect(effect_type)
                         .filter(|me| me.should_apply_effect_tick(tick_duration, effect.amplifier));
                     (mob_effect, effect.amplifier, false)
                 } else {
@@ -859,13 +859,13 @@ impl LivingEntity {
         changed
     }
 
-    pub(super) fn read_effects_nbt(&self, nbt: &NbtCompound) {
+    pub(crate) fn read_effects_nbt(&self, nbt: &NbtCompound) {
         let mut read_effects = Vec::new();
         for effect in nbt.get_list("active_effects").unwrap_or_default() {
             if let NbtTag::Compound(effect_nbt) = effect {
                 if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
                     let hidden =
-                        crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
+                        crate::entity::effects::read_hidden_effects(effect.effect_type, effect_nbt);
                     read_effects.push((effect, hidden));
                 } else {
                     warn!("Unable to read effect from nbt");
@@ -901,7 +901,7 @@ impl LivingEntity {
         self.sync_effect_particles();
     }
 
-    pub(super) fn write_effects_nbt(&self, nbt: &mut NbtCompound) {
+    pub(crate) fn write_effects_nbt(&self, nbt: &mut NbtCompound) {
         let effects_vec: Vec<(Effect, Vec<Effect>)> = {
             let effects = self
                 .active_effects
@@ -927,7 +927,7 @@ impl LivingEntity {
             for (effect, hidden) in effects_vec {
                 let mut effect_nbt = pumpkin_nbt::compound::NbtCompound::new();
                 effect.write_nbt(&mut effect_nbt);
-                crate::entity::effect::write_hidden_effects(&mut effect_nbt, &hidden);
+                crate::entity::effects::write_hidden_effects(&mut effect_nbt, &hidden);
                 effects_list.push(NbtTag::Compound(effect_nbt));
             }
             nbt.put("active_effects", NbtTag::List(effects_list));

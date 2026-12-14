@@ -1,4 +1,5 @@
-use crate::entity::living::{EffectSource, INFINITE_DURATION, LivingEntity, ends_within};
+use crate::entity::effects::{EffectSource, INFINITE_DURATION, ends_within};
+use crate::entity::living::LivingEntity;
 use crate::plugin::api::events::entity::{EffectCause, EffectPotionCause};
 use pumpkin_data::data_component_impl::{PotionContentsImpl, PotionDurationScaleImpl};
 use pumpkin_data::effect::StatusEffect;

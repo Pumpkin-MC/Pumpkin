@@ -19,7 +19,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rand::{Rng, RngExt, seq::IndexedRandom};
 
-use crate::entity::living::ends_within;
+use crate::entity::effects::ends_within;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,

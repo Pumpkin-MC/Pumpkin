@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::effect::strength;
+use crate::entity::effects::strength;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -7041,7 +7041,7 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
             self.entity_id(),
             effect,
             effect.blend,

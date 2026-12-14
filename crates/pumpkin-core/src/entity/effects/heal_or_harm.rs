@@ -1,6 +1,6 @@
 use pumpkin_data::effect::StatusEffect;
 
-use crate::entity::effect::MobEffect;
+use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
 
 pub struct HealOrHarmMobEffect {

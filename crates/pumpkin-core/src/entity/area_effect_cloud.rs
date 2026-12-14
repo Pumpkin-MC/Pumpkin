@@ -9,7 +9,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::entity::living::INFINITE_DURATION;
+use crate::entity::effects::INFINITE_DURATION;
 use crate::entity::projectile::splash_potion::is_affected_by_potions;
 use crate::item::potion::{
     PotionApplicationSource, PotionContents, PotionEffectEntry as EffectEntry,
@@ -290,7 +290,7 @@ impl AreaEffectCloudEntity {
                 effects.clone(),
                 self.potion_duration_scale,
                 PotionApplicationSource::AreaEffectCloud,
-                Some(crate::entity::living::EffectSource {
+                Some(crate::entity::effects::EffectSource {
                     direct: self,
                     owner: owner.as_deref(),
                 }),

@@ -9,7 +9,7 @@ use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
 use crate::entity::ai::behavior::hunting;
-use crate::entity::effect::add_effect_to_players_around;
+use crate::entity::effects::add_effect_to_players_around;
 use crate::entity::mob::guardian::GUARDIAN_HUNTS;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{

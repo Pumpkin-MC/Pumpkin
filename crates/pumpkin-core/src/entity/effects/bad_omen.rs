@@ -2,7 +2,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_util::Difficulty;
 
-use crate::entity::effect::MobEffect;
+use crate::entity::effects::MobEffect;
 use crate::entity::living::LivingEntity;
 use crate::plugin::api::events::entity::EffectCause;
 use crate::world::raid::Raid;

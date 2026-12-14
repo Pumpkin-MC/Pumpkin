@@ -961,7 +961,7 @@ impl TrackedEntity {
                     }
                     if let Ok(effects) = living.active_effects.try_lock() {
                         for effect in effects.values() {
-                            let (packet, _) = crate::entity::effect::effect_update_packets(
+                            let (packet, _) = crate::entity::effects::effect_update_packets(
                                 self.entity_id,
                                 effect,
                                 false,
@@ -1267,7 +1267,7 @@ impl TrackedEntity {
     ) {
         use pumpkin_protocol::bedrock::client::CMobEffect;
         for (effect, identity) in living.bedrock_pairing_effects() {
-            let (_, Some(packet)) = crate::entity::effect::effect_update_packets(
+            let (_, Some(packet)) = crate::entity::effects::effect_update_packets(
                 self.entity_id,
                 &effect,
                 false,

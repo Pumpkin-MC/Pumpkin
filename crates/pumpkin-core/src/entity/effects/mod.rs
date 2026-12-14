@@ -4,6 +4,7 @@ pub mod freezing;
 pub mod heal_or_harm;
 pub mod hunger;
 pub mod infested;
+pub mod living;
 pub mod oozing;
 pub mod poison;
 pub mod raid_omen;
@@ -13,6 +14,9 @@ pub mod strength;
 pub mod weaving;
 pub mod wind_charged;
 pub mod wither;
+
+pub use living::{EffectSource, INFINITE_DURATION};
+pub(crate) use living::{RefusesEffects, ends_within};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
@@ -136,7 +140,7 @@ pub fn add_effect_to_players_around(
                     < radius * radius
                 && player.get_effect(effect.effect_type).is_none_or(|current| {
                     current.amplifier < effect.amplifier
-                        || crate::entity::living::ends_within(current.duration, display_limit - 1)
+                        || crate::entity::effects::ends_within(current.duration, display_limit - 1)
                 })
         })
         .collect();
