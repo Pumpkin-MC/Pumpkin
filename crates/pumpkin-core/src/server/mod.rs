@@ -599,32 +599,36 @@ impl Server {
             if let Some(world) = self.find_world(&name, &dimension) {
                 return world;
             }
+            let seed = self.resolve_world_seed(&name, seed);
             self.load_world(name, dimension, seed, None)
         };
         self.fire_world_init(&world);
         world
     }
 
-    /// Creates a world with its own seed and generator.
-    ///
-    /// Returns `None` if a world with this name and dimension is already loaded, because swapping
-    /// the generator of a live world would mix two generators in partly generated chunks.
-    pub fn create_world_with_generator(
+    /// Creates a world with a generator built for its persisted or requested seed.
+    /// Returns an error if this world is loaded or the generator cannot be created.
+    pub fn create_world_with_generator<F>(
         self: &Arc<Self>,
         name: String,
         dimension: Dimension,
         seed_override: Option<i64>,
-        generator: Arc<pumpkin_world::generation::generator::WorldGenerator>,
-    ) -> Option<Arc<World>> {
+        create_generator: F,
+    ) -> Result<Arc<World>, String>
+    where
+        F: FnOnce(i64) -> Result<Arc<pumpkin_world::generation::generator::WorldGenerator>, String>,
+    {
         let world = {
             let _creating = self.lock_world_creation();
             if self.find_world(&name, &dimension).is_some() {
-                return None;
+                return Err(format!("world '{name}' is already loaded"));
             }
-            self.load_world(name, dimension, seed_override, Some(generator))
+            let seed = self.resolve_world_seed(&name, seed_override);
+            let generator = create_generator(seed)?;
+            self.load_world(name, dimension, seed, Some(generator))
         };
         self.fire_world_init(&world);
-        Some(world)
+        Ok(world)
     }
 
     fn lock_world_creation(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -646,29 +650,17 @@ impl Server {
             .cloned()
     }
 
-    /// Loads a world and publishes it. Callers hold the creation lock and fire
-    /// `WorldInitEvent` after releasing it, since its handlers may create other worlds.
-    fn load_world(
-        self: &Arc<Self>,
-        name: String,
-        dimension: Dimension,
-        seed_override: Option<i64>,
-        generator: Option<Arc<pumpkin_world::generation::generator::WorldGenerator>>,
-    ) -> Arc<World> {
+    fn resolve_world_seed(&self, name: &str, seed_override: Option<i64>) -> i64 {
         let has_sibling_dimension = self
             .worlds
             .load()
             .iter()
-            .any(|w| w.get_world_name() == name);
+            .any(|world| world.get_world_name() == name);
         let world_path = self.basic_config.get_world_path().join(name);
-        let registry = self.block_registry.clone();
-        let l_info = self.level_info.clone();
-        let weak = Arc::downgrade(self);
-        let config = Arc::new(self.advanced_config.world.clone());
         let level_info = self.level_info.load();
         let existing_settings =
             pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
-        let seed = if let Some(custom_seed) = seed_override {
+        if let Some(custom_seed) = seed_override {
             if let Some(settings) = existing_settings {
                 if settings.seed != custom_seed {
                     warn!(
@@ -704,21 +696,42 @@ impl Server {
             }
         } else {
             existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
-        };
+        }
+    }
+
+    /// Loads a world and publishes it. Callers hold the creation lock and fire
+    /// `WorldInitEvent` after releasing it, since its handlers may create other worlds.
+    fn load_world(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: i64,
+        generator: Option<Arc<pumpkin_world::generation::generator::WorldGenerator>>,
+    ) -> Arc<World> {
+        let world_path = self.basic_config.get_world_path().join(name);
+        let registry = self.block_registry.clone();
+        let l_info = self.level_info.clone();
+        let weak = Arc::downgrade(self);
+        let config = Arc::new(self.advanced_config.world.clone());
 
         let dimension = self
             .datapack_manager
             .with_dimension_type_attributes(dimension);
-        let level =
-            pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
-        if let Some(gen_override) = generator {
-            level.set_world_gen(gen_override);
-        }
+        let level = if let Some(generator) = generator {
+            pumpkin_world::level::Level::from_root_folder_with_world_gen(
+                &config,
+                world_path,
+                seed,
+                dimension.clone(),
+                generator,
+            )
+        } else {
+            pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed)
+        };
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
-        world.attach_level_hooks();
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());

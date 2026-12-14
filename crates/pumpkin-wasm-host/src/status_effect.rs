@@ -1,6 +1,7 @@
 use crate::pumpkin::plugin::status_effect;
 use crate::state::PluginHostState;
 
+#[pumpkin_macros::owner_access]
 impl status_effect::Host for PluginHostState {}
 
 #[must_use]

@@ -132,6 +132,76 @@ fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
     internal
 }
 
+enum BorderUpdate {
+    Center(f64, f64),
+    Diameter(f64, f64, Option<i64>),
+    WarningDistance(i32),
+    WarningDelay(i32),
+    None,
+}
+
+fn update_border(
+    world: &pumpkin_core::world::World,
+    change: impl FnOnce(&mut pumpkin_core::world::border::Worldborder) -> BorderUpdate,
+) -> wasmtime::Result<()> {
+    use pumpkin_protocol::java::client::play::{
+        CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
+        CSetBorderWarningDistance,
+    };
+    let update = world
+        .level
+        .coordinate_world_sync(|| change(&mut world.worldborder.lock_ignore_poison()))
+        .map_err(wasmtime::Error::msg)?;
+    match update {
+        BorderUpdate::Center(x, z) => world.broadcast_packet_all(&CSetBorderCenter::new(x, z)),
+        BorderUpdate::Diameter(previous, current, Some(speed)) => {
+            world.broadcast_packet_all(&CSetBorderLerpSize::new(previous, current, speed.into()));
+        }
+        BorderUpdate::Diameter(_, current, None) => {
+            world.broadcast_packet_all(&CSetBorderSize::new(current));
+        }
+        BorderUpdate::WarningDistance(distance) => {
+            world.broadcast_packet_all(&CSetBorderWarningDistance::new(distance.into()));
+        }
+        BorderUpdate::WarningDelay(delay) => {
+            world.broadcast_packet_all(&CSetBorderWarningDelay::new(delay.into()));
+        }
+        BorderUpdate::None => (),
+    }
+    Ok(())
+}
+
+const fn position_block(pos: WitPosition) -> BlockPos {
+    BlockPos::new(
+        pos.0.floor() as i32,
+        pos.1.floor() as i32,
+        pos.2.floor() as i32,
+    )
+}
+
+fn trace_bounds(start: WitPosition, end: WitPosition) -> (BlockPos, BlockPos) {
+    (
+        position_block((
+            start.0.min(end.0) - 1.0,
+            start.1.min(end.1) - 1.0,
+            start.2.min(end.2) - 1.0,
+        )),
+        position_block((
+            start.0.max(end.0) + 1.0,
+            start.1.max(end.1) + 1.0,
+            start.2.max(end.2) + 1.0,
+        )),
+    )
+}
+
+fn explosion_bounds(pos: WitPosition, power: f32) -> (BlockPos, BlockPos) {
+    let radius = f64::from(power.max(0.0)) * 2.0 + 17.0;
+    (
+        position_block((pos.0 - radius, pos.1 - radius, pos.2 - radius)),
+        position_block((pos.0 + radius, pos.1 + radius, pos.2 + radius)),
+    )
+}
+
 fn world_from_state(
     state: &PluginHostState,
     world: &Resource<World>,
@@ -413,6 +483,7 @@ impl WorldHostStateExt for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::Host for PluginHostState {
     fn resolve_block_state(
         &mut self,
@@ -672,9 +743,12 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         )
     }
 }
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::particles::Host for PluginHostState {}
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::sounds::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::HostWorld for PluginHostState {
     fn get_id(&mut self, world: Resource<World>) -> wasmtime::Result<String> {
         Ok(self.get(&world)?.get_world_name().to_string())
@@ -726,15 +800,20 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         location: WitWorldSpawnLocation,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let current_info = world_ref.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
-        new_info.spawn_x = location.pos.x;
-        new_info.spawn_y = location.pos.y;
-        new_info.spawn_z = location.pos.z;
-        new_info.spawn_yaw = location.yaw;
-        new_info.spawn_pitch = location.pitch;
-        world_ref.level_info.store(Arc::new(new_info));
+        world_ref
+            .level
+            .coordinate_world_sync(|| {
+                let current_info = world_ref.level_info.load();
+                let mut new_info = (**current_info).clone();
+                new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
+                new_info.spawn_x = location.pos.x;
+                new_info.spawn_y = location.pos.y;
+                new_info.spawn_z = location.pos.z;
+                new_info.spawn_yaw = location.yaw;
+                new_info.spawn_pitch = location.pitch;
+                world_ref.level_info.store(Arc::new(new_info));
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -769,25 +848,29 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?.clone();
         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
-        let changed = {
-            let mut forced_chunks = world_ref.forced_chunks.lock_ignore_poison();
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
-            }
-        };
-        if changed {
-            let mut loading = world_ref.level.chunk_loading.lock_ignore_poison();
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            world_ref.update_active_chunks();
-        }
+        world_ref
+            .level
+            .coordinate_world_sync(|| {
+                let changed = {
+                    let mut forced_chunks = world_ref.forced_chunks.lock_ignore_poison();
+                    if forced {
+                        forced_chunks.insert(pos)
+                    } else {
+                        forced_chunks.remove(&pos)
+                    }
+                };
+                if changed {
+                    let mut loading = world_ref.level.chunk_loading.lock_ignore_poison();
+                    if forced {
+                        loading.add_force_ticket(pos);
+                    } else {
+                        loading.remove_force_ticket(pos);
+                    }
+                    loading.send_change();
+                    drop(loading);
+                }
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -823,6 +906,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(world_ref.level.loaded_chunk_count() as u32)
     }
 
+    #[owner_chunk(world, x, z)]
     fn get_chunk(
         &mut self,
         world: Resource<World>,
@@ -846,6 +930,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         }
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_state_id(
         &mut self,
         world: Resource<World>,
@@ -856,6 +941,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(world_ref.get_block_state_id(&internal_pos).as_u16())
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_state(
         &mut self,
         world: Resource<World>,
@@ -867,6 +953,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(to_wit_block_state(state, Some(&internal_pos)))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block(
         &mut self,
         world: Resource<World>,
@@ -879,6 +966,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(to_wit_block(block))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_id(&mut self, world: Resource<World>, pos: WitBlockPos) -> wasmtime::Result<u16> {
         let world_ref = self.get(&world)?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
@@ -890,11 +978,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(self.get(&world)?.get_time_of_day() as u64)
     }
 
-    fn set_time_of_day(&mut self, world: Resource<World>, time: u64) -> wasmtime::Result<()> {
-        self.get(&world)?.set_time_of_day(time as i64);
-        Ok(())
-    }
-
     fn get_world_age(&mut self, world: Resource<World>) -> wasmtime::Result<i64> {
         Ok(self.get(&world)?.get_world_age())
     }
@@ -903,12 +986,14 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(self.get(&world)?.dimension.minecraft_name.to_string())
     }
 
+    #[owner_at(world, BlockPos::new(x, 0, z))]
     fn get_top_block_y(&mut self, world: Resource<World>, x: i32, z: i32) -> wasmtime::Result<i32> {
         Ok(self
             .get(&world)?
             .get_top_block(pumpkin_util::math::vector2::Vector2::new(x, z)))
     }
 
+    #[owner_at(world, BlockPos::new(x, 0, z))]
     fn get_motion_blocking_height(
         &mut self,
         world: Resource<World>,
@@ -940,8 +1025,13 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         duration: i32,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let mut weather = world_ref.weather.lock_ignore_poison();
-        weather.rain_time = duration;
+        world_ref
+            .level
+            .coordinate_world_sync(|| {
+                let mut weather = world_ref.weather.lock_ignore_poison();
+                weather.rain_time = duration;
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -957,8 +1047,13 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         duration: i32,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let mut weather = world_ref.weather.lock_ignore_poison();
-        weather.thunder_time = duration;
+        world_ref
+            .level
+            .coordinate_world_sync(|| {
+                let mut weather = world_ref.weather.lock_ignore_poison();
+                weather.thunder_time = duration;
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -974,19 +1069,13 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         duration: i32,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let mut weather = world_ref.weather.lock_ignore_poison();
-        weather.clear_weather_time = duration;
-        Ok(())
-    }
-
-    fn broadcast_system_message(
-        &mut self,
-        world: Resource<World>,
-        message: Resource<pumpkin::plugin::text::TextComponent>,
-        overlay: bool,
-    ) -> wasmtime::Result<()> {
-        let msg = self.take(message)?;
-        self.get(&world)?.broadcast_system_message(&msg, overlay);
+        world_ref
+            .level
+            .coordinate_world_sync(|| {
+                let mut weather = world_ref.weather.lock_ignore_poison();
+                weather.clear_weather_time = duration;
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -998,28 +1087,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         self.add(crate::state::ScoreboardProvider::World(world_provider))
     }
 
-    fn play_sound(
-        &mut self,
-        world: Resource<World>,
-        sound: pumpkin::plugin::sounds::Sound,
-        category: pumpkin::plugin::sounds::SoundCategory,
-        pos: pumpkin::plugin::common::Position,
-        volume: f32,
-        pitch: f32,
-    ) -> wasmtime::Result<()> {
-        let world_ref = self.get(&world)?;
-        let sound_data = from_wit_sound(sound)?;
-        let internal_category = from_wit_sound_category(category);
-        world_ref.play_sound_raw(
-            sound_data as u16,
-            internal_category,
-            &pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
-            volume,
-            pitch,
-        );
-        Ok(())
-    }
-
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     fn play_custom_sound(
         &mut self,
         world: Resource<World>,
@@ -1038,95 +1106,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             volume,
             pitch,
         );
-        Ok(())
-    }
-
-    fn spawn_particle(
-        &mut self,
-        world: Resource<World>,
-        particle: pumpkin::plugin::particles::Particle,
-        pos: pumpkin::plugin::common::Position,
-        offset: pumpkin::plugin::common::Position,
-        max_speed: f32,
-        count: i32,
-    ) -> wasmtime::Result<()> {
-        let world_ref = self.get(&world)?;
-        let particle_data =
-            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
-                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
-            })?;
-        world_ref.spawn_particle(
-            pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
-            // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
-            pumpkin_util::math::vector3::Vector3::new(
-                offset.0 as f32,
-                offset.1 as f32,
-                offset.2 as f32,
-            ),
-            max_speed,
-            count,
-            particle_data,
-        );
-        Ok(())
-    }
-
-    fn play_sound_with_seed(
-        &mut self,
-        world: Resource<World>,
-        sound: pumpkin::plugin::sounds::Sound,
-        category: pumpkin::plugin::sounds::SoundCategory,
-        pos: pumpkin::plugin::common::Position,
-        volume: f32,
-        pitch: f32,
-        seed: i64,
-    ) -> wasmtime::Result<()> {
-        let world_ref = self.get(&world)?;
-        let sound_data = from_wit_sound(sound)?;
-        let internal_category = from_wit_sound_category(category);
-        let vec = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
-        world_ref.play_sound_raw_with_seed(
-            sound_data as u16,
-            internal_category,
-            &vec,
-            volume,
-            pitch,
-            seed,
-        );
-        Ok(())
-    }
-
-    fn spawn_particle_raw(
-        &mut self,
-        world: Resource<World>,
-        particle: pumpkin::plugin::particles::Particle,
-        force: bool,
-        pos: pumpkin::plugin::common::Position,
-        offset: pumpkin::plugin::common::Position,
-        max_speed: f32,
-        count: i32,
-        data: Vec<u8>,
-    ) -> wasmtime::Result<()> {
-        let world_ref = self.get(&world)?;
-        let particle_data =
-            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
-                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
-            })?;
-        let packet = pumpkin_protocol::java::client::play::CParticle::new(
-            force,
-            false,
-            pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
-            // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
-            pumpkin_util::math::vector3::Vector3::new(
-                offset.0 as f32,
-                offset.1 as f32,
-                offset.2 as f32,
-            ),
-            max_speed,
-            count,
-            pumpkin_protocol::codec::var_int::VarInt(particle_data as i32),
-            &data,
-        );
-        world_ref.broadcast_packet_all(&packet);
         Ok(())
     }
 
@@ -1151,12 +1130,14 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(self.get(&world)?.dimension.logical_height.max(0) as u32)
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_sky_light(&mut self, world: Resource<World>, pos: WitBlockPos) -> wasmtime::Result<u8> {
         let world_ref = self.get(&world)?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         Ok(world_ref.get_sky_light_level(&internal_pos))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn set_sky_light(
         &mut self,
         world: Resource<World>,
@@ -1169,6 +1150,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_light(
         &mut self,
         world: Resource<World>,
@@ -1179,6 +1161,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(world_ref.get_block_light_level(&internal_pos).unwrap_or(0))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn set_block_light(
         &mut self,
         world: Resource<World>,
@@ -1191,6 +1174,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_biome(
         &mut self,
         world: Resource<World>,
@@ -1203,6 +1187,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Self::get_wit_biome(biome)
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn set_biome(
         &mut self,
         world: Resource<World>,
@@ -1279,6 +1264,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(None)
     }
 
+    #[owner_area(world, position_block(min), position_block(max))]
     fn get_entities_in_box(
         &mut self,
         world: Resource<World>,
@@ -1308,6 +1294,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(results)
     }
 
+    #[owner_area(world, trace_bounds(start, end).0, trace_bounds(start, end).1)]
     fn ray_trace_blocks(
         &mut self,
         world: Resource<World>,
@@ -1329,6 +1316,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         }))
     }
 
+    #[owner_area(world, trace_bounds(start, end).0, trace_bounds(start, end).1)]
     fn ray_trace_block(
         &mut self,
         world: Resource<World>,
@@ -1351,6 +1339,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         }))
     }
 
+    #[owner_area(world, trace_bounds(start, end).0, trace_bounds(start, end).1)]
     fn ray_trace_entity(
         &mut self,
         world: Resource<World>,
@@ -1376,6 +1365,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         }
     }
 
+    #[owner_area(world, trace_bounds(start, end).0, trace_bounds(start, end).1)]
     fn ray_trace_entities(
         &mut self,
         world: Resource<World>,
@@ -1400,6 +1390,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(results)
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_entity(
         &mut self,
         world: Resource<World>,
@@ -1412,6 +1403,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity(be))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn get_block_entity_nbt(
         &mut self,
         world: Resource<World>,
@@ -1454,6 +1446,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(Some(bytes.to_vec()))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn set_block_entity_nbt(
         &mut self,
         world: Resource<World>,
@@ -1560,9 +1553,12 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             server,
         });
 
-        world_ref.level.set_world_gen(Arc::new(
-            pumpkin_world::generation::generator::WorldGenerator::Custom(wasm_gen),
-        ));
+        world_ref
+            .level
+            .set_world_gen(Arc::new(
+                pumpkin_world::generation::generator::WorldGenerator::Custom(wasm_gen),
+            ))
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -1579,7 +1575,10 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?;
         let tag = super::common::from_wit_nbt_tree(&value).map_err(wasmtime::Error::msg)?;
-        world_res.set_custom_data(&namespace, &key, tag);
+        world_res
+            .level
+            .coordinate_world_sync(|| world_res.set_custom_data(&namespace, &key, tag))
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -1601,7 +1600,10 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         key: String,
     ) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?;
-        world_res.remove_custom_data(&namespace, &key);
+        world_res
+            .level
+            .coordinate_world_sync(|| world_res.remove_custom_data(&namespace, &key))
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -1626,30 +1628,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(to_wit_game_rule_value(&value))
     }
 
-    fn set_game_rule(
-        &mut self,
-        world: Resource<World>,
-        rule: WitGameRule,
-        value: WitGameRuleValue,
-    ) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
-        let internal_value = from_wit_game_rule_value(value);
-        world_res.set_game_rule(&internal_rule, internal_value);
-        Ok(())
-    }
-
-    fn set_world_age(&mut self, world: Resource<World>, age: i64) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
-        let level_time = {
-            let mut lt = world_res.level_time.lock_ignore_poison();
-            lt.world_age = age.max(0);
-            lt.clone()
-        };
-        level_time.send_time(world_res);
-        Ok(())
-    }
-
     fn get_difficulty(
         &mut self,
         world: Resource<World>,
@@ -1663,22 +1641,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         })
     }
 
-    fn set_difficulty(
-        &mut self,
-        world: Resource<World>,
-        difficulty: pumpkin::plugin::world::WorldDifficulty,
-    ) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
-        let diff = match difficulty {
-            pumpkin::plugin::world::WorldDifficulty::Peaceful => pumpkin_util::Difficulty::Peaceful,
-            pumpkin::plugin::world::WorldDifficulty::Easy => pumpkin_util::Difficulty::Easy,
-            pumpkin::plugin::world::WorldDifficulty::Normal => pumpkin_util::Difficulty::Normal,
-            pumpkin::plugin::world::WorldDifficulty::Hard => pumpkin_util::Difficulty::Hard,
-        };
-        world_res.set_difficulty(diff);
-        Ok(())
-    }
-
+    #[owner_at(world, BlockPos::new(x, 0, z))]
     fn get_heightmap_height(
         &mut self,
         world: Resource<World>,
@@ -1699,6 +1662,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(world_res.get_heightmap_height(heightmap_type, x, z))
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     fn remove_block_entity(
         &mut self,
         world: Resource<World>,
@@ -1732,7 +1696,221 @@ async fn spawn_entity_with_rotation(
     accessor.add_res(entity).map(Some)
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn set_time_of_day(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        time: u64,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            world_res.set_time_of_day(time as i64);
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn broadcast_system_message(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        message: Resource<pumpkin::plugin::text::TextComponent>,
+        overlay: bool,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        let msg = accessor.with(|mut host| host.get().take(message))?;
+        run_blocking(accessor, move || {
+            world_res.broadcast_system_message(&msg, overlay);
+            Ok(())
+        })
+        .await?
+    }
+
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
+    async fn play_sound(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        sound: pumpkin::plugin::sounds::Sound,
+        category: pumpkin::plugin::sounds::SoundCategory,
+        pos: pumpkin::plugin::common::Position,
+        volume: f32,
+        pitch: f32,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let sound_data = from_wit_sound(sound)?;
+            let internal_category = from_wit_sound_category(category);
+            world_res.play_sound_raw(
+                sound_data as u16,
+                internal_category,
+                &pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+                volume,
+                pitch,
+            );
+            Ok(())
+        })
+        .await?
+    }
+
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
+    async fn play_sound_with_seed(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        sound: pumpkin::plugin::sounds::Sound,
+        category: pumpkin::plugin::sounds::SoundCategory,
+        pos: pumpkin::plugin::common::Position,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let sound_data = from_wit_sound(sound)?;
+            let internal_category = from_wit_sound_category(category);
+            let vec = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
+            world_res.play_sound_raw_with_seed(
+                sound_data as u16,
+                internal_category,
+                &vec,
+                volume,
+                pitch,
+                seed,
+            );
+            Ok(())
+        })
+        .await?
+    }
+
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
+    async fn spawn_particle(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        particle: pumpkin::plugin::particles::Particle,
+        pos: pumpkin::plugin::common::Position,
+        offset: pumpkin::plugin::common::Position,
+        max_speed: f32,
+        count: i32,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let particle_data = pumpkin_data::particle::Particle::from_id(particle as u16)
+                .ok_or_else(|| {
+                    wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
+                })?;
+            world_res.spawn_particle(
+                pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+                // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
+                pumpkin_util::math::vector3::Vector3::new(
+                    offset.0 as f32,
+                    offset.1 as f32,
+                    offset.2 as f32,
+                ),
+                max_speed,
+                count,
+                particle_data,
+            );
+            Ok(())
+        })
+        .await?
+    }
+
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
+    async fn spawn_particle_raw(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        particle: pumpkin::plugin::particles::Particle,
+        force: bool,
+        pos: pumpkin::plugin::common::Position,
+        offset: pumpkin::plugin::common::Position,
+        max_speed: f32,
+        count: i32,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let particle_data = pumpkin_data::particle::Particle::from_id(particle as u16)
+                .ok_or_else(|| {
+                    wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
+                })?;
+            let packet = pumpkin_protocol::java::client::play::CParticle::new(
+                force,
+                false,
+                pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+                // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
+                pumpkin_util::math::vector3::Vector3::new(
+                    offset.0 as f32,
+                    offset.1 as f32,
+                    offset.2 as f32,
+                ),
+                max_speed,
+                count,
+                pumpkin_protocol::codec::var_int::VarInt(particle_data as i32),
+                &data,
+            );
+            world_res.broadcast_packet_all(&packet);
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn set_game_rule(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        rule: WitGameRule,
+        value: WitGameRuleValue,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let internal_rule = from_wit_game_rule(rule);
+            let internal_value = from_wit_game_rule_value(value);
+            world_res.set_game_rule(&internal_rule, internal_value);
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn set_world_age(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        age: i64,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let level_time = world_res
+                .level
+                .coordinate_world_sync(|| {
+                    let mut lt = world_res.level_time.lock_ignore_poison();
+                    lt.world_age = age.max(0);
+                    lt.clone()
+                })
+                .map_err(wasmtime::Error::msg)?;
+            level_time.send_time(&world_res);
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn set_difficulty(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        difficulty: pumpkin::plugin::world::WorldDifficulty,
+    ) -> wasmtime::Result<()> {
+        let world_res = accessor.get_res(&world)?;
+        run_blocking(accessor, move || {
+            let diff = match difficulty {
+                pumpkin::plugin::world::WorldDifficulty::Peaceful => {
+                    pumpkin_util::Difficulty::Peaceful
+                }
+                pumpkin::plugin::world::WorldDifficulty::Easy => pumpkin_util::Difficulty::Easy,
+                pumpkin::plugin::world::WorldDifficulty::Normal => pumpkin_util::Difficulty::Normal,
+                pumpkin::plugin::world::WorldDifficulty::Hard => pumpkin_util::Difficulty::Hard,
+            };
+            world_res.set_difficulty(diff);
+            Ok(())
+        })
+        .await?
+    }
+
     async fn set_worldgen_worker(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1742,32 +1920,39 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<(), String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
-        run_blocking(accessor, move || {
-            let phases = convert_generator_phases(phases);
-            let (vanilla, worker) = build_worker_base(
-                &wasm_bytes,
-                world.dimension.clone(),
-                world.level.seed.0,
-                config,
-                phases,
-                world.level.world_gen().vanilla().cloned(),
-            )?;
-            world.level.world_gen.rcu(|current| {
-                let next = match &**current {
-                    WorldGenerator::Hybrid(hybrid) => {
-                        hybrid.with_base(vanilla.clone(), Some(worker.clone()), phases)
+        let (world, owner, server) = accessor.with(|mut host| {
+            let state = host.get();
+            let server = state.require_server()?.clone();
+            world_from_state(state, &world).map(|world| (world, state.name.clone(), server))
+        })?;
+        let expected = world.level.world_gen_snapshot();
+        let dimension = world.dimension.clone();
+        let seed = world.level.seed.0;
+        let vanilla = expected.generator.vanilla().cloned();
+        let phases = convert_generator_phases(phases);
+        in_active_context(
+            accessor,
+            world.level.prepare_world_gen_update(
+                Some(expected.revision),
+                move || build_worker_base(&wasm_bytes, dimension, seed, config, phases, vanilla),
+                move |current, (vanilla, worker)| {
+                    if !owner
+                        .as_deref()
+                        .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
+                    {
+                        return Err("the plugin is unloading".to_string());
                     }
-                    _ => HybridChunkGenerator::new(vanilla.clone(), Some(worker.clone()), phases),
-                };
-                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-            });
-            // Starts the old base rejected may fit the new worker's terrain or biomes.
-            if let Some(vanilla) = &vanilla {
-                vanilla.global_structure_cache.clear_structure_starts();
-            }
-            Ok(())
-        })
+
+                    let next = match current.as_ref() {
+                        WorldGenerator::Hybrid(hybrid) => {
+                            hybrid.with_base(vanilla, Some(worker), phases)
+                        }
+                        _ => HybridChunkGenerator::new(vanilla, Some(worker), phases),
+                    };
+                    Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+                },
+            ),
+        )
         .await
     }
 
@@ -1787,58 +1972,70 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             world_from_state(state, &world)
                 .map(|world| (world, state.name.as_deref().map(Arc::<str>::from), server))
         })?;
-        run_blocking(accessor, move || {
-            let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
-                Arc::new(
+        let dimension = world.dimension.clone();
+        let seed = world.level.seed.0;
+        let phases = convert_overlay_phases(phases);
+        let check_owner = owner.clone();
+        let check_server = server.clone();
+        let id = in_active_context(
+            accessor,
+            world.level.prepare_world_gen_update(
+                None,
+                move || {
                     crate::worldgen_worker::SyncWasmWorldgen::new(
                         &wasm_bytes,
-                        world.dimension.clone(),
-                        world.level.seed.0,
+                        dimension,
+                        seed,
                         config,
                     )
-                    .map_err(|err| err.to_string())?,
-                );
-            let phases = convert_overlay_phases(phases);
-            let mut id = Err("flat worlds can't take worldgen overlays".to_string());
-            world.level.world_gen.rcu(|current| {
-                // Checked per attempt, so an overlay can't land after the unload's last sweep.
-                if !owner
-                    .as_deref()
-                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
-                {
-                    id = Err("the plugin is unloading".to_string());
-                    return Arc::clone(current);
-                }
-                let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
-                    id = Err("flat worlds can't take worldgen overlays".to_string());
-                    return Arc::clone(current);
-                };
-                let (next, overlay_id) =
-                    hybrid.with_overlay(priority, owner.clone(), worker.clone(), phases);
-                id = Ok(overlay_id);
-                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
-            });
-            // The unload sweep can run between the check above and the publish, so take the
-            // overlay back out if the plugin got sealed meanwhile.
-            if let Ok(overlay_id) = id
-                && !owner
-                    .as_deref()
-                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
-            {
-                world.level.world_gen.rcu(|current| match &**current {
-                    WorldGenerator::Hybrid(hybrid) => hybrid
-                        .without_overlays(|overlay| overlay.id == overlay_id)
-                        .map_or_else(
-                            || Arc::clone(current),
+                    .map(Arc::new)
+                    .map_err(|err| err.to_string())
+                },
+                move |current, worker| {
+                    if !check_owner
+                        .as_deref()
+                        .is_some_and(|name| check_server.plugin_manager.accepts_registrations(name))
+                    {
+                        return Err("the plugin is unloading".to_string());
+                    }
+                    let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
+                        return Err("flat worlds can't take worldgen overlays".to_string());
+                    };
+                    let (next, id) = hybrid.with_overlay(priority, check_owner, worker, phases);
+                    Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), id))
+                },
+            ),
+        )
+        .await?;
+        // A plugin may be sealed between the registration check and publication.
+        if let Ok(id) = id
+            && !owner
+                .as_deref()
+                .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
+        {
+            in_active_context(
+                accessor,
+                world.level.update_world_gen(None, move |current| {
+                    let next = match current.as_ref() {
+                        WorldGenerator::Hybrid(hybrid) => {
+                            hybrid.without_overlays(|overlay| overlay.id == id)
+                        }
+                        _ => None,
+                    };
+                    Ok((
+                        next.map_or_else(
+                            || current.clone(),
                             |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
                         ),
-                    _ => Arc::clone(current),
-                });
-                return Err("the plugin is unloading".to_string());
-            }
-            id
-        })
-        .await
+                        (),
+                    ))
+                }),
+            )
+            .await?
+            .map_err(wasmtime::Error::msg)?;
+            return Ok(Err("the plugin is unloading".to_string()));
+        }
+        Ok(id)
     }
 
     async fn remove_worldgen_worker(
@@ -1852,28 +2049,22 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             let state = host.get();
             world_from_state(state, &world).map(|world| (world, state.name.clone()))
         })?;
-        let mut removed = false;
-        world.level.world_gen.rcu(|current| {
-            // A plugin can only remove its own overlays.
-            let next = match &**current {
-                WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
-                    overlay.id == id && overlay.owner.as_deref() == owner.as_deref()
-                }),
-                _ => None,
-            };
-            removed = next.is_some();
-            next.map_or_else(
-                || Arc::clone(current),
-                |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
-            )
-        });
-        Ok(if removed {
-            Ok(())
-        } else {
-            Err(format!(
-                "this plugin has no worldgen overlay {id} on this world"
-            ))
-        })
+        in_active_context(
+            accessor,
+            world.level.update_world_gen(None, move |current| {
+                let next = match current.as_ref() {
+                    WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
+                        overlay.id == id && overlay.owner.as_deref() == owner.as_deref()
+                    }),
+                    _ => None,
+                };
+                next.map(|next| (Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
+                    .ok_or_else(|| {
+                        format!("this plugin has no worldgen overlay {id} on this world")
+                    })
+            }),
+        )
+        .await
     }
 
     async fn set_raining(
@@ -1894,6 +2085,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         run_blocking(accessor, move || world.set_thundering(thundering)).await
     }
 
+    #[owner_area(world, explosion_bounds(pos, power).0, explosion_bounds(pos, power).1)]
     async fn create_explosion(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1914,6 +2106,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         run_blocking(accessor, move || world.explode(pos, power, interaction)).await
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn spawn_entity(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1935,6 +2128,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         accessor.add_res(entity)
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn strike_lightning(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1955,6 +2149,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(Ok(()))
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn set_block(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1970,6 +2165,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         set_block_state_with_store(accessor, world, pos, default_state_id, update_flags).await
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn set_block_by_id(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1984,6 +2180,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         set_block_state_with_store(accessor, world, pos, default_state_id, update_flags).await
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn set_block_by_name(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1999,6 +2196,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(true)
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn set_block_state(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2049,6 +2247,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         accessor.add_res((world, Arc::downgrade(&chunk)))
     }
 
+    #[owner_chunk(world, x, z)]
     async fn delete_chunk(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2060,6 +2259,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(world.level.delete_chunk(pos).await)
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn break_block(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2079,6 +2279,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn break_block_as(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2104,6 +2305,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
+    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
     async fn break_block_naturally(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2126,6 +2328,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn get_block_drops(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2156,6 +2359,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(results)
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn is_preferred_tool(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2174,6 +2378,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             || tool_stack.is_some_and(|stack| stack.is_correct_for_drops(block)))
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn drop_item(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2203,6 +2408,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         accessor.add_res(item_entity)
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn drop_item_naturally(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2233,6 +2439,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         accessor.add_res(item_entity)
     }
 
+    #[owner_at(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn drop_stack(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2248,6 +2455,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn spawn_experience_orb(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2267,6 +2475,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn spawn_entity_with_uuid(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2284,6 +2493,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn spawn_item_with_uuid(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2307,6 +2517,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
     }
 
+    #[owner_at(world, BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn spawn_experience_orb_with_uuid(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2334,6 +2545,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::HostChunk for PluginHostState {
     fn get_x(&mut self, chunk: Resource<WitChunk>) -> wasmtime::Result<i32> {
         let chunk_data = loaded_chunk_data(self, &chunk)?;
@@ -2374,25 +2586,29 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             return Err(wasmtime::Error::msg("Chunk unloaded"));
         };
         let pos = pumpkin_util::math::vector2::Vector2::new(chunk_data.x, chunk_data.z);
-        let changed = {
-            let mut forced_chunks = world.forced_chunks.lock_ignore_poison();
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
-            }
-        };
-        if changed {
-            let mut loading = world.level.chunk_loading.lock_ignore_poison();
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            world.update_active_chunks();
-        }
+        world
+            .level
+            .coordinate_world_sync(|| {
+                let changed = {
+                    let mut forced_chunks = world.forced_chunks.lock_ignore_poison();
+                    if forced {
+                        forced_chunks.insert(pos)
+                    } else {
+                        forced_chunks.remove(&pos)
+                    }
+                };
+                if changed {
+                    let mut loading = world.level.chunk_loading.lock_ignore_poison();
+                    if forced {
+                        loading.add_force_ticket(pos);
+                    } else {
+                        loading.remove_force_ticket(pos);
+                    }
+                    loading.send_change();
+                    drop(loading);
+                }
+            })
+            .map_err(wasmtime::Error::msg)?;
         Ok(())
     }
 
@@ -2687,6 +2903,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
     fn get_center_x(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         let border_res = self.get(&border)?;
@@ -2706,21 +2923,6 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         ))
     }
 
-    fn set_center(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        x: f64,
-        z: f64,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world
-            .worldborder
-            .lock_ignore_poison()
-            .set_center(&world, x, z);
-        Ok(())
-    }
-
     fn get_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         let border_res = self.get(&border)?;
         Ok(border_res.worldborder.lock_ignore_poison().new_diameter)
@@ -2728,36 +2930,6 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
 
     fn get_size(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         self.get_diameter(border)
-    }
-
-    fn set_diameter(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        diameter: f64,
-        speed: Option<u64>,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world.worldborder.lock_ignore_poison().set_diameter(
-            &world,
-            diameter,
-            speed.map(|s| s as i64),
-        );
-        Ok(())
-    }
-
-    fn set_size(&mut self, border: Resource<WitWorldBorder>, size: f64) -> wasmtime::Result<()> {
-        self.set_diameter(border, size, None)
-    }
-
-    fn set_size_transition(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        new_size: f64,
-        time_seconds: u64,
-    ) -> wasmtime::Result<()> {
-        let speed_ticks = time_seconds.saturating_mul(20);
-        self.set_diameter(border, new_size, Some(speed_ticks))
     }
 
     fn get_target_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
@@ -2775,49 +2947,13 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         Ok(border_res.worldborder.lock_ignore_poison().warning_blocks)
     }
 
-    fn set_warning_distance(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        distance: i32,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world
-            .worldborder
-            .lock_ignore_poison()
-            .set_warning_distance(&world, distance);
-        Ok(())
-    }
-
     fn get_warning_delay(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<i32> {
         let border_res = self.get(&border)?;
         Ok(border_res.worldborder.lock_ignore_poison().warning_time)
     }
 
-    fn set_warning_delay(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        delay: i32,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world
-            .worldborder
-            .lock_ignore_poison()
-            .set_warning_delay(&world, delay);
-        Ok(())
-    }
-
     fn get_warning_time(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<i32> {
         self.get_warning_delay(border)
-    }
-
-    fn set_warning_time(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        time: i32,
-    ) -> wasmtime::Result<()> {
-        self.set_warning_delay(border, time)
     }
 
     fn get_damage_buffer(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
@@ -2832,12 +2968,11 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         border: Resource<WitWorldBorder>,
         buffer: f64,
     ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        border_res
-            .worldborder
-            .lock_ignore_poison()
-            .set_damage_buffer(buffer as f32);
-        Ok(())
+        let world = self.get(&border)?;
+        update_border(world, |border| {
+            border.buffer = buffer as f32;
+            BorderUpdate::None
+        })
     }
 
     fn get_damage_amount(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
@@ -2852,12 +2987,11 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         border: Resource<WitWorldBorder>,
         damage: f64,
     ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        border_res
-            .worldborder
-            .lock_ignore_poison()
-            .set_damage_per_block(damage as f32);
-        Ok(())
+        let world = self.get(&border)?;
+        update_border(world, |border| {
+            border.damage_per_block = damage as f32;
+            BorderUpdate::None
+        })
     }
 
     fn contains(
@@ -2918,6 +3052,103 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
+impl pumpkin::plugin::world::HostWorldBorderWithStore<PluginHostState>
+    for HasSelf<PluginHostState>
+{
+    async fn set_center(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        x: f64,
+        z: f64,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            update_border(&world, |border| {
+                border.center_x = x;
+                border.center_z = z;
+                BorderUpdate::Center(x, z)
+            })
+        })
+        .await?
+    }
+
+    async fn set_diameter(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        diameter: f64,
+        speed: Option<u64>,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            update_border(&world, |border| {
+                let previous = border.new_diameter;
+                border.old_diameter = previous;
+                border.new_diameter = diameter;
+                BorderUpdate::Diameter(previous, diameter, speed.map(|value| value as i64))
+            })
+        })
+        .await?
+    }
+
+    async fn set_size(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        size: f64,
+    ) -> wasmtime::Result<()> {
+        Self::set_diameter(accessor, border, size, None).await
+    }
+
+    async fn set_size_transition(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        new_size: f64,
+        time_seconds: u64,
+    ) -> wasmtime::Result<()> {
+        let speed_millis = time_seconds.saturating_mul(1000);
+        Self::set_diameter(accessor, border, new_size, Some(speed_millis)).await
+    }
+
+    async fn set_warning_distance(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        distance: i32,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            update_border(&world, |border| {
+                border.warning_blocks = distance;
+                BorderUpdate::WarningDistance(distance)
+            })
+        })
+        .await?
+    }
+
+    async fn set_warning_delay(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        delay: i32,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            update_border(&world, |border| {
+                border.warning_time = delay;
+                BorderUpdate::WarningDelay(delay)
+            })
+        })
+        .await?
+    }
+
+    async fn set_warning_time(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        time: i32,
+    ) -> wasmtime::Result<()> {
+        Self::set_warning_delay(accessor, border, time).await
+    }
+}
+
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::world::HostChunkBuffer for PluginHostState {
     fn get_x(
         &mut self,
@@ -3339,7 +3570,7 @@ type WorkerBase = (
 );
 
 /// Compiles a base worldgen worker and picks the vanilla generator its phases need, reusing
-/// `existing_vanilla` so the world keeps its noise settings and structure cache.
+/// `existing_vanilla` sampling data while giving the replacement its own structure cache.
 fn build_worker_base(
     wasm_bytes: &[u8],
     dimension: pumpkin_data::dimension::Dimension,
@@ -3353,17 +3584,19 @@ fn build_worker_base(
             .map_err(|err| err.to_string())?;
     // An existing world keeps its vanilla generator even when no phase uses it now, so a later
     // worker that does use it gets the world's own noise settings back.
-    let vanilla = existing_vanilla.or_else(|| {
-        phases.uses_vanilla().then(|| {
-            Arc::new(
-                pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
-                    pumpkin_util::world_seed::Seed(seed),
-                    dimension,
-                    None,
-                ),
-            )
-        })
-    });
+    let vanilla = existing_vanilla
+        .map(|vanilla| Arc::new(vanilla.for_new_worldgen_worker()))
+        .or_else(|| {
+            phases.uses_vanilla().then(|| {
+                Arc::new(
+                    pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
+                        pumpkin_util::world_seed::Seed(seed),
+                        dimension,
+                        None,
+                    ),
+                )
+            })
+        });
     Ok((vanilla, Arc::new(worker)))
 }
 

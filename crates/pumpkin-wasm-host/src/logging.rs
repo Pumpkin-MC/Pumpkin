@@ -2,6 +2,7 @@ use crate::pumpkin;
 use crate::state::PluginHostState;
 use tracing_serde_structured::{DebugRecord, SerializeValue};
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::logging::Host for PluginHostState {
     fn log(
         &mut self,

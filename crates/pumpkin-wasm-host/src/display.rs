@@ -27,6 +27,7 @@ use pumpkin_core::entity::decoration::display::{
     ItemDisplayEntity as InternalItemDisplayEntity, TextDisplayEntity as InternalTextDisplayEntity,
 };
 
+#[pumpkin_macros::owner_access]
 impl Host for PluginHostState {}
 
 const fn map_billboard_mode(mode: u8) -> BillboardMode {
@@ -106,6 +107,7 @@ fn get_display_entity<'a>(
     None
 }
 
+#[pumpkin_macros::owner_access]
 impl HostDisplayEntity for PluginHostState {
     fn from_entity(
         &mut self,
@@ -119,11 +121,12 @@ impl HostDisplayEntity for PluginHostState {
         }
     }
 
+    #[owner_unchecked]
     fn get_entity(
         &mut self,
         display: Resource<DisplayEntity>,
     ) -> wasmtime::Result<Resource<Entity>> {
-        let display_res = self.get(&display)?;
+        let display_res = self.get_unchecked(&display)?;
         self.add(display_res.clone())
     }
 
@@ -453,6 +456,7 @@ impl HostDisplayEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBlockDisplayEntity for PluginHostState {
     fn from_entity(
         &mut self,
@@ -472,11 +476,12 @@ impl HostBlockDisplayEntity for PluginHostState {
         self.add(self.get(&block_display)?.clone() as _)
     }
 
+    #[owner_unchecked]
     fn get_entity(
         &mut self,
         block_display: Resource<BlockDisplayEntity>,
     ) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&block_display)?.clone() as _)
+        self.add(self.get_unchecked(&block_display)?.clone() as _)
     }
 
     fn get_block_state_id(
@@ -500,6 +505,7 @@ impl HostBlockDisplayEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostItemDisplayEntity for PluginHostState {
     fn from_entity(
         &mut self,
@@ -519,11 +525,12 @@ impl HostItemDisplayEntity for PluginHostState {
         self.add(self.get(&item_display)?.clone() as _)
     }
 
+    #[owner_unchecked]
     fn get_entity(
         &mut self,
         item_display: Resource<ItemDisplayEntity>,
     ) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&item_display)?.clone() as _)
+        self.add(self.get_unchecked(&item_display)?.clone() as _)
     }
 
     fn get_item(
@@ -564,6 +571,7 @@ impl HostItemDisplayEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostItemDisplayEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_item(
         accessor: &Accessor<PluginHostState, Self>,
@@ -581,6 +589,7 @@ impl HostItemDisplayEntityWithStore<PluginHostState> for HasSelf<PluginHostState
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostTextDisplayEntity for PluginHostState {
     fn from_entity(
         &mut self,
@@ -600,11 +609,12 @@ impl HostTextDisplayEntity for PluginHostState {
         self.add(self.get(&text_display)?.clone() as _)
     }
 
+    #[owner_unchecked]
     fn get_entity(
         &mut self,
         text_display: Resource<TextDisplayEntity>,
     ) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&text_display)?.clone() as _)
+        self.add(self.get_unchecked(&text_display)?.clone() as _)
     }
 
     fn get_text(
@@ -740,6 +750,7 @@ impl HostTextDisplayEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostInteractionEntity for PluginHostState {
     fn from_entity(
         &mut self,
@@ -752,11 +763,12 @@ impl HostInteractionEntity for PluginHostState {
         }
     }
 
+    #[owner_unchecked]
     fn get_entity(
         &mut self,
         interaction: Resource<InteractionEntity>,
     ) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&interaction)?.clone() as _)
+        self.add(self.get_unchecked(&interaction)?.clone() as _)
     }
 
     fn get_width(&mut self, interaction: Resource<InteractionEntity>) -> wasmtime::Result<f32> {

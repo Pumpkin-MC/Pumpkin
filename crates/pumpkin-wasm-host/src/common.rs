@@ -6,6 +6,7 @@ pub use pumpkin::plugin::common::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::common::Host for PluginHostState {}
 
 pub fn push_wit_nbt_tag(tag: NbtTag, tags: &mut Vec<WitNbtTag>) -> u32 {

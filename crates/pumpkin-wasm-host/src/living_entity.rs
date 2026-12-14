@@ -129,9 +129,11 @@ pub fn from_wit_damage_type(wit: WitDamageType) -> pumpkin_data::damage::DamageT
         .unwrap_or(pumpkin_data::damage::DamageType::GENERIC)
 }
 
+#[pumpkin_macros::owner_access]
 impl HostLivingEntity for PluginHostState {
+    #[owner_unchecked]
     fn as_entity(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<Resource<Entity>> {
-        self.add(self.get(&this)?.clone())
+        self.add(self.get_unchecked(&this)?.clone())
     }
 
     fn as_mob(
@@ -571,6 +573,7 @@ impl HostLivingEntity for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_equipment(
         accessor: &Accessor<PluginHostState, Self>,

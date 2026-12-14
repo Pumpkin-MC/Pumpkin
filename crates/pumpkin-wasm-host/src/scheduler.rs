@@ -3,9 +3,12 @@ use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
 use crate::pumpkin::plugin::scheduler;
+use crate::pumpkin::plugin::world::{BlockPos, Entity, World};
 use crate::state::PluginHostState;
+use crate::{AccessorExt, ownership::ResourceOwner};
 use pumpkin_core::server::Server;
 use std::collections::{BinaryHeap, HashSet};
+use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use crate::runtime::guest_exports;
 pub type TaskId = u32;
@@ -221,41 +224,110 @@ pub fn tick(scheduler: &TaskScheduler, server: &Arc<Server>) {
     }
 }
 
+async fn call_task(
+    server: Arc<Server>,
+    plugin: Arc<WasmPlugin>,
+    handler_id: u32,
+) -> wasmtime::Result<()> {
+    let plugin_instance = plugin.plugin_instance.clone();
+    plugin
+        .store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                let (server_resource, server_rep) = guest.with(|mut store| {
+                    let resource = store.data_mut().add(server)?;
+                    let rep = resource.rep();
+                    Ok::<_, wasmtime::Error>((resource, rep))
+                })?;
+                let result = instance
+                    .call_handle_task(&mut guest, handler_id, server_resource)
+                    .await;
+                guest.with(|mut store| {
+                    store.data_mut().discard_to_be_removed(&Resource::<
+                        crate::pumpkin::plugin::server::Server,
+                    >::new_own(
+                        server_rep
+                    ));
+                });
+                result
+            })
+        })
+        .await
+}
+
 fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
+    let server = server.clone();
     let plugin = task.plugin.clone();
     let handler_id = task.handler_id;
-    let server_clone = server.clone();
-
-    server.spawn_task(async move {
-        let plugin_instance = plugin.plugin_instance.clone();
-        if let Err(error) = plugin
-            .store
-            .call_guest(move |mut guest| {
-                Box::pin(async move {
-                    let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                    let (server_resource, server_rep) = guest.with(|mut store| {
-                        let resource = store.data_mut().add(server_clone)?;
-                        let rep = resource.rep();
-                        Ok::<_, wasmtime::Error>((resource, rep))
-                    })?;
-                    let result = instance
-                        .call_handle_task(&mut guest, handler_id, server_resource)
-                        .await;
-                    guest.with(|mut store| {
-                        let _ = store.data_mut().resource_table.delete::<Arc<Server>>(
-                            wasmtime::component::Resource::new_own(server_rep),
-                        );
-                    });
-                    result
-                })
-            })
-            .await
-        {
-            tracing::error!(handler_id, %error, "Wasm scheduled task failed");
+    server.clone().spawn_task(async move {
+        if let Err(error) = call_task(server, plugin, handler_id).await {
+            tracing::error!("Scheduled task {handler_id} failed: {error}");
         }
     });
 }
 
+#[pumpkin_macros::owner_access]
+impl scheduler::HostWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    #[owner_unchecked]
+    async fn run_region_task(
+        accessor: &Accessor<PluginHostState, Self>,
+        world_ref: Resource<World>,
+        pos: BlockPos,
+        handler_id: u32,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let world = accessor.with(|mut host| host.get().get_unchecked(&world_ref).cloned())?;
+        let owner = ResourceOwner::block(
+            &world,
+            pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
+        );
+        run_owned_task(accessor, owner, handler_id).await
+    }
+
+    #[owner_unchecked]
+    async fn run_area_task(
+        accessor: &Accessor<PluginHostState, Self>,
+        world_ref: Resource<World>,
+        min: BlockPos,
+        max: BlockPos,
+        handler_id: u32,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let world = accessor.with(|mut host| host.get().get_unchecked(&world_ref).cloned())?;
+        let owner = ResourceOwner::area(
+            &world,
+            pumpkin_util::math::position::BlockPos::new(min.x, min.y, min.z),
+            pumpkin_util::math::position::BlockPos::new(max.x, max.y, max.z),
+        );
+        run_owned_task(accessor, owner, handler_id).await
+    }
+
+    #[owner_unchecked]
+    async fn run_entity_task(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity_ref: Resource<Entity>,
+        handler_id: u32,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let entity = accessor.with(|mut host| host.get().get_unchecked(&entity_ref).cloned())?;
+        run_owned_task(accessor, ResourceOwner::entity(&entity), handler_id).await
+    }
+}
+
+async fn run_owned_task(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    owner: ResourceOwner,
+    handler_id: u32,
+) -> wasmtime::Result<Result<(), String>> {
+    let plugin = crate::active_plugin(accessor)?;
+    let server = accessor.server()?;
+    let result = crate::in_active_context(
+        accessor,
+        owner.run(Box::pin(call_task(server, plugin, handler_id))),
+    )
+    .await?;
+    Ok(result.map_err(|error| error.to_string()))
+}
+
+#[pumpkin_macros::owner_access]
 impl scheduler::Host for PluginHostState {
     fn schedule_delayed_task(&mut self, handler_id: u32, delay: u64) -> wasmtime::Result<u32> {
         let plugin = self

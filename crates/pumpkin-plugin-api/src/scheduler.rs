@@ -1,8 +1,10 @@
 //! Task scheduling
 //!
-//! Registering and cancelling are synchronous host calls, so you can do them anywhere; the task
-//! body is an async callback that the host starts when the task fires, and it can await host
-//! imports like any other handler
+//! Registering and cancelling delayed or repeating tasks is synchronous. Their async
+//! callbacks do not hold region locks. When region scheduling is enabled, use [`run_region_task`],
+//! [`run_area_task`], or [`run_entity_task`] before accessing blocks or entities. These
+//! calls wait for the required regions and hold them until the callback finishes, including
+//! while it awaits. They do not add a tick delay; finish unrelated I/O before requesting locks.
 //!
 //! # Where to look
 //!
@@ -156,6 +158,68 @@ where
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(task_id, id);
     task_id
+}
+
+/// Runs the callback while holding the region containing `pos`. The chunk must be loaded.
+/// The future completes when the callback finishes.
+pub async fn run_region_task<F, Fut>(
+    world: &crate::World,
+    pos: crate::host::world::BlockPos,
+    handler: F,
+) -> Result<(), String>
+where
+    F: FnOnce(Server) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let handler = register_once(handler);
+    scheduler::run_region_task(world, pos, handler.0).await
+}
+
+/// Runs the callback while holding all regions in this loaded block rectangle.
+/// Nested requests that would deadlock return an error.
+pub async fn run_area_task<F, Fut>(
+    world: &crate::World,
+    min: crate::host::world::BlockPos,
+    max: crate::host::world::BlockPos,
+    handler: F,
+) -> Result<(), String>
+where
+    F: FnOnce(Server) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let handler = register_once(handler);
+    scheduler::run_area_task(world, min, max, handler.0).await
+}
+
+/// Runs the callback while holding the entity's current region. Fails if the entity is removed.
+/// If the entity changes regions while this call waits, it returns an error. Call it again
+/// to lock the entity's new region.
+pub async fn run_entity_task<F, Fut>(entity: &crate::Entity, handler: F) -> Result<(), String>
+where
+    F: FnOnce(Server) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let handler = register_once(handler);
+    scheduler::run_entity_task(entity, handler.0).await
+}
+
+struct PendingHandler(u32);
+
+impl Drop for PendingHandler {
+    fn drop(&mut self) {
+        TASK_HANDLERS.take(self.0);
+    }
+}
+
+fn register_once<F, Fut>(handler: F) -> PendingHandler
+where
+    F: FnOnce(Server) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let handler: DelayedHandler = Box::new(move |server| Box::pin(handler(server)));
+    PendingHandler(
+        TASK_HANDLERS.register(Arc::new(TaskHandler::Delayed(Mutex::new(Some(handler))))),
+    )
 }
 
 /// Cancels a scheduled task by the task id that scheduling returned

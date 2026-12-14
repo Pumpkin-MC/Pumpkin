@@ -134,8 +134,10 @@ fn remove_all_players(handle: &PluginBossBarHandle) {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl boss_bar::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl boss_bar::HostBossBar for PluginHostState {
     fn new(
         &mut self,
@@ -161,6 +163,7 @@ impl boss_bar::HostBossBar for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl boss_bar::HostBossBarWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn get_title(
         accessor: &Accessor<PluginHostState, Self>,

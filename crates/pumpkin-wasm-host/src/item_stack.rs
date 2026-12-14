@@ -108,6 +108,7 @@ impl ItemStackInterfaceHost for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostItemStack for PluginHostState {
     fn new(
         &mut self,
@@ -142,6 +143,7 @@ impl HostItemStack for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn get_registry_key(
         accessor: &Accessor<PluginHostState, Self>,

@@ -6,6 +6,7 @@ use pumpkin_util::translation::Locale;
 use serde_json::{Value, json};
 use wasmtime::component::Resource;
 
+#[pumpkin_macros::owner_access]
 impl Host for PluginHostState {}
 
 pub trait FormsHostStateExt {

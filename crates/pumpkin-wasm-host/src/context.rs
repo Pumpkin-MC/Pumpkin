@@ -17,6 +17,7 @@ use crate::{
 };
 use pumpkin_core::plugin::{Context, DynEventHandler, Payload};
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::context::Host for PluginHostState {}
 
 #[expect(clippy::too_many_lines)]
@@ -623,6 +624,7 @@ fn event_type_to_name(event_type: EventType) -> &'static str {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::context::HostContext for PluginHostState {
     #[allow(clippy::too_many_lines)]
     fn register_event(
@@ -757,6 +759,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::context::HostContextWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn register_command(
         accessor: &Accessor<PluginHostState, Self>,

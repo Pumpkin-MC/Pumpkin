@@ -22,8 +22,29 @@ macro_rules! define_bindings {
     };
 }
 
+// ASYNC: Calls that can reenter plugins use Store accessors, releasing each borrow before callbacks.
+// Their WIT signatures must also be async so guest execution can suspend at that boundary.
 define_bindings! {
     imports: {
+        "pumpkin:plugin/world@0.2.0.[method]world.set-time-of-day": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.broadcast-system-message": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.play-sound": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.play-sound-with-seed": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.spawn-particle": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.spawn-particle-raw": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.set-game-rule": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.set-world-age": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.set-difficulty": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-center": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-diameter": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-size": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-size-transition": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-warning-distance": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-warning-delay": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world-border.set-warning-time": async | store | trappable,
+        "pumpkin:plugin/scheduler@0.2.0.run-area-task": async | store | trappable,
+        "pumpkin:plugin/scheduler@0.2.0.run-region-task": async | store | trappable,
+        "pumpkin:plugin/scheduler@0.2.0.run-entity-task": async | store | trappable,
         "pumpkin:plugin/command@0.2.0.[method]command-sender.has-permission": async | store | trappable,
         "pumpkin:plugin/context@0.2.0.[method]context.register-command": async | store | trappable,
         "pumpkin:plugin/context@0.2.0.[method]context.reload-commands-for-everyone": async | store | trappable,

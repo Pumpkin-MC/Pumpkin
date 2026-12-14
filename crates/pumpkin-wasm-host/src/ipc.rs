@@ -7,8 +7,10 @@ use crate::pumpkin::{
 use crate::state::PluginHostState;
 use wasmtime::component::{Accessor, HasSelf};
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::ipc::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::ipc::HostWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn send_ipc_message(
         accessor: &Accessor<PluginHostState, Self>,

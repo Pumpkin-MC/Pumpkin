@@ -1122,6 +1122,7 @@ const fn from_wasm_bedrock_disconnect_reason(
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::Host for PluginHostState {
     fn get_world_players(
         &mut self,
@@ -1147,6 +1148,7 @@ use pumpkin_protocol::java::client::play::CSetContainerSlot;
 
 use crate::pumpkin::plugin::item_stack::ItemStack as WitHostItemStack;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     fn get_inventory(
         &mut self,
@@ -1208,11 +1210,12 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         }
     }
 
+    #[owner_unchecked]
     fn as_entity(
         &mut self,
         player: Resource<Player>,
     ) -> wasmtime::Result<Resource<pumpkin::plugin::world::Entity>> {
-        self.add(self.get(&player)?.clone() as _)
+        self.add(self.get_unchecked(&player)?.clone() as _)
     }
 
     fn get_id(&mut self, player: Resource<Player>) -> wasmtime::Result<Uuid> {
@@ -3133,6 +3136,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn wake_up(
         accessor: &Accessor<PluginHostState, Self>,
@@ -3642,6 +3646,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         run_blocking(accessor, move || player.kill()).await
     }
 
+    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(position.0.floor() as i32, position.1.floor() as i32, position.2.floor() as i32))]
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3662,6 +3667,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         .await
     }
 
+    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(position.0.floor() as i32, position.1.floor() as i32, position.2.floor() as i32))]
     async fn teleport_world(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3675,11 +3681,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             Ok((state.get(&player)?.clone(), state.take(world)?))
         })?;
         let position = from_wasm_position(position);
-        let runtime = tokio::runtime::Handle::current();
-
-        run_blocking(accessor, move || {
-            runtime.block_on(player.teleport_world(world, position, yaw, pitch));
-        })
+        in_active_context(
+            accessor,
+            Box::pin(player.teleport_world(world, position, yaw, pitch)),
+        )
         .await
     }
 
@@ -3982,6 +3987,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
     fn get_version(
         &mut self,
@@ -4165,6 +4171,7 @@ impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
     for HasSelf<PluginHostState>
 {
@@ -4413,6 +4420,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostBedrockPlayer for PluginHostState {
     fn get_version(
         &mut self,
@@ -4625,6 +4633,7 @@ impl pumpkin::plugin::player::HostBedrockPlayer for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
     for HasSelf<PluginHostState>
 {

@@ -803,7 +803,7 @@ interface %world {
         has-custom-data: func(namespace: string, key: string) -> bool;
     }
 
-    /// Represents the boundaries of a world.
+    /// Represents the world border.
     resource world-border {
         /// Gets the center X coordinate of the border.
         get-center-x: func() -> f64;
@@ -812,18 +812,22 @@ interface %world {
         /// Gets the center position of the border.
         get-center: func() -> position;
         /// Sets the center coordinates of the border.
-        set-center: func(x: f64, z: f64);
+        // ASYNC: Border update packets can reenter plugins; release the Store before sending.
+        set-center: async func(x: f64, z: f64);
 
         /// Gets the current diameter of the border.
         get-diameter: func() -> f64;
         /// Gets the current diameter of the border (alias for get-diameter).
         get-size: func() -> f64;
         /// Sets the diameter of the border, optionally with a speed (in ticks) for lerping.
-        set-diameter: func(diameter: f64, speed: option<u64>);
+        // ASYNC: Border update packets can reenter plugins; release the Store before sending.
+        set-diameter: async func(diameter: f64, speed: option<u64>);
         /// Sets the size of the border instantly.
-        set-size: func(size: f64);
+        // ASYNC: Uses set-diameter, including its packet callbacks.
+        set-size: async func(size: f64);
         /// Sets the size of the border with a transition duration in seconds.
-        set-size-transition: func(new-size: f64, time-seconds: u64);
+        // ASYNC: Uses set-diameter, including its packet callbacks.
+        set-size-transition: async func(new-size: f64, time-seconds: u64);
 
         /// Gets the target diameter when lerping/transitioning.
         get-target-diameter: func() -> f64;
@@ -833,16 +837,19 @@ interface %world {
         /// Gets the distance from the border where warning effects start (in blocks).
         get-warning-distance: func() -> s32;
         /// Sets the warning distance (in blocks).
-        set-warning-distance: func(distance: s32);
+        // ASYNC: Warning update packets can reenter plugins; release the Store before sending.
+        set-warning-distance: async func(distance: s32);
 
         /// Gets the time before a player hitting the border is warned (in seconds).
         get-warning-delay: func() -> s32;
         /// Sets the warning delay (in seconds).
-        set-warning-delay: func(delay: s32);
+        // ASYNC: Warning update packets can reenter plugins; release the Store before sending.
+        set-warning-delay: async func(delay: s32);
         /// Gets the warning time (alias for get-warning-delay).
         get-warning-time: func() -> s32;
         /// Sets the warning time (alias for set-warning-delay).
-        set-warning-time: func(time: s32);
+        // ASYNC: Uses set-warning-delay, including its packet callbacks.
+        set-warning-time: async func(time: s32);
 
         /// Gets the safe damage buffer distance outside the border (in blocks).
         get-damage-buffer: func() -> f64;
@@ -910,6 +917,11 @@ interface %world {
     }
 
     /// Represents a Minecraft world (dimension).
+    ///
+    /// Asynchronous calls do not grant region access. When region scheduling is enabled,
+    /// callbacks must hold the required region locks before accessing blocks or entities. Use
+    /// a region, area, or entity task if an event has not already locked the required regions.
+    /// Time and difficulty are handled separately from region access.
     resource %world {
         /// Returns the unique identifier of this world.
         get-id: func() -> string;
@@ -1009,7 +1021,8 @@ interface %world {
         get-time-of-day: func() -> u64;
 
         /// Sets the current time of day in ticks.
-        set-time-of-day: func(time: u64);
+        // ASYNC: Time update packets can reenter plugins; release the Store before sending.
+        set-time-of-day: async func(time: u64);
 
         /// Returns the total age of the world in ticks.
         get-world-age: func() -> s64;
@@ -1060,19 +1073,22 @@ interface %world {
         set-clear-weather-duration: func(duration: s32);
 
         /// Broadcasts a system message to all players in this world.
-        broadcast-system-message: func(message: text-component, overlay: bool);
+        // ASYNC: Sending messages can invoke packet handlers that reenter the plugin.
+        broadcast-system-message: async func(message: text-component, overlay: bool);
 
         /// Returns the scoreboard associated with this world.
         get-scoreboard: func() -> scoreboard;
 
         /// Plays a sound at the specified position for all players in the world.
-        play-sound: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32);
+        // ASYNC: Sound packets can reenter plugins; release the Store before sending.
+        play-sound: async func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32);
 
         /// Plays a custom resource pack sound identifier at the specified position for all players in the world.
         play-custom-sound: func(sound-name: string, category: sound-category, pos: position, volume: f32, pitch: f32);
 
         /// Spawns particles at the specified position.
-        spawn-particle: func(particle: particle, pos: position, offset: position, max-speed: f32, count: s32);
+        // ASYNC: Particle packets can reenter plugins; release the Store before sending.
+        spawn-particle: async func(particle: particle, pos: position, offset: position, max-speed: f32, count: s32);
 
         /// Creates an explosion at the specified position.
         create-explosion: async func(pos: position, power: f32, create-fire: bool, interaction: explosion-interaction);
@@ -1171,19 +1187,23 @@ interface %world {
         /// Sets a custom chunk generator for this world using a registered generator ID.
         set-chunk-generator: func(generator-id: u32);
 
-        /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
-        /// It replaces the world's base generator and keeps its overlays.
-        /// Chunks that are already generated keep their terrain. Chunks still generating run their
-        /// remaining phases on the new worker, on top of what earlier phases wrote. Prefer
-        /// `server.create-world-with-worker` for new worlds.
+        /// Replaces the world's base generator with a synchronous worker and keeps its overlays.
+        /// Existing terrain is unchanged. Chunks already generating, including partially generated
+        /// chunks reloaded from disk, keep their original generator. Chunks that start generating
+        /// afterward use the replacement. Fails if the world unloads or its configuration changes
+        /// during compilation. Use `server.create-world-with-worker` when creating a world.
+        // ASYNC: Compiles on background workers, then waits for the world to apply the update.
         set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
 
         /// Adds a worldgen worker as an overlay and returns its ID.
-        /// The world's base generator still decides every phase, including vanilla ones. Overlays
-        /// run after it in the phases they pick, lowest `priority` first, ties in the order added.
-        /// Their `run-vanilla` always returns false. Fails on flat worlds.
-        /// Chunks that are already generated don't get the overlay. Overlays are removed when the
-        /// plugin that added them unloads.
+        /// The base generator controls every phase, including vanilla phases. The overlay runs
+        /// afterward for the phases it selects. Lower priorities run first; overlays with equal
+        /// priority run in the order they were added. `run-vanilla` always returns false. This
+        /// operation fails on flat worlds.
+        /// Chunks that start generating after this call use the overlay. Chunks already generating
+        /// keep their current configuration. Unloading the plugin removes its overlays from future
+        /// chunk generation, but chunks already generating may finish.
+        // ASYNC: Compiles on background workers, then waits for the world to apply the update.
         add-worldgen-worker: async func(
             priority: s32,
             wasm-bytes: list<u8>,
@@ -1191,7 +1211,9 @@ interface %world {
             phases: overlay-phases,
         ) -> result<u32, string>;
 
-        /// Removes an overlay this plugin added with `add-worldgen-worker`.
+        /// Removes this plugin's overlay from future chunks. Chunks already in progress keep
+        /// their current configuration until they unload or finish generating.
+        // ASYNC: Awaits the configuration update, without waiting for resident chunks to finish.
         remove-worldgen-worker: async func(id: u32) -> result<_, string>;
 
         /// Sets a namespaced custom data value on this world.
@@ -1206,16 +1228,19 @@ interface %world {
         /// Gets the value of a game rule in this world.
         get-game-rule: func(rule: game-rule) -> game-rule-value;
         /// Sets the value of a game rule in this world.
-        set-game-rule: func(rule: game-rule, value: game-rule-value);
+        // ASYNC: Some rules send client updates whose packet handlers can reenter the plugin.
+        set-game-rule: async func(rule: game-rule, value: game-rule-value);
 
         /// Sets the total age of the world in ticks.
-        set-world-age: func(age: s64);
+        // ASYNC: Time update packets can reenter plugins; release the Store before sending.
+        set-world-age: async func(age: s64);
 
         /// Returns this world's difficulty level.
         get-difficulty: func() -> world-difficulty;
 
         /// Sets this world's difficulty level.
-        set-difficulty: func(difficulty: world-difficulty);
+        // ASYNC: Difficulty update packets can reenter plugins; release the Store before sending.
+        set-difficulty: async func(difficulty: world-difficulty);
 
         /// Gets the heightmap Y coordinate at `(x, z)` for the requested heightmap type.
         get-heightmap-height: func(heightmap: heightmap-type, x: s32, z: s32) -> s32;
@@ -1224,10 +1249,12 @@ interface %world {
         remove-block-entity: func(pos: block-pos);
 
         /// Plays a sound with an explicit random seed for audible players in the world (Java Edition only).
-        play-sound-with-seed: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);
+        // ASYNC: Sound packets can reenter plugins; release the Store before sending.
+        play-sound-with-seed: async func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);
 
         /// Spawns particles with Java `CParticle` extra data bytes and long-distance force flag (Java Edition only).
-        spawn-particle-raw: func(particle: particle, force: bool, pos: position, offset: position, max-speed: f32, count: s32, data: list<u8>);
+        // ASYNC: Particle packets can reenter plugins; release the Store before sending.
+        spawn-particle-raw: async func(particle: particle, force: bool, pos: position, offset: position, max-speed: f32, count: s32, data: list<u8>);
 
         /// Spawns an entity of the specified type at the given position and rotation using an explicit UUID.
         spawn-entity-with-uuid: async func(entity-type: entity-type, pos: position, id: uuid, yaw: f32, pitch: f32) -> option<entity>;

@@ -19,12 +19,14 @@ impl World {
     }
 
     /// Sets a boolean game rule value for this world.
-    pub fn set_game_rule_bool(&self, rule: GameRule, value: bool) {
-        self.set_game_rule(rule, GameRuleValue::Bool(value));
+    // ASYNC: The host may send client updates whose packet handlers reenter the plugin.
+    pub async fn set_game_rule_bool(&self, rule: GameRule, value: bool) {
+        self.set_game_rule(rule, GameRuleValue::Bool(value)).await;
     }
 
     /// Sets an integer game rule value for this world.
-    pub fn set_game_rule_int(&self, rule: GameRule, value: i32) {
-        self.set_game_rule(rule, GameRuleValue::Int(value));
+    // ASYNC: The host may send client updates whose packet handlers reenter the plugin.
+    pub async fn set_game_rule_int(&self, rule: GameRule, value: i32) {
+        self.set_game_rule(rule, GameRuleValue::Int(value)).await;
     }
 }

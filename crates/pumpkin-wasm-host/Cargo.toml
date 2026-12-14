@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+pumpkin-scheduler.workspace = true
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
 pumpkin-plugin-runtime.workspace = true
