@@ -1306,7 +1306,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return;
         }
 
-        if self.is_passenger_of_same_vehicle(entity) {
+        if self.is_passenger_of_same_vehicle(entity)
+            || living::LivingEntity::is_pair_collision_exempt(self, entity)
+        {
             return;
         }
 

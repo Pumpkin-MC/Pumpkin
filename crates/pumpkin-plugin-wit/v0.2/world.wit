@@ -596,6 +596,9 @@ interface %world {
         /// Sets the amount of damage last received by this living entity.
         set-last-damage: func(damage: f32);
 
+        /// Stops this entity and `other` from pushing each other, or lets them again.
+        set-collidable-with: func(other: uuid, collidable: bool);
+
         get-absorption: func() -> f32;
         set-absorption: func(amount: f32);
 

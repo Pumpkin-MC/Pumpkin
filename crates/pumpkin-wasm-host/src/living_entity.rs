@@ -16,12 +16,14 @@ use crate::pumpkin::plugin::{
         StatusEffectInstance as WitStatusEffectInstance, StatusEffectType as WitStatusEffectType,
     },
     text::TextComponent,
+    uuid::Uuid as WitUuid,
     world::{
         Entity, EquipmentSlot as WitEquipmentSlot, HostLivingEntity,
         LivingEntity as WitLivingEntity, Mob as WitMob,
     },
 };
 use crate::state::PluginHostState;
+use crate::uuid::UuidExt;
 
 #[must_use]
 pub const fn from_wit_attribute(attr: Attribute) -> &'static pumpkin_data::attributes::Attributes {
@@ -241,6 +243,24 @@ impl HostLivingEntity for PluginHostState {
         Ok(entity
             .get_living_entity()
             .map_or(0.0, |living| living.absorption.load()))
+    }
+
+    fn set_collidable_with(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+        other: WitUuid,
+        collidable: bool,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?;
+        if let Some(living) = entity.get_living_entity() {
+            let other = WitUuid::from_wit(&other);
+            let mut exemptions = living.collidable_exemptions.lock_ignore_poison();
+            exemptions.retain(|exempt| *exempt != other);
+            if !collidable {
+                exemptions.push(other);
+            }
+        }
+        Ok(())
     }
 
     fn set_absorption(
