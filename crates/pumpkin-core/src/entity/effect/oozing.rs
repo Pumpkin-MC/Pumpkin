@@ -91,12 +91,18 @@ mod tests {
 
     #[test]
     fn slime_count_is_capped_by_entity_cramming() {
-        let spawn = OozingMobEffect::number_of_slimes_to_spawn;
-        // Cramming off: always the request, without counting.
-        assert_eq!(spawn(0, |_| unreachable!(), 2), 2);
-        assert_eq!(spawn(24, |_| 0, 2), 2);
-        assert_eq!(spawn(24, |_| 23, 2), 1);
-        assert_eq!(spawn(24, |max| max, 2), 0);
-        assert_eq!(spawn(1, |_| 5, 2), 0);
+        fn spawn(max_entity_cramming: i32, nearby: i32) -> i32 {
+            OozingMobEffect::number_of_slimes_to_spawn(
+                max_entity_cramming,
+                |max_results| nearby.min(max_results),
+                OozingMobEffect::SPAWNED_COUNT,
+            )
+        }
+        // Cramming off: always the request.
+        assert_eq!(spawn(0, 100), 2);
+        assert_eq!(spawn(24, 0), 2);
+        assert_eq!(spawn(24, 23), 1);
+        assert_eq!(spawn(24, 30), 0);
+        assert_eq!(spawn(1, 5), 0);
     }
 }

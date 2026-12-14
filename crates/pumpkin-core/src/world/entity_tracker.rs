@@ -1267,12 +1267,14 @@ impl TrackedEntity {
     ) {
         use pumpkin_protocol::bedrock::client::CMobEffect;
         for (effect, identity) in living.bedrock_pairing_effects() {
-            let (_, packet) = crate::entity::effect::effect_update_packets(
+            let (_, Some(packet)) = crate::entity::effect::effect_update_packets(
                 self.entity_id,
                 &effect,
                 false,
                 CMobEffect::EVENT_ADD,
-            );
+            ) else {
+                continue;
+            };
             if let Ok(data) = client.serialize_packet(&packet) {
                 self.enqueue_bedrock_update(
                     viewer,
@@ -1400,7 +1402,7 @@ impl TrackedEntity {
         use pumpkin_protocol::bedrock::client::{
             CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
             mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
-            set_actor_data::CSetActorData,
+            set_actor_data::CSetActorData, update_attributes::CUpdateAttributes,
         };
         let Ok(id) = VarUInt::read(&mut payload) else {
             return false;
@@ -1425,6 +1427,7 @@ impl TrackedEntity {
             CMoveActorDelta::PACKET_ID,
             CSetActorMotion::PACKET_ID,
             CSetActorData::PACKET_ID,
+            CUpdateAttributes::PACKET_ID,
             CMobEffect::PACKET_ID,
             CMobEquipment::PACKET_ID,
             CMobArmorEquipment::PACKET_ID,

@@ -3,6 +3,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
 use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 use rustc_hash::FxHashMap;
@@ -188,6 +189,13 @@ impl AttributeInstance {
 
     pub fn add_or_replace_modifier(&mut self, modifier: Modifier) {
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
+            let old = &self.modifiers[pos];
+            // Unchanged modifiers do not resync.
+            if old.amount.to_bits() == modifier.amount.to_bits()
+                && old.operation == modifier.operation
+            {
+                return;
+            }
             self.modifiers.remove(pos);
         }
         self.modifiers.push(modifier);
@@ -202,11 +210,11 @@ impl AttributeInstance {
     }
 
     pub fn remove_modifier(&mut self, id: &str) {
+        self.permanent_modifiers.retain(|permanent| permanent != id);
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == id) {
             self.modifiers.swap_remove(pos);
+            self.mark_dirty();
         }
-        self.permanent_modifiers.retain(|permanent| permanent != id);
-        self.mark_dirty();
     }
 
     fn pack(&self, attribute: &Attributes) -> NbtCompound {
@@ -298,90 +306,183 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
-/// The update packets for `attributes`: Java gets the client-syncable ones, Bedrock the ones
-/// it has a name for. `None` for an edition with nothing to send.
-pub fn attribute_update_packets(
-    living: &crate::entity::living::LivingEntity,
+/// Java attribute -> Bedrock attribute name. Java-only attributes are left out.
+const BEDROCK_ATTRIBUTE_NAMES: &[(&Attributes, &str)] = &[
+    (&Attributes::MAX_HEALTH, "minecraft:health"),
+    (&Attributes::MAX_ABSORPTION, "minecraft:absorption"),
+    (&Attributes::MOVEMENT_SPEED, "minecraft:movement"),
+    (&Attributes::ATTACK_DAMAGE, "minecraft:attack_damage"),
+    (&Attributes::FOLLOW_RANGE, "minecraft:follow_range"),
+    (&Attributes::KNOCKBACK_RESISTANCE, "minecraft:knockback_resistance"),
+    (&Attributes::LUCK, "minecraft:luck"),
+    (&Attributes::JUMP_STRENGTH, "minecraft:horse.jump_strength"),
+    (
+        &Attributes::SPAWN_REINFORCEMENTS,
+        "minecraft:zombie.spawn_reinforcements",
+    ),
+    (&Attributes::FRICTION_MODIFIER, "minecraft:friction_modifier"),
+    (&Attributes::BOUNCINESS, "minecraft:bounciness"),
+    (&Attributes::AIR_DRAG_MODIFIER, "minecraft:air_drag_modifier"),
+];
+
+/// Bedrock name of `attribute`, `None` for a Java-only one.
+#[must_use]
+pub fn bedrock_attribute_name(attribute: &Attributes) -> Option<&'static str> {
+    BEDROCK_ATTRIBUTE_NAMES
+        .iter()
+        .find(|(java, _)| java.id == attribute.id)
+        .map(|&(_, name)| name)
+}
+
+/// A Bedrock attribute's current and default range and value.
+struct BedrockAttributeValues {
+    name: &'static str,
+    min: f32,
+    max: f32,
+    current: f32,
+    default_min: f32,
+    default_max: f32,
+    default: f32,
+}
+
+/// Bedrock `health` and `absorption` hold the current amount, capped by the Java maximum.
+fn bedrock_attribute_values(
+    living: &LivingEntity,
+    attribute: &Attributes,
+) -> Option<BedrockAttributeValues> {
+    let name = bedrock_attribute_name(attribute)?;
+    let values = if attribute.id == Attributes::MAX_HEALTH.id {
+        let max = living.get_max_health();
+        BedrockAttributeValues {
+            name,
+            min: 0.0,
+            max,
+            current: living.health.load(),
+            default_min: 0.0,
+            default_max: max,
+            default: max,
+        }
+    } else if attribute.id == Attributes::MAX_ABSORPTION.id {
+        let current = living.get_absorption();
+        let max = living.get_max_absorption().max(current);
+        BedrockAttributeValues {
+            name,
+            min: 0.0,
+            max,
+            current,
+            default_min: 0.0,
+            default_max: max,
+            default: 0.0,
+        }
+    } else {
+        let (min, max) = (attribute.min_value as f32, attribute.max_value as f32);
+        BedrockAttributeValues {
+            name,
+            min,
+            max,
+            current: living.get_attribute_value(attribute) as f32,
+            default_min: min,
+            default_max: max,
+            default: living.get_attribute_base(attribute) as f32,
+        }
+    };
+    Some(values)
+}
+
+/// Base value of `attribute` for the entity's type.
+fn type_base_value(living: &LivingEntity, attribute: &Attributes) -> f64 {
+    living
+        .entity
+        .entity_type
+        .attributes
+        .iter()
+        .find(|(type_attribute, _)| type_attribute.id == attribute.id)
+        .map_or(attribute.default_value, |&(_, base)| base)
+}
+
+/// The Java update packet for the client-syncable `attributes`, `None` if there are none.
+pub fn java_attribute_update(
+    living: &LivingEntity,
     attributes: &[&Attributes],
-) -> (Option<JeUpdateAttributes>, Option<BeUpdateAttributes>) {
-    use pumpkin_protocol::bedrock::client::update_attributes::AttributeData as BeAttribute;
+) -> Option<JeUpdateAttributes> {
     use pumpkin_protocol::codec::var_int::VarInt;
-    use pumpkin_protocol::codec::var_ulong::VarULong;
     use pumpkin_protocol::java::client::play::AttributeModifier as JeAttrMod;
     use pumpkin_protocol::java::client::play::Property as JeProperty;
 
-    let mut je_properties: Vec<JeProperty> = Vec::with_capacity(attributes.len());
-    let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
+    let instances = living
+        .attributes
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let properties: Vec<JeProperty> = attributes
+        .iter()
+        .filter(|attribute| attribute.client_syncable)
+        .map(|attribute| {
+            let (base_value, modifiers) = instances.get(&attribute.id).map_or_else(
+                || (type_base_value(living, attribute), Vec::new()),
+                |instance| {
+                    let modifiers = instance
+                        .modifiers
+                        .iter()
+                        .map(|m| JeAttrMod::new(m.id.clone(), m.amount, m.operation as i8))
+                        .collect();
+                    (instance.base_value, modifiers)
+                },
+            );
+            JeProperty::new(VarInt(i32::from(attribute.id)), base_value, modifiers)
+        })
+        .collect();
+    drop(instances);
+    (!properties.is_empty())
+        .then(|| JeUpdateAttributes::new(living.entity.entity_id.into(), properties))
+}
 
-    for &attribute in attributes {
-        let base_value = living.get_attribute_base(attribute);
-        let effective_value = living.get_attribute_value(attribute);
+/// The Bedrock update packet for the `attributes` Bedrock has, `None` if there are none.
+///
+/// Modifiers stay out: Bedrock keys them by UUID and applies its own for effects, sprinting
+/// and equipment, so `current_value` carries the computed result instead.
+pub fn bedrock_attribute_update(
+    living: &LivingEntity,
+    attributes: &[&Attributes],
+) -> Option<BeUpdateAttributes> {
+    use pumpkin_protocol::bedrock::client::update_attributes::AttributeData;
+    use pumpkin_protocol::codec::var_ulong::VarULong;
 
-        if attribute.client_syncable {
-            // Pull modifiers for this attribute
-            let mut modifiers = Vec::new();
-            if let Some(inst) = living
-                .attributes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&attribute.id)
-            {
-                for mod_inst in &inst.modifiers {
-                    modifiers.push(JeAttrMod::new(
-                        mod_inst.id.clone(),
-                        mod_inst.amount,
-                        mod_inst.operation as i8,
-                    ));
-                }
-            }
-
-            // Move modifiers into the property
-            je_properties.push(JeProperty::new(
-                VarInt(i32::from(attribute.id)),
-                base_value,
-                modifiers,
-            ));
-        }
-
-        let name = match attribute.id {
-            id if id == Attributes::MOVEMENT_SPEED.id => "minecraft:movement".to_string(),
-            id if id == Attributes::MAX_HEALTH.id => "minecraft:health".to_string(),
-            id if id == Attributes::MAX_ABSORPTION.id => "minecraft:absorption".to_string(),
-            id if id == Attributes::ATTACK_DAMAGE.id => "minecraft:attack_damage".to_string(),
-            id if id == Attributes::KNOCKBACK_RESISTANCE.id => {
-                "minecraft:knockback_resistance".to_string()
-            }
-            id if id == Attributes::LUCK.id => "minecraft:luck".to_string(),
-            id if id == Attributes::FOLLOW_RANGE.id => "minecraft:follow_range".to_string(),
-            id if id == Attributes::JUMP_STRENGTH.id => "minecraft:horse.jump_strength".to_string(),
-            // Java-only attributes must not be sent under unsupported Bedrock names.
-            _ => continue,
-        };
-
-        let be_attribute = BeAttribute {
-            min_value: attribute.min_value as f32,
-            max_value: attribute.max_value as f32,
-            current_value: effective_value as f32,
-            default_min_value: attribute.min_value as f32,
-            default_max_value: attribute.max_value as f32,
-            default_value: base_value as f32,
-            name,
-            // Bedrock receives the already-computed effective value above. Do not advertise
-            // modifier entries until their payload is encoded as well.
+    let attribute_list: Vec<AttributeData> = attributes
+        .iter()
+        .filter_map(|attribute| bedrock_attribute_values(living, attribute))
+        .map(|values| AttributeData {
+            min_value: values.min,
+            max_value: values.max,
+            current_value: values.current,
+            default_min_value: values.default_min,
+            default_max_value: values.default_max,
+            default_value: values.default,
+            name: values.name.to_owned(),
             modifiers: Vec::new(),
-        };
-
-        be_attributes.push(be_attribute);
-    }
-
-    let java = (!je_properties.is_empty())
-        .then(|| JeUpdateAttributes::new(living.entity.entity_id.into(), je_properties));
-    let bedrock = (!be_attributes.is_empty()).then_some(BeUpdateAttributes {
+        })
+        .collect();
+    (!attribute_list.is_empty()).then(|| BeUpdateAttributes {
         target_runtime_id: VarULong(living.entity.entity_id as u64),
-        attribute_list: be_attributes,
+        attribute_list,
         tick: VarULong(0),
-    });
-    (java, bedrock)
+    })
+}
+
+/// The `AddActor` attribute list for the `attributes` Bedrock has.
+pub fn bedrock_synced_attributes(
+    living: &LivingEntity,
+    attributes: &[&Attributes],
+) -> Vec<SyncedAttribute> {
+    attributes
+        .iter()
+        .filter_map(|attribute| bedrock_attribute_values(living, attribute))
+        .map(|values| SyncedAttribute {
+            attribute_name: values.name.to_owned(),
+            min_value: values.min,
+            current_value: values.current,
+            max_value: values.max,
+        })
+        .collect()
 }
 
 impl Clone for AttributeInstance {

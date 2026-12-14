@@ -30,12 +30,8 @@ use crate::entity::{
 };
 
 pub const ATTACK_ANIMATION_DURATION: i32 = 15;
-pub const MAX_HEALTH: f32 = 1.0;
-pub const ATTACK_DAMAGE: f32 = 3.0;
-pub const FOLLOW_RANGE: f32 = 32.0;
 pub const ACTIVATION_RANGE_SQ: f64 = 144.0;
 pub const ATTACK_INTERVAL: i32 = 40;
-pub const MOVEMENT_SPEED_WHEN_FIGHTING: f32 = 0.4;
 pub const SPEED_MULTIPLIER_WHEN_IDLING: f32 = 0.3;
 pub const CREAKING_ORANGE: i32 = 16545810;
 pub const CREAKING_GRAY: i32 = 6250335;
@@ -73,38 +69,6 @@ impl CreakingEntity {
             player_stuck_counter: AtomicI32::new(0),
             death_time: AtomicI32::new(0),
         };
-
-        // Initialize attributes
-        {
-            let mut attributes = creaking
-                .mob_entity
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            if let Some(health) = attributes.get_mut(&Attributes::MAX_HEALTH.id) {
-                health.base_value = f64::from(MAX_HEALTH);
-                health.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(speed) = attributes.get_mut(&Attributes::MOVEMENT_SPEED.id) {
-                speed.base_value = f64::from(MOVEMENT_SPEED_WHEN_FIGHTING);
-                speed.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(damage) = attributes.get_mut(&Attributes::ATTACK_DAMAGE.id) {
-                damage.base_value = f64::from(ATTACK_DAMAGE);
-                damage.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(follow) = attributes.get_mut(&Attributes::FOLLOW_RANGE.id) {
-                follow.base_value = f64::from(FOLLOW_RANGE);
-                follow.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(step) = attributes.get_mut(&Attributes::STEP_HEIGHT.id) {
-                step.base_value = 1.0625;
-                step.dirty.store(true, Ordering::Relaxed);
-            }
-        }
-        creaking.mob_entity.living_entity.health.store(MAX_HEALTH);
 
         let mob_arc = Arc::new(creaking);
         let mob_weak: Weak<dyn Mob> = {

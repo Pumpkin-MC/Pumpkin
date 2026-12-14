@@ -98,6 +98,8 @@ pub struct LivingEntity {
     pub health: AtomicCell<f32>,
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
+    /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
+    absorption_synced: AtomicBool,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -466,6 +468,7 @@ impl LivingEntity {
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
+            absorption_synced: AtomicBool::new(false),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -1162,7 +1165,9 @@ impl LivingEntity {
         let new_abs = new_abs.max(0.0);
 
         // Set local state
-        self.absorption.store(new_abs);
+        if self.absorption.swap(new_abs).to_bits() != new_abs.to_bits() {
+            self.absorption_synced.store(true, Relaxed);
+        }
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {

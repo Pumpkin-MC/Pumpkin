@@ -1166,53 +1166,18 @@ impl World {
     pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
         let je_packet =
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_REMOVE,
-            effect_id: VarInt(effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(0),
-            show_particles: false,
-            effect_duration_ticks: VarInt(0),
-            tick: VarULong(0),
-            ambient: false,
-        };
-        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-    }
-
-    // TODO: unused; use `effect::effect_update_packets` or remove it.
-    pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
-        let mut flags: i8 = 0;
-        if effect.ambient {
-            flags |= 0x01;
+        match crate::entity::effect::bedrock_remove_effect_packet(entity.entity_id, effect_type) {
+            Some(be_packet) => {
+                self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
+            }
+            None => {
+                if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
+                    tracked.send_to_tracking_players_and_self(&je_packet, self);
+                } else if let Some(player) = self.get_player_by_id(entity.entity_id) {
+                    player.try_send_client_packet(&je_packet);
+                }
+            }
         }
-        if effect.show_particles {
-            flags |= 0x02;
-        }
-        if effect.show_icon {
-            flags |= 0x04;
-        }
-
-        let je_packet = CUpdateMobEffect::new(
-            VarInt(entity.entity_id),
-            VarInt(i32::from(effect.effect_type.id)),
-            VarInt(i32::from(effect.amplifier)),
-            VarInt(effect.duration),
-            flags,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
-
-        self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, entity: &Entity, packet: &P) {
@@ -4304,6 +4269,7 @@ impl World {
         player
             .living_entity
             .send_current_equipment_attribute_modifiers();
+        player.send_active_effects();
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -4940,8 +4906,9 @@ impl World {
         // it dropped its entity data; push it again or things like the second skin layer
         // stay hidden until the next change.
         player.get_entity().refresh_synced_data();
-        // It dropped the attributes as well.
+        // It dropped the attributes and effects as well (vanilla `sendActivePlayerEffects`).
         player.living_entity.sync_all_attributes();
+        player.send_active_effects();
 
         chunker::update_position(player);
         // Update commands
@@ -5332,7 +5299,7 @@ impl World {
 
         player.hunger_manager.restart();
 
-        // TODO: difficulty, exp bar, status effect
+        // TODO: difficulty, exp bar
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
         if target_world.uuid == self.uuid {

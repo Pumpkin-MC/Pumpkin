@@ -40,16 +40,25 @@ pub struct AttributeData {
 /// An attribute modifier that adjusts an attribute by addition or multiplication.
 #[derive(PacketWrite)]
 pub struct AttributeModifier {
-    /// Unique identifier for the modifier.
+    /// UUID of the modifier, as a string.
     pub id: String,
     /// Human-readable modifier name.
     pub name: String,
     /// Numeric modifier amount.
     pub amount: f32,
-    /// Mathematical operation (addition, multiply base, multiply total).
+    /// `OPERATION_*`.
     pub operation: i32,
-    /// Modifier operand type index.
+    /// `OPERAND_*`: the value the modifier applies to.
     pub operand: i32,
     /// Whether the modifier persists across save/load sessions.
     pub is_serializable: bool,
+}
+
+impl AttributeModifier {
+    pub const OPERATION_ADDITION: i32 = 0;
+    pub const OPERATION_MULTIPLY_BASE: i32 = 1;
+    pub const OPERATION_MULTIPLY_TOTAL: i32 = 2;
+    pub const OPERAND_MIN: i32 = 0;
+    pub const OPERAND_MAX: i32 = 1;
+    pub const OPERAND_CURRENT: i32 = 2;
 }

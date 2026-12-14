@@ -13,8 +13,10 @@ use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as B
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use crate::entity::attributes::{
-    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_update_packets,
+    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, bedrock_attribute_update,
+    bedrock_synced_attributes, java_attribute_update,
 };
+use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
 use crate::plugin::api::events::entity::{
@@ -235,9 +237,23 @@ impl LivingEntity {
             .filter(|(_, instance)| instance.synced.swap(false, Ordering::Relaxed))
             .filter_map(|(id, _)| attributes_by_id(*id))
             .collect();
-        if changed.is_empty() {
+        let mut bedrock_changed = changed.clone();
+        if self.absorption_synced.swap(false, Ordering::Relaxed)
+            && !changed
+                .iter()
+                .any(|attribute| attribute.id == Attributes::MAX_ABSORPTION.id)
+        {
+            bedrock_changed.push(&Attributes::MAX_ABSORPTION);
+        }
+        if bedrock_changed.is_empty() {
             return;
         }
+        let packets = || {
+            (
+                java_attribute_update(self, &changed),
+                bedrock_attribute_update(self, &bedrock_changed),
+            )
+        };
         let world = self.entity.world.load();
         let tracked = world
             .entity_tracker
@@ -247,7 +263,7 @@ impl LivingEntity {
             if player.is_none() && !tracked.has_viewers() {
                 return;
             }
-            let (java, bedrock) = attribute_update_packets(self, &changed);
+            let (java, bedrock) = packets();
             if let Some(java) = &java {
                 tracked.send_to_tracking_players(java, &world);
             }
@@ -258,7 +274,7 @@ impl LivingEntity {
                 send_to_self(player, java.as_ref(), bedrock.as_ref());
             }
         } else if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
-            let (java, bedrock) = attribute_update_packets(self, &changed);
+            let (java, bedrock) = packets();
             send_to_self(&player, java.as_ref(), bedrock.as_ref());
         }
     }
@@ -284,16 +300,28 @@ impl LivingEntity {
         }
     }
 
-    /// Vanilla `getSyncableAttributes`, for a player that starts seeing this entity.
-    pub fn pairing_attributes_packet(&self) -> Option<JeUpdateAttributes> {
-        let all: Vec<&'static Attributes> = self
-            .attributes
+    fn all_attributes(&self) -> Vec<&'static Attributes> {
+        self.attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .filter_map(|id| attributes_by_id(*id))
-            .collect();
-        attribute_update_packets(self, &all).0
+            .collect()
+    }
+
+    /// Vanilla `getSyncableAttributes`, for a player that starts seeing this entity.
+    pub fn pairing_attributes_packet(&self) -> Option<JeUpdateAttributes> {
+        java_attribute_update(self, &self.all_attributes())
+    }
+
+    /// The `AddActor` attribute list for a Bedrock player that starts seeing this entity.
+    pub fn bedrock_pairing_attributes(&self) -> Vec<SyncedAttribute> {
+        bedrock_synced_attributes(self, &self.all_attributes())
+    }
+
+    /// Follow-up attribute update for a Bedrock spawn packet without an attribute list.
+    pub fn bedrock_pairing_attributes_packet(&self) -> Option<BeUpdateAttributes> {
+        bedrock_attribute_update(self, &self.all_attributes())
     }
 
     /// Returns the computed value for `attribute` using the local instance, falling back
@@ -532,8 +560,10 @@ impl LivingEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(inst) = map.get_mut(&attribute.id) {
-            inst.base_value = new_base;
-            inst.mark_dirty();
+            if inst.base_value.to_bits() != new_base.to_bits() {
+                inst.base_value = new_base;
+                inst.mark_dirty();
+            }
         } else {
             let ai = AttributeInstance::new(new_base);
             ai.mark_dirty();
@@ -568,7 +598,6 @@ fn send_to_self(
 pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
     Attributes::ALL.iter().find(|attr| attr.id == id)
 }
-
 
 pub const fn attribute_modifier_slot_matches(
     modifier_slot: &AttributeModifierSlot,

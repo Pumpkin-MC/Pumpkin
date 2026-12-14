@@ -7,8 +7,8 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
+use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::EffectCause;
-use crate::plugin::api::events::entity::{AttributeCause, AttributeItemCause};
 use core::f32;
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::effect::strength;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
@@ -252,7 +251,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::damage::DamageScaling;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, Operation};
+use pumpkin_data::data_component_impl::EnchantmentsImpl;
 use pumpkin_data::data_component_impl::{
     EquipmentSlot, EquippableImpl, GliderImpl, ToolImpl, WeaponImpl,
 };
@@ -698,8 +697,6 @@ pub struct Player {
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
     pub current_block_breaking_speed: AtomicU32,
-    /// The held item's Efficiency level last synced to the client via the `mining_efficiency`
-    /// attribute. -1 means never synced
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
@@ -6540,7 +6537,8 @@ impl Player {
         if self.living_entity.entity.is_submerged_in_water() {
             speed *= self
                 .living_entity
-                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED) as f32;
+                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED)
+                as f32;
         }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
@@ -7049,7 +7047,10 @@ impl Player {
             effect.blend,
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        match &be_packet {
+            Some(be_packet) => self.try_enqueue_packet_editioned(&je_packet, be_packet),
+            None => self.try_send_client_packet(&je_packet),
+        }
     }
 
     /// The removal packet reaches the player through the world broadcast.
@@ -8662,6 +8663,11 @@ impl EntityBase for Player {
             container_id: 119,
         };
         let armor = self.living_entity.bedrock_armor_packet(&[]);
+        // `AddPlayer` has no attribute list.
+        let attributes = self
+            .living_entity
+            .bedrock_pairing_attributes_packet()
+            .map(|packet| client.serialize_packet(&packet));
         for data in [
             client.serialize_packet(&player_list),
             client.serialize_packet(&add_player),
@@ -8670,6 +8676,7 @@ impl EntityBase for Player {
             client.serialize_packet(&armor),
         ]
         .into_iter()
+        .chain(attributes)
         .flatten()
         {
             send(data);

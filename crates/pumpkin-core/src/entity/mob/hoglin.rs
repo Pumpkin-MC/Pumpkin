@@ -36,37 +36,11 @@ impl HoglinEntity {
     pub const CONVERSION_TIME: i32 = 300;
     pub const XP_REWARD: u32 = 5;
     pub const BABY_XP_REWARD: u32 = 3;
+    const ATTACK_DAMAGE: f64 = 6.0;
+    const BABY_ATTACK_DAMAGE: f64 = 0.5;
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
-        {
-            let mut attributes = mob_entity
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(health) = attributes.get_mut(&Attributes::MAX_HEALTH.id) {
-                health.base_value = 40.0;
-                health.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(speed) = attributes.get_mut(&Attributes::MOVEMENT_SPEED.id) {
-                speed.base_value = 0.3;
-                speed.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(knockback_res) = attributes.get_mut(&Attributes::KNOCKBACK_RESISTANCE.id) {
-                knockback_res.base_value = 0.6;
-                knockback_res.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(attack_kb) = attributes.get_mut(&Attributes::ATTACK_KNOCKBACK.id) {
-                attack_kb.base_value = 1.0;
-                attack_kb.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(damage) = attributes.get_mut(&Attributes::ATTACK_DAMAGE.id) {
-                damage.base_value = 6.0;
-                damage.dirty.store(true, Ordering::Relaxed);
-            }
-        }
-        mob_entity.living_entity.health.store(40.0);
 
         let hoglin = Self {
             mob_entity,
@@ -179,7 +153,11 @@ impl AgeableMob for HoglinEntity {
     }
 
     fn age_boundary_reached(&self) {
-        let damage = if self.is_baby() { 0.5 } else { 6.0 };
+        let damage = if self.is_baby() {
+            Self::BABY_ATTACK_DAMAGE
+        } else {
+            Self::ATTACK_DAMAGE
+        };
         self.mob_entity.living_entity.set_attribute_base(
             &Attributes::ATTACK_DAMAGE,
             damage,

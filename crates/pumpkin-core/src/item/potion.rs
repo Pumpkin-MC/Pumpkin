@@ -38,7 +38,9 @@ fn map_duration(duration: i32, mapper: impl FnOnce(i32) -> i32) -> i32 {
 /// Vanilla `MobEffectInstance.withScaledDuration`.
 #[must_use]
 pub fn scaled_duration(duration: i32, duration_scale: f32) -> i32 {
-    map_duration(duration, |d| ((d as f32 * duration_scale).floor() as i32).max(1))
+    map_duration(duration, |d| {
+        ((d as f32 * duration_scale).floor() as i32).max(1)
+    })
 }
 
 /// Vanilla `ThrownSplashPotion.onHitAsPotion`: `None` when the effect would end within a second.
@@ -303,7 +305,10 @@ mod tests {
             Some(0.5)
         );
         assert_eq!(PotionApplicationSource::Drink.instant_scale(0.2), Some(1.0));
-        assert_eq!(PotionApplicationSource::Splash.instant_scale(0.2), Some(0.2));
+        assert_eq!(
+            PotionApplicationSource::Splash.instant_scale(0.2),
+            Some(0.2)
+        );
     }
 
     #[test]
@@ -327,11 +332,11 @@ mod tests {
             (red, 1, 1, false, true, true),
             (&StatusEffect::SPEED, 100, 0, false, false, true),
         ];
-        assert_eq!(PotionContents::color(&stack, &effects), red.color & 0x00FF_FFFF);
         assert_eq!(
-            PotionContents::color(&stack, &[]),
-            super::BASE_POTION_COLOR
+            PotionContents::color(&stack, &effects),
+            red.color & 0x00FF_FFFF
         );
+        assert_eq!(PotionContents::color(&stack, &[]), super::BASE_POTION_COLOR);
     }
 
     #[test]

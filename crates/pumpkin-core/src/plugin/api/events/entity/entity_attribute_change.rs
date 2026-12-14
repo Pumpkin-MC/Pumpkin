@@ -25,6 +25,8 @@ pub enum AttributeCause {
     Plugin,
     /// Starting or stopping to sprint.
     Sprint,
+    /// Freezing in powder snow.
+    Freeze,
     Unknown,
 }
 

@@ -130,6 +130,14 @@ struct SavedLeashHolder {
 }
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
+/// Vanilla `SPEED_MODIFIER_POWDER_SNOW`; scaled by how frozen the entity is.
+const POWDER_SNOW_SLOW: crate::entity::attributes::ModifierSpec =
+    crate::entity::attributes::ModifierSpec::new(
+        &pumpkin_data::attributes::Attributes::MOVEMENT_SPEED,
+        "minecraft:powder_snow",
+        -0.05,
+        crate::entity::attributes::ModifierOperation::Add,
+    );
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
@@ -1017,7 +1025,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
             y_head_rotation: entity.head_yaw.load(),
             y_body_rotation: entity.body_yaw.load(),
-            attributes_list: Vec::new(),
+            attributes_list: self
+                .get_living_entity()
+                .map(LivingEntity::bedrock_pairing_attributes)
+                .unwrap_or_default(),
             actor_data: metadata,
             // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
             // empty -> client picks its own variant.
@@ -1120,7 +1131,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         let entity = self.get_entity();
         // Vanilla `LivingEntity.igniteForTicks`: scaled by `burning_time`, e.g. fire protection.
         let ticks = self.get_living_entity().map_or(ticks, |living| {
-            (f64::from(ticks) * living.get_attribute_value(&pumpkin_data::attributes::Attributes::BURNING_TIME)).ceil() as u32
+            (f64::from(ticks)
+                * living.get_attribute_value(&pumpkin_data::attributes::Attributes::BURNING_TIME))
+            .ceil() as u32
         });
         let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
             entity.entity_id,
@@ -4344,6 +4357,17 @@ impl Entity {
             self.send_bedrock_actor_data(&bedrock_meta);
         }
 
+        if let Some(living) = caller.get_living_entity() {
+            // Vanilla `updateFrozenEffectMovementSpeedPenalty`.
+            let slow = (new_frozen_ticks > 0)
+                .then(|| POWDER_SNOW_SLOW.amount * f64::from(self.percent_frozen()));
+            living.toggle_modifier_amount(
+                &POWDER_SNOW_SLOW,
+                slow,
+                crate::plugin::api::events::entity::AttributeCause::Freeze,
+            );
+        }
+
         // Vanilla parity: full-freeze damage is tick-phase based.
         if can_freeze
             && new_frozen_ticks >= Self::MAX_FROZEN_TICKS
@@ -4387,6 +4411,13 @@ impl Entity {
     }
 
     /// Returns the number of ticks the entity has been frozen.
+    /// Vanilla `getPercentFrozen`.
+    #[must_use]
+    pub fn percent_frozen(&self) -> f32 {
+        let ticks = self.get_frozen_ticks().min(Self::MAX_FROZEN_TICKS);
+        ticks as f32 / Self::MAX_FROZEN_TICKS as f32
+    }
+
     pub fn get_frozen_ticks(&self) -> i32 {
         self.frozen_ticks.load(Ordering::Relaxed)
     }

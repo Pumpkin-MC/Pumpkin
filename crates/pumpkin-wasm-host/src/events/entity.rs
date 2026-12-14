@@ -651,6 +651,7 @@ const fn to_wit_attribute_cause(value: AttributeCause) -> WitAttributeCause {
         AttributeCause::Effect => WitAttributeCause::Effect,
         AttributeCause::Plugin => WitAttributeCause::Plugin,
         AttributeCause::Sprint => WitAttributeCause::Sprint,
+        AttributeCause::Freeze => WitAttributeCause::Freeze,
         AttributeCause::Unknown => WitAttributeCause::Unknown,
     }
 }
@@ -670,6 +671,7 @@ const fn from_wit_attribute_cause(value: WitAttributeCause) -> AttributeCause {
         WitAttributeCause::Effect => AttributeCause::Effect,
         WitAttributeCause::Plugin => AttributeCause::Plugin,
         WitAttributeCause::Sprint => AttributeCause::Sprint,
+        WitAttributeCause::Freeze => AttributeCause::Freeze,
         WitAttributeCause::Unknown => AttributeCause::Unknown,
     }
 }

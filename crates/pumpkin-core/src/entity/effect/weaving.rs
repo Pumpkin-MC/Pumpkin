@@ -1,6 +1,6 @@
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::{Block, BlockDirection};
 use pumpkin_data::world::WorldEvent;
+use pumpkin_data::{Block, BlockDirection};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;

@@ -884,6 +884,8 @@ interface event {
         plugin,
         /// Starting or stopping to sprint.
         sprint,
+        /// Freezing in powder snow.
+        freeze,
         unknown,
     }
 

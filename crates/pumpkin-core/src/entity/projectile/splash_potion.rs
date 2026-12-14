@@ -2,15 +2,15 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
+use crate::item::potion::PotionContents;
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
     server::Server,
     world::World,
 };
+use pumpkin_data::BlockId;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::world::WorldEvent;
-use crate::item::potion::PotionContents;
-use pumpkin_data::BlockId;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -59,8 +59,8 @@ impl SplashPotionEntity {
 const SPLASH_RANGE: f64 = 4.0;
 const SPLASH_RANGE_SQ: f64 = SPLASH_RANGE * SPLASH_RANGE;
 /// The search box around the potion, vanilla `inflate(4.0, 2.0, 4.0)`.
-const SPLASH_SEARCH_XZ: f64 = 4.0;
-const SPLASH_SEARCH_Y: f64 = 2.0;
+pub(crate) const SPLASH_SEARCH_XZ: f64 = 4.0;
+pub(crate) const SPLASH_SEARCH_Y: f64 = 2.0;
 
 /// The break sound is its own world event, separate from the particles, and a silent potion skips it.
 pub(crate) fn play_break_sound(
@@ -177,7 +177,9 @@ pub(crate) fn is_affected_by_potions(entity: &dyn EntityBase) -> bool {
 
 /// Vanilla `AABB.distanceToSqr(AABB)`: zero when the boxes touch.
 fn box_distance_sq(a: &BoundingBox, b: &BoundingBox) -> f64 {
-    let gap = |a_min: f64, a_max: f64, b_min: f64, b_max: f64| (a_min - b_max).max(b_min - a_max).max(0.0);
+    let gap = |a_min: f64, a_max: f64, b_min: f64, b_max: f64| {
+        (a_min - b_max).max(b_min - a_max).max(0.0)
+    };
     let dx = gap(a.min.x, a.max.x, b.min.x, b.max.x);
     let dy = gap(a.min.y, a.max.y, b.min.y, b.max.y);
     let dz = gap(a.min.z, a.max.z, b.min.z, b.max.z);
@@ -207,10 +209,11 @@ pub(crate) fn affect_entities_around(
     }
     let potion_entity = potion.get_entity();
     let potion_pos = potion_entity.pos.load();
-    let search_box = potion_entity
-        .bounding_box
-        .load()
-        .expand(SPLASH_SEARCH_XZ, SPLASH_SEARCH_Y, SPLASH_SEARCH_XZ);
+    let search_box = potion_entity.bounding_box.load().expand(
+        SPLASH_SEARCH_XZ,
+        SPLASH_SEARCH_Y,
+        SPLASH_SEARCH_XZ,
+    );
     for entity in world.get_all_at_box(&search_box) {
         if entity.get_living_entity().is_none()
             || !(entity.is_sensitive_to_water() || entity.is_on_fire())

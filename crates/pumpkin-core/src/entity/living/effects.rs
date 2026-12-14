@@ -226,23 +226,30 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_INVERTED_HEALING_AND_HARM)
     }
 
-    /// Vanilla `HealOrHarmMobEffect`. False for other effects.
+    /// Vanilla `applyInstantenousEffect`. False for effects that are not instantaneous.
     /// `scale` from splash distance or 1 when drunk, `None` for an added effect,
     /// whose heal never goes negative. With a `source`, harm is indirect magic
     /// credited to it and its owner.
     pub fn apply_instant_effect(
         &self,
-        effect_type: &StatusEffect,
+        effect_type: &'static StatusEffect,
         amplifier: u8,
         scale: Option<f64>,
         source: Option<EffectSource<'_>>,
     ) -> bool {
+        if !effect_type.instantaneous {
+            return false;
+        }
         let is_harm = if effect_type == &StatusEffect::INSTANT_DAMAGE {
             true
         } else if effect_type == &StatusEffect::INSTANT_HEALTH {
             false
         } else {
-            return false;
+            // Other instant effects, like saturation, tick once.
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.apply_effect_tick(self, amplifier);
+            }
+            return true;
         };
         let scaled = |base: i32| {
             let doubled = strength::doubled(base, amplifier);
@@ -283,7 +290,7 @@ impl LivingEntity {
     }
 
     // canBeAffected
-    fn can_be_affected(&self, effect: &Effect) -> bool {
+    pub(crate) fn can_be_affected(&self, effect: &Effect) -> bool {
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -533,10 +540,11 @@ impl LivingEntity {
             bedrock_event,
         );
         let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        let world = self.entity.world.load();
+        match &be_packet {
+            Some(be_packet) => world.broadcast_to_chunk_editioned(chunk_pos, &je_packet, be_packet),
+            None => world.broadcast_to_chunk(chunk_pos, &je_packet),
+        }
     }
 
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
@@ -548,13 +556,17 @@ impl LivingEntity {
             false,
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
         );
+        let send = |player: &crate::entity::player::Player| match &be_packet {
+            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
+            None => player.try_send_client_packet(&je_packet),
+        };
         if let Some(player) = self
             .entity
             .world
             .load()
             .get_player_by_id(self.entity.entity_id)
         {
-            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            send(&player);
         }
         let passengers = self
             .entity
@@ -564,7 +576,7 @@ impl LivingEntity {
             .clone();
         for passenger in passengers {
             if let Some(player) = passenger.get_player() {
-                player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+                send(player);
             }
         }
     }
@@ -613,10 +625,13 @@ impl LivingEntity {
         action: EffectAction,
         cause: EffectCause,
     ) -> bool {
-        if let Some(current) = self.get_effect(effect_type)
-            && self
-                .effect_event(&current, Some(&current), action, cause)
-                .is_none()
+        // Removing an absent effect changes nothing.
+        let Some(current) = self.get_effect(effect_type) else {
+            return false;
+        };
+        if self
+            .effect_event(&current, Some(&current), action, cause)
+            .is_none()
         {
             return false;
         }
@@ -634,42 +649,19 @@ impl LivingEntity {
             self.invalidate_pairing_effect(effect_type);
             active.remove(&effect_type).is_some()
         };
+        // A plugin handler removed it meanwhile.
+        if !succeeded {
+            return false;
+        }
 
-        // Broadcast effect removal
         self.entity
             .world
             .load()
             .send_remove_mob_effect(&self.entity, effect_type);
 
-        // Remove attribute modifiers, if any
-        if !effect_type.attribute_modifiers.is_empty() {
-            let mut touched_attrs = Vec::new();
-
-            for m in effect_type.attribute_modifiers {
-                self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
-
-                // Track unique attributes for the packet update
-                if !touched_attrs
-                    .iter()
-                    .any(|a: &Attributes| a.id == m.attribute.id)
-                {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-        }
-
-        // If absorption effect removed, clear current absorption amount and notify clients
-        if effect_type == &StatusEffect::ABSORPTION {
-            self.set_absorption(0.0);
-        }
-
-        // If health boost effect removed, clamp current health to new max and notify clients
-        if effect_type == &StatusEffect::HEALTH_BOOST {
-            let new_max = self.get_max_health();
-            if self.health.load() > new_max {
-                // Update local health and send both health and absorption metadata together
-                self.set_health(new_max.max(0.0));
-            }
+        // Health and absorption above the new maximum are clamped by `on_attribute_updated`.
+        for m in effect_type.attribute_modifiers {
+            self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
         }
 
         // If invisible effect removed, disable invisibility
@@ -682,12 +674,9 @@ impl LivingEntity {
             self.entity.set_glowing_from_effect(false);
         }
 
-        if succeeded {
-            self.sync_effect_particles();
-            self.trigger_effects_changed(None);
-        }
-
-        succeeded
+        self.sync_effect_particles();
+        self.trigger_effects_changed(None);
+        true
     }
 
     pub fn has_effect(&self, effect: &'static StatusEffect) -> bool {
