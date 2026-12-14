@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_data::{Block, attributes::Attributes};
+use pumpkin_data::{Block, attributes::Attributes, effect::StatusEffect, potion::Effect};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
@@ -61,6 +61,17 @@ pub(super) async fn test_slime_splits_into_named_halves(
     cube(slime.as_ref())?.set_size(4, true);
     let name = TextComponent::text("Splitter");
     slime.set_custom_name(name.clone());
+    if let Some(living) = slime.get_living_entity() {
+        living.add_effect(Effect {
+            effect_type: &StatusEffect::SPEED,
+            duration: 1200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        });
+    }
     let parent_id = slime.get_entity().entity_id;
 
     let world = server_world(&test)?;
@@ -101,6 +112,11 @@ pub(super) async fn test_slime_splits_into_named_halves(
                 test.assert_true(
                     half.get_team_name().as_ref() == Some(&team_name),
                     "A split slime left the team of its parent",
+                )?;
+                test.assert_true(
+                    half.get_living_entity()
+                        .is_some_and(|living| living.has_effect(&StatusEffect::SPEED)),
+                    "A split slime lost the effects of its parent",
                 )?;
             }
             Ok(())

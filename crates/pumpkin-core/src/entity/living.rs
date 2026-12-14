@@ -3235,7 +3235,13 @@ impl LivingEntity {
                 }
             }
 
-            self.reset_effects_and_attributes();
+            // Vanilla keeps the effects until the removal, where split cubes copy them.
+            if dyn_self
+                .get_mob()
+                .is_none_or(|mob| mob.as_cube_mob().is_none())
+            {
+                self.reset_effects_and_attributes();
+            }
         }
     }
 
