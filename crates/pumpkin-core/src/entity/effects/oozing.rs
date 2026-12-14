@@ -52,11 +52,6 @@ fn count_nearby_slimes(living: &LivingEntity, max_results: i32) -> i32 {
 
 impl MobEffect for OozingMobEffect {
     fn on_mob_removed(&self, living: &LivingEntity, _amplifier: u8) {
-        // Slimes are immune
-        if living.entity.entity_type == &EntityType::SLIME {
-            return;
-        }
-
         let world = living.entity.world.load();
         let max_entity_cramming = world.level_info.load().game_rules.max_entity_cramming;
         let count = Self::number_of_slimes_to_spawn(

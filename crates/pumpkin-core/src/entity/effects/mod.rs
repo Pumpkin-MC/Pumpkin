@@ -1,28 +1,28 @@
 //! Status effects and their behaviour, like `attributes` for attributes.
 
-pub mod absorption;
-pub mod bad_omen;
+mod absorption;
+mod bad_omen;
 pub mod freezing;
-pub mod heal_or_harm;
-pub mod hunger;
-pub mod infested;
+mod heal_or_harm;
+mod hunger;
+mod infested;
 pub mod living;
 mod nbt;
-pub mod oozing;
-pub mod poison;
-pub mod raid_omen;
-pub mod regeneration;
-pub mod saturation;
+mod oozing;
+mod poison;
+mod raid_omen;
+mod regeneration;
+mod saturation;
 pub mod strength;
 mod sync;
-pub mod weaving;
-pub mod wind_charged;
-pub mod wither;
+mod weaving;
+mod wind_charged;
+mod wither;
 
 pub use living::{EffectSource, INFINITE_DURATION};
 pub(crate) use living::{RefusesEffects, ends_within};
 pub(crate) use nbt::{read_hidden_effects, write_hidden_effects};
-pub use sync::{bedrock_effect_id, bedrock_remove_effect_packet, effect_update_packets};
+pub(crate) use sync::{bedrock_remove_effect_packet, effect_update_packets};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
@@ -76,23 +76,23 @@ pub trait MobEffect: Send + Sync {
     fn on_mob_removed(&self, _living: &LivingEntity, _amplifier: u8) {}
 }
 
-pub static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
-pub static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect =
+static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
+static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect =
     heal_or_harm::HealOrHarmMobEffect { is_harm: false };
-pub static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect =
+static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect =
     heal_or_harm::HealOrHarmMobEffect { is_harm: true };
-pub static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
-pub static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
-pub static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
-pub static FREEZING: freezing::FreezingMobEffect = freezing::FreezingMobEffect;
-pub static HUNGER: hunger::HungerMobEffect = hunger::HungerMobEffect;
-pub static SATURATION: saturation::SaturationMobEffect = saturation::SaturationMobEffect;
-pub static BAD_OMEN: bad_omen::BadOmenMobEffect = bad_omen::BadOmenMobEffect;
-pub static RAID_OMEN: raid_omen::RaidOmenMobEffect = raid_omen::RaidOmenMobEffect;
-pub static INFESTED: infested::InfestedMobEffect = infested::InfestedMobEffect;
-pub static OOZING: oozing::OozingMobEffect = oozing::OozingMobEffect;
-pub static WEAVING: weaving::WeavingMobEffect = weaving::WeavingMobEffect;
-pub static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::WindChargedMobEffect;
+static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
+static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
+static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
+static FREEZING: freezing::FreezingMobEffect = freezing::FreezingMobEffect;
+static HUNGER: hunger::HungerMobEffect = hunger::HungerMobEffect;
+static SATURATION: saturation::SaturationMobEffect = saturation::SaturationMobEffect;
+static BAD_OMEN: bad_omen::BadOmenMobEffect = bad_omen::BadOmenMobEffect;
+static RAID_OMEN: raid_omen::RaidOmenMobEffect = raid_omen::RaidOmenMobEffect;
+static INFESTED: infested::InfestedMobEffect = infested::InfestedMobEffect;
+static OOZING: oozing::OozingMobEffect = oozing::OozingMobEffect;
+static WEAVING: weaving::WeavingMobEffect = weaving::WeavingMobEffect;
+static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::WindChargedMobEffect;
 
 /// Effects with behaviour beyond their attribute modifiers.
 static MOB_EFFECTS: &[(&StatusEffect, &dyn MobEffect)] = &[

@@ -8,7 +8,6 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
-use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -34,6 +33,9 @@ use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
 };
+
+/// Vanilla `MobEffect.AMBIENT_ALPHA`, `floor(38.25)`: ambient effect particles are faint.
+const AMBIENT_ALPHA: u8 = 38;
 
 #[derive(Clone)]
 struct EffectParticle {
@@ -69,7 +71,7 @@ impl EffectParticle {
             || Self {
                 particle_id: VarInt(Particle::EntityEffect as i32),
                 color: Some(
-                    (((if effect.ambient { 38 } else { 255 }) as u32) << 24
+                    (u32::from(if effect.ambient { AMBIENT_ALPHA } else { u8::MAX }) << 24
                         | effect.effect_type.color as u32) as i32,
                 ),
             },
@@ -669,7 +671,7 @@ impl LivingEntity {
     /// Sends an effect change to the entity's own player and its Java passengers, as vanilla
     /// does, and to Bedrock viewers, which show other entities' effects too. Bedrock passengers
     /// view the entity, so they get it once, with the viewers.
-    fn send_effect_packets<J: ClientPacket>(
+    fn send_effect_packets<J: ClientPacket + Sync>(
         &self,
         je_packet: &J,
         passenger_packet: &J,

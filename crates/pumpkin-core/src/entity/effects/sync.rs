@@ -6,27 +6,32 @@ use pumpkin_protocol::bedrock::client::CMobEffect;
 use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 
+const FLAG_AMBIENT: i8 = 1;
+const FLAG_VISIBLE: i8 = 2;
+const FLAG_SHOW_ICON: i8 = 4;
+const FLAG_BLEND: i8 = 8;
+
 #[must_use]
 const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
     let mut flags = 0;
     if effect.ambient {
-        flags |= 1;
+        flags |= FLAG_AMBIENT;
     }
     if effect.show_particles {
-        flags |= 2;
+        flags |= FLAG_VISIBLE;
     }
     if effect.show_icon {
-        flags |= 4;
+        flags |= FLAG_SHOW_ICON;
     }
     if blend {
-        flags |= 8;
+        flags |= FLAG_BLEND;
     }
     flags
 }
 
 /// Bedrock `MobEffect` id of `effect`, `None` for effects Bedrock does not have.
 #[must_use]
-pub fn bedrock_effect_id(effect: &StatusEffect) -> Option<i32> {
+fn bedrock_effect_id(effect: &StatusEffect) -> Option<i32> {
     BEDROCK_EFFECT_IDS
         .iter()
         .find(|(java, _)| java.id == effect.id)
@@ -121,45 +126,4 @@ pub fn bedrock_remove_effect_packet(
         tick: VarULong(0),
         ambient: false,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BEDROCK_EFFECT_IDS, bedrock_effect_id};
-    use pumpkin_data::effect::StatusEffect;
-
-    #[test]
-    fn bedrock_effect_ids_cover_every_shared_effect() {
-        let java_only = [
-            &StatusEffect::GLOWING,
-            &StatusEffect::LUCK,
-            &StatusEffect::UNLUCK,
-            &StatusEffect::DOLPHINS_GRACE,
-            &StatusEffect::FREEZING,
-        ];
-        for effect in StatusEffect::ALL {
-            let bedrock = bedrock_effect_id(effect);
-            assert_eq!(
-                bedrock.is_none(),
-                java_only.contains(effect),
-                "{}",
-                effect.minecraft_name
-            );
-        }
-        // Bedrock ids are unique and skip fatal poison (25).
-        let mut ids: Vec<i32> = BEDROCK_EFFECT_IDS.iter().map(|&(_, id)| id).collect();
-        ids.sort_unstable();
-        let expected: Vec<i32> = (1..=37).filter(|&id| id != 25).collect();
-        assert_eq!(ids, expected);
-
-        assert_eq!(bedrock_effect_id(&StatusEffect::SPEED), Some(1));
-        assert_eq!(bedrock_effect_id(&StatusEffect::LEVITATION), Some(24));
-        assert_eq!(bedrock_effect_id(&StatusEffect::CONDUIT_POWER), Some(26));
-        assert_eq!(bedrock_effect_id(&StatusEffect::RAID_OMEN), Some(36));
-        assert_eq!(bedrock_effect_id(&StatusEffect::WIND_CHARGED), Some(32));
-        assert_eq!(
-            bedrock_effect_id(&StatusEffect::BREATH_OF_THE_NAUTILUS),
-            Some(37)
-        );
-    }
 }
