@@ -168,6 +168,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
     test.succeed_when(move |test| {
         let world = world.clone();
         let (team, name) = (team.clone(), name.clone());
+        let parent = slime.clone();
         async move {
             let halves: Vec<_> = world
                 .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))
@@ -180,6 +181,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
                 (2..=4).contains(&halves.len()),
                 "The slime has not split into two to four slimes",
             )?;
+            test.assert_true(parent.get_team_name().is_none(), "Parent kept its team")?;
             for half in halves {
                 test.assert_true(
                     cube(half.as_ref())?.get_size() == 2,

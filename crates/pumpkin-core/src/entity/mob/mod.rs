@@ -2399,7 +2399,7 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn on_jump_from_ground(&self) {}
 
-    /// Vanilla `jumpInLiquid`. `only_lava` is false when the mob also touches water.
+    /// Vanilla `jumpInLiquid`. Only fluids above the jump threshold count.
     fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, _only_lava: bool) {
         velocity.y += self.fluid_jump_velocity();
     }

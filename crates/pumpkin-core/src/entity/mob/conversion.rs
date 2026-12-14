@@ -57,10 +57,10 @@ pub fn convert_to(
 }
 
 /// Spawns one split-off child of a dying mob, run while the parent is removed.
-/// Removal already detached its riders and leash, so only the common data is copied.
 pub fn split_on_death(
     from: &dyn Mob,
     entity_type: &'static EntityType,
+    team: Option<&str>,
     after_conversion: impl FnOnce(&dyn Mob),
 ) {
     let from_entity = from.get_entity();
@@ -74,12 +74,23 @@ pub fn split_on_death(
     let Some(to) = converted.get_mob() else {
         return;
     };
+    if let Some(passenger) = from.get_mob_entity().first_passenger() {
+        passenger.get_entity().stop_riding();
+    }
+    if from_entity.is_leashed() {
+        from_entity.drop_leash();
+    }
     convert_common(from, to, ConversionParams::single(false, false));
     after_conversion(to);
     if world.spawn_entity(converted.clone())
-        && let Some(team) = from.get_team_name()
+        && let Some(team) = team
     {
-        converted.get_entity().join_team(&team);
+        converted.get_entity().join_team(team);
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_player_from_team(&*world, team, &from.get_scoreboard_name());
     }
 }
 

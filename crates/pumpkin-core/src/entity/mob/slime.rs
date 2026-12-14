@@ -198,10 +198,6 @@ impl Mob for SlimeEntity {
         cube_mob::finalize_hostile_cube_spawn(self, world, group_data)
     }
 
-    fn on_jump_from_ground(&self) {
-        cube_mob::jump_from_ground(self);
-    }
-
     fn mob_receives_player_touch(&self) -> bool {
         true
     }

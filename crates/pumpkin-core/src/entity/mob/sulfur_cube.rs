@@ -1330,10 +1330,6 @@ impl Mob for SulfurCubeEntity {
             self.fuse.load(Ordering::Relaxed),
         );
     }
-
-    fn on_jump_from_ground(&self) {
-        cube_mob::jump_from_ground(self);
-    }
 }
 
 struct SulfurCubeMobMoveControl {

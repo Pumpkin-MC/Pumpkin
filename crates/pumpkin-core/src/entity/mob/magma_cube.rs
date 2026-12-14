@@ -62,6 +62,10 @@ impl CubeMob for MagmaCubeEntity {
         self.slime.get_attack_damage() + 2.0
     }
 
+    fn size_jump_boost_power(&self) -> f32 {
+        self.get_size() as f32 * 0.1
+    }
+
     fn get_jump_delay(&self) -> i32 {
         (self.get_random().random_range(0..20) + 10) * 4
     }
@@ -143,16 +147,6 @@ impl Mob for MagmaCubeEntity {
         cube_mob::finalize_hostile_cube_spawn(self, world, group_data)
     }
 
-    fn on_jump_from_ground(&self) {
-        cube_mob::jump_from_ground(self);
-        let velocity = &self.get_entity().velocity;
-        velocity.store(
-            velocity
-                .load()
-                .add_raw(0.0, f64::from(self.get_size() as f32 * 0.1), 0.0),
-        );
-    }
-
     fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, only_lava: bool) {
         if only_lava {
             velocity.y = f64::from(0.22 + self.get_size() as f32 * 0.05);
@@ -198,8 +192,9 @@ mod tests {
             &EntityType::MAGMA_CUBE,
         ));
         cube.set_size(4, true);
-        cube.on_jump_from_ground();
-        let from_ground = cube.get_entity().velocity.load().y;
+        cube.get_entity().sprinting.store(true, Ordering::Relaxed);
+        cube.get_mob_entity().living_entity.jump(cube.as_ref());
+        let from_ground = cube.get_entity().velocity.load();
         let mut in_lava = Vector3::new(0.0, -1.0, 0.0);
         cube.jump_in_liquid(&mut in_lava, true);
         let mut in_water = Vector3::default();
@@ -207,7 +202,8 @@ mod tests {
         let delays: Vec<_> = (0..200).map(|_| cube.get_jump_delay()).collect();
         world.level.shutdown().await;
 
-        assert!((from_ground - 0.82).abs() < 1.0e-6);
+        assert_eq!((from_ground.x, from_ground.z), (0.0, 0.0));
+        assert!((from_ground.y - 0.82).abs() < 1.0e-6);
         assert!((in_lava.y - 0.42).abs() < 1.0e-6);
         assert!((in_water.y - 0.04).abs() < 1.0e-6);
         assert!(

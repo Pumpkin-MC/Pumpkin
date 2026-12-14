@@ -16,6 +16,7 @@ use rand::RngExt;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::{
     EntityBase,
+    ageable::DEFAULT_BABY_SPAWN_CHANCE,
     ai::behavior::hunting::{self, Hunt},
     ai::control::{Control, MoveControlTrait, move_control::MoveControl},
     ai::goal::{Goal, to_goal_ticks},
@@ -121,6 +122,10 @@ pub trait CubeMob: Mob {
         ((random.random::<f32>() - random.random::<f32>()) * 0.2 + 1.0) * pitch_adjuster
     }
 
+    fn size_jump_boost_power(&self) -> f32 {
+        0.0
+    }
+
     fn get_jump_delay(&self) -> i32 {
         self.get_random().random_range(0..20) + 10
     }
@@ -216,7 +221,16 @@ pub fn finalize_hostile_cube_spawn(
     world: &Arc<World>,
     group_data: Option<SpawnGroupData>,
 ) -> Option<SpawnGroupData> {
-    let group_data = cube.default_finalize_spawn(world, group_data);
+    // Hostile cubes join ageable groups but never roll for babies.
+    let mut group_data = group_data.unwrap_or(SpawnGroupData::Ageable {
+        group_size: 0,
+        should_spawn_baby: false,
+        baby_spawn_chance: DEFAULT_BABY_SPAWN_CHANCE,
+    });
+    if let SpawnGroupData::Ageable { group_size, .. } = &mut group_data {
+        *group_size += 1;
+    }
+    let group_data = cube.default_finalize_spawn(world, Some(group_data));
     let difficulty = RegionalDifficulty::at(world, cube.get_entity().pos.load());
     let mut random = cube.get_random();
     let mut size_scale = random.random_range(0..3);
@@ -309,12 +323,13 @@ pub fn split_on_removal(cube: &dyn CubeMob) {
         count = event.count;
     }
 
+    let team = cube.get_team_name();
     let half_size = size / 2;
     let xz_offset = entity.entity_dimension.load().width / 2.0;
     for i in 0..count {
         let xd = ((i % 2) as f32 - 0.5) * xz_offset;
         let zd = ((i / 2) as f32 - 0.5) * xz_offset;
-        conversion::split_on_death(cube, entity.entity_type, |child| {
+        conversion::split_on_death(cube, entity.entity_type, team.as_deref(), |child| {
             if let Some(child) = child.as_cube_mob() {
                 cube.set_up_split_cube(child, half_size, xd, zd);
             }
@@ -335,7 +350,7 @@ pub fn jump_from_ground(cube: &dyn CubeMob) {
     let living = &cube.get_mob_entity().living_entity;
     let entity = &living.entity;
     let mut velocity = entity.velocity.load();
-    velocity.y = living.get_jump_velocity(1.0);
+    velocity.y = f64::from(living.get_jump_velocity(1.0) as f32 + cube.size_jump_boost_power());
     entity.velocity.store(velocity);
     entity.velocity_dirty.store(true, Ordering::SeqCst);
 }
