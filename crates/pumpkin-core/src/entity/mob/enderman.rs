@@ -302,7 +302,6 @@ impl EndermanEntity {
                     true,
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
-
             }
         } else {
             self.set_creepy(false);
@@ -314,7 +313,6 @@ impl EndermanEntity {
                     false,
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
-
             }
         }
     }

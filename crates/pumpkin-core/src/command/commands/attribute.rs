@@ -262,7 +262,6 @@ impl CommandExecutor for ModifierAddExecutor {
             return Ok(0);
         }
 
-
         context.source.send_feedback(
             TextComponent::translate_cross(
                 translation::java::COMMANDS_ATTRIBUTE_MODIFIER_ADD_SUCCESS,
@@ -316,7 +315,6 @@ impl CommandExecutor for ModifierRemoveExecutor {
         if !living.remove_attribute_modifier(&attribute, &modifier_id, AttributeCause::Command) {
             return Ok(0);
         }
-
 
         context.source.send_feedback(
             TextComponent::translate_cross(

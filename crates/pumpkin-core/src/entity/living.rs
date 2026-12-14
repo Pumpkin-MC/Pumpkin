@@ -1140,7 +1140,6 @@ impl LivingEntity {
         }
         let max_health = self.get_max_health();
 
-
         // Clamp current health to new max if needed and send metadata update
         let current_health = self.health.load();
         if current_health > max_health {
@@ -1164,7 +1163,6 @@ impl LivingEntity {
 
         // Set local state
         self.absorption.store(new_abs);
-
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {

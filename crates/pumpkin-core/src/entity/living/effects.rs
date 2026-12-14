@@ -656,7 +656,6 @@ impl LivingEntity {
                     touched_attrs.push(m.attribute.clone());
                 }
             }
-
         }
 
         // If absorption effect removed, clear current absorption amount and notify clients

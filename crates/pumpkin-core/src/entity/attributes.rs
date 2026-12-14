@@ -1,10 +1,10 @@
-use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
-use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 use crate::entity::living::{LivingEntity, attributes_by_id};
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
+use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;

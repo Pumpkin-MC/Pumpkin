@@ -455,7 +455,6 @@ impl SulfurCubeEntity {
             }
         }
 
-
         self.run_location_based_effects(matching_archetypes(current).filter(|archetype| {
             !matching_archetypes(previous).any(|old| std::ptr::eq(old, *archetype))
         }));

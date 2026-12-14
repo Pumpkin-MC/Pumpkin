@@ -194,7 +194,9 @@ impl LivingEntity {
             return;
         }
         let world = self.entity.world.load();
-        let tracked = world.entity_tracker.get_tracked_entity(self.entity.entity_id);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(self.entity.entity_id);
         if let Some(tracked) = &tracked {
             let player = tracked.entity.get_player();
             if player.is_none() && !tracked.has_viewers() {
