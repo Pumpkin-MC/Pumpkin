@@ -135,17 +135,16 @@ impl Goal for WanderAroundGoal {
             return false;
         }
 
+        if mob.mob_controlling_passenger().is_some() {
+            return false;
+        }
+
         if self
             .external_trigger
             .as_ref()
             .is_some_and(|trigger| trigger.swap(false, Ordering::Relaxed))
         {
             self.trigger();
-        }
-
-        // Every mob that carries a passenger is controlled by it.
-        if mob.get_entity().has_passengers() {
-            return false;
         }
 
         if !self.force_trigger {
@@ -178,8 +177,7 @@ impl Goal for WanderAroundGoal {
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        let idle = mob.is_navigator_idle();
-        !idle && !mob.get_entity().has_passengers()
+        !mob.is_navigator_idle() && mob.mob_controlling_passenger().is_none()
     }
 
     fn start(&mut self, mob: &dyn Mob) {
