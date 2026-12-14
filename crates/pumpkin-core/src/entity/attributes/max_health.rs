@@ -1,6 +1,9 @@
+use pumpkin_data::attributes::Attributes;
+
 use super::AttributeBehaviour;
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
+use crate::plugin::api::events::entity::AttributeCause;
 
 pub struct MaxHealth;
 
@@ -14,6 +17,27 @@ impl AttributeBehaviour for MaxHealth {
             } else {
                 living.set_health(max_health);
             }
+        }
+    }
+}
+
+impl LivingEntity {
+    /// Returns the current maximum health for this entity
+    pub fn get_max_health(&self) -> f32 {
+        self.get_attribute_value(&Attributes::MAX_HEALTH) as f32
+    }
+
+    /// Sets the maximum health for this entity
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        if !self.set_attribute_base(&Attributes::MAX_HEALTH, f64::from(max_health), cause) {
+            return;
+        }
+        let max_health = self.get_max_health();
+
+        // Clamp current health to new max if needed and send metadata update
+        let current_health = self.health.load();
+        if current_health > max_health {
+            self.set_health(max_health);
         }
     }
 }

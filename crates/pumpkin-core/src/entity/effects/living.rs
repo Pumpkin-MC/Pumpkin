@@ -17,9 +17,9 @@ use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use tracing::warn;
 
-use crate::entity::living::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::effects::strength;
+use crate::entity::living::LivingEntity;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
@@ -161,7 +161,23 @@ const fn tick_down_duration(effect: &mut Effect) {
     }
 }
 
+/// Levitation's upward speed per level.
+pub const LEVITATION_SPEED_PER_LEVEL: f64 = 0.05;
+/// Jump boost's extra jump power per level.
+const JUMP_BOOST_PER_LEVEL: f32 = 0.1;
+/// Resistance takes damage in 25ths, 5 of them per level.
+pub(crate) const RESISTANCE_STEPS: i32 = 25;
+pub(crate) const RESISTANCE_STEPS_PER_LEVEL: i32 = 5;
+
 impl LivingEntity {
+    #[must_use]
+    pub fn get_jump_boost_power(&self) -> f32 {
+        self.get_effect(&StatusEffect::JUMP_BOOST)
+            .map_or(0.0, |effect| {
+                strength::per_level(JUMP_BOOST_PER_LEVEL, effect.amplifier)
+            })
+    }
+
     /// Removes every effect; plugins can keep single ones.
     pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
         let effects: Vec<_> = self

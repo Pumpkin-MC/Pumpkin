@@ -1,3 +1,5 @@
+use pumpkin_data::attributes::Attributes;
+
 use super::AttributeBehaviour;
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
@@ -11,5 +13,12 @@ impl AttributeBehaviour for MaxAbsorption {
         if living.absorption.load() > max_absorption {
             living.set_absorption(max_absorption);
         }
+    }
+}
+
+impl LivingEntity {
+    #[must_use]
+    pub fn get_max_absorption(&self) -> f32 {
+        self.get_attribute_value(&Attributes::MAX_ABSORPTION) as f32
     }
 }

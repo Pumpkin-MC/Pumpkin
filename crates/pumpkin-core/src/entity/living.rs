@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -27,6 +26,9 @@ use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
+use crate::entity::effects::living::{
+    LEVITATION_SPEED_PER_LEVEL, RESISTANCE_STEPS, RESISTANCE_STEPS_PER_LEVEL,
+};
 use crate::entity::effects::strength;
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
@@ -62,7 +64,6 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 use std::sync::RwLock;
-
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -101,7 +102,7 @@ pub struct LivingEntity {
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
     // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
-    pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
+    pub(crate) pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
@@ -1124,32 +1125,9 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, clamped);
     }
 
-    /// Returns the current maximum health for this entity
-    pub fn get_max_health(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_HEALTH) as f32
-    }
-
-    /// Sets the maximum health for this entity
-    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
-        if !self.set_attribute_base(&Attributes::MAX_HEALTH, f64::from(max_health), cause) {
-            return;
-        }
-        let max_health = self.get_max_health();
-
-        // Clamp current health to new max if needed and send metadata update
-        let current_health = self.health.load();
-        if current_health > max_health {
-            self.set_health(max_health);
-        }
-    }
-
     /// Returns the current absorption amount for this entity (yellow hearts)
     pub fn get_absorption(&self) -> f32 {
         self.absorption.load()
-    }
-
-    pub fn get_max_absorption(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_ABSORPTION) as f32
     }
 
     /// Sets the current absorption amount for this entity (yellow hearts)
@@ -1996,14 +1974,6 @@ impl LivingEntity {
         strength *= self.get_attribute_value(&Attributes::JUMP_STRENGTH);
         strength *= f64::from(self.entity.get_jump_velocity_multiplier());
         strength + f64::from(self.get_jump_boost_power())
-    }
-
-    #[must_use]
-    pub fn get_jump_boost_power(&self) -> f32 {
-        self.get_effect(&StatusEffect::JUMP_BOOST)
-            .map_or(0.0, |effect| {
-                strength::per_level(JUMP_BOOST_PER_LEVEL, effect.amplifier)
-            })
     }
 
     pub fn fall(&self, caller: &dyn EntityBase, height_difference: f64, ground: bool) {
@@ -4317,13 +4287,6 @@ impl EntityBase for LivingEntity {
 const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
-/// Levitation's upward speed per level.
-pub const LEVITATION_SPEED_PER_LEVEL: f64 = 0.05;
-/// Jump boost's extra jump power per level.
-const JUMP_BOOST_PER_LEVEL: f32 = 0.1;
-/// Resistance takes damage in 25ths, 5 of them per level.
-const RESISTANCE_STEPS: i32 = 25;
-const RESISTANCE_STEPS_PER_LEVEL: i32 = 5;
 
 impl LivingEntity {
     #[must_use]
@@ -4347,10 +4310,12 @@ impl LivingEntity {
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
             // A player drinker is both source and owner, so harming deals indirect magic.
-            let drinker = caller.get_player().map(|_| crate::entity::effects::EffectSource {
-                direct: caller,
-                owner: Some(caller),
-            });
+            let drinker = caller
+                .get_player()
+                .map(|_| crate::entity::effects::EffectSource {
+                    direct: caller,
+                    owner: Some(caller),
+                });
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
