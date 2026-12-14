@@ -655,7 +655,7 @@ impl LivingEntity {
         if equipment.is_empty() {
             return;
         }
-        self.apply_and_send_equipment_attribute_modifiers(equipment);
+        self.apply_equipment_attribute_modifiers(equipment);
 
         if equipment
             .iter()

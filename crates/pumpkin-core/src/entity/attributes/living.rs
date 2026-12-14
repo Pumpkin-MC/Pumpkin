@@ -43,29 +43,16 @@ impl LivingEntity {
         NbtLoad(self)
     }
 
-    /// Applies item `attribute_modifiers` for the given slots and notifies clients.
-    ///
-    /// The local HUD armor bar is driven by `minecraft:armor` / `minecraft:armor_toughness`
-    /// on `UPDATE_ATTRIBUTES`, not by `SET_EQUIPMENT`.
-    pub fn apply_and_send_equipment_attribute_modifiers(
-        &self,
-        equipment: &[(EquipmentSlot, ItemStack)],
-    ) {
+    /// Applies the attribute modifiers of the given stacks to their slots.
+    pub fn apply_equipment_attribute_modifiers(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
         for (slot, stack) in equipment {
             self.apply_equipment_slot_attribute_modifiers(slot, stack);
         }
     }
 
-    /// Re-applies modifiers from every currently equipped stack without notifying clients.
+    /// Re-applies the attribute modifiers of every equipped stack.
     pub fn apply_current_equipment_attribute_modifiers(&self) {
-        for (slot, stack) in &self.snapshot_equipped_stacks() {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack);
-        }
-    }
-
-    /// Re-applies modifiers from every currently equipped stack and sends updates.
-    pub fn send_current_equipment_attribute_modifiers(&self) {
-        self.apply_and_send_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
+        self.apply_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
     }
 
     /// Every slot, like vanilla `collectEquipmentChanges`: empty slots still holding modifiers
@@ -103,10 +90,8 @@ impl LivingEntity {
         stacks
     }
 
-    /// Vanilla respawn builds a fresh player keeping only base values: every modifier goes.
-    ///
-    /// Except the ones of active effects: those go with their effect when the respawn clears
-    /// it (`EffectCause::Death`), so an effect a plugin keeps keeps its modifiers too.
+    /// Drops every modifier but those of active effects, as a vanilla respawn keeps only
+    /// base values.
     pub fn clear_attribute_modifiers(&self) {
         // The powder snow slow is gone too, so it is set again on the next tick.
         self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
@@ -146,10 +131,10 @@ impl LivingEntity {
         }
     }
 
-    /// Vanilla `ItemStack.forEachModifier`: the item's own modifiers, then its enchantments'.
+    /// Swaps the slot's equipment modifiers for the ones `stack` gives.
     ///
     /// Modifiers the slot already has and still wants (a durability-only change) stay as
-    /// they are, without asking plugins again; the others are removed, and the new ones added.
+    /// they are, without asking plugins again.
     fn apply_equipment_slot_attribute_modifiers(&self, slot: &EquipmentSlot, stack: &ItemStack) {
         let previous = {
             let mut map = self
@@ -200,7 +185,7 @@ impl LivingEntity {
         self.track_equipment_modifiers(slot, applied);
     }
 
-    /// The modifiers `stack` gives in `slot`: its own, then its enchantments'.
+    /// Vanilla `ItemStack.forEachModifier`: the stack's own modifiers, then its enchantments'.
     fn equipment_modifiers(
         slot: &EquipmentSlot,
         stack: &ItemStack,
@@ -261,50 +246,9 @@ impl LivingEntity {
         }
     }
 
-    /// Convenience helper to mutate an attribute instance. Automatically inserts
-    /// a new instance populated from the registry base if needed.
-    ///
-    /// `f` marks the instance dirty itself (the `AttributeInstance` mutators do), so a change
-    /// that leaves the value as it was, like re-adding the same modifier, does not resync.
-    pub fn update_attribute<F: FnOnce(&mut AttributeInstance)>(
-        &self,
-        attribute: &Attributes,
-        f: F,
-    ) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let inst = map.entry(attribute.id).or_insert_with(|| {
-            let base = self
-                .entity
-                .entity_type
-                .attributes
-                .iter()
-                .find(|a| a.0.id == attribute.id)
-                .map_or_else(
-                    || {
-                        tracing::debug!(
-                            "Entity type {} has no base value for attribute {}; falling back to default {}",
-                            self.entity.entity_type.resource_name,
-                            attribute.name,
-                            attribute.default_value,
-                        );
-                        attribute.default_value
-                    },
-                    |a| a.1,
-                );
-            AttributeInstance::new(base)
-        });
-
-        f(inst);
-    }
-
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        // Runs every tick: a read lock, a plain load before the swap that dirties the line, and
-        // a stack list (one slot per attribute) instead of a heap one.
+        // Runs every tick, so the load before the swap keeps clean cache lines clean.
         let updated = StackList::<u8, ATTRIBUTE_COUNT>::collect(
             0,
             self.attributes
@@ -502,15 +446,12 @@ impl LivingEntity {
         bedrock_attribute_update(self, &self.all_attributes())
     }
 
-    /// Returns the computed value for `attribute` using the local instance, falling back
-    /// to `attribute.default_value` if no local instance exists.
     pub fn get_attribute_value(&self, attribute: &Attributes) -> f64 {
         self.attributes.value(attribute)
     }
 
-    /// Returns the base attribute value for `attribute` for this entity's type.
+    /// The base value of `attribute`, or the type's default when the entity lacks it.
     pub fn get_attribute_base(&self, attribute: &Attributes) -> f64 {
-        // Check the local base value first (could be modified)
         let map = self
             .attributes
             .read()
@@ -638,13 +579,18 @@ impl LivingEntity {
             amount
         };
         let modifier = Modifier { amount, ..modifier };
-        self.update_attribute(attribute, |inst| {
+        if let Some(instance) = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+        {
             if permanent {
-                inst.add_or_replace_permanent_modifier(modifier);
+                instance.add_or_replace_permanent_modifier(modifier);
             } else {
-                inst.add_or_replace_modifier(modifier);
+                instance.add_or_replace_modifier(modifier);
             }
-        });
+        }
         true
     }
 
@@ -659,7 +605,7 @@ impl LivingEntity {
     }
 
     /// Adds `spec` with `amount`, or removes it for `None`. `false` when a plugin cancels.
-    pub fn toggle_modifier_amount(
+    pub(super) fn toggle_modifier_amount(
         &self,
         spec: &ModifierSpec,
         amount: Option<f64>,
@@ -839,7 +785,7 @@ mod tests {
         pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
         let mining = &Attributes::MINING_EFFICIENCY;
 
-        living.apply_and_send_equipment_attribute_modifiers(&[(
+        living.apply_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             pickaxe.clone(),
         )]);
@@ -850,7 +796,7 @@ mod tests {
         );
 
         // Efficiency only counts in the main hand.
-        living.apply_and_send_equipment_attribute_modifiers(&[
+        living.apply_equipment_attribute_modifiers(&[
             (EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone()),
             (EquipmentSlot::OFF_HAND, pickaxe),
         ]);
@@ -861,7 +807,7 @@ mod tests {
 
         // Vanilla `AttributeMap.getInstance` is null for an attribute the type lacks.
         let zombie = test_support::living(&world, &EntityType::ZOMBIE);
-        zombie.apply_and_send_equipment_attribute_modifiers(&[(
+        zombie.apply_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::DIAMOND_SWORD),
         )]);
@@ -1041,7 +987,7 @@ mod tests {
         let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
         let damage = &Attributes::ATTACK_DAMAGE;
 
-        living.apply_and_send_equipment_attribute_modifiers(&[(
+        living.apply_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             sword.clone(),
         )]);
@@ -1050,7 +996,7 @@ mod tests {
         let value = living.get_attribute_value(damage);
 
         sword.set_damage(10);
-        living.apply_and_send_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword)]);
+        living.apply_equipment_attribute_modifiers(&[(EquipmentSlot::MAIN_HAND, sword)]);
         assert_eq!(asked.load(Ordering::Relaxed), equipped);
         assert_eq!(
             living.get_attribute_value(damage).to_bits(),
@@ -1058,7 +1004,7 @@ mod tests {
         );
 
         // Taking it off still removes them, each asked about once.
-        living.apply_and_send_equipment_attribute_modifiers(&[(
+        living.apply_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             ItemStack::EMPTY.clone(),
         )]);

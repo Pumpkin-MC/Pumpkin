@@ -7,10 +7,10 @@ use crate::entity::living::LivingEntity;
 use crate::plugin::api::events::entity::AttributeCause;
 
 /// Vanilla `SPEED_MODIFIER_SPRINTING`.
-pub const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
+const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:sprinting",
-    0.300_000_011_920_928_96,
+    0.3_f32 as f64,
     ModifierOperation::AddMultipliedTotal,
 );
 

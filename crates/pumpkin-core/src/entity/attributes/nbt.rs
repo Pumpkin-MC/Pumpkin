@@ -31,14 +31,14 @@ impl AttributeInstance {
     }
 
     pub(super) fn apply(&mut self, packed: &NbtCompound) {
-        self.base_value = packed.get_double("base").unwrap_or(0.0);
+        self.base_value = packed.get_numeric_double("base").unwrap_or(0.0);
         for modifier in packed.get_list("modifiers").unwrap_or_default() {
             let Some(modifier) = modifier.extract_compound() else {
                 continue;
             };
             let (Some(id), Some(amount), Some(operation)) = (
                 modifier.get_string("id"),
-                modifier.get_double("amount"),
+                modifier.get_numeric_double("amount"),
                 modifier
                     .get_string("operation")
                     .and_then(ModifierOperation::from_name),

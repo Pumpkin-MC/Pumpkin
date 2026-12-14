@@ -4296,7 +4296,7 @@ impl World {
         self.send_player_equipment(&player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
         player.send_active_effects();
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
@@ -4850,7 +4850,7 @@ impl World {
         self.send_player_equipment(player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
@@ -5332,7 +5332,7 @@ impl World {
         if !alive {
             player
                 .living_entity
-                .send_current_equipment_attribute_modifiers();
+                .apply_current_equipment_attribute_modifiers();
         }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();

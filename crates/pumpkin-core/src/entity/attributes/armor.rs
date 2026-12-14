@@ -28,6 +28,8 @@ impl LivingEntity {
         let armor = self.get_attribute_value(&Attributes::ARMOR).floor() as f32;
         let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
 
+        // TODO: vanilla `CombatRules.getDamageAfterAbsorb` reads the source's weapon (any
+        // attacker) and applies every `armor_effectiveness` enchantment effect, not just Breach.
         let breach_level = attacker
             .and_then(|att| {
                 let player = att.get_player()?;

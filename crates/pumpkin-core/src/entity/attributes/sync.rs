@@ -2,8 +2,15 @@
 
 use pumpkin_data::attributes::Attributes;
 use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
-use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
-use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
+use pumpkin_protocol::bedrock::client::update_attributes::{
+    AttributeData, CUpdateAttributes as BeUpdateAttributes,
+};
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::codec::var_ulong::VarULong;
+use pumpkin_protocol::java::client::play::{
+    AttributeModifier as JeAttrMod, CUpdateAttributes as JeUpdateAttributes,
+    Property as JeProperty,
+};
 
 use crate::entity::living::LivingEntity;
 
@@ -36,8 +43,7 @@ const BEDROCK_ATTRIBUTE_NAMES: &[(&Attributes, &str)] = &[
 ];
 
 /// Bedrock name of `attribute`, `None` for a Java-only one.
-#[must_use]
-pub fn bedrock_attribute_name(attribute: &Attributes) -> Option<&'static str> {
+fn bedrock_attribute_name(attribute: &Attributes) -> Option<&'static str> {
     BEDROCK_ATTRIBUTE_NAMES
         .iter()
         .find(|(java, _)| java.id == attribute.id)
@@ -101,26 +107,11 @@ fn bedrock_attribute_values(
     Some(values)
 }
 
-/// Base value of `attribute` for the entity's type.
-fn type_base_value(living: &LivingEntity, attribute: &Attributes) -> f64 {
-    living
-        .entity
-        .entity_type
-        .attributes
-        .iter()
-        .find(|(type_attribute, _)| type_attribute.id == attribute.id)
-        .map_or(attribute.default_value, |&(_, base)| base)
-}
-
-/// The Java update packet for the client-syncable `attributes`, `None` if there are none.
-pub fn java_attribute_update(
+/// The Java update packet for the client-syncable `attributes` the entity has, `None` if none.
+pub(super) fn java_attribute_update(
     living: &LivingEntity,
     attributes: &[&Attributes],
 ) -> Option<JeUpdateAttributes> {
-    use pumpkin_protocol::codec::var_int::VarInt;
-    use pumpkin_protocol::java::client::play::AttributeModifier as JeAttrMod;
-    use pumpkin_protocol::java::client::play::Property as JeProperty;
-
     let instances = living
         .attributes
         .read()
@@ -128,19 +119,18 @@ pub fn java_attribute_update(
     let properties: Vec<JeProperty> = attributes
         .iter()
         .filter(|attribute| attribute.client_syncable)
-        .map(|attribute| {
-            let (base_value, modifiers) = instances.get(&attribute.id).map_or_else(
-                || (type_base_value(living, attribute), Vec::new()),
-                |instance| {
-                    let modifiers = instance
-                        .modifiers
-                        .iter()
-                        .map(|m| JeAttrMod::new(m.id.clone(), m.amount, m.operation as i8))
-                        .collect();
-                    (instance.base_value, modifiers)
-                },
-            );
-            JeProperty::new(VarInt(i32::from(attribute.id)), base_value, modifiers)
+        .filter_map(|attribute| {
+            let instance = instances.get(&attribute.id)?;
+            let modifiers = instance
+                .modifiers
+                .iter()
+                .map(|m| JeAttrMod::new(m.id.clone(), m.amount, m.operation as i8))
+                .collect();
+            Some(JeProperty::new(
+                VarInt(i32::from(attribute.id)),
+                instance.base_value,
+                modifiers,
+            ))
         })
         .collect();
     drop(instances);
@@ -152,13 +142,10 @@ pub fn java_attribute_update(
 ///
 /// Modifiers stay out: Bedrock keys them by UUID and applies its own for effects, sprinting
 /// and equipment, so `current_value` carries the computed result instead.
-pub fn bedrock_attribute_update(
+pub(super) fn bedrock_attribute_update(
     living: &LivingEntity,
     attributes: &[&Attributes],
 ) -> Option<BeUpdateAttributes> {
-    use pumpkin_protocol::bedrock::client::update_attributes::AttributeData;
-    use pumpkin_protocol::codec::var_ulong::VarULong;
-
     let attribute_list: Vec<AttributeData> = attributes
         .iter()
         .filter_map(|attribute| bedrock_attribute_values(living, attribute))
@@ -181,7 +168,7 @@ pub fn bedrock_attribute_update(
 }
 
 /// The `AddActor` attribute list for the `attributes` Bedrock has.
-pub fn bedrock_synced_attributes(
+pub(super) fn bedrock_synced_attributes(
     living: &LivingEntity,
     attributes: &[&Attributes],
 ) -> Vec<SyncedAttribute> {

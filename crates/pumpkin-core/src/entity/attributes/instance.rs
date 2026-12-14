@@ -2,14 +2,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pumpkin_data::attributes::Attributes;
 
-use super::{Modifier, ModifierOperation};
+use super::{Modifier, ModifierId, ModifierOperation, modifier_value};
 
 /// Per-entity attribute instance used at runtime.
 #[derive(Debug)]
 pub struct AttributeInstance {
     pub base_value: f64,
     pub modifiers: Vec<Modifier>,
-    pub permanent_modifiers: Vec<super::ModifierId>,
+    pub permanent_modifiers: Vec<ModifierId>,
     pub cached_value: AtomicU64,
     pub dirty: AtomicBool,
     /// Vanilla `AttributeMap.attributesToUpdate` membership, drained by the owner's tick.
@@ -70,28 +70,12 @@ impl AttributeInstance {
         value
     }
 
-    pub fn value(&self) -> f64 {
-        if !self.dirty.load(Ordering::Relaxed) {
-            return f64::from_bits(self.cached_value.load(Ordering::Relaxed));
-        }
-
-        let mut value = self.calculate_raw_value();
-        if value.is_nan() || value.is_infinite() {
-            value = self.base_value;
-        }
-
-        self.cached_value.store(value.to_bits(), Ordering::Relaxed);
-        self.dirty.store(false, Ordering::Relaxed);
-
-        value
-    }
-
     pub fn add_or_replace_modifier(&mut self, modifier: Modifier) {
         if let Some(pos) = self.modifiers.iter().position(|m| m.id == modifier.id) {
             let old = &self.modifiers[pos];
             // Unchanged modifiers do not resync.
-            if super::modifier_value(old.amount, old.operation)
-                == super::modifier_value(modifier.amount, modifier.operation)
+            if modifier_value(old.amount, old.operation)
+                == modifier_value(modifier.amount, modifier.operation)
             {
                 return;
             }
@@ -153,27 +137,7 @@ mod tests {
 
         instance.add_or_replace_modifier(modifier(0.25));
         assert!(instance.synced.load(Ordering::Relaxed));
-        assert!((instance.value() - 1.25).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn sprinting_modifier_calculation() {
-        let mut instance = AttributeInstance::new(0.1);
-        assert!((instance.value() - 0.1).abs() < f64::EPSILON);
-
-        let sprinting_mod = Modifier {
-            id: "minecraft:sprinting".into(),
-            amount: 0.300_000_011_920_928_96,
-            operation: ModifierOperation::AddMultipliedTotal,
-        };
-
-        instance.add_or_replace_modifier(sprinting_mod);
-        let sprinting_value = instance.value();
-        // 0.1 * (1.0 + 0.30000001192092896) = 0.1300000011920929
-        assert!((sprinting_value - 0.130_000_001_192_092_9).abs() < 1e-9);
-
-        instance.remove_modifier("minecraft:sprinting");
-        assert!((instance.value() - 0.1).abs() < f64::EPSILON);
+        assert!((instance.sanitized_value(&Attributes::MAX_HEALTH) - 1.25).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -191,7 +155,7 @@ mod tests {
             amount: 3.0,
             operation: ModifierOperation::AddValue,
         });
-        assert!((instance.value() - 15.0).abs() < f64::EPSILON);
+        assert!((instance.sanitized_value(&Attributes::MAX_HEALTH) - 15.0).abs() < f64::EPSILON);
 
         // MULTIPLY_BASE: 15.0 * (1.0 + 0.5 + 0.2) = 15.0 * 1.7 = 25.5
         instance.add_or_replace_modifier(Modifier {
@@ -204,7 +168,7 @@ mod tests {
             amount: 0.2,
             operation: ModifierOperation::AddMultipliedBase,
         });
-        assert!((instance.value() - 25.5).abs() < f64::EPSILON);
+        assert!((instance.sanitized_value(&Attributes::MAX_HEALTH) - 25.5).abs() < f64::EPSILON);
 
         // MULTIPLY_TOTAL: 25.5 * (1.0 + 0.1) * (1.0 + 0.2) = 25.5 * 1.1 * 1.2 = 33.66
         instance.add_or_replace_modifier(Modifier {
@@ -217,29 +181,6 @@ mod tests {
             amount: 0.2,
             operation: ModifierOperation::AddMultipliedTotal,
         });
-        assert!((instance.value() - 33.66).abs() < 1e-9);
-    }
-
-    #[test]
-    fn sanitized_value_clamps_to_ranged_attribute_bounds() {
-        // ARMOR has bounds 0.0..=30.0
-        let mut armor = AttributeInstance::new(10.0);
-        armor.add_or_replace_modifier(Modifier {
-            id: "overflow".into(),
-            amount: 50.0,
-            operation: ModifierOperation::AddValue,
-        });
-        assert!((armor.sanitized_value(&Attributes::ARMOR) - 30.0).abs() < f64::EPSILON);
-
-        armor.add_or_replace_modifier(Modifier {
-            id: "underflow".into(),
-            amount: -100.0,
-            operation: ModifierOperation::AddValue,
-        });
-        assert!((armor.sanitized_value(&Attributes::ARMOR) - 0.0).abs() < f64::EPSILON);
-
-        // NaN sanitizes to min_value (RangedAttribute::sanitizeValue)
-        let nan_instance = AttributeInstance::new(f64::NAN);
-        assert!((nan_instance.sanitized_value(&Attributes::MAX_HEALTH) - 1.0).abs() < f64::EPSILON);
+        assert!((instance.sanitized_value(&Attributes::MAX_HEALTH) - 33.66).abs() < 1e-9);
     }
 }

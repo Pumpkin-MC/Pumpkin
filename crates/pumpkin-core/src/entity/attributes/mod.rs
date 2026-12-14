@@ -5,6 +5,8 @@ use crate::entity::living::LivingEntity;
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 pub mod armor;
 mod instance;
@@ -22,30 +24,26 @@ pub use map::AttributeMap;
 use modifier::modifier_value;
 pub use modifier::{Modifier, ModifierId, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
-pub use sync::{
-    bedrock_attribute_name, bedrock_attribute_update, bedrock_synced_attributes,
-    java_attribute_update,
-};
+use sync::{bedrock_attribute_update, bedrock_synced_attributes, java_attribute_update};
 
 /// How many attributes exist: the capacity of per-tick scratch lists over them.
 pub const ATTRIBUTE_COUNT: usize = Attributes::ALL.len();
 
 /// Remembers the last change plugins cancelled, so behaviour that asks for a change every
 /// tick asks again only once it wants something else.
-pub struct CancelledChange(std::sync::atomic::AtomicU64);
+pub struct CancelledChange(AtomicU64);
 
 impl CancelledChange {
     const NONE: u64 = u64::MAX;
 
     #[must_use]
     pub const fn new() -> Self {
-        Self(std::sync::atomic::AtomicU64::new(Self::NONE))
+        Self(AtomicU64::new(Self::NONE))
     }
 
     /// Runs `change`, which returns whether it was applied, for the change `key` names,
     /// unless that very change was cancelled last time.
     pub fn attempt(&self, key: u64, change: impl FnOnce() -> bool) {
-        use std::sync::atomic::Ordering::Relaxed;
         if self.0.load(Relaxed) == key {
             return;
         }
@@ -62,7 +60,7 @@ impl Default for CancelledChange {
 }
 
 /// Behaviour an attribute has beyond its value, like `MobEffect` for effects.
-pub trait AttributeBehaviour: Send + Sync {
+trait AttributeBehaviour: Send + Sync {
     /// Vanilla `LivingEntity.onAttributeUpdated`, after the attribute's value changed.
     fn on_updated(&self, living: &LivingEntity, caller: &dyn EntityBase);
 }
@@ -73,21 +71,16 @@ static ATTRIBUTE_BEHAVIOURS: &[(&Attributes, &dyn AttributeBehaviour)] = &[
     (&Attributes::MAX_ABSORPTION, &max_absorption::MaxAbsorption),
 ];
 
-#[must_use]
-pub fn get_attribute_behaviour(id: u8) -> Option<&'static dyn AttributeBehaviour> {
+fn get_attribute_behaviour(id: u8) -> Option<&'static dyn AttributeBehaviour> {
     ATTRIBUTE_BEHAVIOURS
         .iter()
         .find(|(attribute, _)| attribute.id == id)
         .map(|&(_, behaviour)| behaviour)
 }
 
-#[must_use]
-pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
-    // `ALL` is ordered by id.
-    Attributes::ALL
-        .get(usize::from(id))
-        .filter(|attr| attr.id == id)
-        .or_else(|| Attributes::ALL.iter().find(|attr| attr.id == id))
+/// Attribute ids are registry ids, so `ALL`, ordered by id, holds each one at its id.
+fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
+    Attributes::ALL.get(usize::from(id))
 }
 
 #[must_use]
@@ -125,7 +118,15 @@ pub const fn attribute_modifier_slot_matches(
 
 #[cfg(test)]
 mod tests {
-    use super::CancelledChange;
+    use super::{CancelledChange, attributes_by_id};
+    use pumpkin_data::attributes::Attributes;
+
+    #[test]
+    fn every_attribute_is_found_by_its_id() {
+        for attribute in Attributes::ALL {
+            assert_eq!(attributes_by_id(attribute.id), Some(attribute));
+        }
+    }
 
     #[test]
     fn a_cancelled_change_is_asked_again_only_once_it_differs() {

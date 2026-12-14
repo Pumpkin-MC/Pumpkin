@@ -48,8 +48,19 @@ pub trait MobEffect: Send + Sync {
         true
     }
 
-    /// Called when the effect is newly added, not when an existing one is replaced.
-    fn on_effect_added(&self, _living: &LivingEntity, _amplifier: u8) {}
+    /// Applies an instant effect from a potion or cloud once, at `scale`; by default one tick.
+    fn apply_instantaneous_effect(
+        &self,
+        living: &LivingEntity,
+        amplifier: u8,
+        _scale: f64,
+        _source: Option<EffectSource<'_>>,
+    ) {
+        self.apply_effect_tick(living, amplifier);
+    }
+
+    /// Runs on every add the entity accepts, also when the active effect stays as it was.
+    fn on_effect_started(&self, _living: &LivingEntity, _amplifier: u8) {}
 
     /// Called when an entity carrying this effect is hurt.
     fn on_mob_hurt(
@@ -66,12 +77,10 @@ pub trait MobEffect: Send + Sync {
 }
 
 pub static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
-pub static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect = heal_or_harm::HealOrHarmMobEffect {
-    effect_type: &StatusEffect::INSTANT_HEALTH,
-};
-pub static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect = heal_or_harm::HealOrHarmMobEffect {
-    effect_type: &StatusEffect::INSTANT_DAMAGE,
-};
+pub static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect =
+    heal_or_harm::HealOrHarmMobEffect { is_harm: false };
+pub static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect =
+    heal_or_harm::HealOrHarmMobEffect { is_harm: true };
 pub static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
 pub static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
 pub static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;

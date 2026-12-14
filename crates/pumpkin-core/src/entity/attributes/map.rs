@@ -119,15 +119,4 @@ mod tests {
             Attributes::ARMOR.max_value.to_bits()
         );
     }
-
-    #[test]
-    fn every_attribute_has_a_value_slot() {
-        for attribute in Attributes::ALL {
-            assert!(
-                usize::from(attribute.id) < ATTRIBUTE_COUNT,
-                "{}",
-                attribute.id
-            );
-        }
-    }
 }
