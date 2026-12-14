@@ -44,7 +44,7 @@ fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) ->
     }
 }
 
-pub(crate) fn write_hidden_effects(nbt: &mut NbtCompound, hidden: &[Effect]) {
+pub fn write_hidden_effects(nbt: &mut NbtCompound, hidden: &[Effect]) {
     let mut nested: Option<NbtCompound> = None;
     for effect in hidden.iter().rev() {
         let mut current = NbtCompound::new();
@@ -60,10 +60,7 @@ pub(crate) fn write_hidden_effects(nbt: &mut NbtCompound, hidden: &[Effect]) {
 }
 
 #[must_use]
-pub(crate) fn read_hidden_effects(
-    effect_type: &'static StatusEffect,
-    nbt: &NbtCompound,
-) -> Vec<Effect> {
+pub fn read_hidden_effects(effect_type: &'static StatusEffect, nbt: &NbtCompound) -> Vec<Effect> {
     let mut hidden = Vec::new();
     let mut current = nbt;
     while hidden.len() < MAX_HIDDEN_EFFECTS
