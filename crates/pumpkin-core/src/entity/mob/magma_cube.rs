@@ -168,10 +168,6 @@ impl Mob for MagmaCubeEntity {
         cube_mob::tick_cube_mob(self);
     }
 
-    fn on_removed(&self) {
-        cube_mob::split_on_removal(self);
-    }
-
     fn mob_receives_player_touch(&self) -> bool {
         true
     }

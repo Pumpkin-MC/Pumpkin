@@ -275,7 +275,7 @@ fn deal_damage(cube: &dyn CubeMob, target: &dyn EntityBase) {
     }
 }
 
-/// Splits a dying cube into smaller ones while it is removed.
+/// Splits a dying cube into smaller ones. Runs before the cube leaves the world, like vanilla.
 pub fn split_on_removal(cube: &dyn CubeMob) {
     let living = &cube.get_mob_entity().living_entity;
     let entity = &living.entity;

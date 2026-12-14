@@ -3440,6 +3440,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         Some(self)
     }
 
+    fn on_remove(&self, _reason: crate::entity::RemovalReason) {
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::split_on_removal(cube);
+        }
+    }
+
     fn on_started_riding(&self) {
         self.mob_on_started_riding();
     }

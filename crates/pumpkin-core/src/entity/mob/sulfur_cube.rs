@@ -1334,10 +1334,6 @@ impl Mob for SulfurCubeEntity {
     fn on_jump_from_ground(&self) {
         cube_mob::jump_from_ground(self);
     }
-
-    fn on_removed(&self) {
-        cube_mob::split_on_removal(self);
-    }
 }
 
 struct SulfurCubeMobMoveControl {

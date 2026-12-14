@@ -217,10 +217,6 @@ impl Mob for SlimeEntity {
     fn post_tick(&self) {
         cube_mob::tick_cube_mob(self);
     }
-
-    fn on_removed(&self) {
-        cube_mob::split_on_removal(self);
-    }
 }
 
 #[cfg(test)]

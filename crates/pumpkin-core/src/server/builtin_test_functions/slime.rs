@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use pumpkin_data::{Block, attributes::Attributes, effect::StatusEffect, potion::Effect};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
@@ -8,10 +11,13 @@ use pumpkin_util::{
     text::{TextComponent, color::NamedColor},
 };
 
+use super::TestEventHandlers;
+
 use crate::{
     block::entities::trial_spawner::{SpawnData, TrialSpawner},
     entity::{EntityBase, mob::cube_mob::CubeMob},
-    server::server_test_manager::server_world,
+    plugin::{BoxFuture, EventRwHandler, api::events::entity::slime_split::SlimeSplitEvent},
+    server::{Server, server_test_manager::server_world},
     world::{
         World,
         scoreboard::{CollisionRule, NameTagVisibility, Team},
@@ -37,6 +43,30 @@ fn cube(entity: &dyn EntityBase) -> GameTestResult<&dyn CubeMob> {
         .get_mob()
         .and_then(|mob| mob.as_cube_mob())
         .ok_or_else(|| GameTestError::World("Entity is not a cube mob".to_string()))
+}
+
+/// Cancels the split of a cube that is still in the world.
+struct CancelSplit {
+    world: Arc<World>,
+    entity_id: i32,
+    found_parent: AtomicBool,
+}
+
+impl EventRwHandler<SlimeSplitEvent> for CancelSplit {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut SlimeSplitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.entity_id
+                && self.world.get_entity_by_id(event.entity_id).is_some()
+            {
+                self.found_parent.store(true, Ordering::Relaxed);
+                event.cancelled = true;
+            }
+        })
+    }
 }
 
 /// Removes the team of a test when the test ends, however it ends.
@@ -76,6 +106,31 @@ pub(super) async fn test_slime_splits_into_named_halves(
     test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
         .await?;
 
+    let world = server_world(&test)?;
+    let server = world
+        .server
+        .upgrade()
+        .ok_or_else(|| GameTestError::World("Server is gone".to_string()))?;
+    let cancelled = spawn_without_ai(&test, "minecraft:slime").await?;
+    cube(cancelled.as_ref())?.set_size(2, true);
+    if let Some(living) = cancelled.get_living_entity() {
+        living.health.store(0.0);
+    }
+    let entity_id = cancelled.get_entity().entity_id;
+    let handler = Arc::new(CancelSplit {
+        world: world.clone(),
+        entity_id,
+        found_parent: AtomicBool::new(false),
+    });
+    let handlers = TestEventHandlers::new(&server.plugin_manager, entity_id);
+    handlers.register::<SlimeSplitEvent>(handler.clone());
+    cancelled.get_entity().remove();
+    drop(handlers);
+    test.assert_true(
+        handler.found_parent.load(Ordering::Relaxed),
+        "The split event could not find the parent in the world",
+    )?;
+
     let slime = spawn_without_ai(&test, "minecraft:slime").await?;
     cube(slime.as_ref())?.set_size(4, true);
     let name = TextComponent::text("Splitter");
@@ -93,7 +148,6 @@ pub(super) async fn test_slime_splits_into_named_halves(
     }
     let parent_id = slime.get_entity().entity_id;
 
-    let world = server_world(&test)?;
     let team_name = format!("slimes_{parent_id}");
     world
         .scoreboard
