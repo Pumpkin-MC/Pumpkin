@@ -550,6 +550,25 @@ impl ChunkSections {
         }
     }
 
+    /// Reads the biome at world quart coordinates, clamping `quart_y` to this chunk's height
+    /// like vanilla `ChunkAccess.getNoiseBiome`.
+    #[must_use]
+    pub fn get_noise_biome_quart(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u8> {
+        if self.count == 0 {
+            return None;
+        }
+        let min_quart = self.min_y >> 2;
+        let max_quart = min_quart + (self.count as i32) * 4 - 1;
+        let clamped_y = quart_y.clamp(min_quart, max_quart);
+        let rel_quart_y = (clamped_y - min_quart) as usize;
+        self.get_noise_biome(
+            rel_quart_y / 4,
+            (quart_x & 3) as usize,
+            rel_quart_y & 3,
+            (quart_z & 3) as usize,
+        )
+    }
+
     /// Runs `f` with the block sections read guard held once.
     ///
     /// `get_relative_block` takes and releases that guard per block. A caller walking a
@@ -1271,5 +1290,39 @@ mod tests {
         chunk.remove_custom_data("my_plugin", "test_key");
         assert!(!chunk.has_custom_data("my_plugin", "test_key"));
         assert!(chunk.has_custom_data("my_plugin", "number_key"));
+    }
+
+    #[test]
+    fn get_noise_biome_quart_clamps_y_and_wraps_negative_xz() {
+        let chunk = super::ChunkData::empty(-1, -1);
+        let min_quart = chunk.section.min_y >> 2;
+        let max_quart = min_quart + (chunk.section.count as i32) * 4 - 1;
+        {
+            let mut biomes = chunk
+                .section
+                .biome_sections
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            biomes[0].set(3, 0, 3, 7);
+            biomes[chunk.section.count - 1].set(3, 3, 3, 19)
+        };
+
+        // Negative world quart (-1, _, -1) masks to local quart (3, _, 3) and clamps Y.
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart - 10, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart, -1),
+            Some(19)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart + 10, -1),
+            Some(19)
+        );
     }
 }
