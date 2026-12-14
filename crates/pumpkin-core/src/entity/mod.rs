@@ -1019,12 +1019,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             y_body_rotation: entity.body_yaw.load(),
             attributes_list: Vec::new(),
             actor_data: metadata,
-            // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
-            // empty -> client picks its own variant.
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
+            synced_properties: self
+                .get_mob()
+                .map_or_else(PropertySyncData::default, mob::Mob::mob_bedrock_properties),
             actor_links: entity.bedrock_actor_links(),
             passenger_of_block: None,
         };
@@ -1276,6 +1273,34 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Vanilla `Entity.push(Vec3)`, including a mob's push override.
+    fn push_by(&self, impulse: Vector3<f64>) {
+        if self.apply_push_impulse(impulse) {
+            let entity = self.get_entity();
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+            if self.get_player().is_some() {
+                entity
+                    .push_impulse
+                    .store(entity.push_impulse.load() + impulse);
+            }
+        }
+    }
+
+    fn accepts_push_impulses(&self) -> bool {
+        self.get_mob()
+            .is_none_or(mob::Mob::mob_accepts_push_impulses)
+    }
+
+    /// Applies a push. The caller handles velocity synchronization.
+    fn apply_push_impulse(&self, impulse: Vector3<f64>) -> bool {
+        if !self.accepts_push_impulses() {
+            return false;
+        }
+        let entity = self.get_entity();
+        entity.velocity.store(entity.velocity.load() + impulse);
+        true
+    }
+
     /// Vanilla `LivingEntity.onClimbable`.
     fn on_climbable(&self) -> bool {
         self.get_living_entity()
@@ -1318,13 +1343,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         };
 
         if !self_entity.has_passengers() && self.is_pushable() {
-            self_entity.push_by(push * -1.0);
+            self.push_by(push * -1.0);
         }
 
         // A Java client runs only the other side's `pushEntities` on its player, so
-        // the pusher's own half stays off the Bedrock impulse
-        if !other_entity.has_passengers() && entity.is_pushable() {
-            other_entity.push_back_by(push);
+        // the pusher's own half stays off the Bedrock impulse.
+        if !other_entity.has_passengers() && entity.is_pushable() && entity.apply_push_impulse(push)
+        {
+            other_entity.velocity_dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -3339,22 +3365,6 @@ impl Entity {
         old
     }
 
-    /// Vanilla `Entity.push(Vec3)`. A player's pushes are also kept apart for Bedrock,
-    /// whose client doesn't predict them.
-    pub fn push_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-        if self.entity_type == &EntityType::PLAYER {
-            self.push_impulse.store(self.push_impulse.load() + impulse);
-        }
-    }
-
-    /// `push_by` on the pusher in its own `pushEntities`, which stays off the Bedrock impulse.
-    pub fn push_back_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-    }
-
     /// [`EntityBase::known_movement`] for callers holding only the base entity.
     pub fn known_movement(&self) -> Vector3<f64> {
         self.world
@@ -4448,6 +4458,12 @@ impl Entity {
         self.sneaking.load(Ordering::Relaxed)
     }
 
+    /// Vanilla `Entity.isDescending` uses the Shift input flag.
+    #[must_use]
+    pub fn is_descending(&self) -> bool {
+        self.is_sneaking()
+    }
+
     #[must_use]
     pub fn is_swimming(&self) -> bool {
         self.swimming.load(Ordering::Relaxed)
@@ -5488,7 +5504,7 @@ impl Entity {
         Vector3::new(pos.x, pos.y + self.get_eye_height(), pos.z)
     }
 
-    /// No visual-blocking block between the two eye positions (matching vanilla `ClipContext.Block.VISUAL`).
+    /// No colliding block between the two eye positions (vanilla's default sight check).
     #[must_use]
     pub fn has_line_of_sight(&self, other: &Self) -> bool {
         let from = self.get_eye_pos();
@@ -5502,7 +5518,7 @@ impl Entity {
             .clip(&pumpkin_world::clip::ClipContext::new(
                 from,
                 to,
-                pumpkin_world::clip::ClipBlock::Visual,
+                pumpkin_world::clip::ClipBlock::Collider,
                 pumpkin_world::clip::ClipFluid::None,
             ))
             .is_miss

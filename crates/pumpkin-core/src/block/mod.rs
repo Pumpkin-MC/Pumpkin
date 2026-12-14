@@ -107,6 +107,16 @@ pub trait BlockBehaviour: Send + Sync {
         true
     }
 
+    /// Called before loot callbacks on destructive explosions. A block can commit
+    /// its own removal here if teardown depends on the outgoing block entity.
+    fn remove_on_explosion(
+        &self,
+        _args: &ExplodeArgs<'_>,
+        _state: BlockStateId,
+    ) -> ExplosionRemoval {
+        ExplosionRemoval::Default
+    }
+
     fn explode(&self, _args: ExplodeArgs<'_>) {}
 
     /// Handles the block event, which is an event specific to a block with an integer ID and data.
@@ -321,6 +331,15 @@ pub struct OnEntityStepArgs<'a> {
     pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
     pub below_supporting_block: bool,
+}
+
+pub enum ExplosionRemoval {
+    /// Let the explosion remove the block after computing its drops.
+    Default,
+    /// The original block is gone. Keep its drops and any replacement.
+    Removed,
+    /// The original block changed before removal. Discard its drops.
+    Skip,
 }
 
 pub struct ExplodeArgs<'a> {

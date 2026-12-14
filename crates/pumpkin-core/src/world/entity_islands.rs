@@ -21,6 +21,7 @@ use crate::entity::{
     DelayedLeash, EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity,
     vehicle::minecart::AbstractMinecart, velocity_transfer::PUSH_STRENGTH,
 };
+use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
@@ -31,12 +32,11 @@ use crate::plugin::api::events::{
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
 };
-use crate::plugin::server::packet::PacketSentEvent;
-use crate::server::Server;
+use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
 use crate::world::World;
 
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
-const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
+pub(crate) const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
@@ -137,8 +137,7 @@ impl Schedule {
 /// so the tick runs in list order.
 // TODO: more events fire during entity ticks, e.g. the damage and explosion events.
 #[must_use]
-pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
-    let plugins = &server.plugin_manager;
+pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
@@ -154,6 +153,16 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+}
+
+pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+    plugins.has_handlers::<BlockPhysicsEvent>()
+}
+
+/// Block effects another entity can trigger, and any notifications around the owner.
+pub struct PassiveBlockWrites {
+    pub blocks: BoundingBox,
+    pub notification_radius: f64,
 }
 
 /// What one entity can read or change next tick.
@@ -515,6 +524,7 @@ pub(crate) fn prune_block_writes(
     world: &World,
     reaches: &mut [TickReach],
     checks: &[BlockWriteCheck],
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<()> {
     if reaches.iter().any(|reach| reach.global) {
         return Some(());
@@ -557,6 +567,15 @@ pub(crate) fn prune_block_writes(
         .filter_map(|(slot, active)| active.then_some(slot))
         .collect();
     let mut query = Query::new(candidates.len());
+    for (_, writes) in passive_writes {
+        contacts.for_each_overlapping(&mut query, &writes.blocks, &mut budget, |candidate| {
+            let slot = candidates[candidate];
+            if !active[slot] {
+                active[slot] = true;
+                pending.push_back(slot);
+            }
+        })?;
+    }
     while let Some(slot) = pending.pop_front() {
         let Some(writes) = reaches[slot].block_writes else {
             continue;
@@ -730,6 +749,19 @@ pub fn partition(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
 ) -> Option<Islands> {
+    partition_with_passive_writes(nodes, idle_entities, players, &[])
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the partition shares one budget across its spatial passes"
+)]
+pub(crate) fn partition_with_passive_writes(
+    nodes: &[(i32, TickReach)],
+    idle_entities: &[(i32, BoundingBox)],
+    players: &[(i32, BoundingBox)],
+    passive_writes: &[(i32, PassiveBlockWrites)],
+) -> Option<Islands> {
     if nodes.iter().any(|(_, reach)| reach.global) {
         return None;
     }
@@ -775,7 +807,7 @@ pub fn partition(
         .enumerate()
         .filter_map(|(slot, (_, reach))| reach.block_writes.map(|writes| (slot, writes)))
         .collect();
-    if !writers.is_empty() {
+    if !writers.is_empty() || !passive_writes.is_empty() {
         let mut block_grid = Grid::default();
         for (slot, (_, reach)) in nodes.iter().enumerate() {
             block_grid.insert(slot, reach.block_reads, &mut budget)?;
@@ -783,6 +815,48 @@ pub fn partition(
         let mut query = Query::new(sets.len());
         for (slot, writes) in writers {
             block_grid.union_overlapping(&mut sets, &mut query, slot, &writes, &mut budget)?;
+        }
+        // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
+        let mut passive_grid = Grid::default();
+        let mut owners = Vec::with_capacity(passive_writes.len());
+        let mut passive_query = Query::new(passive_writes.len());
+        for (id, writes) in passive_writes {
+            let slot = *slots.get(id)?;
+            block_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                &mut budget,
+            )?;
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                &mut budget,
+            )?;
+            let notifications = entity_grid
+                .boxes
+                .get(slot)?
+                .expand_all(writes.notification_radius);
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &notifications,
+                &mut budget,
+            )?;
+            passive_grid.for_each_overlapping(
+                &mut passive_query,
+                &writes.blocks,
+                &mut budget,
+                |other| {
+                    sets.union(slot, owners[other]);
+                },
+            )?;
+            passive_grid.insert(owners.len(), writes.blocks, &mut budget)?;
+            owners.push(slot);
         }
     }
 
@@ -1110,6 +1184,7 @@ impl DisjointSets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Server;
     use crate::{
         entity::{Entity, ai::test_support, r#type::from_type},
         plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
@@ -1183,7 +1258,7 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-            assert!(!plugins_observe_entity_ticks(&server));
+            assert!(!plugins_observe_entity_ticks(&server.plugin_manager));
 
             for index in 0..MIN_PARALLEL_ENTITIES {
                 let chunk = force_separated_chunk(&world, index);
@@ -1270,7 +1345,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
-        assert!(!plugins_observe_entity_ticks(&server));
+        assert!(!plugins_observe_entity_ticks(&server.plugin_manager));
         server
             .plugin_manager
             .register_blocking::<PacketSentEvent, _>(
@@ -1278,10 +1353,36 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-        assert!(plugins_observe_entity_ticks(&server));
+        assert!(plugins_observe_entity_ticks(&server.plugin_manager));
         server.stop();
         server.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn block_physics_listener_requires_serial_passive_writes() {
+        use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+        use std::sync::Arc;
+
+        struct PhysicsHandler;
+        impl EventRwHandler<BlockPhysicsEvent> for PhysicsHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<crate::server::Server>,
+                _event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let plugins = PluginManager::new(Vec::new());
+        assert!(!plugins_observe_passive_block_writes(&plugins));
+        plugins.register_blocking::<BlockPhysicsEvent, _>(
+            Arc::new(PhysicsHandler),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(plugins_observe_passive_block_writes(&plugins));
     }
 
     #[test]
@@ -1640,6 +1741,35 @@ mod tests {
         assert!(partition(&nodes, &[], &[]).is_none());
     }
 
+    #[test]
+    fn passive_block_writes_join_attackers_to_remote_readers_and_writers()
+    -> Result<(), &'static str> {
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 100.0, 0.0),
+            node(12, 500.0, 0.0),
+            node(13, 900.0, 1.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0)), (21, cube(901.0, 1.0))];
+        let writes = [(20, cube(100.0, 2.0)), (21, cube(102.0, 1.0))].map(|(id, blocks)| {
+            (
+                id,
+                PassiveBlockWrites {
+                    blocks,
+                    notification_radius: 0.0,
+                },
+            )
+        });
+        assert_eq!(
+            islands(&nodes, &idle, &[]),
+            [vec![0], vec![1], vec![2], vec![3]]
+        );
+        let planned = partition_with_passive_writes(&nodes, &idle, &[], &writes)
+            .ok_or("ordinary writes exceed the budget")?;
+        assert_eq!(planned.islands, [vec![0, 1, 3], vec![2]]);
+        Ok(())
+    }
+
     fn assert_box(actual: &BoundingBox, expected: &BoundingBox) {
         assert_eq!((actual.min, actual.max), (expected.min, expected.max));
     }
@@ -1776,7 +1906,8 @@ mod tests {
             prune_block_writes(
                 &world,
                 &mut reaches,
-                &[BlockWriteCheck::Contact, BlockWriteCheck::Unconditional]
+                &[BlockWriteCheck::Contact, BlockWriteCheck::Unconditional],
+                &[],
             )
             .is_none()
         );
@@ -1853,6 +1984,7 @@ mod tests {
                 BlockWriteCheck::Unconditional,
                 BlockWriteCheck::Contact,
             ],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(
@@ -1889,6 +2021,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_some());
@@ -1902,6 +2035,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_some());
@@ -1910,6 +2044,7 @@ mod tests {
             &world,
             std::slice::from_mut(&mut reach),
             &[BlockWriteCheck::Contact],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reach.block_writes.is_none());
@@ -1981,8 +2116,13 @@ mod tests {
         };
         assert_eq!(partitioned(&original), [vec![0, 1]]);
         let prune = |reaches: &mut [TickReach]| {
-            prune_block_writes(&world, reaches, &[check, BlockWriteCheck::Unconditional])
-                .ok_or("unexpected pruning budget exhaustion")
+            prune_block_writes(
+                &world,
+                reaches,
+                &[check, BlockWriteCheck::Unconditional],
+                &[],
+            )
+            .ok_or("unexpected pruning budget exhaustion")
         };
         let mut reaches = original.clone();
         prune(&mut reaches)?;
@@ -2009,6 +2149,7 @@ mod tests {
                 BlockWriteCheck::Unconditional,
                 BlockWriteCheck::Unconditional,
             ],
+            &[],
         )
         .ok_or("unexpected pruning budget exhaustion")?;
         assert!(reaches[0].block_writes.is_some());

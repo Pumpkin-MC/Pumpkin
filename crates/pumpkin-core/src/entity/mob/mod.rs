@@ -603,13 +603,13 @@ impl MobEntity {
         }
         mob.custom_server_ai_step(caller);
 
-        {
+        if mob.ticks_move_control() {
             let mut move_control = self
                 .move_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             move_control.tick(mob);
-        };
+        }
 
         if mob.ticks_look_control() {
             let mut look_control = self
@@ -619,10 +619,14 @@ impl MobEntity {
             look_control.tick(mob);
         }
 
-        self.jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick(mob);
+        if mob.ticks_jump_control() {
+            self.jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick(mob);
+        } else {
+            mob.tick_jump_control(false);
+        }
     }
 
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
@@ -1005,22 +1009,7 @@ impl MobEntity {
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.brain_attack_target_filter.is_some() {
-            if target
-                .as_ref()
-                .is_some_and(|target| !self.accepts_target(target.as_ref()))
-            {
-                return;
-            }
-            let mut slot = self
-                .brain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !self.living_entity.entity.is_removed()
-                && let Some(brain) = slot.as_mut()
-            {
-                brain.attack_target_is_plugin_override = target.is_some();
-                brain.set_optional(types::ATTACK_TARGET, target);
-            }
+            self.set_brain_target_if(target, |_| true);
         } else {
             *self
                 .target
@@ -1028,6 +1017,32 @@ impl MobEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 target.as_ref().map(Arc::downgrade);
         }
+    }
+
+    fn set_brain_target_if(
+        &self,
+        target: Option<Arc<dyn EntityBase>>,
+        owns_target: impl FnOnce(&Brain) -> bool,
+    ) -> bool {
+        if target
+            .as_ref()
+            .is_some_and(|target| !self.accepts_target(target.as_ref()))
+        {
+            return false;
+        }
+        let mut slot = self
+            .brain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.living_entity.entity.is_removed()
+            && let Some(brain) = slot.as_mut()
+            && owns_target(brain)
+        {
+            brain.attack_target_is_plugin_override = target.is_some();
+            brain.set_optional(types::ATTACK_TARGET, target);
+            return true;
+        }
+        false
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
@@ -2086,6 +2101,13 @@ pub trait Mob: EntityBase + Send + Sync {
         self.mob_metadata().map(|m| m.to_bedrock_actor_data())
     }
 
+    /// Current properties for a new Bedrock observer, indexed by the login schema.
+    fn mob_bedrock_properties(
+        &self,
+    ) -> pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData {
+        pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData::default()
+    }
+
     fn get_trading_player(&self) -> Option<Arc<Player>> {
         None
     }
@@ -2326,9 +2348,26 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn before_mob_ai_step(&self) {}
 
+    /// Returns false while an entity's required world data is still loading.
+    fn prepare_mob_tick(&self) -> bool {
+        true
+    }
+
     fn mob_ai_step(&self) {}
 
     fn ticks_navigation(&self) -> bool {
+        true
+    }
+
+    fn ticks_move_control(&self) -> bool {
+        true
+    }
+
+    fn ticks_jump_control(&self) -> bool {
+        true
+    }
+
+    fn mob_accepts_push_impulses(&self) -> bool {
         true
     }
 
@@ -2416,6 +2455,16 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn has_global_tick_reach(&self) -> bool {
+        false
+    }
+
+    /// Remote writes another entity can trigger, even while this mob is idle.
+    fn passive_block_writes(&self) -> Option<crate::world::entity_islands::PassiveBlockWrites> {
+        None
+    }
+
+    /// Plugin listeners that can act outside this mob's planned reach.
+    fn requires_serial_tick(&self, _plugins: &crate::plugin::PluginManager) -> bool {
         false
     }
 
@@ -2578,7 +2627,11 @@ pub trait Mob: EntityBase + Send + Sync {
     fn on_attack(&self, _target: &dyn EntityBase) {}
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
-        self.get_mob_entity().try_attack(self.get_entity(), target)
+        // Damage attribution needs the living attacker, not just its entity data.
+        let attacker = self
+            .get_mob()
+            .map_or(self.get_entity() as &dyn EntityBase, |mob| mob);
+        self.get_mob_entity().try_attack(attacker, target)
     }
 
     /// Called on a melee attacker when `defender` blocks the hit with an item (e.g. a shield).
@@ -2623,6 +2676,21 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Returns true when the mob handles its own death animation and removal.
+    fn mob_tick_death(&self, _death_time: u8) -> bool {
+        false
+    }
+
+    /// Number of death-animation ticks during which travel continues.
+    fn mob_death_animation_ticks(&self) -> u8 {
+        20
+    }
+
+    /// Emits the death vibration before loot, then broadcasts the death status.
+    fn emits_entity_die_game_event(&self) -> bool {
+        false
     }
 
     /// Lets a mob replace the default knockback; true when it applied its own.
@@ -3055,18 +3123,42 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Set or clear the mob's target through `EntityTargetEvent`.
-    /// Returns `false` when a plugin cancelled the change.
+    /// Returns `false` if a listener vetoes, invalidates or supersedes the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        let previous = if mob.brain_attack_target_filter.is_some() {
-            mob.stored_target()
+        let (previous, owner) = if mob.brain_attack_target_filter.is_some() {
+            let mut slot = mob
+                .brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(brain) = slot.as_mut() else {
+                return false;
+            };
+            (
+                brain.get(types::ATTACK_TARGET).cloned(),
+                Some((brain.identity(), brain.attack_target_revision())),
+            )
         } else {
-            mob.get_target()
+            (mob.get_target(), None)
         };
-        let previous_id = previous.map(|target| target.get_entity().entity_id);
+        let previous_id = previous
+            .as_ref()
+            .map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };
+        if let Some((owner, revision)) = owner {
+            // A synchronous listener can replace the Brain or set a newer target.
+            return mob.set_brain_target_if(target, |brain| {
+                brain.has_identity(&owner)
+                    && brain.attack_target_revision() == revision
+                    && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
+                        (None, None) => true,
+                        (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                        _ => false,
+                    }
+            });
+        }
         self.apply_mob_target(target);
         true
     }
@@ -3559,7 +3651,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
 
         mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() {
+        if mob_entity.living_entity.entity.is_removed() || !self.prepare_mob_tick() {
             return;
         }
 
@@ -3955,7 +4047,12 @@ mod tests {
                 match self.calls.fetch_add(1, Ordering::Relaxed) {
                     0 => event.cancelled = true,
                     1 => event.target_id = Some(self.redirect_to.get_entity().entity_id),
-                    2 => self.actor.0.set_target(Some(self.redirect_to.clone())),
+                    2 | 5 => self.actor.0.set_target(Some(self.redirect_to.clone())),
+                    3 | 6 => self.actor.0.set_target(None),
+                    7 => {
+                        self.actor.0.set_target(None);
+                        self.actor.0.set_target(Some(self.redirect_to.clone()));
+                    }
                     _ => {
                         let mut replacement = Brain::default();
                         replacement.register_memory(types::ATTACK_TARGET.id());
@@ -3982,6 +4079,7 @@ mod tests {
         let actor = Arc::new(BrainMob(body));
         let candidate = zombie(&world, 64.0);
         let candidate_id = candidate.get_entity().entity_id;
+        let proposed = candidate.clone();
         let redirected = zombie(&world, 64.0);
         let redirect_to = redirected.get_entity().entity_id;
         world.add_entity_silent(redirected.clone());
@@ -4042,11 +4140,32 @@ mod tests {
         });
         actor.0.set_target(None);
         actor.0.tick_brain(actor.as_ref());
-        assert_eq!(listener.calls.load(Ordering::Relaxed), 4);
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert!(brain.get(types::ATTACK_TARGET).is_none());
+            assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&9));
+        });
+        actor.0.tick_brain(actor.as_ref());
+        assert_eq!(listener.calls.load(Ordering::Relaxed), 5);
         actor.0.with_brain(actor.as_ref(), |brain| {
             assert_eq!(brain.get(types::LAST_SLEPT), Some(&123));
             assert!(brain.get(types::ATTACK_TARGET).is_none());
         });
+        // Creaking gaze changes its target synchronously, outside the Brain tick.
+        let try_change = || {
+            assert!(!actor.set_mob_target(Some(proposed.clone()), TargetReason::ClosestEntity));
+            actor
+                .0
+                .stored_target()
+                .map(|target| target.get_entity().entity_id)
+        };
+        assert_eq!(try_change(), Some(redirect_to));
+        actor.0.set_target(None);
+        assert_eq!(try_change(), None);
+        actor.0.set_target(Some(listener.redirect_to.clone()));
+        assert_eq!(try_change(), Some(redirect_to));
+        actor.0.set_target(None);
+        assert_eq!(try_change(), None);
+        assert_eq!(listener.calls.load(Ordering::Relaxed), 9);
         server.shutdown().await;
         Ok(())
     }
