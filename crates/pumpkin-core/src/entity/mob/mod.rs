@@ -2399,6 +2399,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn on_jump_from_ground(&self) {}
 
+    /// Vanilla `jumpInLiquid`. Only fluids above the jump threshold count.
+    fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, _only_lava: bool) {
+        velocity.y += self.fluid_jump_velocity();
+    }
+
     fn travel_in_water(&self, caller: &dyn EntityBase, gravity: f64, falling: bool) {
         self.get_mob_entity()
             .living_entity
@@ -2639,6 +2644,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
+    /// See [`EntityBase::push`].
+    fn mob_push(&self, entity: &dyn EntityBase) {
+        crate::entity::push_entity(self, entity);
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2772,6 +2782,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_bucketable(&self) -> Option<&dyn crate::entity::bucketable::Bucketable> {
+        None
+    }
+
+    fn as_cube_mob(&self) -> Option<&dyn cube_mob::CubeMob> {
         None
     }
 
@@ -3462,6 +3476,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         Some(self)
     }
 
+    fn on_remove(&self, _reason: crate::entity::RemovalReason) {
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::split_on_removal(cube);
+        }
+    }
+
     fn on_started_riding(&self) {
         self.mob_on_started_riding();
     }
@@ -3492,6 +3512,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn support_quad_leash_as_holder(&self) -> bool {
         self.mob_support_quad_leash_as_holder()
+    }
+
+    fn push(&self, entity: &dyn EntityBase) {
+        self.mob_push(entity);
     }
 
     fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
@@ -3807,6 +3831,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         if let Some(neutral) = self.as_neutral() {
             neutral.write_anger_nbt(nbt);
         }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::write_cube_mob_nbt(cube, nbt);
+        }
         self.mob_write_nbt(nbt);
     }
 
@@ -3827,6 +3854,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if let Some(neutral) = self.as_neutral() {
             neutral.read_anger_nbt(nbt);
+        }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::read_cube_mob_nbt(cube, nbt);
         }
         self.mob_read_nbt(nbt);
     }

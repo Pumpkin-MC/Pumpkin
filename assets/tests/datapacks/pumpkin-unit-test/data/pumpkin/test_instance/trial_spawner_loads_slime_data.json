@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:trial_spawner_loads_slime_data",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}
