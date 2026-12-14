@@ -430,41 +430,47 @@ impl WitherEntity {
         }
     }
 
+    fn tick_spawn_charge(&self, invul: i32, tick_count: i32) {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let new_count = invul - 1;
+        let progress = (1.0 - (new_count as f32) / INVULNERABLE_TICKS as f32).clamp(0.0, 1.0);
+        self.bossbar_progress.store(progress);
+
+        if new_count <= 0 {
+            let pos = entity.pos.load();
+            let eye_y = pos.y + entity.get_eye_height();
+            world.explode_from(
+                self,
+                Vector3::new(pos.x, eye_y, pos.z),
+                7.0,
+                ExplosionInteraction::Mob,
+            );
+
+            if !entity.silent.load(Ordering::Relaxed) {
+                world.sync_global_world_event(
+                    WorldEvent::SoundWitherBossSpawn,
+                    entity.block_pos.load(),
+                    0,
+                );
+            }
+        }
+
+        self.set_invulnerable_ticks(new_count);
+        if tick_count % 10 == 0 {
+            self.mob_entity.living_entity.heal_naturally(10.0);
+        }
+    }
+
     fn tick_wither(&self) {
         let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
         let invul = self.get_invulnerable_ticks();
         let tick_count = entity.tick_count.load(Ordering::Relaxed);
 
         if invul > 0 {
-            let new_count = invul - 1;
-            let progress = (1.0 - (new_count as f32) / INVULNERABLE_TICKS as f32).clamp(0.0, 1.0);
-            self.bossbar_progress.store(progress);
-
-            if new_count <= 0 {
-                let pos = entity.pos.load();
-                let eye_y = pos.y + entity.get_eye_height();
-                world.explode_from(
-                    self,
-                    Vector3::new(pos.x, eye_y, pos.z),
-                    7.0,
-                    ExplosionInteraction::Mob,
-                );
-
-                if !entity.silent.load(Ordering::Relaxed) {
-                    world.sync_global_world_event(
-                        WorldEvent::SoundWitherBossSpawn,
-                        entity.block_pos.load(),
-                        0,
-                    );
-                }
-            }
-
-            self.set_invulnerable_ticks(new_count);
-            if tick_count % 10 == 0 {
-                self.mob_entity.living_entity.heal_naturally(10.0);
-            }
+            self.tick_spawn_charge(invul, tick_count);
         } else {
+            let world = entity.world.load();
             let living = &self.mob_entity.living_entity;
 
             // Side heads attack logic
@@ -684,10 +690,10 @@ impl Mob for WitherEntity {
 
     fn post_tick(&self) {
         let entity = &self.mob_entity.living_entity.entity;
-        if !self.mob_entity.living_entity.is_alive() {
-            self.remove_all_bossbar();
-        } else {
+        if self.mob_entity.living_entity.is_alive() {
             self.update_bossbar(&entity.world.load(), self.bossbar_progress.load());
+        } else {
+            self.remove_all_bossbar();
         }
     }
 

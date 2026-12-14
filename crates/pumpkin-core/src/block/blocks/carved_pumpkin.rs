@@ -59,7 +59,7 @@ impl SummonPattern {
                             if up == forwards || up == forwards.opposite() {
                                 continue;
                             }
-                            let pattern = SummonPattern {
+                            let pattern = Self {
                                 rows,
                                 origin: test_pos,
                                 forwards,
