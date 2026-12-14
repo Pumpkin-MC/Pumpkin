@@ -10,6 +10,7 @@ use super::{Controls, Goal};
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::{Mob, guardian::GuardianState};
+use crate::plugin::api::events::entity::entity_target::TargetReason;
 
 const ATTACK_TIME: i32 = 80;
 const ELDER_ATTACK_TIME: i32 = 60;
@@ -28,6 +29,7 @@ pub struct GuardianAttackGoal {
     state: Arc<GuardianState>,
     elder: bool,
     attack_time: i32,
+    finished: bool,
 }
 
 impl GuardianAttackGoal {
@@ -37,6 +39,7 @@ impl GuardianAttackGoal {
             state,
             elder,
             attack_time: 0,
+            finished: false,
         }
     }
 
@@ -46,6 +49,12 @@ impl GuardianAttackGoal {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .look_at_entity_with_range(target, 90.0, 90.0);
+    }
+
+    fn finish(&mut self, mob: &dyn Mob) {
+        // A plugin can retain or replace the target. The next beam still needs a full charge.
+        self.finished = true;
+        mob.set_mob_target(None, TargetReason::ForgotTarget);
     }
 
     fn hit(&self, mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
@@ -78,6 +87,9 @@ impl Goal for GuardianAttackGoal {
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        if self.finished {
+            return false;
+        }
         let entity = mob.get_entity();
         mob.get_mob_entity().get_target().is_some_and(|target| {
             is_living(target.as_ref())
@@ -91,6 +103,7 @@ impl Goal for GuardianAttackGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
+        self.finished = false;
         self.attack_time = -WARMUP_TICKS;
         let mob_entity = mob.get_mob_entity();
         mob_entity.steered().navigator().stop();
@@ -102,7 +115,9 @@ impl Goal for GuardianAttackGoal {
 
     fn stop(&mut self, mob: &dyn Mob) {
         self.state.set_attack_target(mob.get_entity(), 0);
-        mob.get_mob_entity().set_target(None);
+        if !self.finished {
+            self.finish(mob);
+        }
         self.state.stroll_trigger.store(true, Relaxed);
     }
 
@@ -111,6 +126,9 @@ impl Goal for GuardianAttackGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
+        if self.finished {
+            return;
+        }
         let mob_entity = mob.get_mob_entity();
         let Some(target) = mob_entity.get_target() else {
             return;
@@ -118,10 +136,13 @@ impl Goal for GuardianAttackGoal {
         mob_entity.steered().navigator().stop();
         Self::look_at(mob, &target);
         if !mob.has_line_of_sight(target.get_entity()) {
-            mob_entity.set_target(None);
+            self.finish(mob);
             return;
         }
 
+        if self.attack_time >= 0 && !self.state.has_active_attack_target() {
+            self.attack_time = -WARMUP_TICKS;
+        }
         self.attack_time += 1;
         let entity = mob.get_entity();
         let duration = if self.elder {
@@ -141,7 +162,7 @@ impl Goal for GuardianAttackGoal {
             }
         } else if self.attack_time >= duration {
             self.hit(mob, &target);
-            mob_entity.set_target(None);
+            self.finish(mob);
         }
     }
 

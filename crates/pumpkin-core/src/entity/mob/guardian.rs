@@ -48,9 +48,6 @@ const GUARDIAN_PREY: TargetMatch = TargetMatch::AnyOf(&[
     &EntityType::AXOLOTL,
 ]);
 
-const GUARDIANS: TargetMatch =
-    TargetMatch::AnyOf(&[&EntityType::GUARDIAN, &EntityType::ELDER_GUARDIAN]);
-
 /// Vanilla `GuardianAttackSelector`: nothing within 3 blocks.
 fn outside_melee_range(hunter: &dyn Mob, target: &LivingEntity, _world: &World) -> bool {
     let hunter_pos = hunter.get_mob_entity().living_entity.entity.pos.load();
@@ -78,6 +75,10 @@ impl GuardianState {
         if self.moving.swap(moving, Relaxed) != moving {
             entity.set_synced_data(tracked_data::guardian::DATA_ID_MOVING, moving);
         }
+    }
+
+    pub fn has_active_attack_target(&self) -> bool {
+        self.attack_target.load(Relaxed) != 0
     }
 
     /// `0` clears the beam.
@@ -156,7 +157,11 @@ impl GuardianEntity {
             goal_selector.add_goal(
                 8,
                 Box::new(LookAtEntityGoal::matching(
-                    mob_weak, GUARDIANS, 12.0, 0.01, false,
+                    mob_weak,
+                    TargetMatch::GUARDIAN_LIKE,
+                    12.0,
+                    0.01,
+                    false,
                 )),
             );
             goal_selector.add_goal(9, Box::new(RandomLookAroundGoal::default()));
@@ -219,6 +224,20 @@ impl Mob for GuardianEntity {
         &self.mob_entity
     }
 
+    fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        // A plugin can redirect a target drop straight to another living entity.
+        let locked = self.state.attack_target.load(Relaxed);
+        if locked != 0
+            && target
+                .as_ref()
+                .is_some_and(|next| next.get_entity().entity_id != locked)
+            && self.mob_entity.stored_target().is_some()
+        {
+            self.state.set_attack_target(self.get_entity(), 0);
+        }
+        self.mob_entity.set_target(target);
+    }
+
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         level.world().is_unobstructed(self.get_entity())
     }
@@ -274,7 +293,7 @@ impl Mob for GuardianEntity {
             entity.on_ground.store(false, Relaxed);
             entity.velocity_dirty.store(true, Relaxed);
         }
-        if self.state.attack_target.load(Relaxed) != 0 {
+        if self.state.has_active_attack_target() {
             entity.yaw.store(entity.head_yaw.load());
         }
     }
