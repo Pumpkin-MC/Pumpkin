@@ -1,6 +1,7 @@
 use crate::ClientPacket;
 use crate::VarInt;
 use crate::ser::NetworkWriteExt;
+use pumpkin_data::data_component_impl::InteractAnimationImpl;
 use pumpkin_data::packet::clientbound::play::{ANIMATE, SWING_ANIMATION};
 use pumpkin_macros::java_packet;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -58,6 +59,7 @@ impl ClientPacket for CEntityAnimation {
 pub struct CSwingArm {
     pub entity_id: VarInt,
     pub off_hand: bool,
+    animation: InteractAnimationImpl,
 }
 
 impl CSwingArm {
@@ -66,7 +68,14 @@ impl CSwingArm {
         Self {
             entity_id,
             off_hand,
+            animation: InteractAnimationImpl::DEFAULT,
         }
+    }
+
+    #[must_use]
+    pub const fn with_animation(mut self, animation: InteractAnimationImpl) -> Self {
+        self.animation = animation;
+        self
     }
 }
 
@@ -89,9 +98,11 @@ impl ClientPacket for CSwingArm {
         write.write_var_int(&self.entity_id)?;
         if *version >= JavaMinecraftVersion::V_26_3 {
             write.write_var_int(&VarInt(i32::from(self.off_hand)))?;
-            // The swing animation of the held item, whacking for 6 ticks is the default one
-            write.write_var_int(&VarInt(1))?;
-            write.write_var_int(&VarInt(6))?;
+            crate::codec::data_component::write_swing_animation(
+                &mut write,
+                self.animation.animation_type,
+                self.animation.duration.max(0),
+            )?;
         } else if self.off_hand {
             write.write_u8(Animation::SwingOffhand as u8)?;
         } else {
@@ -108,4 +119,67 @@ pub enum Animation {
     SwingOffhand,
     CriticalEffect,
     MagicCriticaleffect,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CSwingArm, ClientPacket, InteractAnimationImpl, JavaMinecraftVersion, VarInt};
+    use crate::ser::NetworkReadExt;
+    use pumpkin_data::data_component_impl::SwingAnimationType;
+
+    #[test]
+    fn writes_swing_animation_fields_in_26_3() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = VarInt(300);
+        let cases = [
+            (
+                CSwingArm::new(entity, false).with_animation(InteractAnimationImpl {
+                    animation_type: SwingAnimationType::None,
+                    duration: 0,
+                }),
+                0,
+                0,
+                0,
+            ),
+            (CSwingArm::new(entity, false), 0, 1, 6),
+            (
+                CSwingArm::new(entity, true).with_animation(InteractAnimationImpl {
+                    animation_type: SwingAnimationType::Stab,
+                    duration: 130,
+                }),
+                1,
+                2,
+                130,
+            ),
+        ];
+
+        for (packet, hand, animation, duration) in cases {
+            let mut payload = Vec::new();
+            packet.write_packet_data(&mut payload, &JavaMinecraftVersion::V_26_3)?;
+            let mut input = payload.as_slice();
+            assert_eq!(input.get_var_int()?, entity);
+            assert_eq!(input.get_var_int()?.0, hand);
+            assert_eq!(input.get_var_int()?.0, animation);
+            assert_eq!(input.get_var_int()?.0, duration);
+            assert!(input.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn writes_legacy_swing_arm_fields() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = VarInt(300);
+        for (off_hand, animation_id) in [(false, 0), (true, 3)] {
+            let packet = CSwingArm::new(entity, off_hand).with_animation(InteractAnimationImpl {
+                animation_type: SwingAnimationType::Stab,
+                duration: 130,
+            });
+            let mut payload = Vec::new();
+            packet.write_packet_data(&mut payload, &JavaMinecraftVersion::V_26_2)?;
+            let mut input = payload.as_slice();
+            assert_eq!(input.get_var_int()?, entity);
+            assert_eq!(input.get_u8()?, animation_id);
+            assert!(input.is_empty());
+        }
+        Ok(())
+    }
 }

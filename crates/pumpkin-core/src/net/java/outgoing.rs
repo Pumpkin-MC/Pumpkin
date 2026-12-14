@@ -77,6 +77,8 @@ pub enum Completion {
 
 /// What a [`Transform`] decided for its packet.
 pub struct Transformed {
+    /// Called before framing, with the number of frames that fit the byte budget.
+    pub on_reserved: Option<Box<dyn FnOnce(usize) + Send>>,
     /// The packet to send; `None` drops it.
     pub packet: Option<Bytes>,
     /// Packets to send right after it, already in the client's format. Sent even
@@ -327,6 +329,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
     let Transformed {
+        on_reserved,
         packet: data,
         extras,
     } = tokio::select! {
@@ -359,11 +362,16 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }));
         return Some(());
     }
+
+    let start = ready.len();
     if let Some(data) = data {
         // A bigger replacement counts its growth, under the same limit.
         let growth = data.len().saturating_sub(packet.reserved);
         if growth > 0 && reserve(growth, ctx).is_none() {
             packet.discard(ctx);
+            if let Some(done) = on_reserved {
+                done(0);
+            }
             return Some(());
         }
         packet.reserved += growth;
@@ -387,6 +395,9 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             completion: None,
             chunk_batch: None,
         });
+    }
+    if let Some(done) = on_reserved {
+        done(ready.len() - start);
     }
     Some(())
 }
@@ -1036,6 +1047,7 @@ mod tests {
                 // A plugin call yields to the runtime before it answers.
                 tokio::task::yield_now().await;
                 Transformed {
+                    on_reserved: None,
                     packet: packet.map(Bytes::from_static),
                     extras: extras
                         .iter()
@@ -1113,6 +1125,7 @@ mod tests {
                     let _ = entered_tx.send(());
                     let _ = release_rx.await;
                     Transformed {
+                        on_reserved: None,
                         packet: Some(data),
                         extras: vec![Bytes::from_static(&[6])],
                     }
@@ -1302,6 +1315,7 @@ mod tests {
                         Box::pin(async move {
                             assert_eq!(data.as_ref(), &[end_id, expected_count]);
                             Transformed {
+                                on_reserved: None,
                                 packet: Some(data),
                                 extras: Vec::new(),
                             }
@@ -1525,6 +1539,7 @@ mod tests {
                         let _ = started_tx.send(());
                         let _ = release_rx.await;
                         Transformed {
+                            on_reserved: None,
                             packet: None,
                             extras: Vec::new(),
                         }
@@ -1583,6 +1598,7 @@ mod tests {
             Box::pin(async move {
                 seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
                 Transformed {
+                    on_reserved: None,
                     packet: Some(Bytes::from_static(&[1])),
                     extras: Vec::new(),
                 }

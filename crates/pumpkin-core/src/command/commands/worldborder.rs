@@ -16,6 +16,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::world::border::MAX_SIZE;
 
 const DESCRIPTION: &str = "Manages the world border.";
 const PERMISSION: &str = "minecraft:command.worldborder";
@@ -32,7 +33,6 @@ const ERROR_TOO_SMALL: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_SMALL,
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_SMALL,
 );
-const MAX_SIZE: f64 = 5.999_997e7;
 
 const ERROR_TOO_BIG: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_BIG,
@@ -65,17 +65,23 @@ const ERROR_SAME_DAMAGE_AMOUNT: CommandErrorType<0> = CommandErrorType::new(
 fn set_size(
     source: &CommandSource,
     distance: f64,
-    time_in_ticks: i64,
+    ticks: Option<i64>,
+    is_add: bool,
 ) -> Result<i32, CommandSyntaxError> {
     let world = source.world().clone();
-    let (current, diff) = {
+    let (current, distance, time_in_ticks) = {
         let mut border = world
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = border.new_diameter;
+        let current = border.current_diameter();
+        let (distance, ticks) = if is_add {
+            border.added_diameter(distance, ticks)
+        } else {
+            (distance, ticks)
+        };
 
-        if (current - distance).abs() < f64::EPSILON {
+        if current == distance {
             return Err(ERROR_SAME_SIZE.create_without_context());
         }
         if distance < 1.0 {
@@ -87,10 +93,8 @@ fn set_size(
             );
         }
 
-        let speed = (time_in_ticks > 0).then_some(time_in_ticks);
-
-        border.set_diameter(&world, distance, speed);
-        (current, (distance - current) as i32)
+        border.set_diameter(&world, distance, ticks);
+        (current, distance, border.speed)
     };
 
     let formatted_distance = format!("{distance:.1}");
@@ -132,7 +136,7 @@ fn set_size(
         );
     }
 
-    Ok(diff)
+    Ok((distance - current) as i32)
 }
 
 fn set_center(source: &CommandSource, center: Vector2<f64>) -> Result<i32, CommandSyntaxError> {
@@ -177,13 +181,13 @@ fn get_size(source: &CommandSource) -> Result<i32, CommandSyntaxError> {
         .worldborder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .new_diameter;
+        .current_diameter();
 
     source.send_feedback(
         TextComponent::translate_cross(
             translation::java::COMMANDS_WORLDBORDER_GET,
             translation::java::COMMANDS_WORLDBORDER_GET,
-            [TextComponent::text(format!("{size:.0}"))],
+            [TextComponent::text(format!("{:.0}", size.round()))],
         ),
         false,
     );
@@ -303,25 +307,11 @@ impl CommandExecutor for SetSizeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let distance = DoubleArgumentType::get(context, "distance")?;
         let time = if self.has_time {
-            i64::from(TimeArgumentType::get(context, "time")?)
+            Some(i64::from(TimeArgumentType::get(context, "time")?))
         } else {
-            0
+            None
         };
-
-        let target_distance = if self.is_add {
-            let current = context
-                .source
-                .world()
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .new_diameter;
-            current + distance
-        } else {
-            distance
-        };
-
-        set_size(&context.source, target_distance, time)
+        set_size(&context.source, distance, time, self.is_add)
     }
 }
 
@@ -390,38 +380,32 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .requires(PERMISSION)
             .then(
                 literal("add").then(
-                    argument(
-                        "distance",
-                        DoubleArgumentType::new(-5.999_997e7, 5.999_997e7),
-                    )
-                    .executes(SetSizeExecutor {
-                        is_add: true,
-                        has_time: false,
-                    })
-                    .then(
-                        argument("time", TimeArgumentType::new(0)).executes(SetSizeExecutor {
+                    argument("distance", DoubleArgumentType::new(-MAX_SIZE, MAX_SIZE))
+                        .executes(SetSizeExecutor {
                             is_add: true,
-                            has_time: true,
-                        }),
-                    ),
+                            has_time: false,
+                        })
+                        .then(argument("time", TimeArgumentType::new(0)).executes(
+                            SetSizeExecutor {
+                                is_add: true,
+                                has_time: true,
+                            },
+                        )),
                 ),
             )
             .then(
                 literal("set").then(
-                    argument(
-                        "distance",
-                        DoubleArgumentType::new(-5.999_997e7, 5.999_997e7),
-                    )
-                    .executes(SetSizeExecutor {
-                        is_add: false,
-                        has_time: false,
-                    })
-                    .then(
-                        argument("time", TimeArgumentType::new(0)).executes(SetSizeExecutor {
+                    argument("distance", DoubleArgumentType::new(-MAX_SIZE, MAX_SIZE))
+                        .executes(SetSizeExecutor {
                             is_add: false,
-                            has_time: true,
-                        }),
-                    ),
+                            has_time: false,
+                        })
+                        .then(argument("time", TimeArgumentType::new(0)).executes(
+                            SetSizeExecutor {
+                                is_add: false,
+                                has_time: true,
+                            },
+                        )),
                 ),
             )
             .then(

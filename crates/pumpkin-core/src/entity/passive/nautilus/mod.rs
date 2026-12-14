@@ -391,16 +391,13 @@ pub(super) fn interact_abstract_nautilus<M: Animal>(
     }
 
     if is_tame && !player.get_entity().is_sneaking() && !mob.is_food(item_stack) {
-        let world = player.world();
-        if let Some(vehicle) = world.get_entity_by_id(entity.entity_id)
-            && let Some(passenger) = world.get_player_by_id(player.entity_id())
-        {
-            entity.try_add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
-            if !entity.has_passengers() {
-                mob_entity.clear_home();
-            }
-            return true;
+        entity.mount_vehicle_by_interaction(player, || {
+            mob.is_tamed() && !mob.as_ageable().is_some_and(AgeableMob::is_baby)
+        });
+        if !entity.has_passengers() {
+            mob_entity.clear_home();
         }
+        return true;
     }
 
     mob.animal_interact(player, item_stack)

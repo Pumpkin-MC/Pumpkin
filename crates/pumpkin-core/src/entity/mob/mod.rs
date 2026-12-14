@@ -1454,7 +1454,7 @@ impl MobEntity {
                 if !entity.fire_leash_event(&new_holder) {
                     return Some(false);
                 }
-                if entity.has_leash_data() && !entity.drop_leash() {
+                if entity.has_leash_holder_link() && !entity.drop_leash() {
                     return Some(false);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
@@ -1724,7 +1724,7 @@ impl MobEntity {
                 .is_empty()
             || entity.has_vehicle()
             || entity.has_passengers()
-            || entity.is_leashed()
+            || entity.has_leash_data()
         {
             return None;
         }
@@ -1810,6 +1810,13 @@ impl MobEntity {
 }
 
 pub trait Mob: EntityBase + Send + Sync {
+    /// Species-specific restrictions in addition to the common riding checks.
+    /// Vehicle contact can recheck this under the scoreboard and riding locks.
+    /// Implementations must not acquire either lock or dispatch callbacks.
+    fn mob_can_ride(&self, _vehicle: &dyn EntityBase) -> bool {
+        true
+    }
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
@@ -1928,15 +1935,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
-        let passengers = self
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        passengers.len() < self.mob_max_passengers()
-            && !passengers
-                .iter()
-                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+        self.get_entity()
+            .has_open_seat(passenger, self.mob_max_passengers())
     }
 
     fn mob_on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}

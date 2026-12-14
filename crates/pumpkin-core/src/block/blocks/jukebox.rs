@@ -18,6 +18,71 @@ use pumpkin_world::world::BlockFlags;
 pub struct JukeboxBlock;
 
 impl JukeboxBlock {
+    fn insert_from_hand(
+        args: &mut UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
+        let world = args.world;
+        let (block, state_id) = world.get_block_and_state_id(args.position);
+        if block != args.block {
+            return BlockActionResult::Pass;
+        }
+        if JukeboxLikeProperties::from_state_id(state_id).has_record {
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+
+        if args
+            .item_stack
+            .get_data_component::<JukeboxPlayableImpl>()
+            .is_none()
+        {
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+
+        let mode = args.player.gamemode.load();
+        let inserted = if let Some(slot) = source_slot {
+            let mut remaining = args.item_stack.clone();
+            let inserted = remaining.split_unless_creative(mode, 1);
+            if remaining.is_empty() {
+                remaining.clear();
+            }
+            if !Self::jukebox_entity(world, args.position, |jukebox| {
+                jukebox.try_insert_from_slot(world, inserted, || {
+                    args.commit_source(slot, mode, remaining)
+                })
+            })
+            .unwrap_or(false)
+            {
+                return BlockActionResult::Fail;
+            }
+            true
+        } else {
+            let inserted = args.item_stack.split_unless_creative(mode, 1);
+            Self::jukebox_entity(world, args.position, |jukebox| {
+                jukebox.set_the_item(world, inserted);
+            })
+            .is_some()
+        };
+        if inserted {
+            world.emit_game_event(
+                pumpkin_data::game_event::GameEvent::BlockChange.name(),
+                args.position.to_centered_f64(),
+            );
+        }
+
+        args.player.increment_stat(
+            pumpkin_data::statistic::StatisticCategory::Custom,
+            pumpkin_data::statistic::CustomStatistic::PlayRecord as i32,
+            1,
+        );
+
+        if let Some(slot) = source_slot {
+            args.player
+                .sync_hand_slot(slot, args.player.inventory().get_slot(slot));
+        }
+        BlockActionResult::Success
+    }
+
     fn jukebox_entity<R>(
         world: &World,
         position: &BlockPos,
@@ -102,40 +167,20 @@ impl BlockBehaviour for JukeboxBlock {
         BlockActionResult::Pass
     }
 
-    fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        let world = args.world;
-        let state_id = world.get_block_state_id(args.position);
-        if JukeboxLikeProperties::from_state_id(state_id).has_record {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
+    fn use_with_item(&self, mut args: UseWithItemArgs<'_>) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, None)
+    }
 
-        let item_stack = &mut *args.item_stack;
-        if item_stack
-            .get_data_component::<JukeboxPlayableImpl>()
-            .is_none()
-        {
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
+    fn requires_physical_item_source(&self) -> bool {
+        true
+    }
 
-        let inserted = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
-        if Self::jukebox_entity(world, args.position, |jukebox| {
-            jukebox.set_the_item(world, inserted);
-        })
-        .is_some()
-        {
-            world.emit_game_event(
-                pumpkin_data::game_event::GameEvent::BlockChange.name(),
-                args.position.to_centered_f64(),
-            );
-        }
-
-        args.player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::PlayRecord as i32,
-            1,
-        );
-
-        BlockActionResult::Success
+    fn use_with_item_from_slot(
+        &self,
+        mut args: UseWithItemArgs<'_>,
+        source_slot: usize,
+    ) -> BlockActionResult {
+        Self::insert_from_hand(&mut args, Some(source_slot))
     }
 
     /// Vanilla: `JukeboxBlock.affectNeighborsAfterRemoval()` -> `Containers.updateNeighboursAfterDestroy()`

@@ -37,11 +37,12 @@ fn yaw_pitch_facing_position(
 }
 
 fn rotate_entity(target: &Arc<dyn EntityBase>, yaw: f32, pitch: f32) {
-    let entity = target.get_entity();
-    let pos = entity.pos.load();
-    let world = entity.world.load_full();
     let clamped_pitch = pitch.clamp(-90.0, 90.0);
-    target.teleport(pos, Some(yaw), Some(clamped_pitch), world);
+    if let Some(player) = target.get_player() {
+        player.force_set_rotation(yaw, clamped_pitch);
+    } else {
+        target.get_entity().set_rotation(yaw, clamped_pitch);
+    }
 }
 
 fn send_success_message(context: &CommandContext, target: &dyn EntityBase) {

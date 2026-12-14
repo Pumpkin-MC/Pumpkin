@@ -71,6 +71,21 @@ pub trait BlockBehaviour: Send + Sync {
         BlockActionResult::PassToDefaultBlockAction
     }
 
+    /// Uses a stack taken from a known physical slot. Blocks that transfer the
+    /// stack into storage can commit the debit before notifying observers.
+    fn use_with_item_from_slot(
+        &self,
+        args: UseWithItemArgs<'_>,
+        _source_slot: usize,
+    ) -> BlockActionResult {
+        self.use_with_item(args)
+    }
+
+    /// Whether item use on this block commits through the player's physical slot.
+    fn requires_physical_item_source(&self) -> bool {
+        false
+    }
+
     fn on_entity_collision(&self, _args: OnEntityCollisionArgs<'_>) {}
 
     fn on_projectile_hit(&self, _args: OnProjectileHitArgs<'_>) {}
@@ -256,6 +271,23 @@ pub struct UseWithItemArgs<'a> {
     pub hit: &'a BlockHitResult<'a>,
     pub item_stack: &'a mut ItemStack,
     pub equipment_slot: &'a EquipmentSlot,
+}
+
+impl UseWithItemArgs<'_> {
+    /// Called under the destination's storage lock, before publishing a transfer.
+    fn commit_source(
+        &self,
+        slot: usize,
+        mode: pumpkin_util::GameMode,
+        remaining: ItemStack,
+    ) -> bool {
+        let inventory = self.player.inventory();
+        mode != pumpkin_util::GameMode::Spectator
+            && self.player.gamemode.load() == mode
+            && Arc::ptr_eq(self.world, &self.player.world())
+            && inventory.equipment_slot_index(self.equipment_slot) == Some(slot)
+            && inventory.replace_slot_if_same(slot, self.item_stack, remaining)
+    }
 }
 
 pub struct BlockHitResult<'a> {

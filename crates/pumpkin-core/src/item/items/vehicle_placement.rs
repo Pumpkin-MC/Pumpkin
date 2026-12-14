@@ -1,0 +1,387 @@
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+
+use pumpkin_data::{data_component_impl::UseRemainderImpl, item_stack::ItemStack};
+use pumpkin_protocol::{
+    java::client::play::CItemCooldown,
+    ser::{NetworkReadExt, NetworkWriteExt},
+};
+use pumpkin_util::GameMode;
+
+use crate::entity::player::{ItemCooldown, Player};
+
+pub(super) fn block_use_cooldown(stack: &ItemStack) -> (&str, Option<i32>) {
+    let cooldown = stack.get_use_cooldown();
+    let group = cooldown
+        .and_then(|cooldown| cooldown.cooldown_group.as_deref())
+        .unwrap_or(stack.get_item().registry_key);
+    (
+        group,
+        cooldown.map(|cooldown| (cooldown.seconds * 20.0) as i32),
+    )
+}
+
+/// ItemStack.use defers side effects for a timed use. ItemStack.useOn applies
+/// them immediately, including when a cart with consumable data is placed.
+pub(super) fn placement_cooldown(stack: &ItemStack) -> (&str, Option<i32>) {
+    let (group, duration) = block_use_cooldown(stack);
+    let duration = duration.filter(|_| stack.get_base_use_time() <= 0);
+    (group, duration)
+}
+
+pub fn publish_placement_cooldown(player: &Player, group: &str, cooldown: ItemCooldown) {
+    let Some(client) = player.client.java() else {
+        return;
+    };
+    // Numeric cooldown packets from before 1.21.2 cannot carry a group name.
+    let Some(packet_id) = CItemCooldown::group_packet_id(client.version.load()) else {
+        return;
+    };
+    let group = ItemCooldown::group_key(group);
+    let remaining = move |player: &Player,
+                          group: &str,
+                          cooldowns: &HashMap<String, ItemCooldown>| {
+        let tick = player.tick_counter.load(Ordering::Relaxed);
+        ItemCooldown::find_group(cooldowns, group, tick)
+            .filter(|current| {
+                current.start_tick == cooldown.start_tick && current.duration == cooldown.duration
+            })
+            .map(|current| current.remaining_at(tick).max(0))
+    };
+    // Keep competing cooldown updates in enqueue order, even without listeners.
+    let cooldowns = player
+        .item_cooldowns
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(duration) = remaining(player, group, &cooldowns) else {
+        return;
+    };
+    let packet = CItemCooldown::new(group.to_owned(), duration.into());
+    let Ok(original) = client.serialize_packet(&packet) else {
+        return;
+    };
+    let player = client.player.load_full();
+    client.try_enqueue_projected(original, move |frames| {
+        // A writer-side listener can replace the group or advance the cooldown.
+        let Some(player) = player.as_ref() else {
+            return;
+        };
+        let group = packet.group.as_str();
+        let cooldowns = player
+            .item_cooldowns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ticks = remaining(player, group, &cooldowns);
+        drop(cooldowns);
+        let keep = |data: &mut bytes::Bytes| {
+            let mut payload = data.as_ref();
+            let same_group = payload.get_var_int().is_ok_and(|id| packet_id == id.0)
+                && payload
+                    .get_var_int()
+                    .ok()
+                    .and_then(|length| usize::try_from(length.0).ok())
+                    .is_some_and(|length| {
+                        let Some((name, rest)) = payload.split_at_checked(length) else {
+                            return false;
+                        };
+                        payload = rest;
+                        std::str::from_utf8(name)
+                            .is_ok_and(|name| ItemCooldown::group_key(name) == group)
+                    });
+            if !same_group {
+                return true;
+            }
+            let Some(ticks) = ticks else {
+                return false;
+            };
+            let mut old_duration = payload;
+            if old_duration.get_var_int().is_ok_and(|old| old.0 == ticks) && old_duration.is_empty()
+            {
+                return true;
+            }
+            let mut projected = data[..data.len() - payload.len()].to_vec();
+            if projected.write_var_int(&ticks.into()).is_err() {
+                return false;
+            }
+            *data = projected.into();
+            true
+        };
+        if ticks.is_none() || !frames.packet.as_mut().is_some_and(keep) {
+            frames.packet = None;
+        }
+        frames.extras.retain_mut(keep);
+    });
+}
+
+pub(super) fn commit_placement_item(
+    player: &Player,
+    slot_index: usize,
+    stack: &ItemStack,
+    gamemode: GameMode,
+    group: &str,
+    duration: Option<i32>,
+) -> Option<(ItemStack, Option<ItemCooldown>)> {
+    commit_item_use(player, group, duration, || {
+        let mut consumed = stack.clone();
+        consumed.decrement_unless_creative(gamemode, 1);
+        player
+            .inventory
+            .replace_slot_if_same(slot_index, stack, consumed.clone())
+            .then_some(consumed)
+    })
+}
+
+/// Runs an item debit while its cooldown group is eligible, before publication.
+pub(super) fn commit_item_use<T>(
+    player: &Player,
+    group: &str,
+    duration: Option<i32>,
+    debit: impl FnOnce() -> Option<T>,
+) -> Option<(T, Option<ItemCooldown>)> {
+    record_item_use(player, group, duration, debit, true)
+}
+
+pub(super) fn complete_item_use<T>(
+    player: &Player,
+    group: &str,
+    duration: Option<i32>,
+    debit: impl FnOnce() -> Option<T>,
+) -> Option<(T, Option<ItemCooldown>)> {
+    record_item_use(player, group, duration, debit, false)
+}
+
+fn record_item_use<T>(
+    player: &Player,
+    group: &str,
+    duration: Option<i32>,
+    debit: impl FnOnce() -> Option<T>,
+    require_eligible: bool,
+) -> Option<(T, Option<ItemCooldown>)> {
+    let mut cooldowns = player
+        .item_cooldowns
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let group = ItemCooldown::group_key(group);
+    let tick = player.tick_counter.load(Ordering::Relaxed);
+    if require_eligible
+        && ItemCooldown::find_group(&cooldowns, group, tick)
+            .is_some_and(|cooldown| cooldown.remaining_at(tick) > 0)
+    {
+        return None;
+    }
+    let committed = debit()?;
+    let cooldown = duration.map(|duration| {
+        let cooldown = ItemCooldown {
+            start_tick: tick,
+            duration,
+        };
+        ItemCooldown::set_group(&mut cooldowns, group, cooldown);
+        cooldown
+    });
+    Some((committed, cooldown))
+}
+
+pub(super) fn finish_placement_inventory(
+    player: &Player,
+    slot_index: usize,
+    stack: &ItemStack,
+    consumed: &ItemStack,
+    gamemode: GameMode,
+) {
+    finish_spent_inventory(
+        player,
+        slot_index,
+        stack,
+        consumed,
+        gamemode,
+        stack.get_base_use_time() <= 0,
+    );
+}
+
+pub(super) fn finish_consumed_inventory(
+    player: &Player,
+    slot_index: usize,
+    stack: &ItemStack,
+    consumed: &ItemStack,
+    gamemode: GameMode,
+) -> bool {
+    finish_spent_inventory(player, slot_index, stack, consumed, gamemode, true)
+}
+
+pub(super) fn use_remainder(
+    stack_before_use: &ItemStack,
+    used_stack: ItemStack,
+    gamemode: GameMode,
+) -> (ItemStack, Option<ItemStack>) {
+    let Some(remainder) = stack_before_use.get_data_component::<UseRemainderImpl>() else {
+        return (used_stack, None);
+    };
+    let mut extra = None;
+    let remaining = remainder.convert_into_remainder(
+        used_stack,
+        stack_before_use.item_count,
+        gamemode == GameMode::Creative,
+        |stack| extra = Some(stack),
+    );
+    (remaining, extra)
+}
+
+fn finish_spent_inventory(
+    player: &Player,
+    slot_index: usize,
+    stack: &ItemStack,
+    consumed: &ItemStack,
+    gamemode: GameMode,
+    apply_remainder: bool,
+) -> bool {
+    let (remaining, mut extra) = if apply_remainder {
+        use_remainder(stack, consumed.clone(), gamemode)
+    } else {
+        (consumed.clone(), None)
+    };
+    let updated = player
+        .inventory
+        .replace_slot_if_same(slot_index, consumed, remaining.clone());
+    if updated {
+        player.sync_hand_slot(slot_index, remaining);
+    } else if consumed.is_empty() && !remaining.is_empty() {
+        // The placement earned this remainder before a callback refilled the hand.
+        extra = Some(remaining);
+    }
+    if let Some(extra) = extra {
+        player.inventory().offer(extra, false, player);
+    }
+    updated
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use bytes::Bytes;
+    use pumpkin_data::packet::clientbound::play::COOLDOWN;
+    use pumpkin_protocol::{
+        ClientPacket, java::packet_decoder::TCPNetworkDecoder, ser::WritingError,
+    };
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    use super::*;
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
+    use crate::server::Server;
+    use crate::world::vehicle_tests::{TestResult, java_rider, vehicle_world};
+
+    const GROUP: &str = "oak_boat";
+    const COOLDOWN_WIRE_IDS: [(JavaMinecraftVersion, i32); 4] = [
+        (JavaMinecraftVersion::V_1_21_4, 0x17),
+        (JavaMinecraftVersion::V_1_21_5, 0x16),
+        (JavaMinecraftVersion::V_26_3, 0x16),
+        (JavaMinecraftVersion::V_26_4, COOLDOWN.0),
+    ];
+
+    struct CooldownReplacement {
+        old: Bytes,
+        unrelated: Bytes,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for CooldownReplacement {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id != COOLDOWN.0 {
+                    return;
+                }
+                let Some(client) = event.player.client.java() else {
+                    return;
+                };
+                let version = client.version.load();
+                let Some((_, wire_id)) = COOLDOWN_WIRE_IDS
+                    .into_iter()
+                    .find(|&(candidate, _)| candidate == version)
+                else {
+                    return;
+                };
+                event
+                    .player
+                    .item_cooldowns
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        "minecraft:oak_boat".to_owned(),
+                        ItemCooldown {
+                            start_tick: 0,
+                            duration: 70,
+                        },
+                    );
+                event.packet_id = wire_id;
+                event.payload = self.old.clone();
+                event.extra_packets.extend([
+                    (wire_id, self.old.clone()),
+                    (wire_id, self.unrelated.clone()),
+                ]);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_translated_boat_cooldown_drops_only_its_own_frames() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (player, peer) = java_rider(&server, &world, "BoatPlacer")?;
+        let client = player.client.java().ok_or("Missing Java client")?;
+        client.set_player(player.clone());
+        let cooldown = ItemCooldown {
+            start_tick: 0,
+            duration: 20,
+        };
+
+        let cooldown_body = |group: &str, ticks: i32| {
+            let mut body = Vec::new();
+            CItemCooldown::new(group.to_owned(), ticks.into())
+                .write_packet_data(&mut body, &JavaMinecraftVersion::V_1_21_4)?;
+            Ok::<_, WritingError>(Bytes::from(body))
+        };
+        let unrelated = cooldown_body("custom:oak_boat", 33)?;
+        server.plugin_manager.register_blocking(
+            Arc::new(CooldownReplacement {
+                old: cooldown_body("minecraft:oak_boat", 20)?,
+                unrelated: unrelated.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+        let mut decoder = TCPNetworkDecoder::new(peer);
+        for (version, wire_id) in COOLDOWN_WIRE_IDS {
+            client.version.store(version);
+            ItemCooldown::set_group(
+                &mut player
+                    .item_cooldowns
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                GROUP,
+                cooldown,
+            );
+            publish_placement_cooldown(&player, "minecraft:oak_boat", cooldown);
+
+            let seen = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let packet = decoder.get_raw_packet().await?;
+                    if packet.id == wire_id {
+                        return Ok::<_, pumpkin_protocol::PacketDecodeError>(packet.payload);
+                    }
+                }
+            })
+            .await??;
+            assert_eq!(seen, unrelated, "{version:?}");
+        }
+
+        client.clear_player();
+        world.level.shutdown().await;
+        Ok(())
+    }
+}

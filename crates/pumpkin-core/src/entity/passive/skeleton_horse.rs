@@ -19,7 +19,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     passive::abstract_horse::{
         AbstractHorse, AbstractHorseData, JUMP_SOUND_VOLUME, RiddenStep, generate_jump_strength,
-        play_horse_step_sound, register_horse_goals,
+        play_horse_step_sound, register_horse_goals, start_riding_if,
     },
     passive::animal::Animal,
     player::Player,
@@ -74,6 +74,10 @@ impl SkeletonHorseEntity {
 crate::impl_abstract_horse!(
     SkeletonHorseEntity,
     {
+        fn do_player_ride(&self, player: &Arc<Player>) {
+            start_riding_if(self, player, || self.is_tamed());
+        }
+
         fn ambient_sound(&self) -> Option<Sound> {
             if self.get_entity().is_submerged_in_water() {
                 Some(Sound::EntitySkeletonHorseAmbientWater)

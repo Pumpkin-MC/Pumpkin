@@ -87,12 +87,12 @@ impl Player {
                 PlayerToggleSneakEvent::new(player, sneak);
                 'after: {
                     entity.set_sneaking(event.is_sneaking);
-                    if event.is_sneaking {
+                    if event.is_sneaking && self.client.bedrock().is_some() {
                         dismount_if_riding(entity);
                     }
                 }
             }}
-        } else if sneak {
+        } else if sneak && self.client.bedrock().is_some() {
             dismount_if_riding(entity);
         }
     }
@@ -175,7 +175,7 @@ impl Player {
                 ));
             }
             ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
+                self.send_requested_bedrock_teleport(client, teleport_id, position);
             }
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
@@ -230,18 +230,28 @@ impl Player {
             )
         });
 
-        if self.is_movement_locked.load(Ordering::Relaxed) {
+        let riding = entity.has_vehicle();
+        // Java sends the rider's look before its vehicle proposal. Only the driver
+        // correction is needed while this mount is frozen.
+        if self.is_movement_locked() && !(riding && self.client.java().is_some()) {
+            if riding && self.client.bedrock().is_some() {
+                // A rider follows its mount. A player teleport would wait for a
+                // position acknowledgement that mounted input may never supply.
+                return ClientMoveOutcome::Ignored;
+            }
             self.apply_and_broadcast_look(requested);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
 
-        if entity.has_vehicle() {
+        if riding {
             // Vanilla passenger: rotation only, keep the vehicle's position.
             entity.on_ground.store(false, Ordering::Relaxed);
             entity.horizontal_collision.store(false, Ordering::Relaxed);
             self.apply_and_broadcast_look(requested);
-            entity.movement.store(Vector3::default());
+            if self.client.java().is_none() {
+                entity.movement.store(Vector3::default());
+            }
             return ClientMoveOutcome::Applied;
         }
 
@@ -330,8 +340,7 @@ impl Player {
         }
 
         let pos_changed = delta.length_squared() > 0.0;
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
+        let rot_changed = self.apply_look(requested);
 
         if pos_changed || rot_changed {
             self.broadcast_client_move(
@@ -442,17 +451,96 @@ impl Player {
 
     /// Look without position: teleport pending, movement locked or riding.
     pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
-        if rot_changed {
-            let entity = self.get_entity();
-            let pos = entity.pos.load();
-            let on_ground = entity.on_ground.load(Ordering::Relaxed);
-            self.broadcast_client_move(pos, pos, on_ground, false, true);
+        if self.apply_look(requested) {
+            self.broadcast_look();
         }
     }
 
-    fn apply_look(&self, requested: ClientMove) {
+    pub(super) fn publish_forced_rotation(&self) {
+        use pumpkin_protocol::{codec::var_ulong::VarULong, packet::Packet, serial::PacketRead};
+
+        let entity = self.get_entity();
+        let world = self.world();
+        let revision = entity.riding_revision();
+        let generation = self.teleport_id_count.load(Ordering::Acquire);
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        let tick = self
+            .client
+            .bedrock()
+            .map_or(0, |client| client.input_tick.load(Ordering::Relaxed));
+        let mut packet = self.bedrock_move_packet(CMovePlayer::MODE_ROTATION, on_ground, tick);
+        if let Some(vehicle) = entity.get_vehicle() {
+            packet.riding_runtime_id = VarULong(vehicle.get_entity().entity_id as u64);
+        }
+        let current = || {
+            entity.riding_revision() == revision
+                && self.teleport_id_count.load(Ordering::Acquire) == generation
+                && Arc::ptr_eq(&world, &self.world())
+                && entity.yaw.load() == packet.yaw
+                && entity.pitch.load() == packet.pitch
+                && entity.head_yaw.load() == packet.head_yaw
+        };
+        let tracked = world.entity_tracker.get_tracked_entity(entity.entity_id);
+        if let Some(tracked) = &tracked {
+            tracked.send_to_java_observers(&CUpdateEntityRot::new(
+                entity.entity_id.into(),
+                Self::packed_rot(packet.yaw),
+                Self::packed_rot(packet.pitch),
+                on_ground,
+            ));
+            tracked.send_to_java_observers(&CHeadRot::new(
+                entity.entity_id.into(),
+                Self::packed_rot(packet.head_yaw),
+            ));
+        }
+        // A synchronous packet listener can rotate again or replace the ride.
+        // Validate after translation for the rider and each existing observer.
+        let send = |client: &crate::net::bedrock::BedrockClient, session| {
+            if let Ok(data) = client.serialize_packet(&packet) {
+                client.try_enqueue_packet_data_if(
+                    data,
+                    CMovePlayer::PACKET_ID,
+                    |mut payload| {
+                        VarULong::read(&mut payload)
+                            .is_ok_and(|id| id.0 == packet.player_runtime_id.0)
+                    },
+                    || {
+                        if !current() {
+                            return None;
+                        }
+                        match session {
+                            Some(session) => {
+                                tracked.as_ref()?.lock_pairing_session(session).map(Some)
+                            }
+                            None => Some(None),
+                        }
+                    },
+                );
+            }
+        };
+        if let Some(client) = self.client.bedrock() {
+            send(client, None);
+        }
+        if let Some(tracked) = &tracked {
+            for (viewer, session) in tracked.bedrock_viewer_sessions() {
+                if viewer.entity_id() != entity.entity_id
+                    && let Some(client) = viewer.client.bedrock()
+                {
+                    send(client, Some(session));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn broadcast_look(&self) {
+        let entity = self.get_entity();
+        let pos = entity.pos.load();
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.broadcast_client_move(pos, pos, on_ground, false, true);
+    }
+
+    pub(crate) fn apply_look(&self, requested: ClientMove) -> bool {
+        let changed = self.look_changed(requested);
         let entity = self.get_entity();
         match (requested.yaw, requested.pitch) {
             (Some(yaw), Some(pitch)) => {
@@ -469,6 +557,7 @@ impl Player {
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
+        changed
     }
 
     fn kick_invalid_movement(&self) {

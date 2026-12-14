@@ -21,31 +21,58 @@ fn accept_teleport(
         .ok_or("Send Teleport confirm, but we did not teleport")
 }
 
+use crate::entity::player::ClientMove;
+
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm_teleport: &SConfirmTeleport) {
-        let result = {
-            let mut pending = player
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            accept_teleport(
-                &mut pending,
-                confirm_teleport.teleport_id,
-                player
-                    .teleport_id_count
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            )
-        };
-        match result {
-            Ok(Some(position)) => {
-                player.get_entity().set_pos(position);
-                // Vanilla updates the view immediately after accepting a teleport.
-                if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
-                    crate::world::chunker::update_position(&player);
-                }
+        let mut awaiting = player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = confirm_teleport.teleport_id;
+        let position = match accept_teleport(
+            &mut awaiting,
+            id,
+            player.teleport_id_count.load(Ordering::Acquire),
+        ) {
+            Ok(Some(position)) => position,
+            Ok(None) => return,
+            Err(reason) => {
+                drop(awaiting);
+                self.try_kick(&TextComponent::text(reason));
+                return;
             }
-            Ok(None) => {}
-            Err(reason) => self.try_kick(&TextComponent::text(reason)),
+        };
+        let riding_look = player.riding_look_confirmation.swap(None) == Some(id);
+        if riding_look && (!confirm_teleport.yaw.is_finite() || !confirm_teleport.pitch.is_finite())
+        {
+            drop(awaiting);
+            self.try_kick(&TextComponent::translate(
+                "multiplayer.disconnect.invalid_player_movement",
+                [],
+            ));
+            return;
+        }
+
+        let entity = player.get_entity();
+        entity.set_pos(position);
+        let look_changed = riding_look
+            && player.apply_look(ClientMove {
+                position: None,
+                yaw: Some(confirm_teleport.yaw),
+                pitch: Some(confirm_teleport.pitch),
+                head_yaw: Some(confirm_teleport.yaw),
+                on_ground: entity.on_ground.load(Ordering::Relaxed),
+                horizontal_collision: false,
+            });
+        drop(awaiting);
+
+        if look_changed {
+            player.broadcast_look();
+        }
+        // A client waiting for the destination chunks cannot send a move to update its view.
+        if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
+            chunker::update_position(&player);
         }
     }
 }

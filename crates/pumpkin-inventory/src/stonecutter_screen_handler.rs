@@ -263,6 +263,7 @@ impl ScreenHandler for StonecutterScreenHandler {
                 .selected_recipe_index
                 .store(button_id, Ordering::Relaxed);
             self.state.setup_result_slot(button_id);
+            self.behaviour.invalidate_sync();
         }
         true
     }
@@ -341,7 +342,7 @@ impl ScreenHandler for StonecutterScreenHandler {
 
         slot.on_take_item(player, &stack);
         if slot_index == Self::RESULT_SLOT && !stack.is_empty() {
-            player.drop_item(stack, false);
+            self.get_behaviour_mut().drop_item(player, stack, false);
         }
 
         clicked
