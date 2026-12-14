@@ -731,6 +731,9 @@ pub struct Player {
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
+    /// The bad omen whose conversion a plugin cancelled, by its effect generation; asked
+    /// again once the omen changes or the player leaves where it converts.
+    pub(crate) bad_omen_veto: AtomicCell<Option<u32>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
     pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
     /// The item currently being held by the player.
@@ -1087,6 +1090,7 @@ impl Player {
             open_container_pos: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
+            bad_omen_veto: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),

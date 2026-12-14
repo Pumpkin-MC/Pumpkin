@@ -21,16 +21,19 @@ pub(super) const fn modifier_value(
 pub struct ApprovedRemoval(pub(super) Option<(u64, ModifierOperation)>);
 
 impl ApprovedRemoval {
-    /// Removes the modifier `id` from `instance` if it is still the one approved.
-    pub(super) fn commit(&self, instance: &mut AttributeInstance, id: &str) {
+    /// Removes the modifier `id` from `instance` if it is still the one approved. `false` when
+    /// it changed since the approval; an approval with nothing to remove counts as done.
+    pub(super) fn commit(&self, instance: &mut AttributeInstance, id: &str) -> bool {
         let Some(approved) = self.0 else {
-            return;
+            return true;
         };
-        if instance.modifiers.iter().any(|modifier| {
+        let unchanged = instance.modifiers.iter().any(|modifier| {
             &*modifier.id == id && modifier_value(modifier.amount, modifier.operation) == approved
-        }) {
+        });
+        if unchanged {
             instance.remove_modifier(id);
         }
+        unchanged
     }
 }
 

@@ -251,7 +251,10 @@ impl SulfurCubeEntity {
         };
 
         sulfur_cube.register_goals();
+        // The initial size is no change for plugins to veto.
+        let initial = sulfur_cube.mob_entity.living_entity.load_nbt();
         sulfur_cube.set_size(1, false);
+        drop(initial);
 
         sulfur_cube
     }
@@ -357,20 +360,20 @@ impl SulfurCubeEntity {
             self.mob_entity.set_speed(0.0);
         }
 
-        let mut touched = Vec::new();
         for archetype in matching_archetypes(previous) {
             for modifier in archetype.attribute_modifiers {
+                // A modifier the new item keeps is updated below, not removed and re-added.
+                let kept = matching_archetypes(current)
+                    .flat_map(|archetype| archetype.attribute_modifiers)
+                    .any(|new| new.attribute.id == modifier.attribute.id && new.id == modifier.id);
+                if kept {
+                    continue;
+                }
                 self.mob_entity.living_entity.remove_attribute_modifier(
                     modifier.attribute,
                     modifier.id,
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
-                if !touched
-                    .iter()
-                    .any(|attr: &Attributes| attr.id == modifier.attribute.id)
-                {
-                    touched.push(modifier.attribute.clone());
-                }
             }
         }
 
@@ -406,12 +409,6 @@ impl SulfurCubeEntity {
                     },
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 );
-                if !touched
-                    .iter()
-                    .any(|attr: &Attributes| attr.id == modifier.attribute.id)
-                {
-                    touched.push(modifier.attribute.clone());
-                }
             }
         }
 

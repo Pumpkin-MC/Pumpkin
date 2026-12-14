@@ -675,7 +675,8 @@ impl LivingEntity {
             })
     }
 
-    /// `false` when the attribute does not have it or a plugin cancels.
+    /// `false` when the attribute does not have it, a plugin cancels, or a listener replaced it
+    /// before the removal.
     pub fn remove_attribute_modifier(
         &self,
         attribute: &Attributes,
@@ -688,8 +689,7 @@ impl LivingEntity {
         let Some(approval) = self.approve_modifier_removal(attribute, id, cause) else {
             return false;
         };
-        self.remove_approved_modifier(attribute, id, &approval);
-        true
+        self.remove_approved_modifier(attribute, id, &approval)
     }
 
     /// Asks plugins whether the modifier `id` may go, without removing it yet: `None` when a
@@ -716,21 +716,21 @@ impl LivingEntity {
     }
 
     /// Removes the modifier `id` [`Self::approve_modifier_removal`] approved, without asking
-    /// again. One a listener replaced meanwhile stays.
+    /// again. One a listener replaced meanwhile stays, and the result is then `false`.
     pub(crate) fn remove_approved_modifier(
         &self,
         attribute: &Attributes,
         id: &str,
         approval: &ApprovedRemoval,
-    ) {
-        if let Some(instance) = self
-            .attributes
+    ) -> bool {
+        if approval.0.is_none() {
+            return true;
+        }
+        self.attributes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(&attribute.id)
-        {
-            approval.commit(instance, id);
-        }
+            .is_some_and(|instance| approval.commit(instance, id))
     }
 
     /// Sets the base value, inserting the attribute if needed. `false` when a plugin cancels.

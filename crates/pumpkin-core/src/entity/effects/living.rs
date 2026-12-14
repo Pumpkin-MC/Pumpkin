@@ -109,10 +109,11 @@ const EFFECT_RESEND_INTERVAL: i32 = 600;
 /// How many effect types exist: the capacity of the per-tick list of active ones.
 const EFFECT_COUNT: usize = StatusEffect::ALL.len();
 
-/// Which version of each effect a queued Bedrock pairing packet shows.
+/// Which version of each effect is active, for queued Bedrock pairing packets and vetoed
+/// bad omen conversions.
 ///
-/// Replacing or removing an effect bumps its generation, which makes packets with the old one
-/// stale. Bumped and read under `active_effects`.
+/// Replacing or removing an effect bumps its generation, which makes anything keyed by the old
+/// one stale. Bumped and read under `active_effects`.
 pub struct PairingGenerations([AtomicU32; EFFECT_COUNT]);
 
 impl PairingGenerations {
@@ -217,6 +218,9 @@ const fn tick_down_duration(effect: &mut Effect) {
 
 /// Effect attribute modifiers plugins approved, to add with the effect.
 type EffectModifiers = Vec<(&'static Attributes, Modifier)>;
+
+/// An effect plugins approved removing, as it was then, with its modifiers' approvals.
+type ApprovedEffectRemoval = (Effect, Vec<ApprovedRemoval>);
 
 /// What one effect does this tick, decided under the `active_effects` lock.
 enum TickStep {
@@ -497,11 +501,8 @@ impl LivingEntity {
         else {
             return false;
         };
-        if !self
-            .get_effect(from)
-            .is_some_and(|current| same_effect(&current, &source))
-            || !self.remove_approved_effect(from, &approvals)
-        {
+        // Approved as it was before either question: a change during either keeps it.
+        if !same_effect(&approvals.0, &source) || !self.remove_approved_effect(from, &approvals) {
             return false;
         }
         self.add_approved_effect(into, &into_modifiers, None);
@@ -575,6 +576,13 @@ impl LivingEntity {
         let merged = self.merge_effect(effect);
 
         if merged.changed {
+            // Before the packet, whose listeners may remove the effect and clear the flag.
+            if effect_type == &StatusEffect::INVISIBILITY {
+                self.entity.set_invisible(true);
+            }
+            if effect_type == &StatusEffect::GLOWING {
+                self.entity.set_glowing_from_effect(true);
+            }
             // The approved modifiers belong to this amplifier; at another one, the active
             // effect's modifiers stay as they are.
             let modifiers = if merged.active.amplifier == amplifier {
@@ -593,13 +601,6 @@ impl LivingEntity {
 
         if !merged.changed {
             return false;
-        }
-
-        if effect_type == &StatusEffect::INVISIBILITY {
-            self.entity.set_invisible(true);
-        }
-        if effect_type == &StatusEffect::GLOWING {
-            self.entity.set_glowing_from_effect(true);
         }
 
         // The effect's own sound, on a new effect only.
@@ -841,19 +842,19 @@ impl LivingEntity {
 
     /// Asks plugins about removing `effect_type`, and its attribute modifiers, without
     /// removing it yet: `None` when the entity does not have it or a plugin cancels, else the
-    /// approval for each of its modifiers.
+    /// effect as it was approved and the approval for each of its modifiers.
     fn approve_effect_removal(
         &self,
         effect_type: &'static StatusEffect,
         action: EffectAction,
         cause: EffectCause,
-    ) -> Option<Vec<ApprovedRemoval>> {
+    ) -> Option<ApprovedEffectRemoval> {
         // Removing an absent effect changes nothing.
         let current = self.get_effect(effect_type)?;
         self.effect_event(&current, Some(&current), action, cause)?;
         // Its modifiers go with it, so every veto is resolved first: a vetoed modifier keeps
         // the effect too, rather than outliving it.
-        effect_type
+        let modifiers = effect_type
             .attribute_modifiers
             .iter()
             .map(|modifier| {
@@ -863,21 +864,28 @@ impl LivingEntity {
                     AttributeCause::Effect,
                 )
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        Some((current, modifiers))
     }
 
     /// Removes an effect [`Self::approve_effect_removal`] approved, without asking again.
-    /// `false` when it went away meanwhile.
+    /// `false` when it went away or was replaced meanwhile: the replacement stays.
     fn remove_approved_effect(
         &self,
         effect_type: &'static StatusEffect,
-        approvals: &[ApprovedRemoval],
+        (approved, approvals): &ApprovedEffectRemoval,
     ) -> bool {
         let succeeded = {
             let mut active = self
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !active
+                .get(&effect_type)
+                .is_some_and(|current| same_effect(current, approved))
+            {
+                return false;
+            }
             let mut hidden = self
                 .hidden_effects
                 .lock()
@@ -975,7 +983,19 @@ impl LivingEntity {
                     continue;
                 };
                 if !has_remaining_duration(effect) {
-                    TickStep::Expired
+                    // Kept by an expiration veto: a weaker effect queued since takes over.
+                    let next = self
+                        .hidden_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&effect_type)
+                        .and_then(|hidden| hidden.first().cloned());
+                    next.map_or(TickStep::Expired, |next| {
+                        TickStep::Counted(CountDown::Takeover {
+                            current: effect.clone(),
+                            next,
+                        })
+                    })
                 } else if let Some(mob_effect) = get_mob_effect(effect_type).filter(|mob_effect| {
                     let tick_duration = if effect.duration == INFINITE_DURATION {
                         entity_age
@@ -1105,7 +1125,20 @@ impl LivingEntity {
         if self.expiration_vetoes().contains(&effect_type) {
             return;
         }
-        if !self.remove_effect(effect_type, EffectCause::Expiration) && self.has_effect(effect_type)
+        let Some(asked) = self.get_effect(effect_type) else {
+            return;
+        };
+        if self.remove_effect(effect_type, EffectCause::Expiration) {
+            return;
+        }
+        // A listener that refreshed the effect meanwhile did not veto the new one.
+        let effects = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if effects
+            .get(&effect_type)
+            .is_some_and(|current| same_effect(current, &asked))
         {
             self.expiration_vetoes().insert(effect_type);
         }
@@ -1203,6 +1236,7 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.pairing_generations.bump_all();
+        self.expiration_vetoes().clear();
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {

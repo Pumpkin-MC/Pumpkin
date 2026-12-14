@@ -96,24 +96,7 @@ impl PotionContents {
     pub fn read_potion_effects(stack: &ItemStack) -> Vec<PotionEffectEntry> {
         // Prefer generated potion id if present, otherwise use custom_effects
         if let Some(pc) = stack.get_data_component::<PotionContentsImpl>() {
-            // Custom effects present
-            let mut out = Vec::new();
-            if let Some(potion) = pc
-                .potion_id
-                .and_then(|id| u8::try_from(id).ok())
-                .and_then(pumpkin_data::potion::Potion::from_id)
-            {
-                for e in potion.effects {
-                    out.push((
-                        e.effect_type,
-                        e.duration,
-                        e.amplifier,
-                        e.ambient,
-                        e.show_particles,
-                        e.show_icon,
-                    ));
-                }
-            }
+            let mut out = Self::base_potion_effects(pc.potion_id);
 
             // Custom effects appended
             for ce in &pc.custom_effects {
@@ -133,6 +116,31 @@ impl PotionContents {
         }
 
         Vec::new()
+    }
+
+    /// The effects of a base potion id, listed before the custom ones as in `forEachEffect`.
+    #[must_use]
+    pub fn base_potion_effects(potion_id: Option<i32>) -> Vec<PotionEffectEntry> {
+        potion_id
+            .and_then(|id| u8::try_from(id).ok())
+            .and_then(pumpkin_data::potion::Potion::from_id)
+            .map(|potion| {
+                potion
+                    .effects
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.effect_type,
+                            e.duration,
+                            e.amplifier,
+                            e.ambient,
+                            e.show_particles,
+                            e.show_icon,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The stack's `POTION_DURATION_SCALE`, 1 when absent.

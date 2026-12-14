@@ -7,6 +7,7 @@ use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
     server::Server,
 };
+use pumpkin_data::data_component_impl::PotionContentsImpl;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -270,7 +271,8 @@ impl AreaEffectCloudEntity {
 
         let pos = self.entity.pos.load();
         let world = self.entity.world.load();
-        let reach = f64::from(radius);
+        // Vanilla searches the cloud's box, which follows the synced, clamped radius.
+        let reach = f64::from(radius.min(Self::MAX_RADIUS));
         let search_box = BoundingBox::new(
             Vector3::new(pos.x - reach, pos.y, pos.z - reach),
             Vector3::new(pos.x + reach, pos.y + Self::HEIGHT, pos.z + reach),
@@ -320,16 +322,21 @@ impl AreaEffectCloudEntity {
             }
 
             let duration_on_use = Self::lock(&self.duration_on_use);
-            let mut duration = self
-                .duration
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if duration_on_use != 0 && *duration != INFINITE_DURATION {
-                *duration += duration_on_use;
-                if *duration <= 0 {
-                    self.entity.remove();
-                    return;
+            let expired = {
+                let mut duration = self
+                    .duration
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if duration_on_use != 0 && *duration != INFINITE_DURATION {
+                    *duration += duration_on_use;
+                    *duration <= 0
+                } else {
+                    false
                 }
+            };
+            if expired {
+                self.entity.remove();
+                return;
             }
         }
     }
@@ -544,8 +551,13 @@ impl EntityBase for AreaEffectCloudEntity {
             &self.potion_duration_scale,
             nbt.get_float("potion_duration_scale").unwrap_or(1.0),
         );
-        let effects: Vec<EffectEntry> = nbt
-            .get_compound("potion_contents")
+        let contents = nbt.get_compound("potion_contents");
+        let mut effects = PotionContents::base_potion_effects(
+            nbt.get("potion_contents")
+                .and_then(PotionContentsImpl::read_data)
+                .and_then(|contents| contents.potion_id),
+        );
+        let custom = contents
             .and_then(|contents| contents.get_list("custom_effects"))
             .unwrap_or_default()
             .iter()
@@ -562,8 +574,8 @@ impl EntityBase for AreaEffectCloudEntity {
                     effect.show_particles,
                     effect.show_icon,
                 )
-            })
-            .collect();
+            });
+        effects.extend(custom);
         Self::store(&self.effects, effects);
     }
 
@@ -590,11 +602,13 @@ mod tests {
     async fn saved_clouds_keep_their_state_and_old_ones_expire()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{AreaEffectCloudEntity, LINGERING_DURATION};
-        use crate::entity::{Entity, EntityBase};
+        use crate::entity::{Entity, EntityBase, NBTStorage};
         use pumpkin_data::dimension::Dimension;
         use pumpkin_data::effect::StatusEffect;
         use pumpkin_data::entity::EntityType;
+        use pumpkin_data::potion::Effect;
         use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_nbt::tag::NbtTag;
 
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -651,6 +665,20 @@ mod tests {
         legacy.read_custom_nbt(&NbtCompound::new());
         let (duration, ..) = fields(&legacy).ok_or("not a cloud")?;
         assert_eq!(duration, LINGERING_DURATION);
+
+        // Vanilla and `/summon` store a base potion next to the custom effects.
+        let mut contents = NbtCompound::new();
+        contents.put_string("potion", "minecraft:swiftness".to_string());
+        let mut poison = NbtCompound::new();
+        Effect::new(&StatusEffect::POISON, 200, 1).write_nbt(&mut poison);
+        contents.put_list("custom_effects", vec![NbtTag::Compound(poison)]);
+        let mut summoned = NbtCompound::new();
+        summoned.put("potion_contents", NbtTag::Compound(contents));
+        let base = new_cloud();
+        base.read_custom_nbt(&summoned);
+        let (.., effects, _) = fields(&base).ok_or("not a cloud")?;
+        let ids: Vec<_> = effects.iter().map(|effect| effect.0.id).collect();
+        assert_eq!(ids, [StatusEffect::SPEED.id, StatusEffect::POISON.id]);
         server.shutdown().await;
         Ok(())
     }
