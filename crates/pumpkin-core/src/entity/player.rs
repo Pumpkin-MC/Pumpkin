@@ -6868,14 +6868,12 @@ impl Player {
         let Some(broken_state_id) = self.destroy_block(&server, world, position, flags) else {
             return false;
         };
-        if !Arc::ptr_eq(&self.world(), world) {
-            return true;
-        }
+        // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
         server
             .block_registry
             .broken(world, block, self, position, &server, state);
-        if creative {
+        if creative || !Arc::ptr_eq(&self.world(), world) {
             return true;
         }
 

@@ -321,7 +321,12 @@ fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
             }
             // TODO: evaluate property and NBT constraints; until then a predicate that has
             // any matches nothing instead of matching every state of the block.
-            if c.get("state").is_some() || c.get("nbt").is_some() {
+            // An empty state predicate matches every state, like vanilla.
+            let has_state = c.get("state").is_some_and(|s| {
+                s.extract_compound()
+                    .is_none_or(|s| !s.child_tags.is_empty())
+            });
+            if has_state || c.get("nbt").is_some() {
                 return false;
             }
             if let Some(blocks_tag) = c.get("blocks") {

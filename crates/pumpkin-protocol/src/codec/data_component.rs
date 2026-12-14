@@ -18,6 +18,8 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 const MAX_STATUS_EFFECTS: usize = 128;
 const MAX_INITIAL_COLLECTION_SIZE: usize = 65536;
+const MAX_ADVENTURE_PREDICATES: usize = 256;
+const MAX_STATE_PROPERTIES: usize = 64;
 
 fn read_count(seq: &mut impl NetworkReadExt, max_size: usize) -> Result<usize, ReadingError> {
     let count = seq.get_var_int()?.0;
@@ -1669,6 +1671,12 @@ fn serialize_adventure_predicate(
         NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
         _ => Vec::new(),
     };
+    if list.len() > MAX_ADVENTURE_PREDICATES {
+        return Err(WritingError::Message(format!(
+            "Too many block predicates {}",
+            list.len()
+        )));
+    }
     seq.write_var_int(&VarInt::from(list.len() as i32))?;
     for c in list {
         if let Some(blocks_tag) = c.get("blocks")
@@ -1698,6 +1706,12 @@ fn serialize_state_properties(
     state: &pumpkin_nbt::compound::NbtCompound,
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
+    if state.child_tags.len() > MAX_STATE_PROPERTIES {
+        return Err(WritingError::Message(format!(
+            "Too many block state properties {}",
+            state.child_tags.len()
+        )));
+    }
     seq.write_var_int(&VarInt::from(state.child_tags.len() as i32))?;
     for (name, matcher) in &state.child_tags {
         seq.write_string(name)?;
@@ -1722,8 +1736,12 @@ fn serialize_state_properties(
 }
 
 fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtTag, ReadingError> {
-    let count = seq.get_var_int()?.0.max(0) as usize;
-    let mut preds = Vec::with_capacity(count.min(64));
+    let count = seq.get_var_int()?.0;
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= MAX_ADVENTURE_PREDICATES)
+        .ok_or_else(|| ReadingError::Message(format!("Invalid block predicate count {count}")))?;
+    let mut preds = Vec::with_capacity(count);
     for _ in 0..count {
         let mut comp = pumpkin_nbt::compound::NbtCompound::new();
         let has_blocks = seq.get_bool()?;
@@ -1733,9 +1751,8 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
         }
         let has_props = seq.get_bool()?;
         if has_props {
-            const MAX_STATE_PROPERTIES: i32 = 64;
             let props_len = seq.get_var_int()?.0;
-            if !(0..=MAX_STATE_PROPERTIES).contains(&props_len) {
+            if !usize::try_from(props_len).is_ok_and(|len| len <= MAX_STATE_PROPERTIES) {
                 return Err(ReadingError::Message(format!(
                     "Invalid block state property count {props_len}"
                 )));
