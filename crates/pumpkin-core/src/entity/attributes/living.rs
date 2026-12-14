@@ -6,13 +6,14 @@ use pumpkin_data::item_stack::ItemStack;
 
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
+use pumpkin_util::stack_list::StackList;
 use std::sync::atomic::Ordering;
 
 use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use super::{
-    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_modifier_slot_matches,
+    ATTRIBUTE_COUNT,     AttributeInstance, Modifier, ModifierOperation, ModifierSpec, attribute_modifier_slot_matches,
     attributes_by_id, bedrock_attribute_update, bedrock_synced_attributes, get_attribute_behaviour,
     java_attribute_update,
 };
@@ -234,23 +235,25 @@ impl LivingEntity {
 
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        // Runs every tick: a read lock, and a plain load before the swap that dirties the line.
-        let updated: Vec<u8> = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(_, instance)| {
-                instance.updated.load(Ordering::Relaxed)
-                    && instance.updated.swap(false, Ordering::Relaxed)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        for &attribute in &updated {
+        // Runs every tick: a read lock, a plain load before the swap that dirties the line, and
+        // a stack list (one slot per attribute) instead of a heap one.
+        let updated = StackList::<u8, ATTRIBUTE_COUNT>::collect(
+            0,
+            self.attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, instance)| {
+                    instance.updated.load(Ordering::Relaxed)
+                        && instance.updated.swap(false, Ordering::Relaxed)
+                })
+                .map(|(id, _)| *id),
+        );
+        for &attribute in updated.iter() {
             self.on_attribute_updated(caller, attribute);
         }
         if let Some(mob) = caller.get_mob() {
-            for attribute in updated {
+            for &attribute in updated.iter() {
                 mob.get_mob_entity().on_attribute_updated(attribute);
             }
         }
@@ -266,7 +269,10 @@ impl LivingEntity {
     /// Vanilla `ServerEntity.sendDirtyEntityData` for attributes: sends the ones changed since
     /// the last call to the entity's viewers and, for a player, to itself.
     pub fn send_dirty_attributes(&self) {
-        let mut changed: Vec<&'static Attributes> = self
+        // One slot per attribute plus absorption, on the stack.
+        let mut changed = StackList::<&'static Attributes, { ATTRIBUTE_COUNT + 1 }>::collect(
+            &Attributes::ALL[0],
+            self
             .attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -276,7 +282,8 @@ impl LivingEntity {
                     && instance.synced.swap(false, Ordering::Relaxed)
             })
             .filter_map(|(id, _)| attributes_by_id(*id))
-            .collect();
+            ,
+        );
         // Bedrock also resyncs absorption, which it carries on `MAX_ABSORPTION`:
         // one list, Java sends its first `java_len` entries.
         let java_len = changed.len();

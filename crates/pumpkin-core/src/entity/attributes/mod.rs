@@ -24,6 +24,9 @@ pub use sync::{
     java_attribute_update,
 };
 
+/// How many attributes exist: the capacity of per-tick scratch lists over them.
+pub const ATTRIBUTE_COUNT: usize = Attributes::ALL.len();
+
 /// Behaviour an attribute has beyond its value, like `MobEffect` for effects.
 pub trait AttributeBehaviour: Send + Sync {
     /// Vanilla `LivingEntity.onAttributeUpdated`, after the attribute's value changed.

@@ -15,6 +15,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
+use pumpkin_util::stack_list::StackList;
 use tracing::warn;
 
 use crate::entity::attributes::{Modifier, ModifierOperation};
@@ -90,6 +91,8 @@ pub struct EffectSource<'a> {
 pub const INFINITE_DURATION: i32 = -1;
 
 const EFFECT_RESEND_INTERVAL: i32 = 600;
+/// How many effect types exist: the capacity of the per-tick list of active ones.
+const EFFECT_COUNT: usize = StatusEffect::ALL.len();
 /// Instant health heals, and instant damage hurts, `base << amplifier`.
 const INSTANT_HEAL_BASE: i32 = 4;
 const INSTANT_DAMAGE_BASE: i32 = 6;
@@ -791,20 +794,24 @@ impl LivingEntity {
     }
 
     pub(crate) fn tick_effects(&self) {
-        let effect_types: Vec<&'static StatusEffect> = {
+        // One slot per effect type, on the stack: this runs every tick.
+        let effect_types = {
             let Ok(effects) = self.active_effects.try_lock() else {
                 return;
             };
             if effects.is_empty() {
                 return;
             }
-            effects.keys().copied().collect()
+            StackList::<&'static StatusEffect, EFFECT_COUNT>::collect(
+                StatusEffect::ALL[0],
+                effects.keys().copied(),
+            )
         };
 
         let entity_age = self.entity.tick_count.load(Relaxed);
         let mut effects_changed = false;
 
-        for effect_type in effect_types {
+        for &effect_type in effect_types.iter() {
             let (mob_effect, amplifier, expired_before_tick) = {
                 let effects = self
                     .active_effects
