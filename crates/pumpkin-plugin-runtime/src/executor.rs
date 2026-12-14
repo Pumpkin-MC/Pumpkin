@@ -142,6 +142,7 @@ trait AccessorJob<T>: Send {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()>;
 }
 
+// TODO: merge with `BlockingAccessorCall`; only the reply channel differs.
 struct AccessorCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
@@ -1009,6 +1010,8 @@ fn control_result(message: Option<&ControlMessage>) -> wasmtime::Result<()> {
     }
 }
 
+// TODO: one `spawn_accessor_job` helper for the four identical accessor job spawns here and
+// in `run_shutdown_with_accessor` and `run_concurrent_driver`.
 async fn drain_active_calls_with_accessor<T: Send + 'static>(
     accessor: &Accessor<T>,
     active_calls: &mut FuturesUnordered<wasmtime::component::JoinHandle>,
@@ -1051,6 +1054,8 @@ async fn run_shutdown_with_accessor<T: Send + 'static>(
     result
 }
 
+// TODO: the `StoreMessage` match exists twice (accepting and draining); move it into one helper
+// and drop the `too_many_lines` allow.
 #[allow(clippy::too_many_lines)]
 async fn run_concurrent_driver<T>(
     mut store: Store<T>,
