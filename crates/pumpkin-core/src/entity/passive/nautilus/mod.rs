@@ -77,7 +77,7 @@ impl Default for AbstractNautilusData {
 }
 
 pub(super) fn init_abstract_nautilus_mob(mut mob_entity: MobEntity) -> MobEntity {
-    mob_entity.use_brain_attack_target = true;
+    mob_entity.brain_attack_target_filter = Some(|_| true);
     *mob_entity
         .move_control
         .get_mut()

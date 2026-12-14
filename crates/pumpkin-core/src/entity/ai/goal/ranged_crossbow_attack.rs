@@ -1,19 +1,16 @@
 use std::sync::Arc;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::Hand;
 use rand::RngExt;
 
+use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
-use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
-use crate::entity::{Entity, EntityBase};
 use crate::item::items::crossbow::CrossbowItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +31,6 @@ pub struct RangedCrossbowAttackGoal {
     see_time: i32,
     attack_delay: i32,
     update_path_delay: i32,
-    charge_ticks: i32,
 }
 
 impl RangedCrossbowAttackGoal {
@@ -51,7 +47,6 @@ impl RangedCrossbowAttackGoal {
             see_time: 0,
             attack_delay: 0,
             update_path_delay: 0,
-            charge_ticks: 0,
         }
     }
 
@@ -82,78 +77,7 @@ impl RangedCrossbowAttackGoal {
     }
 
     fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
-        let entity = mob.get_entity();
-        let world = entity.world.load();
-        let world_full = entity.world.load_full();
-
-        let mob_pos = entity.pos.load();
-        let target_entity = target.get_entity();
-        let target_pos = target_entity.pos.load();
-
-        let weapon_opt = Self::crossbow_hand(mob).map(|(_, stack)| stack);
-
-        let arrow_entity = Entity::new(world.clone(), mob_pos, &EntityType::ARROW);
-        let projectile = ItemStack::new(1, &Item::ARROW);
-        let arrow = if let Some(ref weapon) = weapon_opt {
-            ArrowEntity::new_shot_with_weapon(
-                arrow_entity,
-                entity,
-                &projectile,
-                weapon,
-                ArrowPickup::Disallowed,
-            )
-        } else {
-            ArrowEntity::new_shot(arrow_entity, entity, &projectile, ArrowPickup::Disallowed)
-        };
-
-        if let Some(ref item) = weapon_opt {
-            arrow.set_pierce_level(
-                crate::enchantment::EnchantmentHelper::process_projectile_piercing(item, 0),
-            );
-        }
-        arrow.apply_on_projectile_spawned(&projectile);
-        if entity.is_on_fire() {
-            arrow.set_flame(true);
-        }
-
-        let dx = target_pos.x - mob_pos.x;
-        let dy = (target_pos.y + f64::from(target_entity.entity_dimension.load().height) / 3.0)
-            - arrow.entity.pos.load().y;
-        let dz = target_pos.z - mob_pos.z;
-        let horizontal_distance = dx.hypot(dz);
-
-        let difficulty = world.level_info.load().difficulty as i32;
-        let divergence = f64::from(14 - difficulty * 4);
-
-        arrow.set_velocity(
-            dx,
-            horizontal_distance.mul_add(0.2, dy),
-            dz,
-            Self::ARROW_SPEED,
-            divergence,
-        );
-
-        world.play_sound(Sound::ItemCrossbowShoot, SoundCategory::Hostile, &mob_pos);
-
-        let arrow: Arc<dyn EntityBase> = Arc::new(arrow);
-        let entity_id = entity.entity_id;
-        if let Some(server) = world_full.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
-                    entity_id,
-                    "minecraft:crossbow".to_string(),
-                    1.0,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
-        world_full.spawn_entity(arrow);
-
-        if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
-            crossbow_mob.on_crossbow_attack_performed();
-        }
+        CrossbowItem::perform_mob_crossbow_attack(mob, target.as_ref(), Self::ARROW_SPEED as f32);
     }
 }
 
@@ -173,7 +97,6 @@ impl Goal for RangedCrossbowAttackGoal {
         self.see_time = 0;
         self.attack_delay = 0;
         self.update_path_delay = 0;
-        self.charge_ticks = 0;
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
@@ -186,7 +109,6 @@ impl Goal for RangedCrossbowAttackGoal {
         mob.get_mob_entity().set_attacking(false);
         mob.get_mob_entity().living_entity.clear_active_hand();
         self.state = CrossbowState::Uncharged;
-        self.charge_ticks = 0;
         mob.get_mob_entity().steered().navigator().stop();
     }
 
@@ -254,40 +176,39 @@ impl Goal for RangedCrossbowAttackGoal {
                         CrossbowItem::USE_DURATION,
                     );
                     self.state = CrossbowState::Charging;
-                    self.charge_ticks = 0;
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(true);
                     }
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingStart,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
                 }
             }
             CrossbowState::Charging => {
-                let charge_duration = Self::crossbow_hand(mob)
-                    .map_or(25, |(_, stack)| CrossbowItem::get_charge_duration(&stack));
-                self.charge_ticks += 1;
-                if self.charge_ticks == 10 {
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingMiddle,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
+                let living = &mob.get_mob_entity().living_entity;
+                let remaining = living
+                    .item_use_time
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if remaining <= 0 {
+                    self.state = CrossbowState::Uncharged;
+                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                        crossbow_mob.set_charging_crossbow(false);
+                    }
+                    return;
                 }
-                if self.charge_ticks >= charge_duration {
-                    mob.get_mob_entity().living_entity.clear_active_hand();
+                let pull_time = CrossbowItem::USE_DURATION - remaining;
+                let Some((_, _, current)) = CrossbowItem::read_charging_stack(mob) else {
+                    living.clear_active_hand();
+                    self.state = CrossbowState::Uncharged;
+                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                        crossbow_mob.set_charging_crossbow(false);
+                    }
+                    return;
+                };
+                if pull_time >= CrossbowItem::get_charge_duration(&current) {
+                    CrossbowItem::release_using_mob(mob);
                     self.state = CrossbowState::Charged;
                     self.attack_delay = 20 + mob.get_random().random_range(0..20);
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(false);
                     }
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingEnd,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
                 }
             }
             CrossbowState::Charged => {

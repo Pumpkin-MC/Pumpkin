@@ -146,12 +146,19 @@ impl ChunkBatchPacket {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PacketGroup {
+    Single,
+    Bundle { observed: bool },
+}
+
 pub(super) enum OutgoingPacket {
     Data {
         data: Bytes,
         /// Bytes counted in `pending_bytes` when the packet was queued. Released
         /// once it is written or dropped, whatever size a `Transform` gives it.
         reserved: usize,
+        group: PacketGroup,
         transform: Option<Transform>,
         completion: Option<Completion>,
         chunk_batch: Option<ChunkBatchPacket>,
@@ -163,6 +170,7 @@ pub(super) enum OutgoingPacket {
 struct FramePacket {
     data: Bytes,
     reserved: usize,
+    group: PacketGroup,
     transform: Option<Transform>,
     completion: Option<Completion>,
     chunk_batch: Option<ChunkBatchPacket>,
@@ -182,6 +190,7 @@ impl OutgoingPacket {
     pub fn normal(data: Bytes) -> Self {
         Self::Data {
             reserved: data.len(),
+            group: PacketGroup::Single,
             data,
             transform: None,
             completion: None,
@@ -192,6 +201,7 @@ impl OutgoingPacket {
     pub fn high_priority(data: Bytes, completion: oneshot::Sender<bool>) -> Self {
         Self::Data {
             reserved: data.len(),
+            group: PacketGroup::Single,
             data,
             transform: None,
             completion: Some(Completion::Framed(completion)),
@@ -202,6 +212,7 @@ impl OutgoingPacket {
     pub fn flushed(data: Bytes, completion: oneshot::Sender<bool>) -> Self {
         Self::Data {
             reserved: data.len(),
+            group: PacketGroup::Single,
             data,
             transform: None,
             completion: Some(Completion::Flushed(completion)),
@@ -234,6 +245,7 @@ impl OutgoingPacket {
             Self::Data {
                 data,
                 reserved,
+                group,
                 transform,
                 completion,
                 chunk_batch,
@@ -242,6 +254,7 @@ impl OutgoingPacket {
                 packets.push_back(FramePacket {
                     data,
                     reserved,
+                    group,
                     transform,
                     completion,
                     chunk_batch,
@@ -308,7 +321,9 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     ctx: &WriterCtx,
 ) -> Option<()> {
     // A handler sending to this client cannot wait on its own writer.
-    let active = ActiveTransform::new(&ctx.in_transform);
+    // Assembling an unobserved bundle cannot reenter the writer.
+    let active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
+        .then(|| ActiveTransform::new(&ctx.in_transform));
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
     let Transformed {
@@ -324,6 +339,26 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         result = &mut transformed => result,
     };
     drop(active);
+    if matches!(packet.group, PacketGroup::Bundle { .. }) {
+        debug_assert!(packet.completion.is_none() && packet.chunk_batch.is_none());
+        // Reserve the entire transformed group before emitting its opening delimiter.
+        let len = data.iter().chain(&extras).map(Bytes::len).sum::<usize>();
+        let growth = len.saturating_sub(packet.reserved);
+        if growth > 0 && reserve(growth, ctx).is_none() {
+            packet.discard(ctx);
+            return Some(());
+        }
+        decrement_pending_bytes(&ctx.pending_bytes, packet.reserved.saturating_sub(len));
+        ready.extend(data.into_iter().chain(extras).map(|data| FramePacket {
+            reserved: data.len(),
+            data,
+            group: PacketGroup::Single,
+            transform: None,
+            completion: None,
+            chunk_batch: None,
+        }));
+        return Some(());
+    }
     if let Some(data) = data {
         // A bigger replacement counts its growth, under the same limit.
         let growth = data.len().saturating_sub(packet.reserved);
@@ -347,6 +382,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         ready.push_back(FramePacket {
             data: extra,
             reserved,
+            group: PacketGroup::Single,
             transform: None,
             completion: None,
             chunk_batch: None,
@@ -1328,6 +1364,48 @@ mod tests {
 
         assert_eq!(*writes.lock().unwrap(), vec![1, 1, 1, 5, 1, 6, 1, 3]);
         assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn bundle_overflow_never_writes_an_opening_delimiter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(MAX_PENDING_BYTES - 1));
+        let close = CancellationToken::new();
+        // Both payloads fit, but only one of the two delimiters would fit.
+        tx.send(OutgoingPacket::Data {
+            data: Bytes::from_static(&[1]),
+            reserved: 2,
+            group: PacketGroup::Bundle { observed: true },
+            transform: Some(transform(Some(&[0]), &[&[1], &[2], &[0]])),
+            completion: None,
+            chunk_batch: None,
+        })
+        .map_err(|_| "writer stopped")?;
+        drop(tx);
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            close.clone(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        assert!(close.is_cancelled());
+        assert!(
+            writes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+        assert_eq!(pending.load(Ordering::SeqCst), MAX_PENDING_BYTES - 3);
+        Ok(())
     }
 
     #[tokio::test]

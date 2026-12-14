@@ -283,16 +283,79 @@ mod tests {
     use super::*;
     use crate::block::blocks::redstone::bell::{BellBlock, ring_bell};
     use crate::block::{BlockBehaviour, OnSyncedBlockEventArgs};
-    use crate::entity::ai::test_support::world;
+    use crate::entity::ai::test_support::{self, world};
+    use crate::world::{BlockInteraction, Explosion};
     use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::MultiVersionJavaPacket;
+    use pumpkin_protocol::java::client::play::{CBlockEvent, CKeepAlive};
+    use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
     use pumpkin_world::world::BlockFlags;
+    use tokio::io::BufReader;
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn breeze_burst_sends_one_bell_event_when_mob_griefing_is_enabled() -> TestResult {
+        use crate::entity::ai::test_support::read_java_packets_through_marker;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::empty());
+        let bell = Arc::new(BellBlockEntity::new(pos));
+        world.add_block_entity(bell.clone());
+
+        let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "BellViewer")?;
+        viewer.get_entity().set_pos(Vector3::new(8.5, 64.0, 15.0));
+        viewer.watched_section.store(Cylindrical::new(
+            pos.chunk_position(),
+            std::num::NonZeroU8::new(8).ok_or("Missing view distance")?,
+        ));
+        let client = viewer.client.java().ok_or("Missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let center = Vector3::new(9.1, 64.1, 8.5);
+        let charge = crate::entity::r#type::from_type(
+            &EntityType::BREEZE_WIND_CHARGE,
+            center,
+            &world,
+            Uuid::new_v4(),
+        );
+        let burst = Explosion::new(3.0, center, BlockInteraction::TriggerBlock)
+            .with_source(charge.as_ref());
+
+        for (marker, enabled) in [(1, false), (2, true)] {
+            assert!(world.set_game_rule(&GameRule::MobGriefing, GameRuleValue::Bool(enabled)));
+            assert!(!bell.ringing.load());
+            burst.explode(&world);
+            world.flush_synced_block_events();
+            assert_eq!(bell.ringing.load(), enabled);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets =
+                read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, marker).await?;
+            let bell_events = packets
+                .iter()
+                .filter(|packet| packet.id == CBlockEvent::to_id(CURRENT_MC_VERSION))
+                .count();
+            assert_eq!(bell_events, usize::from(enabled));
+        }
+
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn bell_ring_syncs_event_sets_villager_memory_and_glows_raiders() -> TestResult {

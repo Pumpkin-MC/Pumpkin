@@ -1,3 +1,4 @@
+use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::{
     BlockEntity, block_entity_from_nbt, block_entity_path, has_unsaved_changes,
 };
@@ -162,7 +163,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -358,8 +359,10 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
-    /// The world's scoreboard, used for tracking scores, objectives, and display information.
-    pub scoreboard: std::sync::Mutex<Scoreboard>,
+    pub(crate) random: std::sync::Mutex<LegacyRand>,
+    /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
+    /// returns the server's.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -545,9 +548,10 @@ impl World {
             NbtCompound::new()
         };
 
-        if let Some(server_arc) = server.upgrade() {
-            let _ = level.rt_handle.set(server_arc.runtime.clone());
-        }
+        let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
+            let _ = level.rt_handle.set(server.runtime.clone());
+            server.scoreboard.clone()
+        });
 
         let forced_chunks: FxHashSet<_> =
             pumpkin_world::world_info::data_files::read_forced_chunks(
@@ -576,7 +580,8 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
+            scoreboard,
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -1931,11 +1936,31 @@ impl World {
         position: &Vector3<f64>,
         extra_data: i32,
     ) {
+        self.broadcast_bedrock_level_sound(sound_id, position, extra_data, "");
+    }
+
+    /// Plays a Bedrock level sound that the client resolves from the actor's sound definitions.
+    pub fn play_bedrock_actor_sound(
+        &self,
+        sound_id: &str,
+        position: &Vector3<f64>,
+        actor_identifier: &str,
+    ) {
+        self.broadcast_bedrock_level_sound(sound_id, position, -1, actor_identifier);
+    }
+
+    fn broadcast_bedrock_level_sound(
+        &self,
+        sound_id: &str,
+        position: &Vector3<f64>,
+        extra_data: i32,
+        actor_identifier: &str,
+    ) {
         let packet = CLevelSoundEvent {
             sound_event: sound_id.to_string(),
             position: Vector3::new(position.x as f32, position.y as f32, position.z as f32),
             data: VarInt(extra_data),
-            actor_identifier: String::new(),
+            actor_identifier: actor_identifier.to_string(),
             is_baby: false,
             is_global: false,
             actor_unique_id: 0,
@@ -2027,6 +2052,21 @@ impl World {
         });
 
         Self::broadcast_java_players(&packet, recipients);
+    }
+
+    pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {
+        let sample = self
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f32();
+        self.play_sound_fine(
+            sound,
+            SoundCategory::Blocks,
+            &position.to_centered_f64(),
+            1.0,
+            sample * 0.1 + 0.9,
+        );
     }
 
     pub fn play_block_sound(&self, sound: Sound, category: SoundCategory, position: BlockPos) {
@@ -3209,6 +3249,24 @@ impl World {
         })
     }
 
+    pub(crate) fn loaded_and_entity_can_stand_on_face(
+        &self,
+        pos: &BlockPos,
+        entity: &dyn EntityBase,
+        face: BlockDirection,
+    ) -> bool {
+        let Some(state) = self.get_block_state_if_loaded(pos) else {
+            return false;
+        };
+        if state.id.to_block() == &Block::POWDER_SNOW {
+            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
+                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
+            )
+        } else {
+            state.is_collision_face_full(face)
+        }
+    }
+
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
         self.is_space_empty(bounding_box)
             && self.no_entity_collision(Some(source), bounding_box)
@@ -3281,10 +3339,15 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty() {
+        if spawn_list.is_empty()
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_chunk(chunk_pos.x, chunk_pos.y)
+        {
             return;
         }
-        // TODO this.level.canSpawnEntitiesInChunk(chunkPos)
         spawn_for_chunk(
             self,
             chunk_pos,
@@ -4754,7 +4817,7 @@ impl World {
         player.send_time(self);
 
         // Sends initial scoreboard state
-        player.send_scoreboard();
+        server.initialize_scoreboard(player);
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
@@ -5535,8 +5598,7 @@ impl World {
                     None => entity.init_data_tracker(),
                 }
 
-                // Residual velocity from a saved item drop is stale on the client.
-                entity.get_entity().velocity.store(Vector3::default());
+                entity.clear_motion_on_chunk_load();
                 let is_restored_raider = entity
                     .get_mob()
                     .and_then(|mob| mob.as_raider())
@@ -5687,6 +5749,10 @@ impl World {
         self.entity_index
             .by_uuid(&self.entities.load_full(), id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+            .or_else(|| {
+                self.get_player_by_uuid(id)
+                    .map(|player| player as Arc<dyn EntityBase>)
+            })
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6789,7 +6855,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None)
+        self.break_block_inner(position, cause, flags, None, None)
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -6799,11 +6865,12 @@ impl World {
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
+        breaker: Option<&dyn EntityBase>,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected))
+        self.break_block_inner(position, None, flags, Some(expected), breaker)
     }
 
     fn break_block_inner(
@@ -6812,6 +6879,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
         expected: Option<BlockStateId>,
+        breaker: Option<&dyn EntityBase>,
     ) -> Option<BlockStateId> {
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
@@ -6831,11 +6899,132 @@ impl World {
 
         let mut owner = self.get_existing_block_entity(position);
         let mut flags = flags;
+        if !self.fire_block_break_event(position, broken_block, cause, owner.as_deref(), &mut flags)
+        {
+            return None;
+        }
+
+        let broken_block_state =
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+                self,
+                position,
+                broken_block,
+                broken_block_state,
+                cause,
+                &mut owner,
+            )?;
+
+        let infested = broken_block.id.host_by_infested().is_some();
+        let tool = cause.map(|player| player.inventory().held_item());
+        let drops = !flags.contains(BlockFlags::SKIP_DROPS);
+        let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
+        let params = loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.clone().filter(|item| !item.is_empty()),
+            block_state: Some(broken_block_state),
+            position: Some(if breaker.is_some() {
+                position.to_centered_f64()
+            } else {
+                position.to_f64()
+            }),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: owner.clone(),
+            }),
+            this_entity: breaker,
+            killed_by_player: Some(cause.is_some()),
+            ..Default::default()
+        };
+        let (broken_state_id, new_state_id) = self.replace_broken_block_state(
+            position,
+            broken_block_state.id,
+            flags,
+            drops,
+            cause.is_some(),
+            &params,
+        )?;
+        if release {
+            let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
+            InfestedBlock::spawn_after_break(self, position, spawn_tool);
+        }
+        if let Some(player) = cause.filter(|player| !player.is_creative())
+            && let Some(entity) = owner
+            && let Some(tool) = tool
+        {
+            entity.on_player_destroyed(self, broken_state_id, player, &tool);
+        }
+        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if broken_state_id != new_state_id {
+            let actual_broken_block = Block::from_state_id(broken_state_id);
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                actual_broken_block,
+                cause,
+            );
+        }
+
+        Some(broken_state_id)
+    }
+
+    fn remove_infested_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<(BlockStateId, BlockStateId)> {
+        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+        let previous =
+            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
+        Some((previous, replacement))
+    }
+
+    fn replace_broken_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+        drops: bool,
+        player_break: bool,
+        params: &loot::LootContextParameters,
+    ) -> Option<(BlockStateId, BlockStateId)> {
+        let block = Block::from_state_id(expected);
+        let owner = params.block_entity();
+        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
+        let rolled = (drops && !player_break).then(|| crate::block::roll_loot(self, block, params));
+        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+        let change = self.write_block_state_if(position, replacement, flags, |state| {
+            state == expected && self.matches_block_entity_owner(position, state, owner.as_ref())
+        })?;
+        // Infested blocks must publish removal before drop listeners can replace the air.
+        let effects_first = player_break || block.id.host_by_infested().is_some();
+        let drop_loot = || {
+            if drops {
+                let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, block, params));
+                crate::block::drop_rolled_loot(self, block, position, true, params, items);
+            }
+        };
+        let previous = if effects_first {
+            let previous = self.on_block_state_set(position, change, replacement, flags);
+            drop_loot();
+            previous
+        } else {
+            drop_loot();
+            self.on_block_state_set(position, change, replacement, flags)
+        };
+        Some((previous, replacement))
+    }
+
+    fn fire_block_break_event(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        cause: Option<&Arc<Player>>,
+        owner: Option<&dyn BlockEntity>,
+        flags: &mut BlockFlags,
+    ) -> bool {
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && owner
-                .as_ref()
-                .is_some_and(|entity| entity.drops_for_creative_player())
+            && owner.is_some_and(BlockEntity::drops_for_creative_player)
         {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
@@ -6852,69 +7041,14 @@ impl World {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
-            return None;
+            return false;
         }
-
         if event.drop {
             flags.remove(BlockFlags::SKIP_DROPS);
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-
-        let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
-                self,
-                position,
-                broken_block,
-                broken_block_state,
-                cause,
-                &mut owner,
-            )?;
-
-        let new_state_id = Fluid::fluid_state_of(broken_block_state.id)
-            .1
-            .block_state_id;
-        let change = self.write_block_state_if(position, new_state_id, flags, |state| {
-            state == broken_block_state.id
-                && self.matches_block_entity_owner(position, state, owner.as_ref())
-        })?;
-        let tool = cause.map(|player| player.inventory().held_item());
-        let drop_loot = || {
-            if flags.contains(BlockFlags::SKIP_DROPS) {
-                return;
-            }
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.clone().filter(|item| !item.is_empty()),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                broken_block: Some(loot::BrokenBlock {
-                    position: *position,
-                    entity: owner.clone(),
-                }),
-                killed_by_player: Some(cause.is_some()),
-                ..Default::default()
-            };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
-        };
-        // Level.destroyBlock drops loot before removal effects. Player destruction reverses that order.
-        if cause.is_none() {
-            drop_loot();
-        }
-        let broken_state_id = self.on_block_state_set(position, change, new_state_id, flags);
-        if cause.is_some() {
-            drop_loot();
-        }
-        if let Some(player) =
-            cause.filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            && let Some(entity) = owner
-            && let Some(tool) = tool
-        {
-            entity.on_player_destroyed(self, broken_state_id, player, &tool);
-        }
-        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
-
-        Some(broken_state_id)
+        true
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -7010,38 +7144,41 @@ impl World {
             return false;
         }
 
+        let infested = broken_block.id.host_by_infested().is_some();
         let can_harvest = !broken_block_state.tool_required()
             || tool
                 .as_ref()
                 .is_none_or(|stack| stack.is_correct_for_drops(broken_block));
+        let claims_drops = !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest;
+        // Copied first: the loot context below takes `tool`.
+        let spawn_tool = (infested && claims_drops)
+            .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
-        let new_state_id = Fluid::fluid_state_of(broken_block_state.id)
-            .1
-            .block_state_id;
-        let owner = self.get_existing_block_entity(position);
-        let Some(change) = self.write_block_state_if(position, new_state_id, flags, |state| {
-            state == broken_block_state.id
-                && self.matches_block_entity_owner(position, state, owner.as_ref())
-        }) else {
+        let params = loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.filter(|item| !item.is_empty()),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: self.get_existing_block_entity(position),
+            }),
+            block_state: Some(broken_block_state),
+            position: Some(position.to_f64()),
+            ..Default::default()
+        };
+        flags.insert(BlockFlags::SKIP_DROPS);
+        let Some((broken_state_id, new_state_id)) = self.replace_broken_block_state(
+            position,
+            broken_block_state.id,
+            flags,
+            claims_drops,
+            false,
+            &params,
+        ) else {
             return false;
         };
-        if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.filter(|item| !item.is_empty()),
-                broken_block: Some(loot::BrokenBlock {
-                    position: *position,
-                    entity: owner,
-                }),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                ..Default::default()
-            };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+        if let Some(spawn_tool) = spawn_tool {
+            InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }
-
-        flags.insert(BlockFlags::SKIP_DROPS);
-        let broken_state_id = self.on_block_state_set(position, change, new_state_id, flags);
         let broken_block = Block::from_state_id(broken_state_id);
         if trigger_effect && !broken_block.is_air() && broken_state_id != new_state_id {
             let je_packet = CWorldEvent::new(
@@ -7253,20 +7390,7 @@ impl World {
     }
 
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
-        let chunk_pos = position.chunk_position();
-        if let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) {
-            let id = chunk
-                .section
-                .get_rough_biome_absolute_y(
-                    (position.0.x & 15) as usize,
-                    position.0.y,
-                    (position.0.z & 15) as usize,
-                )
-                .unwrap_or(0);
-            Biome::from_id(id).unwrap_or(&Biome::PLAINS)
-        } else {
-            &Biome::PLAINS
-        }
+        self.level.try_get_biome(position).unwrap_or(&Biome::PLAINS)
     }
 
     pub fn schedule_block_tick(
@@ -8054,7 +8178,7 @@ impl World {
                         break_flags.insert(BlockFlags::SKIP_DROPS);
                     }
                 }
-                self.break_block_if_state(block_pos, block_state_id, break_flags);
+                self.break_block_if_state(block_pos, block_state_id, break_flags, None);
             } else {
                 self.set_block_state(block_pos, new_state_id, flags);
             }
@@ -9853,13 +9977,144 @@ mod tests {
         chunk::{ChunkData, format::anvil::SingleChunkDataSerializer, io::Dirtiable},
         world::BlockFlags,
     };
-    use std::sync::Arc;
     use uuid::Uuid;
 
     use super::{
         NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
         merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
     };
+
+    use crate::{
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::entity::entity_spawn::EntitySpawnEvent,
+            block::block_drop_item::BlockDropItemEvent,
+            player::{
+                inventory_close::InventoryCloseEvent, inventory_interact::InventoryClickEvent,
+            },
+            server::packet::PacketSentEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
+    use pumpkin_protocol::ser::NetworkReadExt;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct TogglePitches(Mutex<Vec<u32>>);
+
+    impl EventRwHandler<PacketSentEvent> for TogglePitches {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                let mut payload = event.payload.as_ref();
+                if event.packet_id == SOUND.0
+                    && let Ok(id) = payload.get_var_int()
+                    && [
+                        Sound::BlockWoodenDoorOpen,
+                        Sound::BlockWoodenTrapdoorOpen,
+                        Sound::BlockFenceGateOpen,
+                    ]
+                    .iter()
+                    .any(|sound| id.0 == i32::from(*sound as u16) + 1)
+                    && payload.get_var_int().is_ok()
+                    // Three i32 position fields and one f32 volume precede the pitch.
+                    && let Some(pitch) = payload.get(16..20)
+                    && let Ok(bytes) = <[u8; 4]>::try_from(pitch)
+                {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(u32::from_be_bytes(bytes));
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wind_burst_block_toggles_draw_from_the_world_random()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::EventPriority,
+        };
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) =
+            test_support::java_sound_recipient(&server, &world, "WindSoundTest")?;
+        player
+            .get_entity()
+            .set_pos(pumpkin_util::math::vector3::Vector3::new(8.5, 64.0, 8.5));
+        let pitches = Arc::new(TogglePitches::default());
+        server
+            .plugin_manager
+            .register_blocking(pitches.clone(), EventPriority::Normal, None);
+        let mut expected = LegacyRand::from_seed(19);
+        *world
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = LegacyRand::from_seed(19);
+        let next_draw = || {
+            world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_f32()
+                .to_bits()
+        };
+        let position = BlockPos::new(0, 64, 0);
+        world.level.loaded_chunks.insert(
+            position.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let trigger = Explosion::new(
+            3.0,
+            position.to_centered_f64(),
+            BlockInteraction::TriggerBlock,
+        );
+        let keep = Explosion::new(3.0, position.to_centered_f64(), BlockInteraction::Keep);
+
+        for block in [
+            &Block::OAK_DOOR,
+            &Block::OAK_TRAPDOOR,
+            &Block::OAK_FENCE_GATE,
+        ] {
+            let initial = block.default_state.id;
+            world.set_block_state(&position, initial, BlockFlags::empty());
+            world
+                .block_registry
+                .explode(block, &world, &position, &keep);
+            assert_eq!(world.get_block_state_id(&position), initial);
+            assert_eq!(next_draw(), expected.next_f32().to_bits());
+
+            world
+                .block_registry
+                .explode(block, &world, &position, &trigger);
+            assert_ne!(world.get_block_state_id(&position), initial);
+            test_support::wait_for_java_packets(&player, &mut peer).await?;
+            let pitch = expected.next_f32() * 0.1 + 0.9;
+            assert_eq!(
+                std::mem::take(
+                    &mut *pitches
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ),
+                [pitch.to_bits()],
+            );
+            assert_eq!(next_draw(), expected.next_f32().to_bits());
+        }
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
 
     fn force_test_chunk(world: &super::World) {
         let chunk = Vector2::new(0, 0);
@@ -9872,6 +10127,56 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn breeze_wind_charge_bursts_only_above_the_flight_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let limit = Vector3::new(8.5, f64::from(world.get_top_y() + 30), 8.5);
+        let spawn = || {
+            from_type(
+                &EntityType::BREEZE_WIND_CHARGE,
+                limit,
+                &world,
+                Uuid::new_v4(),
+            )
+        };
+        let unloaded = spawn();
+        unloaded.tick(unloaded.as_ref(), &server);
+        assert!(unloaded.get_entity().is_removed());
+
+        force_test_chunk(&world);
+        let charge = spawn();
+        charge
+            .get_entity()
+            .set_velocity(Vector3::new(0.0, 1.0, 0.0));
+        charge.tick(charge.as_ref(), &server);
+        assert!(!charge.get_entity().is_removed());
+
+        // A second move would put the cow outside the burst radius.
+        charge
+            .get_entity()
+            .set_velocity(Vector3::new(0.0, 8.0, 0.0));
+        let target = from_type(
+            &EntityType::COW,
+            limit.add_raw(2.0, 1.0, 0.0),
+            &world,
+            Uuid::new_v4(),
+        );
+        world.add_entity_silent(target.clone());
+        charge.tick(charge.as_ref(), &server);
+        assert!(charge.get_entity().is_removed());
+        assert!(target.get_entity().velocity.load().x > 0.0);
+        server.stop();
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -10057,6 +10362,305 @@ mod tests {
                 .is_some_and(|item| item.get_data_component::<ContainerImpl>().is_some())
         );
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    struct ReplaceShulkerOnDrop {
+        calls: std::sync::atomic::AtomicUsize,
+        viewer: Arc<crate::entity::player::simulated_player::SimulatedPlayer>,
+    }
+    impl EventRwHandler<BlockDropItemEvent> for ReplaceShulkerOnDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                match self
+                    .calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                {
+                    0 => event.cancelled = true,
+                    1 => {
+                        let pos = &event.block_pos;
+                        let world = &event.world;
+                        assert!(
+                            world
+                                .break_block(pos, None, BlockFlags::NOTIFY_ALL)
+                                .is_some()
+                        );
+                        assert_eq!(
+                            self.viewer.player().open_container_pos.load(),
+                            None,
+                            "detached shulker is still open"
+                        );
+                        world.set_block_state(
+                            pos,
+                            Block::SHULKER_BOX.default_state.id,
+                            BlockFlags::NOTIFY_ALL,
+                        );
+                        self.viewer
+                            .use_block(pos, pumpkin_util::Hand::Right)
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            })
+        }
+    }
+
+    struct RemoveOnClose(BlockPos, std::sync::atomic::AtomicUsize);
+    impl EventRwHandler<InventoryCloseEvent> for RemoveOnClose {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut InventoryCloseEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    let world = event.player.world();
+                    world.set_block_state(
+                        &self.0,
+                        Block::AIR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn explosion_drops_only_the_shulker_that_was_removed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::explosion::{BlockInteraction, Explosion};
+        use crate::plugin::EventPriority;
+        use pumpkin_data::{data_component_impl::ContainerImpl, dimension::Dimension};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use pumpkin_util::{GameMode, Hand};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        load_test_chunk(&world, pos);
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "BoxViewer",
+                pos.north().north().to_f64(),
+                GameMode::Creative,
+            )
+            .await?;
+        let handler = Arc::new(ReplaceShulkerOnDrop {
+            calls: AtomicUsize::new(0),
+            viewer: viewer.clone(),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        for cancelled in [true, false] {
+            world.set_block_state(
+                &pos,
+                Block::SHULKER_BOX.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            world
+                .get_registered_block_entity(&pos)
+                .and_then(crate::block::entities::BlockEntity::get_inventory)
+                .ok_or("missing shulker")?
+                .set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+            if !cancelled {
+                viewer.use_block(&pos, Hand::Right)?;
+                assert_eq!(viewer.player().open_container_pos.load(), Some(pos));
+            }
+            Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy).explode(&world);
+            if cancelled {
+                assert_eq!(handler.calls.load(Ordering::Relaxed), 1);
+                assert_eq!(world.get_block(&pos), &Block::AIR);
+                assert!(world.entities.load().is_empty());
+            }
+        }
+        assert_eq!(handler.calls.load(Ordering::Relaxed), 3);
+        let entities = world.entities.load_full();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.get_item_entity());
+        let item = drops.next().ok_or("missing shulker drop")?;
+        assert!(drops.next().is_none(), "duplicated the shulker drop");
+        let diamonds = {
+            let stack = item.get_item_stack().lock().unwrap();
+            let contents = stack
+                .get_data_component::<ContainerImpl>()
+                .ok_or("missing inventory")?;
+            assert_eq!(contents.items[0].1.item, &Item::DIAMOND);
+            contents.items[0].1.item_count
+        };
+        assert_eq!(diamonds, 3);
+        assert_eq!(world.get_block(&pos), &Block::SHULKER_BOX);
+        assert_eq!(viewer.player().open_container_pos.load(), Some(pos));
+
+        // Closing the successor can itself remove the box from a plugin callback.
+        let close = Arc::new(RemoveOnClose(pos, AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(close.clone(), EventPriority::Normal, None);
+        let player = viewer.player();
+        let screen = player.current_screen_handler.lock().unwrap().clone();
+        let cursor = screen.lock().unwrap().get_behaviour().cursor_stack.clone();
+        *cursor.lock().unwrap() = ItemStack::new(2, &Item::EMERALD);
+        player.on_handled_screen_closed();
+        assert_eq!(close.1.load(Ordering::Relaxed), 1, "duplicate close");
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert!(cursor.lock().unwrap().is_empty());
+        assert_eq!(viewer.inventory_count(&Item::EMERALD), 2);
+        let state = Block::SHULKER_BOX.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        viewer.use_block(&pos, Hand::Right)?;
+        assert_eq!(player.open_container_pos.load(), Some(pos));
+        viewer.disconnect().await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ReplaceOnClick(Arc<crate::entity::player::simulated_player::SimulatedPlayer>);
+    impl EventRwHandler<InventoryClickEvent> for ReplaceOnClick {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut InventoryClickEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event
+                    .clicked_item
+                    .as_ref()
+                    .is_some_and(|s| s.item == &Item::DIAMOND)
+                {
+                    let world = event.player.world();
+                    let pos = event.player.open_container_pos.load().unwrap();
+                    let flags = BlockFlags::NOTIFY_ALL;
+                    let state = Block::SHULKER_BOX.default_state.id;
+                    world.set_block_state(&pos, Block::AIR.default_state.id, flags);
+                    world.set_block_state(&pos, state, flags);
+                    let owner = world.get_block_entity(&pos).unwrap();
+                    let stack = ItemStack::new(1, &Item::EMERALD);
+                    owner.get_inventory().unwrap().set_stack(0, stack);
+                    self.0.use_block(&pos, pumpkin_util::Hand::Right).unwrap();
+                }
+            })
+        }
+    }
+
+    struct RemoveOnThrow(BlockPos);
+    impl EventRwHandler<EntitySpawnEvent> for RemoveOnThrow {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type.parse::<u16>() == Ok(pumpkin_data::entity::EntityType::ITEM.id)
+                {
+                    event.world.set_block_state(
+                        &self.0,
+                        Block::AIR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shulker_click_cannot_retarget_or_deadlock_on_throw()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::EventPriority;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{
+            VarInt,
+            codec::item_stack_seralizer::OptionalItemStackHash,
+            java::server::play::{SClickSlot, SlotActionType},
+        };
+        use pumpkin_util::{GameMode, Hand};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        load_test_chunk(&world, pos);
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "BoxClick",
+                pos.north().north().to_f64(),
+                GameMode::Survival,
+            )
+            .await?;
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let inventory = || {
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+        };
+        inventory().set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        viewer.use_block(&pos, Hand::Right)?;
+        let player = viewer.player();
+        let packet = || SClickSlot {
+            sync_id: VarInt(i32::from(
+                player
+                    .screen_handler_sync_id
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )),
+            revision: VarInt(0),
+            slot: 0,
+            button: 0,
+            mode: SlotActionType::Throw,
+            length_of_array: VarInt(0),
+            array_of_changed_slots: Vec::new(),
+            carried_item: OptionalItemStackHash(None),
+        };
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceOnClick(viewer.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        player.on_slot_click(packet(), &server);
+        assert_eq!(
+            inventory().get_stack(0).item,
+            &Item::EMERALD,
+            "stale click reached the replacement"
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(RemoveOnThrow(pos)),
+            EventPriority::Normal,
+            None,
+        );
+        let (done, completed) = std::sync::mpsc::channel();
+        let (actor, srv, click) = (player.clone(), server.clone(), packet());
+        std::thread::spawn(move || {
+            actor.on_slot_click(click, &srv);
+            done.send(()).unwrap();
+        });
+        completed.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert_eq!(player.open_container_pos.load(), None);
+        let entities = world.entities.load_full();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.get_item_entity());
+        assert_eq!(
+            drops.next().unwrap().get_item_stack().lock().unwrap().item,
+            &Item::EMERALD
+        );
+        assert!(drops.next().is_none());
+        viewer.disconnect().await?;
+        server.shutdown().await;
         Ok(())
     }
 

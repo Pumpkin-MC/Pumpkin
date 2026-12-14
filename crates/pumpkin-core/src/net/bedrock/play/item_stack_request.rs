@@ -56,6 +56,10 @@ impl BedrockClient {
                 }
 
                 for action in request.actions {
+                    if player.detached_shulker(&*screen_handler) {
+                        result = 1;
+                        break;
+                    }
                     match action {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
@@ -328,8 +332,6 @@ impl BedrockClient {
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
                                 let dropped_stack = source_stack.copy_with_count(count);
-                                player.drop_item(dropped_stack);
-
                                 source_stack.decrement(count);
                                 let source_stack = if source_stack.is_empty() {
                                     ItemStack::EMPTY.clone()
@@ -344,6 +346,8 @@ impl BedrockClient {
                                     source_stack.clone(),
                                 );
 
+                                // Drop callbacks can break the box and collect its remaining contents.
+                                player.drop_item(dropped_stack);
                                 record_update(
                                     &mut updates,
                                     source.container_name.clone(),
