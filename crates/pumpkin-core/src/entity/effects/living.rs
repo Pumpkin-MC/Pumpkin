@@ -982,8 +982,8 @@ impl LivingEntity {
     /// Sends and removes what counting an effect down asked for, letting a queued weaker
     /// effect take over once a plugin allows it. `true` when clients were sent an update.
     fn finish_count_down(&self, effect_type: &'static StatusEffect, count_down: CountDown) -> bool {
-        let (resend, expired) = match count_down {
-            CountDown::Done { resend, expired } => (resend, expired),
+        let (downgraded, resend, expired) = match count_down {
+            CountDown::Done { resend, expired } => (false, resend, expired),
             CountDown::Takeover { current, next } => {
                 // Asked outside the locks; a cancelled takeover drops the queue and lets it
                 // expire.
@@ -1001,12 +1001,10 @@ impl LivingEntity {
                     self.refresh_effect(effect, false);
                     self.sync_effect_particles();
                 }
-                let changed = downgraded.is_some()
-                    | self.finish_count_down(effect_type, CountDown::Done { resend, expired });
-                return changed;
+                (downgraded.is_some(), resend, expired)
             }
         };
-        let changed = resend.is_some();
+        let changed = downgraded || resend.is_some();
         if let Some(effect) = &resend {
             self.send_effect_to_self_and_passengers(effect);
         }
