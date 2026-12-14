@@ -256,16 +256,15 @@ impl Mob for GuardianEntity {
     }
 
     fn mob_bedrock_spawn_metadata(&self) -> Option<SyncedActorDataList> {
+        let mut data = self.mob_metadata().map(|meta| meta.to_bedrock_actor_data());
         let target_id = self.state.attack_target_id();
-        if target_id == 0 {
-            return None;
+        if target_id != 0 {
+            data.get_or_insert_with(SyncedActorDataList::new).set(
+                entity_data_key::TARGET,
+                MetadataValue::Int64(i64::from(target_id)),
+            );
         }
-        let mut data = SyncedActorDataList::new();
-        data.set(
-            entity_data_key::TARGET,
-            MetadataValue::Int64(i64::from(target_id)),
-        );
-        Some(data)
+        data
     }
 
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
