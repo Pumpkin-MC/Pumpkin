@@ -1,7 +1,10 @@
 use std::{
-    future::Future,
+    cell::RefCell,
+    future::{Future, poll_fn},
+    mem,
+    pin::pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
@@ -112,21 +115,37 @@ pub struct ReentryContext {
 }
 
 impl ReentryContext {
+    /// The context of the running guest call. Synchronous host imports are polled by the Store
+    /// driver outside the call's task-local scope, so there it is a child of the driver's active
+    /// chain, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
     pub fn current() -> Option<Self> {
-        REENTRY_CONTEXT.try_with(|context| *context).ok()
+        REENTRY_CONTEXT
+            .try_with(|context| *context)
+            .unwrap_or_else(|_| {
+                let context =
+                    DRIVER_REENTRY.with_borrow(|reentry| reentry.as_ref()?.current_context())?;
+                Some(Self {
+                    depth: context.depth + 1,
+                    ..context
+                })
+            })
     }
 
     pub fn child(self) -> wasmtime::Result<Self> {
-        if self.depth >= MAX_SYNC_REENTRY_DEPTH {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+        .within_depth_limit()
+    }
+
+    pub fn within_depth_limit(self) -> wasmtime::Result<Self> {
+        if self.depth > MAX_SYNC_REENTRY_DEPTH {
             return Err(wasmtime::Error::msg(format!(
                 "Wasm plugin synchronous reentry exceeded the maximum depth of {MAX_SYNC_REENTRY_DEPTH}"
             )));
         }
-
-        Ok(Self {
-            depth: self.depth + 1,
-            ..self
-        })
+        Ok(self)
     }
 }
 
@@ -137,13 +156,127 @@ pub fn current_packet_writer() -> Option<u64> {
 }
 
 tokio::task_local! {
-    static REENTRY_CONTEXT: ReentryContext;
+    /// `None` marks work that must not join the driver's active chain.
+    static REENTRY_CONTEXT: Option<ReentryContext>;
+}
+
+/// The guest calls one Store is running, innermost last.
+pub struct ReentryState {
+    next_scope_id: AtomicU64,
+    active_contexts: Mutex<Vec<(u64, ReentryContext)>>,
+}
+
+impl ReentryState {
+    pub const fn new() -> Self {
+        Self {
+            next_scope_id: AtomicU64::new(0),
+            active_contexts: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn enter_active_context(
+        self: &Arc<Self>,
+        context: ReentryContext,
+    ) -> ActiveContextRegistration {
+        let id = self.next_scope_id.fetch_add(1, Ordering::Relaxed);
+        self.active_contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, context));
+        ActiveContextRegistration {
+            state: Arc::clone(self),
+            id,
+        }
+    }
+
+    pub fn current_context(&self) -> Option<ReentryContext> {
+        self.active_contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .map(|(_, context)| *context)
+    }
+
+    pub fn has_active_context(&self, context: ReentryContext) -> bool {
+        self.active_contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(_, active)| {
+                active.admission_id == context.admission_id && active.chain_id == context.chain_id
+            })
+    }
+
+    fn remove_active_context(&self, id: u64) {
+        let mut contexts = self
+            .active_contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = contexts
+            .iter()
+            .rposition(|(context_id, _)| *context_id == id)
+        {
+            contexts.remove(index);
+        }
+    }
+}
+
+pub struct ActiveContextRegistration {
+    state: Arc<ReentryState>,
+    id: u64,
+}
+
+impl Drop for ActiveContextRegistration {
+    fn drop(&mut self) {
+        self.state.remove_active_context(self.id);
+    }
+}
+
+thread_local! {
+    /// The Store whose driver this thread is polling.
+    static DRIVER_REENTRY: RefCell<Option<Arc<ReentryState>>> = const { RefCell::new(None) };
+}
+
+/// Swaps its slot with `DRIVER_REENTRY` on creation and again on drop, so a poll costs no
+/// reference count changes and nested drivers restore the outer one.
+struct DriverReentryGuard<'a>(&'a mut Option<Arc<ReentryState>>);
+
+impl<'a> DriverReentryGuard<'a> {
+    fn enter(slot: &'a mut Option<Arc<ReentryState>>) -> Self {
+        DRIVER_REENTRY.with_borrow_mut(|current| mem::swap(current, slot));
+        Self(slot)
+    }
+}
+
+impl Drop for DriverReentryGuard<'_> {
+    fn drop(&mut self) {
+        DRIVER_REENTRY.with_borrow_mut(|current| mem::swap(current, self.0));
+    }
+}
+
+/// Polls a Store driver so that synchronous host imports it runs see its active chain.
+pub async fn driver_scope<F: Future>(reentry: Arc<ReentryState>, future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut slot = Some(reentry);
+    poll_fn(|cx| {
+        let _driver = DriverReentryGuard::enter(&mut slot);
+        future.as_mut().poll(cx)
+    })
+    .await
 }
 
 pub async fn scope<T>(context: ReentryContext, future: impl Future<Output = T>) -> T {
+    REENTRY_CONTEXT.scope(Some(context), future).await
+}
+
+/// Runs work a thread handed to the driver in that thread's chain, or in none if it had none.
+pub async fn submitter_scope<T>(
+    context: Option<ReentryContext>,
+    future: impl Future<Output = T>,
+) -> T {
     REENTRY_CONTEXT.scope(context, future).await
 }
 
 pub fn sync_scope<T>(context: ReentryContext, operation: impl FnOnce() -> T) -> T {
-    REENTRY_CONTEXT.sync_scope(context, operation)
+    REENTRY_CONTEXT.sync_scope(Some(context), operation)
 }

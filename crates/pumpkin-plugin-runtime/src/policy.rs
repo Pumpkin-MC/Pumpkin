@@ -30,9 +30,11 @@ impl LegacySyncReentry {
         }
     }
 
-    #[must_use]
-    pub(crate) fn inherited_context(&self) -> Option<ReentryContext> {
-        ReentryContext::current().filter(|context| self.root_admission.admits(*context))
+    pub(crate) fn inherited_context(&self) -> wasmtime::Result<Option<ReentryContext>> {
+        ReentryContext::current()
+            .filter(|context| self.root_admission.admits(*context))
+            .map(ReentryContext::within_depth_limit)
+            .transpose()
     }
 
     pub(crate) async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
@@ -45,7 +47,7 @@ impl LegacySyncReentry {
         &self,
         future: impl Future<Output = wasmtime::Result<T>>,
     ) -> wasmtime::Result<T> {
-        if let Some(context) = self.inherited_context() {
+        if let Some(context) = self.inherited_context()? {
             tracing::trace!(
                 wasm_plugin_admission_id = context.admission_id,
                 wasm_plugin_chain_id = context.chain_id,

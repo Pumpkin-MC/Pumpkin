@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Condvar, Mutex as StdMutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,7 +21,10 @@ use wasmtime::{
 
 use crate::{
     RuntimeSpawner,
-    chain::{ReentryContext, RootAdmissionGuard, scope, sync_scope},
+    chain::{
+        ReentryContext, ReentryState, RootAdmissionGuard, driver_scope, scope, submitter_scope,
+        sync_scope,
+    },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
 };
@@ -142,6 +145,7 @@ trait AccessorJob<T>: Send {
 struct AccessorCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
+    context: Option<ReentryContext>,
 }
 
 impl<T, F, R> AccessorJob<T> for AccessorCall<F, R>
@@ -151,18 +155,23 @@ where
     R: Send + 'static,
 {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
-        Box::pin(async move {
+        let Self {
+            call,
+            result,
+            context,
+        } = *self;
+        Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
             Ok(())
-        })
+        }))
     }
 }
 
 struct BlockingAccessorCall<F, R> {
     call: F,
     result: std::sync::mpsc::SyncSender<wasmtime::Result<R>>,
+    context: Option<ReentryContext>,
 }
 
 impl<T, F, R> AccessorJob<T> for BlockingAccessorCall<F, R>
@@ -172,12 +181,16 @@ where
     R: Send + 'static,
 {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
-        Box::pin(async move {
+        let Self {
+            call,
+            result,
+            context,
+        } = *self;
+        Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
             Ok(())
-        })
+        }))
     }
 }
 
@@ -469,77 +482,6 @@ enum ControlMessage {
     Discarded,
 }
 
-struct ReentryState {
-    next_scope_id: AtomicU64,
-    active_contexts: StdMutex<Vec<(u64, ReentryContext)>>,
-}
-
-impl ReentryState {
-    const fn new() -> Self {
-        Self {
-            next_scope_id: AtomicU64::new(0),
-            active_contexts: StdMutex::new(Vec::new()),
-        }
-    }
-
-    fn enter_active_context(
-        self: &Arc<Self>,
-        context: ReentryContext,
-    ) -> ActiveContextRegistration {
-        let id = self.next_scope_id.fetch_add(1, Ordering::Relaxed);
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((id, context));
-        ActiveContextRegistration {
-            state: Arc::clone(self),
-            id,
-        }
-    }
-
-    fn current_context(&self) -> Option<ReentryContext> {
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last()
-            .map(|(_, context)| *context)
-    }
-
-    fn has_active_context(&self, context: ReentryContext) -> bool {
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|(_, active)| {
-                active.admission_id == context.admission_id && active.chain_id == context.chain_id
-            })
-    }
-
-    fn remove_active_context(&self, id: u64) {
-        let mut contexts = self
-            .active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = contexts
-            .iter()
-            .rposition(|(context_id, _)| *context_id == id)
-        {
-            contexts.remove(index);
-        }
-    }
-}
-
-struct ActiveContextRegistration {
-    state: Arc<ReentryState>,
-    id: u64,
-}
-
-impl Drop for ActiveContextRegistration {
-    fn drop(&mut self) {
-        self.state.remove_active_context(self.id);
-    }
-}
-
 struct StoreShared<T, P> {
     sender: mpsc::Sender<StoreMessage<T>>,
     accessor_sender: mpsc::UnboundedSender<Box<dyn AccessorJob<T>>>,
@@ -619,7 +561,11 @@ where
         let (result, receiver) = oneshot::channel();
         self.shared
             .accessor_sender
-            .send(Box::new(AccessorCall { call, result }))
+            .send(Box::new(AccessorCall {
+                call,
+                result,
+                context: ReentryContext::current(),
+            }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         self.receive_result(receiver, "Wasm plugin accessor operation did not complete")
             .await
@@ -636,7 +582,11 @@ where
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
         self.shared
             .accessor_sender
-            .send(Box::new(BlockingAccessorCall { call, result }))
+            .send(Box::new(BlockingAccessorCall {
+                call,
+                result,
+                context: ReentryContext::current(),
+            }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         receiver.recv().unwrap_or_else(|_| {
             Err(self.terminal_error("Wasm plugin accessor operation did not complete"))
@@ -716,7 +666,7 @@ where
             )));
         }
         let (result, receiver) = oneshot::channel();
-        let inherited_context = self.shared.policy.inherited_context();
+        let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some(context) = inherited_context {
             tracing::trace!(
                 wasm_plugin_admission_id = context.admission_id,
@@ -854,6 +804,7 @@ where
         });
         let (ready_sender, ready) = oneshot::channel();
         let policy_name = P::NAME;
+        let reentry = Arc::clone(&shared.reentry);
         let task_guard = DriverTaskGuard::new(Arc::clone(&lifecycle), accepting);
 
         tracing::debug!(
@@ -862,7 +813,7 @@ where
         );
 
         spawner
-            .spawn(Box::pin(async move {
+            .spawn(Box::pin(driver_scope(reentry, async move {
                 let mut task_guard = task_guard;
                 run_concurrent_driver(
                     store,
@@ -875,7 +826,7 @@ where
                 )
                 .await;
                 task_guard.disarm();
-            }))
+            })))
             .map_err(|error| {
                 let error = Arc::new(DriverError::new(format!(
                     "Failed to spawn Wasm plugin store driver: {error}"
@@ -950,7 +901,7 @@ where
         let (result, receiver) = oneshot::channel();
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
-        let inherited_context = self.handle.shared.policy.inherited_context();
+        let inherited_context = self.handle.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some(context) = inherited_context {
             if self.handle.shared.reentry.has_active_context(context) {
                 return Err(wasmtime::Error::msg(
