@@ -5,6 +5,7 @@ use crate::pumpkin::{
 };
 use crate::state::PluginHostState;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::permission::Host for PluginHostState {}
 
 pub(crate) fn to_wit_permission(permission: pumpkin_util::permission::Permission) -> Permission {

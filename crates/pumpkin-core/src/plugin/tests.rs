@@ -37,6 +37,7 @@ struct TestLoader {
     unloaded: AtomicU64,
     /// Without `can_unload`
     resident: bool,
+    region_owned: bool,
 }
 
 impl TestLoader {
@@ -62,6 +63,9 @@ impl TestLoader {
 }
 
 impl PluginLoader for TestLoader {
+    fn supports_region_ownership(&self) -> bool {
+        self.region_owned
+    }
     fn load<'a>(&'a self, path: &'a Path) -> loader::PluginLoadFuture<'a> {
         Box::pin(async move {
             let hooks = self
@@ -1299,4 +1303,20 @@ async fn topological_sort_skips_only_the_broken_plugin() {
             "Plugin Broken depends on missing plugin: NotInstalled".to_string()
         )]
     );
+}
+
+#[tokio::test]
+async fn regional_mode_accepts_only_owner_routed_loaders() {
+    let raw: Arc<dyn PluginLoader> = Arc::new(TestLoader::default());
+    let routed: Arc<dyn PluginLoader> = Arc::new(TestLoader {
+        region_owned: true,
+        ..TestLoader::default()
+    });
+    let manager = PluginManager::new_for_regions(vec![raw.clone(), routed.clone()]);
+    let loaders = manager.loaders.read().await;
+    assert_eq!(loaders.len(), 1);
+    assert!(Arc::ptr_eq(&loaders[0].loader, &routed));
+    drop(loaders);
+    let legacy = PluginManager::new(vec![raw]);
+    assert_eq!(legacy.loaders.read().await.len(), 2);
 }

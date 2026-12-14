@@ -1,3 +1,23 @@
+//! The server tick loop sets the pace of the game.
+//!
+//! At 20 ticks per second, a tick that takes 35 milliseconds leaves roughly
+//! 15 milliseconds before the next one is due. Sleeping for a fixed interval
+//! after each tick would make the game run more slowly as the server got
+//! busier. Instead, the loop measures each deadline from the start of the
+//! schedule and waits only for the time left over.
+//!
+//! # Falling behind
+//!
+//! When a tick finishes late, the next tick can start immediately. A longer
+//! stall can leave the server several seconds behind. `apply_overload_skip`
+//! moves the deadline forward by whole tick intervals to limit how much work
+//! the server tries to catch up on.
+//!
+//! Each world receives both the scheduled and actual start of a normal tick.
+//! This lets a region that was busy resume at the configured tick rate even
+//! when the server is running several ticks back to back. A tick sprint runs
+//! without these deadlines.
+
 use crate::{
     plugin::server::{
         server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
@@ -23,7 +43,11 @@ const OVERLOADED_TICKS_WARNING_INTERVAL: i64 = 100;
 /// so the first overload always passes the warning-interval check.
 const NEVER_WARNED: i64 = i64::MIN / 2;
 
-/// Tick deadline and overload-warning clock, in nanoseconds since the loop base.
+/// The next server tick deadline and the last time the schedule skipped ahead.
+///
+/// Both values use nanoseconds relative to the same monotonic clock. The
+/// overload check uses the scheduled time of the last warning so that a
+/// long tick cannot immediately trigger another skip.
 #[derive(Clone, Copy)]
 struct TickSchedule {
     next_tick_nanos: i64,
@@ -39,6 +63,11 @@ impl TickSchedule {
     }
 }
 
+/// Runs the server's tick loop on the calling thread.
+///
+/// Call [`Ticker::run`] from a dedicated thread once the server is ready.
+/// The thread waits between ticks while the runtime continues processing
+/// connections and background tasks.
 pub struct Ticker;
 
 impl Ticker {
@@ -54,7 +83,11 @@ impl Ticker {
         Ok(())
     }
 
-    /// Runs the main server tick loop on a dedicated thread.
+    /// Ticks the server until it stops or a tick fails.
+    ///
+    /// The end-of-tick event reports the time spent in this iteration. A
+    /// regional callback that missed its deadline may still be running when
+    /// the event fires.
     pub fn run(server: &Arc<Server>) {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
@@ -90,8 +123,8 @@ impl Ticker {
                 );
             }
 
-            // Deadline for the next wait. Work below may finish late; then the
-            // following iteration catch-up-runs with no park.
+            // Keep this tick's scheduled start for the region clocks before advancing the deadline.
+            let scheduled = base + std::time::Duration::from_nanos(schedule.next_tick_nanos as u64);
             schedule.next_tick_nanos += this_tick_nanos;
 
             manager.tick();
@@ -107,13 +140,25 @@ impl Ticker {
 
             if sprinting {
                 manager.start_sprint_tick_work();
-                server.tick();
+                if let Err(error) = server.runtime.block_on(server.tick()) {
+                    warn!("Server tick failed: {error}");
+                    server.stop_token.cancel();
+                    break 'ticker;
+                }
 
                 if manager.end_sprint_tick_work() {
                     manager.finish_tick_sprint(server);
                 }
-            } else {
-                server.tick();
+            } else if let Err(error) = server.runtime.block_on(server.tick_at(Some(
+                pumpkin_world::region::RegionTickTime {
+                    scheduled,
+                    now: base + std::time::Duration::from_nanos(tick_start_nanos as u64),
+                    interval: std::time::Duration::from_nanos(this_tick_nanos as u64),
+                },
+            ))) {
+                warn!("Server tick failed: {error}");
+                server.stop_token.cancel();
+                break 'ticker;
             }
 
             if should_tick_game_tests {
@@ -197,10 +242,10 @@ const fn apply_overload_skip(
     (schedule, None)
 }
 
-/// Vanilla `waitUntilNextTick` / `LockSupport.parkNanos`.
+/// Parks the ticker until the next deadline or a shutdown request.
 ///
-/// Vanilla drains its server-thread queue here (`pollTask`). there is no such queue:
-/// that work runs on the runtime and keeps going while this thread parks.
+/// Vanilla calls `pollTask` here to drain the server thread's queue.
+/// Pumpkin's runtime continues to run those tasks while the ticker sleeps.
 fn wait_until_next_tick(server: &Server, base: Instant, next_tick_nanos: i64) {
     loop {
         if server.stop_token.is_cancelled() {

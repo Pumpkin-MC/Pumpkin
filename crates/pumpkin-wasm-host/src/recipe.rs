@@ -17,12 +17,14 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl RecipeHost for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl HostRecipeManager for PluginHostState {
     fn drop(&mut self, rep: Resource<WitRecipeManager>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostRecipeManagerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn register_shaped(
         accessor: &Accessor<PluginHostState, Self>,

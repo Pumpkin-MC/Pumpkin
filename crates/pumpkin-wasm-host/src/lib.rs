@@ -9,7 +9,7 @@ use runtime::PluginRuntime;
 use tracing::warn;
 
 use crate::{
-    concurrent_store::{LegacyGuestScope, LegacySyncReentry, TokioSpawner},
+    concurrent_store::{GuestScope, ReentryPolicy, TokioSpawner},
     plugin::{PluginInitError, WasmPlugin},
     scheduler::TaskScheduler,
     signature::is_wasm_signed,
@@ -57,6 +57,7 @@ pub mod java_dialogs;
 pub mod living_entity;
 pub mod logging;
 pub mod mob;
+pub mod ownership;
 pub mod permission;
 pub mod player;
 pub mod plugin;
@@ -113,13 +114,23 @@ impl CorePlugin for WasmPluginHandle {
 
 pub struct WasmPluginLoader {
     verify_signatures: bool,
-    legacy_sync_reentry: LegacySyncReentry,
+    reentry_policy: ReentryPolicy,
     task_scheduler: Arc<TaskScheduler>,
 }
 
 impl WasmPluginLoader {
     #[must_use]
     pub fn new(verify_signatures: bool) -> Self {
+        Self::with_reentry(verify_signatures, ReentryPolicy::new())
+    }
+
+    /// Allows unrelated WIT v0.2 calls to progress while a call waits for a region.
+    #[must_use]
+    pub fn new_for_regions(verify_signatures: bool) -> Self {
+        Self::with_reentry(verify_signatures, ReentryPolicy::concurrent())
+    }
+
+    fn with_reentry(verify_signatures: bool, reentry_policy: ReentryPolicy) -> Self {
         if !verify_signatures {
             warn!(
                 "Plugin signature verification is disabled. Only do this if you fully trust your plugins and their sources, because unsigned or tampered WASM plugins will be loaded without verification."
@@ -127,7 +138,7 @@ impl WasmPluginLoader {
         }
         Self {
             verify_signatures,
-            legacy_sync_reentry: LegacySyncReentry::new(),
+            reentry_policy,
             task_scheduler: Arc::new(TaskScheduler::new()),
         }
     }
@@ -136,7 +147,7 @@ impl WasmPluginLoader {
     #[must_use]
     pub fn native_wit_loader(&self) -> NativeWitPluginLoader {
         NativeWitPluginLoader {
-            legacy_sync_reentry: self.legacy_sync_reentry.clone(),
+            reentry_policy: self.reentry_policy.clone(),
             task_scheduler: Arc::new(TaskScheduler::new()),
         }
     }
@@ -160,7 +171,7 @@ struct NativeWitLoaderData {
 
 /// Loads native (`cdylib`) shared libraries compiled against Pumpkin's WIT world via `wit-bindgen`.
 pub struct NativeWitPluginLoader {
-    legacy_sync_reentry: LegacySyncReentry,
+    reentry_policy: ReentryPolicy,
     task_scheduler: Arc<TaskScheduler>,
 }
 
@@ -176,13 +187,17 @@ fn is_native_library_path(path: &Path) -> bool {
 }
 
 impl PluginLoader for NativeWitPluginLoader {
+    fn supports_region_ownership(&self) -> bool {
+        self.reentry_policy.is_concurrent()
+    }
+
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async {
             let path = path.to_owned();
             let spawner = Arc::new(TokioSpawner::new(tokio::runtime::Handle::current()));
             let (plugin, metadata) = runtime::init_native_plugin(
                 &path,
-                &self.legacy_sync_reentry,
+                &self.reentry_policy,
                 Arc::clone(&self.task_scheduler),
                 spawner,
             )
@@ -238,6 +253,10 @@ impl PluginLoader for NativeWitPluginLoader {
 }
 
 impl PluginLoader for WasmPluginLoader {
+    fn supports_region_ownership(&self) -> bool {
+        self.reentry_policy.is_concurrent()
+    }
+
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async {
             let path = path.to_owned();
@@ -245,7 +264,7 @@ impl PluginLoader for WasmPluginLoader {
             let spawner = Arc::new(TokioSpawner::new(tokio::runtime::Handle::current()));
             let runtime = PluginRuntime::new(
                 &path,
-                self.legacy_sync_reentry.clone(),
+                self.reentry_policy.clone(),
                 Arc::clone(&self.task_scheduler),
                 spawner,
             )
@@ -333,7 +352,7 @@ impl Plugin {
 
     pub async fn call_init_plugin(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
     ) -> wasmtime::Result<()> {
         match self {
             Self::Wasm(plugin) => guest.call(plugin.func_init_plugin(), ()).await,
@@ -348,7 +367,7 @@ impl Plugin {
 
     pub async fn call_get_metadata(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
     ) -> wasmtime::Result<PluginMetadata> {
         let metadata = match self {
             Self::Wasm(plugin) => {
@@ -376,7 +395,7 @@ impl Plugin {
 
     pub async fn call_on_load(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
@@ -395,7 +414,7 @@ impl Plugin {
 
     pub async fn call_on_unload(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
@@ -414,7 +433,7 @@ impl Plugin {
 
     pub async fn call_handle_ipc_message(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         sender: String,
         message: Vec<u8>,
     ) -> wasmtime::Result<Result<Vec<u8>, String>> {
@@ -442,7 +461,7 @@ impl Plugin {
 
     pub async fn call_handle_task(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         handler_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
     ) -> wasmtime::Result<()> {
@@ -463,7 +482,7 @@ impl Plugin {
 
     pub async fn call_handle_event(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         handler_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         event: Resource<pumpkin::plugin::event::Event>,
@@ -492,7 +511,7 @@ impl Plugin {
 
     pub async fn call_handle_command(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         handler_id: u32,
         sender: Resource<pumpkin::plugin::command::CommandSender>,
         server: Resource<pumpkin::plugin::server::Server>,
@@ -519,7 +538,7 @@ impl Plugin {
 
     pub async fn call_handle_command_suggestion(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         handler_id: u32,
         sender: Resource<pumpkin::plugin::command::CommandSender>,
         server: Resource<pumpkin::plugin::server::Server>,
@@ -546,7 +565,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_start(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -573,7 +592,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_tick(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -597,7 +616,7 @@ impl Plugin {
 
     pub async fn call_handle_ai_goal_stop(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         goal_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
@@ -621,7 +640,7 @@ impl Plugin {
 
     pub async fn call_handle_generate_phase(
         &self,
-        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        guest: &mut GuestScope<'_, PluginHostState>,
         generator_id: u32,
         phase: pumpkin::plugin::world::GenerationPhase,
         buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
@@ -659,10 +678,15 @@ fn active_plugin(
     })
 }
 
-/// Runs synchronous server work on Tokio's blocking pool without holding a store borrow
+/// Runs synchronous server work on Tokio's blocking pool without holding a Store borrow.
 ///
-/// Callbacks from `operation` inherit the active guest call's chain and root admission
-/// The reentry depth is checked before the operation is spawned
+/// Callbacks remain part of the calling plugin operation. Its reentry depth is checked
+/// before the work is spawned.
+///
+/// Packet sends can synchronously invoke plugin handlers. Clone inputs through the accessor
+///
+/// first, then use this bridge so the Store is available to those callbacks. Any region
+/// locks stay held until the blocking operation finishes, even if its caller is cancelled.
 pub(crate) async fn run_blocking<R: Send + 'static>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     operation: impl FnOnce() -> R + Send + 'static,
@@ -673,10 +697,13 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
         .await
 }
 
-/// Awaits host work with the active guest call's chain and root admission
+/// Restores the calling plugin operation and its region access while awaiting host work.
 ///
-/// Use this when the operation can call back into plugins so callbacks stay in the same chain
-/// The reentry depth is checked before the future is polled
+/// Use this when the operation can call plugins so callbacks keep the same operation identity.
+///
+/// The reentry depth is checked before the future is polled.
+/// Region context is restored for each poll, so a worker change cannot lose or inherit
+/// another invocation's ownership.
 pub(crate) async fn in_active_context<R>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     future: impl std::future::Future<Output = R>,
@@ -806,21 +833,40 @@ mod resource_with {
         type Internal = Arc<Context>;
     }
     impl FromResource for plugin::player::Player {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::player(item))
+        }
         type Internal = Arc<Player>;
     }
     impl FromResource for plugin::player::JavaPlayer {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::player(item))
+        }
         type Internal = Arc<Player>;
     }
     impl FromResource for plugin::player::BedrockPlayer {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::player(item))
+        }
         type Internal = Arc<Player>;
     }
     impl FromResource for plugin::world::Entity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(item))
+        }
         type Internal = Arc<dyn EntityBase>;
     }
     impl FromResource for plugin::world::World {
         type Internal = Arc<World>;
     }
     impl FromResource for plugin::world::Chunk {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            let chunk = item.1.upgrade()?;
+            Some(crate::ownership::ResourceOwner::chunk(
+                &item.0,
+                pumpkin_util::math::vector2::Vector2::new(chunk.x, chunk.z),
+            ))
+        }
         type Internal = (Arc<World>, Weak<pumpkin_world::chunk::ChunkData>);
     }
     impl FromResource for plugin::world::WorldBorder {
@@ -828,9 +874,20 @@ mod resource_with {
     }
 
     impl FromResource for plugin::scoreboard::Scoreboard {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            match item {
+                ScoreboardProvider::Player(player) => {
+                    Some(crate::ownership::ResourceOwner::player(player))
+                }
+                ScoreboardProvider::World(_) => None,
+            }
+        }
         type Internal = ScoreboardProvider;
     }
     impl FromResource for plugin::scoreboard::BedrockScoreboard {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::player(item))
+        }
         type Internal = Arc<Player>;
     }
     impl FromResource for plugin::gui::Gui {
@@ -846,6 +903,21 @@ mod resource_with {
         type Internal = WasmCommand;
     }
     impl FromResource for plugin::command::CommandSender {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            match item {
+                CommandSender::Player(player) => {
+                    Some(crate::ownership::ResourceOwner::player(player))
+                }
+                CommandSender::CommandBlock(block, world) => {
+                    Some(crate::ownership::ResourceOwner::block(
+                        world,
+                        pumpkin_core::block::entities::BlockEntity::get_position(block.as_ref()),
+                    ))
+                }
+                CommandSender::Console | CommandSender::Dummy => None,
+            }
+        }
+
         type Internal = CommandSender;
     }
     impl FromResource for plugin::command::ConsumedArgs {
@@ -884,192 +956,457 @@ mod resource_with {
         use std::sync::Arc;
 
         impl FromResource for plugin::block_entity::BlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<dyn BlockEntity>;
         }
         impl FromResource for plugin::block_entity::BannerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<banner::BannerBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BarrelBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<barrel::BarrelBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BeaconBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<beacon::BeaconBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BedBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<bed::BedBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BeehiveBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<beehive::BeehiveBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BellBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<bell::BellBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BlastingFurnaceBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<blasting_furnace::BlastingFurnaceBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BrewingStandBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<brewing_stand::BrewingStandBlockEntity>;
         }
         impl FromResource for plugin::block_entity::BrushableBlockBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<brushable_block::BrushableBlockBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CalibratedSculkSensorBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CampfireBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<campfire::CampfireBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ChestBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<chest::ChestBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ChiseledBookshelfBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<chiseled_bookshelf::ChiseledBookshelfBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CommandBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<command_block::CommandBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ComparatorBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<comparator::ComparatorBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ConduitBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<conduit::ConduitBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CopperGolemStatueBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<copper_golem_statue::CopperGolemStatueBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CrafterBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<crafter::CrafterBlockEntity>;
         }
         impl FromResource for plugin::block_entity::CreakingHeartBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<creaking_heart::CreakingHeartBlockEntity>;
         }
         impl FromResource for plugin::block_entity::DaylightDetectorBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<daylight_detector::DaylightDetectorBlockEntity>;
         }
         impl FromResource for plugin::block_entity::DecoratedPotBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<decorated_pot::DecoratedPotBlockEntity>;
         }
         impl FromResource for plugin::block_entity::DispenserBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<dispenser::DispenserBlockEntity>;
         }
         impl FromResource for plugin::block_entity::DropperBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<dropper::DropperBlockEntity>;
         }
         impl FromResource for plugin::block_entity::EnchantingTableBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<enchanting_table::EnchantingTableBlockEntity>;
         }
         impl FromResource for plugin::block_entity::EnderChestBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<ender_chest::EnderChestBlockEntity>;
         }
         impl FromResource for plugin::block_entity::EndGatewayBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<end_gateway::EndGatewayBlockEntity>;
         }
         impl FromResource for plugin::block_entity::EndPortalBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<end_portal::EndPortalBlockEntity>;
         }
         impl FromResource for plugin::block_entity::FurnaceBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<furnace::FurnaceBlockEntity>;
         }
         impl FromResource for plugin::block_entity::HangingSignBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<hanging_sign::HangingSignBlockEntity>;
         }
         impl FromResource for plugin::block_entity::HopperBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<hopper::HopperBlockEntity>;
         }
         impl FromResource for plugin::block_entity::JigsawBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<jigsaw_block::JigsawBlockEntity>;
         }
         impl FromResource for plugin::block_entity::JukeboxBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<jukebox::JukeboxBlockEntity>;
         }
         impl FromResource for plugin::block_entity::LecternBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<lectern::LecternBlockEntity>;
         }
         impl FromResource for plugin::block_entity::MapBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<map::MapBlockEntity>;
         }
         impl FromResource for plugin::block_entity::MobSpawnerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<mob_spawner::MobSpawnerBlockEntity>;
         }
         impl FromResource for plugin::block_entity::PistonBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<piston::PistonBlockEntity>;
         }
         impl FromResource for plugin::block_entity::PotentSulfurBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<potent_sulfur::PotentSulfurBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SculkCatalystBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<sculk_catalyst::SculkCatalystBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SculkSensorBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<sculk_sensor::SculkSensorBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SculkShriekerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<sculk_shrieker::SculkShriekerBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ShelfBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<shelf::ShelfBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ShulkerBoxBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<shulker_box::ShulkerBoxBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SignBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<sign::SignBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SkullBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<skull::SkullBlockEntity>;
         }
         impl FromResource for plugin::block_entity::SmokerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<smoker::SmokerBlockEntity>;
         }
         impl FromResource for plugin::block_entity::StructureBlockBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<structure_block::StructureBlockBlockEntity>;
         }
         impl FromResource for plugin::block_entity::TestBlockBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<test_block::TestBlockBlockEntity>;
         }
         impl FromResource for plugin::block_entity::TestInstanceBlockBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<test_instance_block::TestInstanceBlockBlockEntity>;
         }
         impl FromResource for plugin::block_entity::TrappedChestBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<trapped_chest::TrappedChestBlockEntity>;
         }
         impl FromResource for plugin::block_entity::TrialSpawnerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<trial_spawner::TrialSpawnerBlockEntity>;
         }
         impl FromResource for plugin::block_entity::VaultBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = Arc<vault::VaultBlockEntity>;
         }
         impl FromResource for plugin::block_entity::ContainerBlockEntity {
+            const INHERIT_OWNER: bool = true;
+            fn requires_owner(_item: &Self::Internal) -> bool {
+                true
+            }
             type Internal = ContainerBlockEntity;
         }
     }
 
     impl FromResource for plugin::inventory::Inventory {
+        fn requires_owner(item: &Self::Internal) -> bool {
+            matches!(item, InventoryProvider::Generic(_))
+        }
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            match item {
+                InventoryProvider::PlayerMain(player)
+                | InventoryProvider::PlayerEnderChest(player) => {
+                    Some(crate::ownership::ResourceOwner::player(player))
+                }
+                InventoryProvider::Generic(_) | InventoryProvider::Plugin(_) => None,
+            }
+        }
+        const INHERIT_OWNER: bool = true;
         type Internal = InventoryProvider;
     }
     impl FromResource for plugin::inventory::PlayerInventory {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::player(item))
+        }
+
         type Internal = Arc<Player>;
     }
     impl FromResource for plugin::entity::LivingEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(item))
+        }
+
         type Internal = Arc<dyn EntityBase>;
     }
     impl FromResource for plugin::entity::Mob {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(item))
+        }
+
         type Internal = Arc<dyn EntityBase>;
     }
 
     impl FromResource for plugin::display::DisplayEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(item))
+        }
+
         type Internal = Arc<dyn EntityBase>;
     }
     impl FromResource for plugin::display::BlockDisplayEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(
+                &(item.clone() as Arc<dyn EntityBase>),
+            ))
+        }
+
         type Internal = Arc<pumpkin_core::entity::decoration::display::BlockDisplayEntity>;
     }
     impl FromResource for plugin::display::ItemDisplayEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(
+                &(item.clone() as Arc<dyn EntityBase>),
+            ))
+        }
+
         type Internal = Arc<pumpkin_core::entity::decoration::display::ItemDisplayEntity>;
     }
     impl FromResource for plugin::display::TextDisplayEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(
+                &(item.clone() as Arc<dyn EntityBase>),
+            ))
+        }
+
         type Internal = Arc<pumpkin_core::entity::decoration::display::TextDisplayEntity>;
     }
     impl FromResource for plugin::display::InteractionEntity {
+        fn owner(item: &Self::Internal) -> Option<crate::ownership::ResourceOwner> {
+            Some(crate::ownership::ResourceOwner::entity(
+                &(item.clone() as Arc<dyn EntityBase>),
+            ))
+        }
+
         type Internal = Arc<pumpkin_core::entity::interaction::InteractionEntity>;
     }
 
@@ -1128,25 +1465,21 @@ pub fn load_native_plugin(
 pub async fn init_plugin(
     engine: &Engine,
     plugin_pre: PluginPre<PluginHostState>,
-    legacy_sync_reentry: &LegacySyncReentry,
+    reentry_policy: &ReentryPolicy,
     cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut store = Store::new(
-        engine,
-        PluginHostState {
-            cache_dir: Some(cache_dir.to_owned()),
-            ..PluginHostState::new()
-        },
-    );
+    let mut state = PluginHostState::new();
+    state.cache_dir = Some(cache_dir.to_owned());
+    let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limits);
-    let plugin = legacy_sync_reentry
+    let plugin = reentry_policy
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
         .await
         .map_err(PluginInitError::InstantiationFailed)?;
 
     store
         .run_concurrent(async |accessor| {
-            legacy_sync_reentry
+            reentry_policy
                 .scope_bootstrap(plugin.call_init_plugin(accessor))
                 .await
         })
@@ -1156,7 +1489,7 @@ pub async fn init_plugin(
 
     let metadata = store
         .run_concurrent(async |accessor| {
-            legacy_sync_reentry
+            reentry_policy
                 .scope_bootstrap(plugin.pumpkin_plugin_metadata().call_get_metadata(accessor))
                 .await
         })

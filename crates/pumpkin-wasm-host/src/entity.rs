@@ -29,7 +29,9 @@ use crate::{
 };
 use pumpkin_data::entity::EntityPose as InternalEntityPose;
 
+#[pumpkin_macros::owner_access]
 impl Host for PluginHostState {}
+#[pumpkin_macros::owner_access]
 impl entity_types::Host for PluginHostState {}
 
 const fn map_entity_pose(pose: InternalEntityPose) -> EntityPose {
@@ -78,6 +80,7 @@ const fn from_wit_entity_pose(pose: EntityPose) -> InternalEntityPose {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostEntity for PluginHostState {
     fn get_id(&mut self, entity: Resource<Entity>) -> wasmtime::Result<u32> {
         let entity = self.get(&entity)?;
@@ -920,7 +923,9 @@ async fn teleport_entity(
     .await
 }
 
+#[pumpkin_macros::owner_access]
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
@@ -930,6 +935,7 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         teleport_entity(accessor, entity, pos, None, None, world).await
     }
 
+    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn teleport_with_rotation(
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,

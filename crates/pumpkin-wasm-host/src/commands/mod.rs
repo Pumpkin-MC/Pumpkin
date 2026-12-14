@@ -45,10 +45,11 @@ use pumpkin_core::command::{
 
 pub mod executor;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
-    #[expect(clippy::too_many_lines)]
     fn get_value(
         &mut self,
         consumed_args: Resource<ConsumedArgs>,
@@ -223,6 +224,7 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::HostCommand for PluginHostState {
     fn new(
         &mut self,
@@ -276,20 +278,29 @@ impl pumpkin::plugin::command::HostCommand for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
+    #[owner_unchecked]
     fn get_command_sender_type(
         &mut self,
         res: Resource<CommandSender>,
     ) -> wasmtime::Result<CommandSenderType> {
-        let sender = self.get(&res)?.clone();
+        let sender = self.get_unchecked(&res)?.clone();
         match sender {
             pumpkin_core::command::CommandSender::Console => Ok(CommandSenderType::Console),
             pumpkin_core::command::CommandSender::Player(player) => {
                 Ok(CommandSenderType::Player(self.add(player)?))
             }
-            pumpkin_core::command::CommandSender::CommandBlock(block_entity, world) => Ok(
-                CommandSenderType::CommandBlock((self.add(block_entity)?, self.add(world)?)),
-            ),
+            pumpkin_core::command::CommandSender::CommandBlock(block_entity, world) => {
+                let owner = crate::ownership::ResourceOwner::block(
+                    &world,
+                    pumpkin_core::block::entities::BlockEntity::get_position(block_entity.as_ref()),
+                );
+                Ok(CommandSenderType::CommandBlock((
+                    self.add_with_owner(block_entity, owner)?,
+                    self.add(world)?,
+                )))
+            }
             pumpkin_core::command::CommandSender::Dummy => Ok(CommandSenderType::Dummy),
         }
     }
@@ -354,11 +365,14 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
         ))
     }
 
+    #[owner_unchecked]
     fn as_player(
         &mut self,
         sender: Resource<CommandSender>,
     ) -> wasmtime::Result<Option<Resource<Player>>> {
-        if let pumpkin_core::command::CommandSender::Player(player) = &self.get(&sender)? {
+        if let pumpkin_core::command::CommandSender::Player(player) =
+            &self.get_unchecked(&sender)?
+        {
             Ok(Some(self.add(player.clone()).map_err(|_| {
                 wasmtime::Error::msg("Failed to add player resource")
             })?))
@@ -439,6 +453,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::HostCommandSenderWithStore<PluginHostState>
     for HasSelf<PluginHostState>
 {
@@ -454,6 +469,7 @@ impl pumpkin::plugin::command::HostCommandSenderWithStore<PluginHostState>
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::HostCommandNode for PluginHostState {
     fn literal(&mut self, name: String) -> wasmtime::Result<Resource<CommandNode>> {
         self.add(WasmCommandNode::Literal(literal(name)))

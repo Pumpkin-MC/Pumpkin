@@ -24,6 +24,9 @@ macro_rules! define_bindings {
 
 define_bindings! {
     imports: {
+        "pumpkin:plugin/scheduler@0.2.1.run-area-task": async | store | trappable,
+        "pumpkin:plugin/scheduler@0.2.1.run-region-task": async | store | trappable,
+        "pumpkin:plugin/scheduler@0.2.1.run-entity-task": async | store | trappable,
         "pumpkin:plugin/command@0.2.1.[method]command-sender.has-permission": async | store | trappable,
         "pumpkin:plugin/context@0.2.1.[method]context.register-command": async | store | trappable,
         "pumpkin:plugin/context@0.2.1.[method]context.reload-commands-for-everyone": async | store | trappable,

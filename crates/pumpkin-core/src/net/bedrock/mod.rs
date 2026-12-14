@@ -24,6 +24,7 @@ use pumpkin_protocol::{
         client::{
             client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
             disconnect::CDisconnect,
+            set_time::CSetTime,
         },
         network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
@@ -116,7 +117,7 @@ pub struct OutgoingPacket {
     pub target_sub_client: SubClient,
     pub sender_client_id: u64,
     pub completion: Option<oneshot::Sender<()>>,
-    scoreboard_recipient: Option<std::sync::Weak<BedrockClient>>,
+    event_recipient: Option<std::sync::Weak<BedrockClient>>,
 }
 
 impl OutgoingPacket {
@@ -126,7 +127,7 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: None,
-            scoreboard_recipient: None,
+            event_recipient: None,
         }
     }
 
@@ -141,7 +142,7 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: Some(completion),
-            scoreboard_recipient: None,
+            event_recipient: None,
         }
     }
 }
@@ -465,7 +466,7 @@ impl BedrockClient {
 
     async fn prepare_queued_packet(&self, packet: &OutgoingPacket) -> TranslatedPacket {
         let data = packet.data.clone();
-        let Some(recipient) = &packet.scoreboard_recipient else {
+        let Some(recipient) = &packet.event_recipient else {
             return (Some(data), Vec::new());
         };
         let Some(recipient) = recipient.upgrade().filter(|client| !client.is_closed()) else {
@@ -709,7 +710,7 @@ impl BedrockClient {
 
         let world = player.world();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        server.compute_pool.spawn(move || {
+        server.compute_executor.spawn(move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
             let mut new_blobs = Vec::new();
             for chunk in valid_chunks {
@@ -1189,20 +1190,35 @@ impl BedrockClient {
         }
     }
 
+    pub(crate) fn try_enqueue_broadcast_packet<P: BClientPacket>(&self, packet: &P) {
+        match self.serialize_packet(packet) {
+            // A synchronous plugin call can broadcast a message or change the clock.
+            // Calling the same plugin back here would wait for its own call to return.
+            Ok(data) => match P::PACKET_ID {
+                CSetTime::PACKET_ID | SText::PACKET_ID => self.try_enqueue_packet_on_writer(data),
+                _ => self.try_enqueue_packet(data),
+            },
+            Err(err) => error!(
+                "Failed to serialize Bedrock packet {}: {err}",
+                std::any::type_name::<P>()
+            ),
+        }
+    }
+
     /// Scoreboard transitions queue their packets under a lock. Run plugin callbacks on the writer.
     pub(crate) fn try_enqueue_scoreboard_packet<P: BClientPacket>(&self, packet: &P) {
-        let data = match self.serialize_packet(packet) {
-            Ok(data) => data,
-            Err(error) => {
-                error!("Failed to serialize Bedrock packet: {error}");
-                return;
-            }
-        };
+        match self.serialize_packet(packet) {
+            Ok(data) => self.try_enqueue_packet_on_writer(data),
+            Err(err) => error!("Failed to serialize Bedrock packet: {err}"),
+        }
+    }
+
+    fn try_enqueue_packet_on_writer(&self, data: Bytes) {
         let Some(packet_len) = self.reserve_bytes(data.len()) else {
             return;
         };
         let mut packet = OutgoingPacket::normal(data, self.sub_client_id, self.id);
-        packet.scoreboard_recipient = self
+        packet.event_recipient = self
             .player
             .load()
             .as_ref()
@@ -1761,11 +1777,12 @@ impl BedrockClient {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn handle_play_packet(
+    pub(crate) fn handle_play_packet(
         self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) -> Result<(), Error> {
         let payload = &packet.payload[..];
         let reader = &mut &payload[..];
@@ -1801,15 +1818,32 @@ impl BedrockClient {
             }
             SPlayerAuthInput::PACKET_ID => {
                 let packet = SPlayerAuthInput::read(reader)?;
-                self.handle_player_auth_input(player, packet, server);
+                let mut owned = regions.movement(packet.position.to_f64());
+                for action in packet.block_actions.iter().flatten() {
+                    owned &= regions.block(action.block_pos);
+                }
+                if owned {
+                    self.handle_player_auth_input(player, packet, server);
+                }
             }
             SRequestChunkRadius::PACKET_ID => {
                 let packet = SRequestChunkRadius::read(reader)?;
                 self.handle_request_chunk_radius(player, &packet);
             }
             SInventoryTransaction::PACKET_ID => {
+                use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
                 let packet = SInventoryTransaction::read(reader)?;
-                self.handle_inventory_action(player, packet);
+                let owned = match &packet.transaction_data {
+                    TransactionData::UseItem(item) => regions.block(item.block_position),
+                    TransactionData::UseItemOnEntity(item) => {
+                        i32::try_from(item.target_entity_runtime_id.0)
+                            .map_or(true, |id| regions.entity(id))
+                    }
+                    _ => true,
+                };
+                if owned {
+                    self.handle_inventory_action(player, packet);
+                }
             }
             SItemStackRequest::PACKET_ID => {
                 let packet = SItemStackRequest::read(reader)?;
@@ -1873,7 +1907,9 @@ impl BedrockClient {
             }
             SPlayerAction::PACKET_ID => {
                 let packet = SPlayerAction::read(reader)?;
-                self.handle_player_action(player, server, &packet);
+                if regions.block(packet.block_position) {
+                    self.handle_player_action(player, server, &packet);
+                }
             }
             SRespawn::PACKET_ID => {
                 let packet = SRespawn::read(reader)?;
@@ -1899,11 +1935,15 @@ impl BedrockClient {
             SLoadingScreen::PACKET_ID | SClientMovementPredictionSync::PACKET_ID => {}
             SBlockPickRequest::PACKET_ID => {
                 let packet = SBlockPickRequest::read(reader)?;
-                self.handle_block_pick_request(player, &packet);
+                if regions.block(packet.position) {
+                    self.handle_block_pick_request(player, &packet);
+                }
             }
             SBlockActorData::PACKET_ID => {
                 let packet = SBlockActorData::read(reader)?;
-                self.handle_block_actor_data(player, &packet);
+                if regions.block(packet.block_position) {
+                    self.handle_block_actor_data(player, &packet);
+                }
             }
             SRequestAbility::PACKET_ID => {
                 self.handle_request_ability(player, &SRequestAbility::read(reader)?);

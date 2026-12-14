@@ -1,0 +1,1492 @@
+//! This module coordinates gameplay ticks across the regions of a world.
+//!
+//! A region with a large redstone build may have thousands of scheduled block
+//! updates to process while another has only a few entities to tick. If the
+//! server waited for every callback before starting the next tick, one busy
+//! region could slow down players on the other side of the world.
+//!
+//! # Scheduling a tick
+//!
+//! At the start of a tick, the world checks which regions are due to run and
+//! which are still working on a previous tick. It does this before reading
+//! player input or taking scheduled ticks out of their queues. A region that
+//! has to wait will still find that work in its queue when it can run again.
+//!
+//! A [`Turn`] covers the regions that need to work together during one phase.
+//! For example, a player can see an entity in another region. Updating what
+//! the player sees may require access to both regions. [`TickPlan`] groups
+//! these updates with the entity ticks they depend on.
+//!
+//! The simulation pool can run several small turns in one job. The worker
+//! acquires each region separately. If one is busy, the worker can move on
+//! to the next turn while the scheduler waits for the busy region.
+//!
+//! # When a region falls behind
+//!
+//! A deadline limits how long the server waits for a phase. A callback that
+//! is still running at the deadline keeps its place in the tick.
+//!
+//! Suppose a scheduled block tick runs past the deadline. The block tick has
+//! already left its queue and may have changed the world. Starting the batch
+//! again could apply the same change twice. Skipping straight to the next
+//! tick would leave players, entities, and block entities a tick behind.
+//!
+//! Instead, [`RegionalTicks`] lets the batch finish and resumes with the
+//! remaining phases for those chunks. The rest of the world can start its
+//! next tick in the meantime. Work that needs both regions still has to
+//! wait until it can acquire them together.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+use futures::StreamExt;
+use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
+use pumpkin_world::region::{DeferredRegions, RegionTickTime};
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use tokio::task::JoinHandle;
+
+use super::{
+    ChunkTick, EntityTicks, Server, World,
+    entity::{EntityPhase, IslandSchedule},
+};
+use crate::{
+    entity::{EntityBase, player::Player},
+    world::{
+        entity_tracker::{TrackingBatch, TrackingGroups, TrackingRegion},
+        region::{RegionAccessError, group_region_work},
+    },
+};
+
+type TickResult = Result<(), RegionAccessError>;
+
+impl ChunkTick {
+    pub(super) fn iter(data: &pumpkin_world::level::TickData) -> impl Iterator<Item = Self> + Clone {
+        let blocks = data
+            .block_ticks
+            .iter()
+            .map(|tick| Self::Block(tick.position, tick.value));
+        let fluids = data
+            .fluid_ticks
+            .iter()
+            .map(|tick| Self::Fluid(tick.position));
+        let random = data.random_ticks.iter().copied().map(Self::Random);
+        blocks.chain(fluids).chain(random)
+    }
+}
+
+/// Signals that the world has finished its environment and lighting updates.
+///
+/// A packet callback that finishes late must wait for this signal before
+/// starting chunk ticks.
+type PacketBarrier = tokio::sync::oneshot::Sender<()>;
+
+/// The first phase a region still needs to run after a delayed turn finishes.
+///
+/// `Weather` carries the random tick speed used when collecting chunk ticks.
+/// The region has already consumed that batch, so collecting it again would
+/// advance the scheduled tick queues twice.
+#[derive(Clone, Copy)]
+enum NextPhase {
+    Chunks,
+    Weather(i64),
+    Entities,
+}
+
+/// The regions covered by a turn.
+///
+/// A late turn also keeps the affected cells. If a region splits while the
+/// turn waits, the world can find the new regions containing those cells.
+enum TurnRoutes {
+    Local(RegionRoute),
+    Shared(Vec<RegionRoute>),
+    Late(Vec<RegionRoute>, Box<DeferredRegions>),
+}
+
+impl From<Vec<RegionRoute>> for TurnRoutes {
+    fn from(routes: Vec<RegionRoute>) -> Self {
+        Self::Shared(routes)
+    }
+}
+
+impl std::ops::Deref for TurnRoutes {
+    type Target = [RegionRoute];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Local(route) => std::slice::from_ref(route),
+            Self::Shared(routes) | Self::Late(routes, _) => routes,
+        }
+    }
+}
+
+/// Tracks completion of one group of related callbacks in a tick phase.
+///
+/// A turn can be waiting for a worker or for access to another region. In
+/// either case its regions still have work in progress, even when none of
+/// their locks are held. Mark the turn complete only after the last callback
+/// or retry has finished.
+struct Turn {
+    routes: TurnRoutes,
+    done: AtomicBool,
+    // Only a missed deadline needs a waiter for an individual turn.
+    waiter: std::sync::OnceLock<Box<tokio::sync::Notify>>,
+}
+
+impl Turn {
+    fn complete(&self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(waiter) = self.waiter.get() {
+            waiter.notify_one();
+        }
+    }
+}
+
+// Combine small turns into jobs for Rayon. Each turn still acquires and
+// releases its own region, so a busy owner never holds up the rest of a job.
+fn local_jobs<T>(
+    mut items: &mut [(usize, T)],
+    workers: usize,
+    weight: impl Fn(&T) -> usize,
+) -> Vec<&mut [(usize, T)]> {
+    let total: usize = items.iter().map(|(_, item)| weight(item).max(1)).sum();
+    let target = total.div_ceil(2 * workers).clamp(1, 256);
+    let mut jobs = Vec::with_capacity(2 * workers);
+    let mut size = 0;
+    let mut count = 0;
+    while !items.is_empty() {
+        let next = weight(&items[count].1).max(1);
+        if count == 0 || size + next <= target {
+            size += next;
+            count += 1;
+            if size < target && count < items.len() {
+                continue;
+            }
+        }
+        let (job, rest) = items.split_at_mut(count);
+        jobs.push(job);
+        items = rest;
+        count = 0;
+        size = 0;
+    }
+    jobs
+}
+
+// ASYNC: Start retries as soon as a worker finds a busy region or a new
+// dependency. A slow callback elsewhere must not delay those retries.
+async fn run_local<T, Fut>(
+    world: &Arc<World>,
+    turns: &Arc<[Turn]>,
+    mut items: Vec<(usize, T)>,
+    weight: impl Fn(&T) -> usize + Send + 'static,
+    run: impl Fn(&Arc<World>, &mut T, &RegionContext) -> Result<bool, SchedulerError>
+    + Sync
+    + Send
+    + 'static,
+    retry: impl Fn(usize, T) -> Fut,
+) -> TickResult
+where
+    T: Default + Send + 'static,
+    Fut: Future<Output = TickResult>,
+{
+    if items.is_empty() {
+        return Ok(());
+    }
+    let marks = turns.clone();
+    let (send, receive) = futures::channel::mpsc::unbounded();
+    let local = world.run_simulation(move |world| {
+        let apply = |(index, item): &mut (usize, T)| {
+            let turn = &marks[*index];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                RegionContext::with_optional(None, || {
+                    let scheduler = world.regions().scheduler(turn.routes[0])?;
+                    scheduler
+                        .owner()
+                        .try_run(|context| run(&world, item, context))?
+                        .unwrap_or(Ok(false))
+                })
+            }))
+            .unwrap_or_else(|_| Err(SchedulerError::Backend("Region tick panicked".into())));
+            let job = match result {
+                Ok(true) => return turn.complete(),
+                Ok(false) | Err(SchedulerError::StaleRegion { .. } | SchedulerError::Stopped) => {
+                    Ok((*index, std::mem::take(item)))
+                }
+                Err(err) => Err(err),
+            };
+            let _ = send.unbounded_send(job);
+        };
+        let workers = rayon::current_num_threads();
+        if items.len() <= 2 * workers {
+            items.par_iter_mut().with_max_len(1).for_each(apply);
+        } else {
+            local_jobs(&mut items, workers, weight)
+                .into_par_iter()
+                .with_max_len(1)
+                .for_each(|job| job.iter_mut().for_each(&apply));
+        }
+    });
+    let retries = receive
+        .map(|job| {
+            let retry = &retry;
+            async move {
+                let (index, item) = job?;
+                retry(index, item).await?;
+                turns[index].complete();
+                Ok::<_, RegionAccessError>(())
+            }
+        })
+        .buffer_unordered(usize::MAX)
+        .collect::<Vec<_>>();
+    let (local, results) = futures::join!(local, retries);
+    local?;
+    results.into_iter().collect()
+}
+
+/// Keeps the turns submitted together and the task driving them.
+///
+/// Check the individual turns to see which regions can advance. Join the
+/// task to collect errors or to wait for the whole group during shutdown.
+struct Frame {
+    turns: Arc<[Turn]>,
+    task: JoinHandle<TickResult>,
+}
+
+/// Tracks the regional work a world has started but has yet to collect.
+///
+/// At the start of a server tick, call [`Self::reap`] to collect finished
+/// tasks, then use [`Self::running`] to leave unfinished regions out of the
+/// new tick. A manual tick or a freeze must wait for all of the tasks.
+///
+/// The world keeps this state across ticks so that an error in a late
+/// callback still reaches the server.
+#[derive(Default)]
+pub(in crate::world) struct RegionalTicks {
+    pub(super) closed: bool,
+    frames: Vec<Frame>,
+}
+
+impl RegionalTicks {
+    pub(super) const fn is_idle(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// Returns the routes still in use, including any new routes for the
+    /// cells of a delayed turn.
+    pub(super) fn running(&self, world: &World) -> FxHashSet<RegionRoute> {
+        let mut routes = FxHashSet::default();
+        for turn in self.frames.iter().flat_map(|frame| frame.turns.iter()) {
+            if !turn.done.load(Ordering::Acquire) {
+                routes.extend(turn.routes.iter().copied());
+                if let TurnRoutes::Late(_, selection) = &turn.routes {
+                    world.regions().current_routes(selection, &mut routes);
+                }
+            }
+        }
+        routes
+    }
+
+    /// Collects finished tasks and returns the first error, if any.
+    ///
+    /// With `wait` set, this also joins the tasks that were still running
+    /// when the call started. A failed task does not stop the others from
+    /// finishing.
+    // ASYNC: A manual tick, freeze or shutdown must wait for outstanding callbacks.
+    pub(super) async fn reap(&mut self, wait: bool) -> TickResult {
+        let mut failure = None;
+        let mut i = 0;
+        while i < self.frames.len() {
+            if wait || self.frames[i].task.is_finished() {
+                let result = (&mut self.frames[i].task)
+                    .await
+                    .unwrap_or_else(|err| Err(SchedulerError::Backend(err.to_string()).into()));
+                self.frames.swap_remove(i);
+                if let Err(err) = result {
+                    failure.get_or_insert(err);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    pub(in crate::world) async fn close(&mut self) -> TickResult {
+        self.closed = true;
+        self.reap(true).await
+    }
+
+    // ASYNC: Let each player group release its regions as soon as it finishes.
+    async fn phase<T, F, Fut>(
+        &mut self,
+        world: &Arc<World>,
+        groups: Vec<(Vec<RegionRoute>, T)>,
+        deferred: &mut DeferredRegions,
+        time: RegionTickTime,
+        phase: NextPhase,
+        run: F,
+    ) -> Result<Option<PacketBarrier>, RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(Arc<World>, T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = TickResult> + Send + 'static,
+    {
+        let (routes, jobs): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
+        let worker = world.clone();
+        let next = self.frames.len();
+        self.submit(
+            routes.into_iter(),
+            time.now + time.interval,
+            move |turns| async move {
+                let results = futures::future::join_all(jobs.into_iter().zip(turns.iter()).map(
+                    |(job, turn)| {
+                        let future = run(worker.clone(), job);
+                        async move {
+                            let result = future.await;
+                            if result.is_ok() {
+                                turn.complete();
+                            }
+                            result
+                        }
+                    },
+                ))
+                .await;
+                results.into_iter().collect()
+            },
+        )
+        .await?;
+        Ok(self.resume_late(next, world, deferred, phase))
+    }
+
+    /// Arranges for unfinished turns to resume at `phase`.
+    ///
+    /// A callback can finish while the server handles the timeout. Use the
+    /// same set of turns to exclude regions from this tick and to schedule
+    /// the remaining phases. Otherwise a region could run a phase twice or
+    /// miss it altogether.
+    ///
+    /// For delayed packets, the caller signals the returned [`PacketBarrier`]
+    /// once the world is ready to tick chunks.
+    fn resume_late(
+        &mut self,
+        index: usize,
+        world: &Arc<World>,
+        deferred: &mut DeferredRegions,
+        phase: NextPhase,
+    ) -> Option<PacketBarrier> {
+        let frame = self.frames.get(index)?;
+        let mut indices = Vec::new();
+        let mut remaining = Vec::new();
+        for (i, turn) in frame.turns.iter().enumerate() {
+            if turn.done.load(Ordering::Acquire) {
+                continue;
+            }
+            let routes: FxHashSet<_> = turn
+                .routes
+                .iter()
+                .copied()
+                .filter(|route| !deferred.contains(*route))
+                .collect();
+            if routes.is_empty() {
+                continue;
+            }
+            let selection = world.regions().defer_regions(deferred, &routes);
+            turn.waiter.get_or_init(Default::default);
+            indices.push(i);
+            remaining.push(Turn {
+                routes: TurnRoutes::Late(routes.into_iter().collect(), Box::new(selection)),
+                done: AtomicBool::new(false),
+                waiter: std::sync::OnceLock::new(),
+            });
+        }
+        if remaining.is_empty() {
+            return None;
+        }
+        // Packet handling comes before the world's environment and lighting updates.
+        // A late packet must still wait for those updates before ticking chunks.
+        let (barrier, wait) = if matches!(phase, NextPhase::Chunks) {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            (Some(send), Some(receive))
+        } else {
+            (None, None)
+        };
+        let server = world.server.upgrade()?;
+        let world = world.clone();
+        let prior = self.frames.swap_remove(index);
+        let turns: Arc<[Turn]> = remaining.into();
+        let pending = turns.clone();
+        let task = tokio::spawn(async move {
+            let originals = prior.turns;
+            let drive = async {
+                let result = prior.task.await;
+                // A failed task can exit without marking every turn complete.
+                for turn in originals.iter() {
+                    if let Some(waiter) = turn.waiter.get() {
+                        waiter.notify_one();
+                    }
+                }
+                result.map_err(|err| SchedulerError::Backend(err.to_string()))?
+            };
+            let resume = async {
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                let results = futures::future::join_all(
+                    indices.into_iter().zip(pending.iter()).map(|(i, turn)| {
+                        let original = &originals[i];
+                        let world = &world;
+                        let server = &server;
+                        async move {
+                            if !original.done.load(Ordering::Acquire) {
+                                original
+                                    .waiter
+                                    .get_or_init(Default::default)
+                                    .notified()
+                                    .await;
+                            }
+                            if original.done.load(Ordering::Acquire)
+                                && let TurnRoutes::Late(_, selection) = &turn.routes
+                            {
+                                world
+                                    .finish_late_tick(server, selection.as_ref().clone(), phase)
+                                    .await?;
+                            }
+                            turn.complete();
+                            Ok::<_, RegionAccessError>(())
+                        }
+                    }),
+                )
+                .await;
+                results.into_iter().collect::<TickResult>()
+            };
+            let (first, rest) = futures::join!(drive, resume);
+            first?;
+            rest
+        });
+        self.frames.push(Frame { turns, task });
+        barrier
+    }
+
+    // ASYNC: Only wait until the next server tick. Keep the task and its
+    // result so a late error reaches the ticker and shutdown can drain it.
+    async fn submit<F, Fut>(
+        &mut self,
+        routes: impl Iterator<Item = impl Into<TurnRoutes>>,
+        deadline: Instant,
+        run: F,
+    ) -> TickResult
+    where
+        F: FnOnce(Arc<[Turn]>) -> Fut,
+        Fut: Future<Output = TickResult> + Send + 'static,
+    {
+        let turns: Arc<[Turn]> = routes
+            .map(|routes| Turn {
+                routes: routes.into(),
+                done: AtomicBool::new(false),
+                waiter: std::sync::OnceLock::new(),
+            })
+            .collect();
+        if turns.is_empty() {
+            return Ok(());
+        }
+        let task = tokio::spawn(run(turns.clone()));
+        let index = self.frames.len();
+        self.frames.push(Frame { turns, task });
+        match tokio::time::timeout_at(deadline.into(), &mut self.frames[index].task).await {
+            Err(_) => Ok(()),
+            Ok(result) => {
+                self.frames.swap_remove(index);
+                result.map_err(|err| SchedulerError::Backend(err.to_string()))?
+            }
+        }
+    }
+}
+
+/// The part of a [`TickPlan`] still to run for one group of regions.
+///
+/// A worker first tries to finish the group with the region it has.
+/// If a callback changes which regions the next entity needs, pass the
+/// partially completed work to [`Self::finish`]. Rebuilding the group
+/// from the plan would repeat the turns that already ran.
+#[derive(Default)]
+struct Work {
+    // Local turns borrow their entity and tracking lists from the tick plan.
+    local: Option<(usize, usize)>,
+    island_schedule: Option<IslandSchedule>,
+    players: Vec<Arc<Player>>,
+    entities: Vec<usize>,
+    tracking: Vec<usize>,
+}
+
+/// Pairs the entities due to tick with the tracking updates that follow them.
+///
+/// Build the plan after player movement and portal transfers. [`Self::groups`]
+/// can then put entities that share a viewer or can affect one another in
+/// the same turn. The plan holds the lists that the workers index until all
+/// of those turns finish.
+struct TickPlan {
+    regions: Arc<super::EntityRegions>,
+    entities: Arc<EntityTicks>,
+    tracking: Arc<TrackingGroups>,
+    server: Arc<Server>,
+}
+
+impl TickPlan {
+    fn entity_dependencies(
+        &self,
+        world: &World,
+        regions: &super::EntityRegions,
+    ) -> Option<Vec<Vec<RegionRoute>>> {
+        // With a single published owner, no second group can run ahead of
+        // a shared turn. The worker still checks global work before ticking.
+        if regions.groups.len() <= 1 && !world.regions().has_multiple_regions() {
+            return Some(Vec::new());
+        }
+        let scan = |mut links: Vec<_>, route: RegionRoute, indices: &[usize]| {
+            for &index in indices {
+                let entity = self.entities.entity(index);
+                let routes = world.entity_routes_except(entity, &self.server, Some(route))?;
+                if !routes.is_empty() && routes.as_slice() != [route] {
+                    links.push(routes);
+                }
+            }
+            Some(links)
+        };
+        let merge = |mut left: Vec<_>, right: Vec<_>| {
+            left.extend(right);
+            Some(left)
+        };
+        regions
+            .groups
+            .par_iter()
+            .try_fold(Vec::new, |links, group| {
+                let route = group.scheduler.route();
+                if !self.entities.should_split(group.indices.len()) {
+                    return scan(links, route, &group.indices);
+                }
+                // Check large regions in parallel too. Every island waits for
+                // this pass to identify cross-region interactions.
+                let dependencies = group
+                    .indices
+                    .par_chunks(16)
+                    .try_fold(Vec::new, |links, chunk| scan(links, route, chunk))
+                    .try_reduce(Vec::new, merge)?;
+                merge(links, dependencies)
+            })
+            .try_reduce(Vec::new, merge)
+    }
+
+    // Stable local turns can refer to the two cached lists by index. A
+    // missing route means the lists changed and need to be joined again.
+    fn local_groups(&self) -> Option<Vec<(TurnRoutes, Work)>> {
+        self.tracking
+            .regions
+            .iter()
+            .enumerate()
+            .map(|(tracking, group)| {
+                let route = group.scheduler.route();
+                let index = *self.regions.by_route.get(&route)?;
+                Some((
+                    TurnRoutes::Local(route),
+                    Work {
+                        local: Some((index, tracking)),
+                        ..Work::default()
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Groups work that needs access to the same regions.
+    ///
+    /// Returns `None` if the world cannot determine a complete set of regions
+    /// for every interaction. The caller must then use the ordered tick path
+    /// before starting any of these callbacks.
+    fn groups(
+        &self,
+        world: &Arc<World>,
+        players: &[Arc<Player>],
+        deferred: &DeferredRegions,
+    ) -> Option<Vec<(TurnRoutes, Work)>> {
+        let directory = world.regions();
+        let mut jobs: FxHashMap<RegionRoute, Work> = FxHashMap::default();
+        let mut links = Vec::new();
+        for player in players {
+            let route = world
+                .published_member_route(player.get_entity().region_member())
+                .ok()?;
+            jobs.entry(route).or_default().players.push(player.clone());
+            let mut routes = world.player_interaction_regions(player);
+            routes.extend(
+                TrackingBatch {
+                    players: vec![player.clone()],
+                    ..TrackingBatch::default()
+                }
+                .routes(world)?,
+            );
+            if routes.iter().any(|&other| other != route) {
+                routes.push(route);
+                links.push(routes);
+            }
+        }
+        let regions = &self.regions;
+        let dependencies = self.entity_dependencies(world, regions)?;
+        links.extend(dependencies);
+        if players.is_empty()
+            && links.is_empty()
+            && deferred.is_empty()
+            && world.block_entities.is_empty()
+            && self.tracking.regions.len() == regions.groups.len()
+            && self.tracking.regions.iter().all(TrackingRegion::unwatched)
+        {
+            let jobs = self.local_groups();
+            if jobs.is_some() {
+                return jobs;
+            }
+        }
+        for group in &regions.groups {
+            let job = jobs.entry(group.scheduler.route()).or_default();
+            job.entities.clone_from(&group.indices);
+            job.island_schedule.clone_from(&group.island_schedule);
+        }
+        for (index, region) in self.tracking.regions.iter().enumerate() {
+            let route = region.scheduler.route();
+            if deferred.contains(route) {
+                continue;
+            }
+            if region.entities.iter().any(|tracked| tracked.has_viewers()) {
+                let routes = TrackingBatch {
+                    players: Vec::new(),
+                    entities: region.entities.clone(),
+                }
+                .routes(world)?;
+                if routes.iter().any(|&other| other != route) {
+                    links.push(routes);
+                }
+            }
+            jobs.entry(route).or_default().tracking.push(index);
+        }
+        if !world.block_entities.is_empty() {
+            for entry in &world.block_entities {
+                let pos = *entry.key();
+                if self.entities.active_chunks.contains(&pos) {
+                    jobs.entry(directory.region_at(pos)?).or_default();
+                }
+            }
+        }
+        if links.is_empty() {
+            return Some(
+                jobs.into_iter()
+                    .map(|(route, work)| (TurnRoutes::Local(route), work))
+                    .collect(),
+            );
+        }
+        // A leash, passenger or player view can connect several regions. Preserve
+        // the world's entity order within each connected group.
+        let items = links
+            .into_iter()
+            .map(|routes| (routes, None))
+            .chain(
+                jobs.into_iter()
+                    .map(|(route, job)| (vec![route], Some(job))),
+            )
+            .collect();
+        Some(
+            group_region_work(items)
+                .map(|(routes, jobs)| {
+                    let mut work = Work::default();
+                    for job in jobs.into_iter().flatten() {
+                        if routes.len() == 1 {
+                            work.island_schedule = job.island_schedule;
+                        }
+                        work.players.extend(job.players);
+                        work.entities.extend(job.entities);
+                        work.tracking.extend(job.tracking);
+                    }
+                    work.entities.sort_unstable();
+                    (TurnRoutes::Shared(routes.into_values().collect()), work)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Work {
+    fn tracking_batch(&self, plan: &TickPlan) -> TrackingBatch {
+        TrackingBatch {
+            players: self.players.clone(),
+            entities: self
+                .tracking
+                .iter()
+                .flat_map(|&index| plan.tracking.regions[index].entities.iter().cloned())
+                .collect(),
+        }
+    }
+
+    /// Returns `true` when the entire turn finished under `context`. On
+    /// `false`, this value holds the work that [`Self::finish`] must retry.
+    fn try_local(
+        &mut self,
+        world: &Arc<World>,
+        plan: &TickPlan,
+        context: &RegionContext,
+    ) -> Result<bool, SchedulerError> {
+        let current = || {
+            let revision = world.regions().revision();
+            plan.regions.revision == revision && plan.tracking.revision == revision
+        };
+        if !current() {
+            return Ok(false);
+        }
+        let (indices, schedule) = if let Some((index, _)) = self.local {
+            let group = &plan.regions.groups[index];
+            (&group.indices, group.island_schedule.as_ref())
+        } else {
+            (&self.entities, self.island_schedule.as_ref())
+        };
+        self.entities =
+            plan.entities
+                .tick_local(world, context, &plan.server, indices, schedule)?;
+        if let Some((_, tracking)) = self.local.take() {
+            let group = &plan.tracking.regions[tracking];
+            if !self.entities.is_empty() || !current() || !group.unwatched() {
+                self.tracking.push(tracking);
+                return Ok(false);
+            }
+            group.update_unwatched(world);
+        }
+        if !self.entities.is_empty() {
+            return Ok(false);
+        }
+        if !current()
+            || !self.players.is_empty()
+            || self
+                .tracking
+                .iter()
+                .any(|&i| !plan.tracking.regions[i].unwatched())
+        {
+            return Ok(false);
+        }
+        for &index in &self.tracking {
+            plan.tracking.regions[index].update_unwatched(world);
+        }
+        if let Some(chunks) = plan.regions.chunks.get(&context.route()) {
+            world.tick_block_entities_in(chunks);
+        }
+        Ok(true)
+    }
+
+    // ASYNC: Movement, passengers and viewers can change which regions the next phase needs.
+    async fn finish(
+        mut self,
+        world: Arc<World>,
+        plan: Arc<TickPlan>,
+        routes: &[RegionRoute],
+    ) -> TickResult {
+        // A busy owner may have sent this turn straight to the async path.
+        if let Some((index, tracking)) = self.local {
+            self.entities
+                .clone_from(&plan.regions.groups[index].indices);
+            self.tracking.push(tracking);
+        }
+        if !self.entities.is_empty() {
+            world
+                .run_entity_phase(
+                    &plan.entities,
+                    &plan.server,
+                    std::mem::take(&mut self.entities),
+                    EntityPhase::Tick,
+                )
+                .await?;
+        }
+        if !self.tracking.is_empty() || !self.players.is_empty() {
+            world
+                .apply_tracking_batches(vec![self.tracking_batch(&plan)])
+                .await?;
+        }
+        let chunks = routes
+            .iter()
+            .filter_map(|route| plan.regions.chunks.get(route))
+            .flatten()
+            .copied()
+            .collect();
+        world
+            .run_chunk_updates(
+                chunks,
+                |chunk| *chunk,
+                |world, chunks| {
+                    world.tick_block_entities_in(&chunks);
+                },
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+impl TickPlan {
+    async fn run(
+        self: Arc<Self>,
+        world: Arc<World>,
+        turns: Arc<[Turn]>,
+        jobs: Vec<Work>,
+    ) -> TickResult {
+        let plan = self.clone();
+        let weights = self.clone();
+        let (local, shared): (Vec<_>, Vec<_>) =
+            jobs.into_iter().enumerate().partition(|(index, job)| {
+                turns[*index].routes.len() == 1
+                    && (job.players.is_empty() || job.island_schedule.is_some())
+            });
+        let local_ticks = run_local(
+            &world,
+            &turns,
+            local,
+            move |work| {
+                if let Some((index, _)) = work.local {
+                    return weights.regions.groups[index].indices.len();
+                }
+                work.entities.len()
+                    + work.players.len()
+                    + work
+                        .tracking
+                        .iter()
+                        .map(|&index| weights.tracking.regions[index].entities.len())
+                        .sum::<usize>()
+            },
+            move |world, work, context| work.try_local(world, &plan, context),
+            |index, work| work.finish(world.clone(), self.clone(), &turns[index].routes),
+        );
+        let shared_ticks = self.finish_groups(&world, &turns, shared);
+        let (local_result, shared_result) = futures::join!(local_ticks, shared_ticks);
+        local_result?;
+        shared_result?;
+        world.order_tick_spawns();
+        Ok(())
+    }
+
+    async fn finish_groups(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        turns: &[Turn],
+        jobs: Vec<(usize, Work)>,
+    ) -> TickResult {
+        let results = futures::future::join_all(jobs.into_iter().map(|(index, work)| async move {
+            work.finish(world.clone(), self.clone(), &turns[index].routes)
+                .await?;
+            turns[index].complete();
+            Ok::<_, RegionAccessError>(())
+        }))
+        .await;
+        results.into_iter().collect()
+    }
+}
+
+impl World {
+    // ASYNC: A packet that moves a player can need several regions before it finishes.
+    pub(super) async fn tick_player_groups(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        ticks: &mut RegionalTicks,
+        deferred: &mut DeferredRegions,
+        time: RegionTickTime,
+        packets: bool,
+    ) -> Result<Option<PacketBarrier>, RegionAccessError> {
+        let players = self.ticking_players(deferred);
+        if players.is_empty() {
+            return Ok(None);
+        }
+        let items = players
+            .iter()
+            .map(|player| {
+                let mut routes = self.player_turn_routes(player);
+                if !packets {
+                    routes.extend(self.player_interaction_regions(player));
+                }
+                (routes, player.clone())
+            })
+            .collect();
+        let groups = group_region_work(items)
+            .map(|(routes, players)| (routes.into_values().collect(), players))
+            .collect();
+        let server = server.clone();
+        ticks
+            .phase(
+                self,
+                groups,
+                deferred,
+                time,
+                if packets {
+                    NextPhase::Chunks
+                } else {
+                    NextPhase::Entities
+                },
+                move |world, players| {
+                    let server = server.clone();
+                    async move {
+                        if packets {
+                            world.process_packet_batch(&server, players).await
+                        } else {
+                            world.tick_players(&server, &players).await
+                        }
+                    }
+                },
+            )
+            .await
+    }
+
+    // ASYNC: A slow block callback keeps its remaining fluid and random ticks.
+    async fn tick_chunk_groups(
+        self: &Arc<Self>,
+        ticks: &mut RegionalTicks,
+        deferred: &mut DeferredRegions,
+        time: RegionTickTime,
+    ) -> TickResult {
+        let skipped = deferred.clone();
+        let (data, speed, weather) = self
+            .run_simulation(move |world| {
+                let speed = world.level_info.load().game_rules.random_tick_speed;
+                let active = world.ticking_chunks(&skipped);
+                let data = world.level.get_tick_data_except(&active, speed, &skipped);
+                // With no callbacks, weather can stay on the collection worker.
+                if data.block_ticks.is_empty()
+                    && data.fluid_ticks.is_empty()
+                    && data.random_ticks.is_empty()
+                {
+                    let pending = world.try_weather_and_spawning(active, speed)?;
+                    return Ok::<_, SchedulerError>((None, speed, pending));
+                }
+                Ok((Some(data), speed, None))
+            })
+            .await??;
+        let Some(data) = data else {
+            return self.finish_weather_and_spawning(weather).await;
+        };
+        let blocks = data
+            .block_ticks
+            .into_iter()
+            .map(|tick| ChunkTick::Block(tick.position, tick.value));
+        let fluids = data
+            .fluid_ticks
+            .into_iter()
+            .map(|tick| ChunkTick::Fluid(tick.position));
+        let random = data.random_ticks.into_iter().map(ChunkTick::Random);
+        let batches = self
+            .collect_region_batches(
+                blocks.chain(fluids).chain(random),
+                |tick| Some(tick.chunk()),
+                false,
+            )
+            .await?;
+        let (routes, batches): (Vec<_>, Vec<_>) = batches
+            .into_values()
+            .map(|(route, work)| (TurnRoutes::Local(route), work))
+            .unzip();
+        let world = self.clone();
+        let next = ticks.frames.len();
+        ticks
+            .submit(
+                routes.into_iter(),
+                time.now + time.interval,
+                move |turns| async move {
+                    run_local(
+                        &world,
+                        &turns,
+                        batches.into_iter().enumerate().collect(),
+                        Vec::len,
+                        |world, batch, _| {
+                            ChunkTick::apply_batch(world, batch.iter().copied());
+                            Ok(true)
+                        },
+                        |_, batch| {
+                            world.run_chunk_tick_batches(batch, ChunkTick::chunk, |world, batch| {
+                                ChunkTick::apply_batch(world, batch.iter().copied());
+                            })
+                        },
+                    )
+                    .await
+                },
+            )
+            .await?;
+        let _ = ticks.resume_late(next, self, deferred, NextPhase::Weather(speed));
+        self.tick_weather_and_spawning(self.ticking_chunks(deferred), speed)
+            .await
+    }
+
+    // ASYNC: Finish the delayed regions before they can consume another tick.
+    // The world clock and special spawners have already advanced.
+    async fn finish_late_tick(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        mut deferred: DeferredRegions,
+        phase: NextPhase,
+    ) -> TickResult {
+        if !matches!(phase, NextPhase::Entities) {
+            let active = self.ticking_chunks(&deferred);
+            let speed = if let NextPhase::Weather(speed) = phase {
+                speed
+            } else {
+                let chunks = active.clone();
+                let skipped = deferred.clone();
+                let (ticks, speed) = self
+                    .run_simulation(move |world| {
+                        let speed = world.level_info.load().game_rules.random_tick_speed;
+                        (
+                            world.level.get_tick_data_except(&chunks, speed, &skipped),
+                            speed,
+                        )
+                    })
+                    .await?;
+                self.apply_chunk_ticks(ticks).await?;
+                speed
+            };
+            self.tick_late_chunks(active, speed).await?;
+            let players = self.ticking_players(&deferred);
+            self.tick_players(server, &players).await?;
+        }
+        self.drain_pending_portal_teleports().await?;
+        let players = self.ticking_players(&deferred);
+        let (_, active) = self.tick_entities(server, &players, &deferred).await?;
+        self.regions().refresh_routes(&mut deferred);
+        self.tick_entity_tracking(server, &players, deferred)
+            .await?;
+        self.tick_block_entities(server, active).await?;
+        Ok(())
+    }
+
+    // ASYNC: Each group can finish and become eligible for the next tick independently.
+    pub(super) async fn tick_regions(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        ticks: &mut RegionalTicks,
+        deferred: &mut DeferredRegions,
+        time: RegionTickTime,
+    ) -> TickResult {
+        self.tick_chunk_groups(ticks, deferred, time).await?;
+        self.encoded_chunk_cache.clear();
+        let _ = self
+            .tick_player_groups(server, ticks, deferred, time, false)
+            .await?;
+        self.drain_pending_portal_teleports().await?;
+        self.maintain_regions().await?;
+        if self.level.chunk_save_hook.load().is_none() {
+            self.attach_level_hooks();
+        }
+        let players = self.ticking_players(deferred);
+        let selected = players.clone();
+        let active = self.ticking_chunks(deferred);
+        let skipped = deferred.clone();
+        let server = server.clone();
+        let planning = server.clone();
+        let plan = self
+            .run_simulation(move |world| {
+                let tracking = world.entity_tracker.tracking_groups(&world)?;
+                let mut entities = world.prepare_entity_ticks(&planning, &selected, active);
+                entities.deferred = None;
+                let plan = TickPlan {
+                    regions: super::EntityRegions::get(&world, &entities)?,
+                    entities: Arc::new(entities),
+                    tracking,
+                    server: planning,
+                };
+                let groups = plan.groups(&world, &selected, &skipped)?;
+                Some((Arc::new(plan), groups))
+            })
+            .await?;
+        let Some((plan, groups)) = plan else {
+            // Commands and unbounded interactions need the ordered world path.
+            ticks.reap(true).await?;
+
+            let (_, active) = self.tick_entities(&server, &players, deferred).await?;
+            self.tick_entity_tracking(&server, &players, deferred.clone())
+                .await?;
+            self.tick_block_entities(&server, active).await?;
+            return Ok(());
+        };
+        let world = self.clone();
+        let (routes, jobs): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
+        ticks
+            .submit(routes.into_iter(), time.now + time.interval, move |turns| {
+                plan.run(world, turns, jobs)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{block::entities::BlockEntity, entity::ai::test_support};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use pumpkin_world::chunk::ChunkData;
+    use std::{
+        sync::{Mutex, atomic::AtomicUsize, mpsc},
+        time::Duration,
+    };
+
+    struct Counter {
+        pos: BlockPos,
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        pause: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl Counter {
+        async fn wait_for(&self, expected: usize) {
+            while self.calls.load(Ordering::Acquire) < expected {
+                self.started.notified().await;
+            }
+            assert_eq!(self.calls.load(Ordering::Acquire), expected);
+        }
+    }
+
+    impl BlockEntity for Counter {
+        fn write_nbt(&self, _: &mut NbtCompound) {}
+        fn from_nbt(_: &NbtCompound, pos: BlockPos) -> Self {
+            Self {
+                pos,
+                calls: AtomicUsize::new(0),
+                started: tokio::sync::Notify::new(),
+                pause: Mutex::default(),
+            }
+        }
+        fn resource_location(&self) -> &'static str {
+            "test:counter"
+        }
+        fn get_position(&self) -> BlockPos {
+            self.pos
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn tick(&self, world: &Arc<World>) {
+            let route = world
+                .regions()
+                .region_at(self.pos.chunk_position())
+                .unwrap();
+            assert!(RegionContext::current().unwrap().contains_route(route));
+            self.calls.fetch_add(1, Ordering::Release);
+            self.started.notify_one();
+            if let Some(release) = self.pause.lock().unwrap().take() {
+                release.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }
+    }
+
+    struct ReplaceAtTick {
+        entity: crate::entity::Entity,
+        replacement: Arc<Counter>,
+    }
+    impl EntityBase for ReplaceAtTick {
+        fn get_entity(&self) -> &crate::entity::Entity {
+            &self.entity
+        }
+        fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+            None
+        }
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn tick(&self, _: &dyn EntityBase, _: &Server) {
+            let world = self.entity.world.load_full();
+            world.remove_block_entity(&self.replacement.pos);
+            world.add_block_entity(self.replacement.clone());
+        }
+    }
+
+    #[test]
+    fn a_large_region_gets_its_own_job() {
+        let mut work = [(0, 1), (1, 1), (2, 64), (3, 1), (4, 2)];
+        let jobs = super::local_jobs(&mut work, 2, |&count| count);
+        assert_eq!(
+            jobs.iter().map(|job| job.len()).collect::<Vec<_>>(),
+            [2, 1, 2]
+        );
+        assert_eq!(jobs[1][0].0, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn block_entities_are_collected_after_the_entity_turn()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+        for replace in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::regional_server(&folder).await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            world.level_info.rcu(|info| {
+                let mut info = (**info).clone();
+                info.game_rules.spawn_mobs = false;
+                info.game_rules.advance_weather = false;
+                info
+            });
+            let key = Vector2::new(8, 8);
+            world
+                .level
+                .loaded_chunks
+                .insert(key, ChunkData::empty_sync(key.x, key.y));
+            let pos = BlockPos::new(128, 64, 128);
+            let old = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            let new = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            if replace {
+                world.add_block_entity(old.clone());
+            }
+            world.forced_chunks.lock().unwrap().insert(key);
+            world.level.maintain_regions_for([key]).await?;
+            let data = world.level.get_entity_chunk(key).await;
+            world.activate_entity_chunk(&data);
+            let actor = Arc::new(ReplaceAtTick {
+                entity: crate::entity::Entity::new(
+                    world.clone(),
+                    Vector3::new(134., 64., 134.),
+                    &EntityType::ARMOR_STAND,
+                ),
+                replacement: new.clone(),
+            });
+            assert!(world.add_entity_silent(actor.clone()));
+            let now = Instant::now();
+            let time = Some(RegionTickTime {
+                scheduled: now,
+                now,
+                interval: Duration::from_millis(500),
+            });
+            world.tick_at(&server, time).await?;
+            world.finish_regional_ticks().await?;
+            assert_eq!(actor.entity.tick_count.load(Ordering::Relaxed), 1);
+            assert_eq!(old.calls.load(Ordering::Relaxed), 0);
+            assert_eq!(new.calls.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    async fn hold_chunk_batch(
+        world: &Arc<World>,
+        slow: RegionRoute,
+        fast: RegionRoute,
+    ) -> Result<tokio::sync::oneshot::Sender<()>, RegionAccessError> {
+        // Hold a chunk batch past the deadline without relying on worker timing.
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut deferred = DeferredRegions::default();
+        let mut ticks = world.regional_ticks.lock().await;
+        ticks
+            .submit(
+                std::iter::once(vec![slow]),
+                Instant::now(),
+                |turns| async move {
+                    receive.await.unwrap();
+                    turns[0].complete();
+                    Ok(())
+                },
+            )
+            .await?;
+        let _ = ticks.resume_late(0, world, &mut deferred, NextPhase::Weather(0));
+        assert!(deferred.contains(slow));
+        assert!(!deferred.contains(fast));
+        Ok(send)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_chunk_batch_finishes_the_rest_of_its_tick_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = false;
+            info.game_rules.advance_weather = false;
+            info
+        });
+        let chunks = [Vector2::new(8, 8), Vector2::new(264, 8)];
+        let counters = chunks.map(|chunk| {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let pos = BlockPos::new(chunk.x * 16, 64, chunk.y * 16);
+            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            world.add_block_entity(counter.clone());
+            counter
+        });
+        world.forced_chunks.lock().unwrap().extend(chunks);
+        world.level.maintain_regions_for(chunks).await?;
+        // Loading forced chunks also reserves their regions. Finish that work
+        // first so only the callback below can delay a turn.
+        for chunk in chunks {
+            let data = world.level.get_entity_chunk(chunk).await;
+            world.activate_entity_chunk(&data);
+        }
+        world.tick(&server).await?;
+        let slow = world.regions().region_at(chunks[0]).unwrap();
+        let fast = world.regions().region_at(chunks[1]).unwrap();
+        let start = Instant::now();
+        for round in 1..=3 {
+            let send = hold_chunk_batch(&world, slow, fast).await?;
+            let now = start + Duration::from_millis(50 * round as u64);
+            world
+                .tick_at(
+                    &server,
+                    Some(RegionTickTime {
+                        scheduled: now,
+                        now,
+                        interval: Duration::from_millis(50),
+                    }),
+                )
+                .await?;
+            tokio::time::timeout(Duration::from_secs(3), counters[1].wait_for(round + 1)).await?;
+            assert_eq!(counters[0].calls.load(Ordering::Acquire), round);
+            send.send(()).unwrap();
+            world.finish_regional_ticks().await?;
+            for counter in &counters {
+                assert_eq!(counter.calls.load(Ordering::Acquire), round + 1);
+            }
+        }
+        // Both regions missed the same deadline. The first one can finish its
+        // tick even though the second callback is still waiting.
+        let (first, wait_first) = tokio::sync::oneshot::channel();
+        let (second, wait_second) = tokio::sync::oneshot::channel();
+        let mut ticks = world.regional_ticks.lock().await;
+        ticks
+            .submit(
+                [vec![slow], vec![fast]].into_iter(),
+                Instant::now(),
+                |turns| async move {
+                    wait_first.await.unwrap();
+                    turns[0].complete();
+                    wait_second.await.unwrap();
+                    turns[1].complete();
+                    Ok(())
+                },
+            )
+            .await?;
+        let _ = ticks.resume_late(
+            0,
+            &world,
+            &mut DeferredRegions::default(),
+            NextPhase::Weather(0),
+        );
+        drop(ticks);
+        first.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), counters[0].wait_for(5)).await?;
+        assert_eq!(counters[1].calls.load(Ordering::Acquire), 4);
+        second.send(()).unwrap();
+        world.finish_regional_ticks().await?;
+        assert_eq!(counters[1].calls.load(Ordering::Acquire), 5);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_block_entity_does_not_stop_another_regions_next_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = false;
+            info.game_rules.advance_weather = false;
+            info
+        });
+        let chunks = [Vector2::new(8, 8), Vector2::new(264, 8)];
+        let counters = chunks.map(|chunk| {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let pos = BlockPos::new(chunk.x * 16, 64, chunk.y * 16);
+            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            world.add_block_entity(counter.clone());
+            counter
+        });
+        world.forced_chunks.lock().unwrap().extend(chunks);
+        world.level.maintain_regions_for(chunks).await?;
+        // Loading forced chunks also reserves their regions. Finish that work
+        // first so only the callback below can delay a turn.
+        for chunk in chunks {
+            let data = world.level.get_entity_chunk(chunk).await;
+            world.activate_entity_chunk(&data);
+        }
+        world.tick(&server).await?;
+        let (release, paused) = mpsc::channel();
+        *counters[0].pause.lock().unwrap() = Some(paused);
+        let base = Instant::now();
+        let pulse = |index| {
+            let scheduled = base + Duration::from_millis(50 * index);
+            let now = Instant::now().max(scheduled);
+            world.tick_at(
+                &server,
+                Some(RegionTickTime {
+                    scheduled,
+                    now,
+                    interval: Duration::from_millis(50),
+                }),
+            )
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            pulse(0u64).await?;
+            counters[0].wait_for(2).await;
+            counters[1].wait_for(2).await;
+            // Wait for the fast turn to release its reservation. The first
+            // callback is still blocked on the channel.
+            let fast = world.regions().region_at(chunks[1]).unwrap();
+            while world
+                .regional_ticks
+                .lock()
+                .await
+                .running(&world)
+                .contains(&fast)
+            {
+                tokio::task::yield_now().await;
+            }
+            pulse(1u64).await?;
+            counters[1].wait_for(3).await;
+            Ok::<_, RegionAccessError>(())
+        })
+        .await??;
+        assert_eq!(counters[0].calls.load(Ordering::Acquire), 2);
+        let mut manual = std::pin::pin!(world.tick(&server));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), &mut manual)
+                .await
+                .is_err()
+        );
+        release.send(())?;
+        manual.await?;
+        assert_eq!(counters[0].calls.load(Ordering::Acquire), 3);
+        assert_eq!(counters[1].calls.load(Ordering::Acquire), 4);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_reports_a_late_failure() {
+        let mut ticks = RegionalTicks::default();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        ticks
+            .submit(
+                std::iter::once(Vec::new()),
+                Instant::now(),
+                |_| async move {
+                    receive.await.unwrap();
+                    Err(SchedulerError::Stopped.into())
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!ticks.is_idle());
+        send.send(()).unwrap();
+        assert!(matches!(
+            ticks.close().await,
+            Err(RegionAccessError::Scheduler(SchedulerError::Stopped))
+        ));
+        assert!(ticks.is_idle());
+    }
+}

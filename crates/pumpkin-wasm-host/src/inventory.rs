@@ -28,7 +28,7 @@ const fn from_wasm_hand(hand: WitHand) -> pumpkin_util::Hand {
 
 fn provider_size(provider: &InventoryProvider) -> usize {
     match provider {
-        InventoryProvider::Generic(inv) => inv.size(),
+        InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.size(),
         InventoryProvider::PlayerMain(_) => 36,
         InventoryProvider::PlayerEnderChest(_) => 27,
     }
@@ -36,7 +36,9 @@ fn provider_size(provider: &InventoryProvider) -> usize {
 
 fn provider_max_stack_size(provider: &InventoryProvider) -> u8 {
     match provider {
-        InventoryProvider::Generic(inv) => inv.get_max_count_per_stack(),
+        InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
+            inv.get_max_count_per_stack()
+        }
         InventoryProvider::PlayerMain(player) => player.inventory().get_max_count_per_stack(),
         InventoryProvider::PlayerEnderChest(player) => {
             player.ender_chest_inventory().get_max_count_per_stack()
@@ -49,7 +51,7 @@ fn provider_get_slot(
     slot: usize,
 ) -> pumpkin_data::item_stack::ItemStack {
     match provider {
-        InventoryProvider::Generic(inv) => inv.get_stack(slot),
+        InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.get_stack(slot),
         InventoryProvider::PlayerMain(player) => {
             if slot < 36 {
                 player.inventory().get_stack(slot)
@@ -73,7 +75,7 @@ fn provider_set_slot(
     stack: pumpkin_data::item_stack::ItemStack,
 ) {
     match provider {
-        InventoryProvider::Generic(inv) => {
+        InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
             inv.set_stack(slot, stack);
         }
         InventoryProvider::PlayerMain(player) => {
@@ -146,11 +148,12 @@ fn insert_into_provider(
 
 impl InventoryHost for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl HostInventory for PluginHostState {
     fn get_size(&mut self, res: Resource<WitInventory>) -> wasmtime::Result<u32> {
         let provider = self.get(&res)?;
         let size = match provider {
-            InventoryProvider::Generic(inv) => inv.size() as u32,
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.size() as u32,
             InventoryProvider::PlayerMain(_) => 36,
             InventoryProvider::PlayerEnderChest(_) => 27,
         };
@@ -160,7 +163,7 @@ impl HostInventory for PluginHostState {
     fn is_empty(&mut self, res: Resource<WitInventory>) -> wasmtime::Result<bool> {
         let provider = self.get(&res)?;
         let empty = match provider {
-            InventoryProvider::Generic(inv) => inv.is_empty(),
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => inv.is_empty(),
             InventoryProvider::PlayerMain(player) => {
                 let inv = player.inventory();
                 (0..36).all(|slot| inv.get_stack(slot).is_empty())
@@ -180,7 +183,7 @@ impl HostInventory for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let provider = self.get(&res)?;
         let stack = match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
                 let s = inv.get_stack(slot as usize);
                 if s.is_empty() { None } else { Some(s) }
             }
@@ -240,7 +243,7 @@ impl HostInventory for PluginHostState {
         let is_matching =
             |key: &str| key == item_id || key.strip_prefix("minecraft:") == Some(&item_id);
         match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
                 for slot in 0..inv.size() {
                     let s = inv.get_stack(slot);
                     if !s.is_empty() && is_matching(s.item.registry_key) {
@@ -333,6 +336,7 @@ impl HostInventory for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn set_item(
         accessor: &Accessor<PluginHostState, Self>,
@@ -348,7 +352,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         let provider = accessor.get_res(&res)?;
         match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
                 inv.set_stack(slot as usize, stack);
             }
             InventoryProvider::PlayerMain(player) => {
@@ -375,7 +379,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let provider = accessor.get_res(&res)?;
         let old_stack = match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
                 let s = inv.remove_stack(slot as usize);
                 if s.is_empty() { None } else { Some(s) }
             }
@@ -422,7 +426,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let provider = accessor.get_res(&res)?;
         match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Plugin(inv) => {
                 inv.clear();
             }
             InventoryProvider::PlayerMain(player) => {
@@ -741,6 +745,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostPlayerInventory for PluginHostState {
     fn as_inventory(
         &mut self,
@@ -962,6 +967,7 @@ fn update_cursor_stack(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.clone();
 }
 
+#[pumpkin_macros::owner_access]
 impl HostPlayerInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn give_item(
         accessor: &Accessor<PluginHostState, Self>,

@@ -78,8 +78,10 @@ pub const fn from_wit_screen(screen: WitScreen) -> WindowType {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl gui::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl gui::HostGui for PluginHostState {
     fn new(
         &mut self,
@@ -107,6 +109,7 @@ impl gui::HostGui for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl gui::HostGuiWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn get_inventory(
         accessor: &Accessor<PluginHostState, Self>,
@@ -117,7 +120,7 @@ impl gui::HostGuiWithStore<PluginHostState> for HasSelf<PluginHostState> {
             let gui = gui_handle.lock().await;
             gui.inventory.clone()
         };
-        accessor.add_res(crate::state::InventoryProvider::Generic(inv))
+        accessor.add_res(crate::state::InventoryProvider::Plugin(inv))
     }
 
     async fn set_item(

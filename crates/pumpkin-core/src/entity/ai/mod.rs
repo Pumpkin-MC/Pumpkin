@@ -28,6 +28,19 @@ pub(crate) mod test_support {
     pub async fn server(
         folder: &tempfile::TempDir,
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with_regions(folder, false).await
+    }
+
+    pub async fn regional_server(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with_regions(folder, true).await
+    }
+
+    async fn server_with_regions(
+        folder: &tempfile::TempDir,
+        regional: bool,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
             allow_nether: false,
@@ -36,6 +49,7 @@ pub(crate) mod test_support {
             ..Default::default()
         };
         let mut advanced_config = AdvancedConfiguration::default();
+        advanced_config.world.region_tick_scheduler = regional;
         advanced_config.update_checker.enabled = false;
         advanced_config.networking.java.online_mode = false;
         advanced_config.networking.bedrock.enabled = false;

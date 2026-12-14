@@ -31,6 +31,10 @@ pub struct PatrolSpawner {
 }
 
 impl PatrolSpawner {
+    pub(super) fn is_due(&self) -> bool {
+        self.next_tick.load(Relaxed) <= 1
+    }
+
     pub fn tick(&self, world: &Arc<World>, spawn_enemies: bool) {
         if !spawn_enemies || !world.level_info.load().game_rules.spawn_patrols {
             return;

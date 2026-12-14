@@ -16,8 +16,10 @@ use pumpkin_util::text::{
 };
 use pumpkin_util::translation::Locale;
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::text::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl pumpkin::plugin::text::HostTextComponent for PluginHostState {
     fn text(&mut self, plain: String) -> wasmtime::Result<Resource<TextComponent>> {
         let tc = InternalTextComponent::text(plain);

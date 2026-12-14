@@ -11,6 +11,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl DatapackHost for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl HostDatapackManager for PluginHostState {
     fn list_all_packs(
         &mut self,
@@ -63,6 +64,7 @@ impl HostDatapackManager for PluginHostState {
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn enable_pack(
         accessor: &Accessor<PluginHostState, Self>,

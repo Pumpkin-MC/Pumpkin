@@ -56,11 +56,14 @@ impl WeatherKind {
             Self::Rain => (0, 100_000, true, false),
             Self::Thunder => (0, 100_000, true, true),
         };
-        world
+        let packet = world
             .weather
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_weather_parameters(world, clear_time, rain_time, raining, thundering);
+            .set_weather_parameters(clear_time, rain_time, raining, thundering);
+        if let Some(packet) = packet {
+            world.broadcast_packet_all(&packet);
+        }
     }
 
     fn current(world: &World) -> Self {
@@ -292,11 +295,14 @@ impl SavedEnvironment {
                 }
             }
             Self::Weather(previous) => {
-                world
+                let packet = world
                     .weather
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .reset_weather_cycle(world);
+                    .reset_weather_cycle();
+                if let Some(packet) = packet {
+                    world.broadcast_packet_all(&packet);
+                }
                 previous.apply(world);
             }
             Self::Function(teardown) => {

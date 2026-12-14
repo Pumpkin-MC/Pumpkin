@@ -44,6 +44,10 @@ impl Default for WanderingTraderSpawner {
 }
 
 impl WanderingTraderSpawner {
+    pub(super) fn is_due(&self) -> bool {
+        self.tick_delay.load(Relaxed) <= 1
+    }
+
     pub fn tick(&self, world: &Arc<World>) {
         if !world.level_info.load().game_rules.spawn_wandering_traders {
             return;

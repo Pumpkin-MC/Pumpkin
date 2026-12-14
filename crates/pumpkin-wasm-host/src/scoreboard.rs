@@ -47,8 +47,10 @@ fn bedrock_scoreboard(
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl scoreboard::Host for PluginHostState {}
 
+#[pumpkin_macros::owner_access]
 impl scoreboard::HostScoreboard for PluginHostState {
     fn add_objective(
         &mut self,
@@ -962,6 +964,7 @@ const fn map_named_color_rev(
     }
 }
 
+#[pumpkin_macros::owner_access]
 impl HostBedrockScoreboard for PluginHostState {
     fn add_objective(
         &mut self,

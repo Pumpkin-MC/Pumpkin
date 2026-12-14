@@ -2,6 +2,7 @@ use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
 use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
 use pumpkin_config::PluginsConfig;
+use pumpkin_scheduler::RegionContext;
 use std::{
     any::Any,
     borrow::Cow,
@@ -562,6 +563,7 @@ pub struct PluginManager {
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
     next_plugin_token: AtomicU64,
     loaders: RwLock<Vec<RegisteredLoader>>,
+    requires_region_ownership: bool,
     pub handlers: Arc<ArcSwap<HandlerMap>>,
     pub java_versions: Arc<JavaVersions>,
     pub bedrock_versions: Arc<BedrockVersions>,
@@ -636,13 +638,26 @@ impl PluginManager {
     /// Create a new plugin manager with the given extra loaders and the native fallback loader
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
-        // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
-        // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
+        Self::with_loaders(extra_loaders, false)
+    }
+
+    /// Creates a manager that accepts only loaders using owner-routed plugin APIs.
+    #[must_use]
+    pub fn new_for_regions(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
+        Self::with_loaders(extra_loaders, true)
+    }
+
+    fn with_loaders(
+        extra_loaders: Vec<Arc<dyn PluginLoader>>,
+        requires_region_ownership: bool,
+    ) -> Self {
         let loaders = extra_loaders
             .into_iter()
-            .chain(std::iter::once(
-                Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>
-            ))
+            .chain(
+                (!requires_region_ownership)
+                    .then(|| Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>),
+            )
+            .filter(|loader| !requires_region_ownership || loader.supports_region_ownership())
             .map(|loader| RegisteredLoader {
                 owner: None,
                 loader,
@@ -652,6 +667,7 @@ impl PluginManager {
             plugins: SyncRwLock::new(Vec::new()),
             next_plugin_token: AtomicU64::new(0),
             loaders: RwLock::new(loaders),
+            requires_region_ownership,
             handlers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             java_versions: Arc::new(JavaVersions::new()),
             bedrock_versions: Arc::new(BedrockVersions::new()),
@@ -683,6 +699,10 @@ impl PluginManager {
         owner: Option<&Context>,
         loader: Arc<dyn PluginLoader>,
     ) -> LoaderRetry {
+        if self.requires_region_ownership && !loader.supports_region_ownership() {
+            warn!("Plugin loader does not support region ownership");
+            return LoaderRetry::Refused;
+        }
         // Checked under the sweep's lock: no add can land after it
         let mut loaders = self.loaders.write().await;
         if owner.is_some_and(Context::is_closed) {
@@ -1214,7 +1234,7 @@ impl PluginManager {
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
                     context.unregister_commands();
                     context.unregister_permissions();
-                    context.unregister_worldgen_overlays();
+                    context.unregister_worldgen_overlays().await;
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1232,7 +1252,7 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
-                    context.unregister_worldgen_overlays();
+                    context.unregister_worldgen_overlays().await;
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -2491,12 +2511,21 @@ impl PluginManager {
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
-        let dispatch = || server.runtime.block_on(dispatch);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(dispatch);
-        } else {
-            dispatch();
-        }
+        let region = RegionContext::current();
+        let dispatch = || {
+            RegionContext::with_optional(None, || {
+                server
+                    .runtime
+                    .block_on(RegionContext::scope_optional(region, dispatch));
+            });
+        };
+        RegionContext::suspend_execution(|| {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(dispatch);
+            } else {
+                dispatch();
+            }
+        });
     }
 
     #[expect(clippy::result_unit_err)]

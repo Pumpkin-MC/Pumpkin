@@ -303,7 +303,7 @@ async fn run_batch(server: &Arc<Server>, runner: &mut GameTestRunner) -> Result<
         if runner.is_empty() {
             return Ok(());
         }
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         runner
             .tick_with_stop_check(|| STOP_INTERRUPT.is_cancelled())
             .await;
