@@ -1008,6 +1008,10 @@ struct ShulkerLookControl {
 impl Control for ShulkerLookControl {}
 
 impl LookControlTrait for ShulkerLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.timer > 0
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         Some(self.position)
     }

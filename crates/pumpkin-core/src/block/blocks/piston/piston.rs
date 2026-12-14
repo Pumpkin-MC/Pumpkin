@@ -61,10 +61,10 @@ impl PistonBlock {
             return !props.extended;
         }
         #[expect(clippy::float_cmp)]
-        if state.hardness == -1.0 {
+        if block.hardness == -1.0 {
             return false;
         }
-        match state.piston_behavior {
+        match block.piston_behavior {
             pumpkin_data::block_state::PistonBehavior::Destroy => return can_break,
             pumpkin_data::block_state::PistonBehavior::Block => return false,
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
@@ -209,7 +209,7 @@ impl PistonBlock {
                 let pushed_block = Block::from_state_id(pushed_state.id);
                 if !pushed_state.is_air()
                     && Self::is_movable(pushed_block, pushed_state, dir.opposite(), false, dir)
-                    && (pushed_state.piston_behavior == PistonBehavior::Normal
+                    && (pushed_block.piston_behavior == PistonBehavior::Normal
                         || pushed_block == &Block::PISTON
                         || pushed_block == &Block::STICKY_PISTON)
                 {
@@ -301,7 +301,7 @@ impl PistonBlock {
                 if r#type == 1
                     && !state.is_air()
                     && Self::is_movable(block, state, dir.opposite(), false, dir)
-                    && (state.piston_behavior == PistonBehavior::Normal
+                    && (block.piston_behavior == PistonBehavior::Normal
                         || block == &Block::PISTON
                         || block == &Block::STICKY_PISTON)
                 {

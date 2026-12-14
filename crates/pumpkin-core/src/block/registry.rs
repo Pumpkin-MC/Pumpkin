@@ -872,7 +872,7 @@ impl BlockRegistry {
         );
 
         if let Some(ref stack) = held_stack
-            && placed_block.default_state.has_block_entity()
+            && placed_block.has_block_entity()
         {
             if let Some(block_entity_data) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()

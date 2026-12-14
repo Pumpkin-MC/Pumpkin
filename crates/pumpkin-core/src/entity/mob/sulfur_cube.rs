@@ -22,7 +22,6 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::tracked_data;
 use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::boundingbox::EntityDimensions;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{self, clamped_map, wrap_degrees_90};
@@ -43,11 +42,11 @@ use crate::entity::bucketable::Bucketable;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::item::ItemEntity;
 use crate::entity::mob::cube_mob::{
-    CubeMob, CubeMobData, CubeMobFloatGoal, CubeMobKeepOnJumpingGoal, CubeMobMoveControl,
-    CubeMobRandomDirectionGoal, tick_cube_mob,
+    self, CubeMob, CubeMobData, CubeMobFloatGoal, CubeMobKeepOnJumpingGoal, CubeMobMoveControl,
+    CubeMobRandomDirectionGoal,
 };
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
-use crate::entity::mob::{Mob, MobEntity, conversion};
+use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::shearable::Shearable;
@@ -297,46 +296,7 @@ impl SulfurCubeEntity {
     }
 
     pub fn set_size(&self, size: i32, update_health: bool) {
-        let actual_size = size.clamp(1, 127);
-        let entity = &self.mob_entity.living_entity.entity;
-        entity.data.store(actual_size, Ordering::Relaxed);
-
-        {
-            let mut attributes = self
-                .mob_entity
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(health) = attributes.get_mut(&Attributes::MAX_HEALTH.id) {
-                health.base_value = (4 * actual_size) as f64;
-                health.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(speed) = attributes.get_mut(&Attributes::MOVEMENT_SPEED.id) {
-                speed.base_value = (0.2 + 0.1 * actual_size as f32) as f64;
-                speed.dirty.store(true, Ordering::Relaxed);
-            }
-        }
-
-        if update_health {
-            let max_health = self
-                .mob_entity
-                .living_entity
-                .get_attribute_value(&Attributes::MAX_HEALTH) as f32;
-            self.mob_entity.living_entity.health.store(max_health);
-        }
-
-        let scaled_dimensions = EntityDimensions {
-            width: entity.entity_type.dimension[0] * actual_size as f32,
-            height: entity.entity_type.dimension[1] * actual_size as f32,
-            eye_height: entity.entity_type.eye_height * actual_size as f32,
-        };
-        entity.set_default_dimensions(scaled_dimensions);
-
-        entity.set_synced_data(tracked_data::sulfur_cube::ID_SIZE, actual_size);
-        if let Some(meta) = self.mob_metadata() {
-            entity.send_bedrock_actor_data(&meta.to_bedrock_actor_data());
-        }
+        cube_mob::set_cube_mob_size(self, size, update_health);
 
         if update_health && size == 1 && !AgeableMob::is_baby(self) {
             AgeableMob::set_baby(self, true);
@@ -749,6 +709,31 @@ impl CubeMob for SulfurCubeEntity {
         }
     }
 
+    fn set_size(&self, size: i32, update_health: bool) {
+        self.set_size(size, update_health);
+    }
+
+    fn set_cube_mob_health(&self, actual_size: i32) {
+        self.mob_entity
+            .living_entity
+            .set_attribute_base(&Attributes::MAX_HEALTH, f64::from(4 * actual_size));
+    }
+
+    fn can_deal_damage(&self) -> bool {
+        false
+    }
+
+    fn get_split_count(&self) -> i32 {
+        if self.is_primed() { 0 } else { SPLIT_COUNT }
+    }
+
+    fn set_up_split_cube(&self, cube: &dyn CubeMob, half_size: i32, xd: f32, zd: f32) {
+        cube_mob::set_up_split_cube(&self.mob_entity, cube, half_size, xd, zd);
+        if let Some(ageable) = cube.as_ageable() {
+            ageable.set_baby(true);
+        }
+    }
+
     fn cube_sound_category(&self) -> SoundCategory {
         SoundCategory::Neutral
     }
@@ -769,6 +754,10 @@ impl CustomSound for SulfurCubeEntity {
         } else {
             Sound::EntitySulfurCubeHurt
         })
+    }
+
+    fn sound_volume(&self) -> f32 {
+        self.get_sound_volume()
     }
 }
 
@@ -845,6 +834,14 @@ impl Mob for SulfurCubeEntity {
         &self.mob_entity
     }
 
+    fn as_cube_mob(&self) -> Option<&dyn CubeMob> {
+        Some(self)
+    }
+
+    fn get_max_look_pitch_change(&self) -> f32 {
+        0.0
+    }
+
     fn as_ageable(&self) -> Option<&dyn AgeableMob> {
         Some(self)
     }
@@ -865,7 +862,10 @@ impl Mob for SulfurCubeEntity {
         self.detect_body_item_change();
         self.tick_fuse();
         self.prime_when_on_powered_position();
-        tick_cube_mob(self);
+    }
+
+    fn post_tick(&self) {
+        cube_mob::tick_cube_mob(self);
     }
 
     fn mob_travel_in_fluid(&self, _caller: &dyn EntityBase) {
@@ -1304,11 +1304,6 @@ impl Mob for SulfurCubeEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_int("Size", CubeMob::get_size(self) - 1);
-        nbt.put_bool(
-            "wasOnGround",
-            self.cube.was_on_ground.load(Ordering::Relaxed),
-        );
         nbt.put_int("pickup_timer", self.pickup_timer.load(Ordering::Relaxed));
         nbt.put_bool("from_bucket", self.is_from_bucket());
         nbt.put_int("fuse", self.fuse.load(Ordering::Relaxed));
@@ -1322,11 +1317,6 @@ impl Mob for SulfurCubeEntity {
         self.fuse.store(fuse, Ordering::Relaxed);
         self.get_entity()
             .set_synced_data(tracked_data::sulfur_cube::MAX_FUSE, fuse);
-        self.set_size(nbt.get_int("Size").unwrap_or(0) + 1, false);
-        self.cube.was_on_ground.store(
-            nbt.get_bool("wasOnGround").unwrap_or(false),
-            Ordering::Relaxed,
-        );
     }
 
     fn mob_init_data_tracker(&self) {
@@ -1339,45 +1329,6 @@ impl Mob for SulfurCubeEntity {
             tracked_data::sulfur_cube::MAX_FUSE,
             self.fuse.load(Ordering::Relaxed),
         );
-    }
-
-    fn on_removed(&self) {
-        let living = &self.mob_entity.living_entity;
-        let entity = &living.entity;
-        if entity
-            .removal_reason
-            .load()
-            .is_some_and(|reason| !reason.should_destroy())
-        {
-            return;
-        }
-        let size = CubeMob::get_size(self);
-        if size <= 1 || living.health.load() > 0.0 {
-            return;
-        }
-        let pos = entity.pos.load();
-        let half_size = size / 2;
-        let count = if self.is_primed() { 0 } else { SPLIT_COUNT };
-        let xz_offset = entity.entity_dimension.load().width / 2.0;
-        for i in 0..count {
-            let xd = ((i % 2) as f32 - 0.5) * xz_offset;
-            let zd = ((i / 2) as f32 - 0.5) * xz_offset;
-            let yaw = self.get_random().random_range(0.0..360.0);
-            conversion::split_on_death(self, entity.entity_type, |child| {
-                let Some(child) = child.cast_any().downcast_ref::<Self>() else {
-                    return;
-                };
-                child.set_size(half_size, true);
-                let child_entity = child.get_entity();
-                child_entity.set_pos(Vector3::new(
-                    pos.x + f64::from(xd),
-                    pos.y + 0.5,
-                    pos.z + f64::from(zd),
-                ));
-                child_entity.set_rotation(yaw, 0.0);
-                AgeableMob::set_baby(child, true);
-            });
-        }
     }
 }
 
@@ -1444,6 +1395,10 @@ impl SulfurCubeLookControl {
 impl Control for SulfurCubeLookControl {}
 
 impl LookControlTrait for SulfurCubeLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.inner.is_looking_at_target()
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         self.inner.wanted_position()
     }

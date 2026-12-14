@@ -604,13 +604,13 @@ impl MobEntity {
         }
         mob.custom_server_ai_step(caller);
 
-        {
+        if mob.ticks_move_control() {
             let mut move_control = self
                 .move_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             move_control.tick(mob);
-        };
+        }
 
         if mob.ticks_look_control() {
             let mut look_control = self
@@ -620,10 +620,14 @@ impl MobEntity {
             look_control.tick(mob);
         }
 
-        self.jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick(mob);
+        if mob.ticks_jump_control() {
+            self.jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick(mob);
+        } else {
+            mob.tick_jump_control(false);
+        }
     }
 
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
@@ -1006,22 +1010,7 @@ impl MobEntity {
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.brain_attack_target_filter.is_some() {
-            if target
-                .as_ref()
-                .is_some_and(|target| !self.accepts_target(target.as_ref()))
-            {
-                return;
-            }
-            let mut slot = self
-                .brain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !self.living_entity.entity.is_removed()
-                && let Some(brain) = slot.as_mut()
-            {
-                brain.attack_target_is_plugin_override = target.is_some();
-                brain.set_optional(types::ATTACK_TARGET, target);
-            }
+            self.set_brain_target_if(target, |_| true);
         } else {
             *self
                 .target
@@ -1029,6 +1018,80 @@ impl MobEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 target.as_ref().map(Arc::downgrade);
         }
+    }
+
+    fn change_brain_target<M: Mob + ?Sized>(
+        &self,
+        caller: &M,
+        target: Option<Arc<dyn EntityBase>>,
+        reason: TargetReason,
+    ) -> BrainCallbackResult {
+        let (previous, owner, revision) = {
+            let mut slot = self
+                .brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(brain) = slot.as_mut() else {
+                return BrainCallbackResult::Interrupted;
+            };
+            (
+                brain.get(types::ATTACK_TARGET).cloned(),
+                brain.identity(),
+                brain.attack_target_revision(),
+            )
+        };
+        let previous_id = previous
+            .as_ref()
+            .map(|target| target.get_entity().entity_id);
+        let Ok(target) = resolve_target_change(caller, previous_id, target, reason) else {
+            return BrainCallbackResult::Interrupted;
+        };
+        // A synchronous listener can replace the Brain or set a newer target.
+        self.set_brain_target_if(target, |brain| {
+            brain.has_identity(&owner)
+                && brain.attack_target_revision() == revision
+                && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
+                    (None, None) => true,
+                    (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                    _ => false,
+                }
+        })
+    }
+
+    fn set_brain_target_if(
+        &self,
+        target: Option<Arc<dyn EntityBase>>,
+        owns_target: impl FnOnce(&Brain) -> bool,
+    ) -> BrainCallbackResult {
+        if target
+            .as_ref()
+            .is_some_and(|target| !self.accepts_target(target.as_ref()))
+        {
+            return BrainCallbackResult::Interrupted;
+        }
+        let mut slot = self
+            .brain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(brain) = slot.as_mut() else {
+            return BrainCallbackResult::Interrupted;
+        };
+        if self.living_entity.entity.is_removed() {
+            return BrainCallbackResult::Interrupted;
+        }
+        if !owns_target(brain) {
+            return BrainCallbackResult::Superseded;
+        }
+        if let Some(next) = &target
+            && brain
+                .get(types::ATTACK_TARGET)
+                .is_some_and(|old| old.get_entity().entity_id != next.get_entity().entity_id)
+        {
+            brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+        }
+        brain.attack_target_is_plugin_override = target.is_some();
+        brain.set_optional(types::ATTACK_TARGET, target);
+        BrainCallbackResult::Complete
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
@@ -1228,9 +1291,13 @@ impl MobEntity {
             return false;
         }
 
-        let attack_damage: f32 =
+        let weapon = self.living_entity.weapon_item(caller);
+        let attack_damage = crate::enchantment::EnchantmentHelper::modify_damage_against(
+            &weapon,
             self.living_entity
-                .get_attribute_value(&Attributes::ATTACK_DAMAGE) as f32;
+                .get_attribute_value(&Attributes::ATTACK_DAMAGE),
+            Some(target.get_entity().entity_type),
+        ) as f32;
 
         let damaged = target.damage_with_context(
             target,
@@ -1243,7 +1310,6 @@ impl MobEntity {
 
         if damaged {
             // Vanilla `Mob.doHurtTarget` then `LivingEntity.causeExtraKnockback`.
-            let weapon = self.living_entity.held_item(caller);
             let knockback = crate::enchantment::EnchantmentHelper::modify_knockback(
                 &weapon,
                 self.living_entity
@@ -2087,6 +2153,13 @@ pub trait Mob: EntityBase + Send + Sync {
         self.mob_metadata().map(|m| m.to_bedrock_actor_data())
     }
 
+    /// Current properties for a new Bedrock observer, indexed by the login schema.
+    fn mob_bedrock_properties(
+        &self,
+    ) -> pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData {
+        pumpkin_protocol::bedrock::client::set_actor_data::PropertySyncData::default()
+    }
+
     fn get_trading_player(&self) -> Option<Arc<Player>> {
         None
     }
@@ -2363,9 +2436,26 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn before_mob_ai_step(&self) {}
 
+    /// Returns false while an entity's required world data is still loading.
+    fn prepare_mob_tick(&self) -> bool {
+        true
+    }
+
     fn mob_ai_step(&self) {}
 
     fn ticks_navigation(&self) -> bool {
+        true
+    }
+
+    fn ticks_move_control(&self) -> bool {
+        true
+    }
+
+    fn ticks_jump_control(&self) -> bool {
+        true
+    }
+
+    fn mob_accepts_push_impulses(&self) -> bool {
         true
     }
 
@@ -2399,6 +2489,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn on_jump_from_ground(&self) {}
+
+    /// Vanilla `jumpInLiquid`. Only fluids above the jump threshold count.
+    fn jump_in_liquid(&self, velocity: &mut Vector3<f64>, _only_lava: bool) {
+        velocity.y += self.fluid_jump_velocity();
+    }
 
     fn travel_in_water(&self, caller: &dyn EntityBase, gravity: f64, falling: bool) {
         self.get_mob_entity()
@@ -2453,6 +2548,16 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn has_global_tick_reach(&self) -> bool {
+        false
+    }
+
+    /// Remote writes another entity can trigger, even while this mob is idle.
+    fn passive_block_writes(&self) -> Option<crate::world::entity_islands::PassiveBlockWrites> {
+        None
+    }
+
+    /// Plugin listeners that can act outside this mob's planned reach.
+    fn requires_serial_tick(&self, _plugins: &crate::plugin::PluginManager) -> bool {
         false
     }
 
@@ -2518,6 +2623,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn on_changed_block(&self, _pos: BlockPos) {}
 
+    /// Releases pending chunk requests while the mob is outside simulation distance.
+    fn release_chunk_tickets(&self) {}
+
     fn on_removed(&self) {}
 
     /// Runs when the mob dies, before the death effects, where vanilla subclasses override `die`.
@@ -2568,6 +2676,15 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Called after the damage events accept a hit, before shields and the hurt cooldown.
     fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {}
 
+    fn on_damage_attempt_with_context(
+        &self,
+        damage_type: DamageType,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        self.on_damage_attempt(damage_type, cause);
+    }
+
     fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {}
 
     fn on_damage_with_context(
@@ -2615,7 +2732,11 @@ pub trait Mob: EntityBase + Send + Sync {
     fn on_attack(&self, _target: &dyn EntityBase) {}
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
-        self.get_mob_entity().try_attack(self.get_entity(), target)
+        // Damage attribution needs the living attacker, not just its entity data.
+        let attacker = self
+            .get_mob()
+            .map_or(self.get_entity() as &dyn EntityBase, |mob| mob);
+        self.get_mob_entity().try_attack(attacker, target)
     }
 
     /// Called on a melee attacker when `defender` blocks the hit with an item (e.g. a shield).
@@ -2640,6 +2761,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
+    /// See [`EntityBase::push`].
+    fn mob_push(&self, entity: &dyn EntityBase) {
+        crate::entity::push_entity(self, entity);
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -2660,6 +2786,21 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Returns true when the mob handles its own death animation and removal.
+    fn mob_tick_death(&self, _death_time: u8) -> bool {
+        false
+    }
+
+    /// Number of death-animation ticks during which travel continues.
+    fn mob_death_animation_ticks(&self) -> u8 {
+        20
+    }
+
+    /// Emits the death vibration before loot, then broadcasts the death status.
+    fn emits_entity_die_game_event(&self) -> bool {
+        false
     }
 
     /// Lets a mob replace the default knockback; true when it applied its own.
@@ -2773,6 +2914,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_bucketable(&self) -> Option<&dyn crate::entity::bucketable::Bucketable> {
+        None
+    }
+
+    fn as_cube_mob(&self) -> Option<&dyn cube_mob::CubeMob> {
         None
     }
 
@@ -3092,15 +3237,13 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Set or clear the mob's target through `EntityTargetEvent`.
-    /// Returns `false` when a plugin cancelled the change.
+    /// Returns `false` if a listener vetoes, invalidates or supersedes the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        let previous = if mob.brain_attack_target_filter.is_some() {
-            mob.stored_target()
-        } else {
-            mob.get_target()
-        };
-        let previous_id = previous.map(|target| target.get_entity().entity_id);
+        if mob.brain_attack_target_filter.is_some() {
+            return mob.change_brain_target(self, target, reason) == BrainCallbackResult::Complete;
+        }
+        let previous_id = mob.get_target().map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };
@@ -3463,6 +3606,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         Some(self)
     }
 
+    fn on_remove(&self, _reason: crate::entity::RemovalReason) {
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::split_on_removal(cube);
+        }
+    }
+
     fn on_started_riding(&self) {
         self.mob_on_started_riding();
     }
@@ -3493,6 +3642,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn support_quad_leash_as_holder(&self) -> bool {
         self.mob_support_quad_leash_as_holder()
+    }
+
+    fn push(&self, entity: &dyn EntityBase) {
+        self.mob_push(entity);
     }
 
     fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
@@ -3596,7 +3749,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
 
         mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() {
+        if mob_entity.living_entity.entity.is_removed() || !self.prepare_mob_tick() {
             return;
         }
 
@@ -3808,6 +3961,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         if let Some(neutral) = self.as_neutral() {
             neutral.write_anger_nbt(nbt);
         }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::write_cube_mob_nbt(cube, nbt);
+        }
         self.mob_write_nbt(nbt);
     }
 
@@ -3828,6 +3984,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if let Some(neutral) = self.as_neutral() {
             neutral.read_anger_nbt(nbt);
+        }
+        if let Some(cube) = self.as_cube_mob() {
+            cube_mob::read_cube_mob_nbt(cube, nbt);
         }
         self.mob_read_nbt(nbt);
     }
@@ -3992,7 +4151,12 @@ mod tests {
                 match self.calls.fetch_add(1, Ordering::Relaxed) {
                     0 => event.cancelled = true,
                     1 => event.target_id = Some(self.redirect_to.get_entity().entity_id),
-                    2 => self.actor.0.set_target(Some(self.redirect_to.clone())),
+                    2 | 5 => self.actor.0.set_target(Some(self.redirect_to.clone())),
+                    3 | 6 => self.actor.0.set_target(None),
+                    7 => {
+                        self.actor.0.set_target(None);
+                        self.actor.0.set_target(Some(self.redirect_to.clone()));
+                    }
                     _ => {
                         let mut replacement = Brain::default();
                         replacement.register_memory(types::ATTACK_TARGET.id());
@@ -4019,6 +4183,7 @@ mod tests {
         let actor = Arc::new(BrainMob(body));
         let candidate = zombie(&world, 64.0);
         let candidate_id = candidate.get_entity().entity_id;
+        let proposed = candidate.clone();
         let redirected = zombie(&world, 64.0);
         let redirect_to = redirected.get_entity().entity_id;
         world.add_entity_silent(redirected.clone());
@@ -4079,11 +4244,32 @@ mod tests {
         });
         actor.0.set_target(None);
         actor.0.tick_brain(actor.as_ref());
-        assert_eq!(listener.calls.load(Ordering::Relaxed), 4);
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert!(brain.get(types::ATTACK_TARGET).is_none());
+            assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&9));
+        });
+        actor.0.tick_brain(actor.as_ref());
+        assert_eq!(listener.calls.load(Ordering::Relaxed), 5);
         actor.0.with_brain(actor.as_ref(), |brain| {
             assert_eq!(brain.get(types::LAST_SLEPT), Some(&123));
             assert!(brain.get(types::ATTACK_TARGET).is_none());
         });
+        // Creaking gaze changes its target synchronously, outside the Brain tick.
+        let try_change = || {
+            assert!(!actor.set_mob_target(Some(proposed.clone()), TargetReason::ClosestEntity));
+            actor
+                .0
+                .stored_target()
+                .map(|target| target.get_entity().entity_id)
+        };
+        assert_eq!(try_change(), Some(redirect_to));
+        actor.0.set_target(None);
+        assert_eq!(try_change(), None);
+        actor.0.set_target(Some(listener.redirect_to.clone()));
+        assert_eq!(try_change(), Some(redirect_to));
+        actor.0.set_target(None);
+        assert_eq!(try_change(), None);
+        assert_eq!(listener.calls.load(Ordering::Relaxed), 9);
         server.shutdown().await;
         Ok(())
     }

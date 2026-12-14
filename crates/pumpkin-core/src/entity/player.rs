@@ -370,6 +370,7 @@ use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
+use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
@@ -2439,7 +2440,7 @@ impl Player {
             return;
         }
 
-        if state.hardness <= 0.0 {
+        if Block::from_state_id(state.id).hardness <= 0.0 {
             return;
         }
 
@@ -5911,6 +5912,32 @@ impl Player {
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.
     pub fn update_last_action_time(&self) {
         self.last_action_time.store(std::time::Instant::now());
+    }
+
+    /// Changes the selected hotbar slot, stopping main hand item use when the slot differs.
+    /// Returns `false` when a plugin cancelled the change.
+    pub fn change_selected_slot(self: &Arc<Self>, server: &Arc<Server>, slot: u8) -> bool {
+        let previous_slot = self.inventory.get_selected_slot();
+        let mut event = PlayerItemHeldEvent::new(self.clone(), previous_slot, slot);
+        event = server.plugin_manager.fire_blocking(server, event);
+        if event.cancelled {
+            return false;
+        }
+
+        let uses_main_hand = *self
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == Some(Hand::Right);
+        if slot != previous_slot && uses_main_hand {
+            self.living_entity.clear_active_hand();
+        }
+
+        self.inventory.set_selected_slot(slot);
+        self.living_entity
+            .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, self.inventory.held_item())]);
+        true
     }
 
     /// Checks whether sending a chat message or command constitutes spam.
