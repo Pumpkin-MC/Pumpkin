@@ -6805,14 +6805,16 @@ impl World {
         self.break_block_inner(position, None, flags, Some(expected), breaker)
     }
 
-    fn break_block_inner(
+    /// The block to break at `position`, or `None` when spawn protection, the expected state,
+    /// the break event or a change by its handlers stops the break. Applies the event's drop
+    /// choice to `flags`.
+    fn allow_break(
         self: &Arc<Self>,
         position: &BlockPos,
         cause: Option<&Arc<Player>>,
-        flags: BlockFlags,
+        flags: &mut BlockFlags,
         expected: Option<BlockStateId>,
-        breaker: Option<&dyn EntityBase>,
-    ) -> Option<BlockStateId> {
+    ) -> Option<(&'static Block, &'static BlockState)> {
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -6828,19 +6830,29 @@ impl World {
         if broken_block_state.is_air() || expected.is_some_and(|id| id != broken_block_state.id) {
             return None;
         }
-
-        let mut flags = flags;
-        if !self.fire_block_break_event(position, broken_block, cause, &mut flags) {
+        if !self.fire_block_break_event(position, broken_block, cause, flags) {
             return None;
         }
         // event handlers may replace the block or move the player
-        let unchanged = |expected: BlockStateId| {
-            self.get_block_state_id(position) == expected
-                && cause.is_none_or(|player| Arc::ptr_eq(&player.world(), self))
-        };
-        if !unchanged(broken_block_state.id) {
+        if self.get_block_state_id(position) != broken_block_state.id
+            || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
+        {
             return None;
         }
+        Some((broken_block, broken_block_state))
+    }
+
+    fn break_block_inner(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<BlockStateId>,
+        breaker: Option<&dyn EntityBase>,
+    ) -> Option<BlockStateId> {
+        let mut flags = flags;
+        let (broken_block, broken_block_state) =
+            self.allow_break(position, cause, &mut flags, expected)?;
 
         let broken_block_state =
             crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
@@ -6889,8 +6901,12 @@ impl World {
             let items =
                 rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params));
             crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
-            // TODO: vanilla removes the block before `playerDestroy` drops its loot
-            if removed.is_none() && committed.is_none() && !unchanged(broken_block_state.id) {
+            // TODO: vanilla removes the block before `playerDestroy` drops its loot. Only a
+            // replaced block stops the break here; a moved player must not keep it.
+            if removed.is_none()
+                && committed.is_none()
+                && self.get_block_state_id(position) != broken_block_state.id
+            {
                 return None;
             }
         }

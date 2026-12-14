@@ -92,6 +92,20 @@ impl BlockBehaviour for SweetBerryBushBlock {
                 }
                 drops = event.harvested_items;
                 props.age = 1;
+                // Vanilla drops first; resetting first keeps a drop listener's change to the
+                // bush.
+                if args
+                    .world
+                    .set_block_state_if(
+                        args.position,
+                        props.to_state_id(&Block::SWEET_BERRY_BUSH),
+                        BlockFlags::NOTIFY_LISTENERS,
+                        |id| id == state_id,
+                    )
+                    .is_none()
+                {
+                    return BlockActionResult::Pass;
+                }
                 for stack in drops {
                     args.world.drop_stack(args.position, stack);
                 }
@@ -102,11 +116,6 @@ impl BlockBehaviour for SweetBerryBushBlock {
                     &args.position.to_centered_f64(),
                     1.0,
                     pitch,
-                );
-                args.world.set_block_state(
-                    args.position,
-                    props.to_state_id(&Block::SWEET_BERRY_BUSH),
-                    BlockFlags::NOTIFY_LISTENERS,
                 );
                 BlockActionResult::SuccessServer
             }

@@ -427,23 +427,29 @@ impl BlockBehaviour for FireBlock {
                                 new_fire_props.age = spread_age;
                                 let new_state_id = new_fire_props.to_state_id(&Block::FIRE);
 
-                                if let Some(server) = world.server.upgrade() {
-                                    let mut event = crate::plugin::api::events::block::block_spread::BlockSpreadEvent::new(
-                                        *pos,
-                                        offset_pos,
-                                        world.clone(),
-                                        new_state_id,
-                                    );
-                                    event = server.plugin_manager.fire_blocking(&server, event);
-                                    if event.cancelled {
-                                        continue;
-                                    }
+                                let target_state_id = world.get_block_state_id(&offset_pos);
+                                let event = crate::plugin::api::events::block::block_spread::BlockSpreadEvent::new(
+                                    *pos,
+                                    offset_pos,
+                                    world.clone(),
+                                    new_state_id,
+                                );
+                                if world
+                                    .fire_block_event(
+                                        &offset_pos,
+                                        Block::from_state_id(target_state_id),
+                                        event,
+                                    )
+                                    .is_none()
+                                {
+                                    continue;
                                 }
 
-                                world.set_block_state(
+                                world.set_block_state_if(
                                     &offset_pos,
                                     new_state_id,
                                     BlockFlags::NOTIFY_NEIGHBORS,
+                                    |id| id == target_state_id,
                                 );
                             }
                         }

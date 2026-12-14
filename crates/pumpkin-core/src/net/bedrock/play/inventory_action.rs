@@ -185,6 +185,8 @@ impl BedrockClient {
                     // Click block
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
+                    // TODO: don't use the client's stack; it can name an item the player doesn't
+                    // hold. `used_hand_stack` keeps it out of the slot, but uses still run with it.
                     let mut held_item = player.inventory().held_item();
                     if !client_stack.is_empty()
                         && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
@@ -208,8 +210,17 @@ impl BedrockClient {
                     );
 
                     if result.consumes_action() {
-                        if !held_item.are_equal(&before_use) {
-                            if before_use.is_damageable() && held_item.is_empty() {
+                        let inventory = player.inventory();
+                        let selected = inventory.get_selected_slot() as usize;
+                        let used = || {
+                            Player::used_hand_stack(
+                                &inventory.get_stack(selected),
+                                &before_use,
+                                &held_item,
+                            )
+                        };
+                        if let Some(used_stack) = used() {
+                            if before_use.is_damageable() && used_stack.is_empty() {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -223,9 +234,11 @@ impl BedrockClient {
                                     ActorEventID::None,
                                 );
                             }
-                            let selected = player.inventory().get_selected_slot() as usize;
-                            player.inventory().set_held_item(held_item.clone());
-                            player.sync_hand_slot(selected, held_item);
+                            // the Broken statistic event may change the slot
+                            if let Some(used_stack) = used() {
+                                inventory.set_stack(selected, used_stack.clone());
+                                player.sync_hand_slot(selected, used_stack);
+                            }
                         }
                         return;
                     }

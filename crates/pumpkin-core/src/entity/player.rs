@@ -2260,8 +2260,16 @@ impl Player {
         }
         // TODO: a listener that put a new stack of the same item in the slot is taken for an
         // edit and still shrinks; telling them apart needs a slot revision.
+        if current.item != before.item {
+            return None;
+        }
         let only_shrunk = after.is_empty() || after.are_items_and_components_equal(before);
-        if !only_shrunk || current.item != before.item || after.item_count >= before.item_count {
+        if !only_shrunk {
+            // The use turned the stack into another one (a filled bucket, a damaged tool),
+            // which replaces the edited one like vanilla `setItemInHand`.
+            return Some(after.clone());
+        }
+        if after.item_count >= before.item_count {
             return None;
         }
         let mut stack = current.clone();
@@ -6875,18 +6883,19 @@ impl Player {
             .is_some()
             .then_some(held.item.id);
         self.apply_tool_damage_for_block_break(state);
-        if block_drop {
-            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-        }
         // Vanilla `Item.mineBlock`: only tools count as used.
         if let Some(item_id) = used_item {
             self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
         }
-        self.increment_stat(
-            statistics::StatisticCategory::Mined,
-            block.id.as_u16() as i32,
-            1,
-        );
+        // Vanilla `Block.playerDestroy`, which runs only with the right tool.
+        if block_drop {
+            self.increment_stat(
+                statistics::StatisticCategory::Mined,
+                block.id.as_u16() as i32,
+                1,
+            );
+            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
+        }
         true
     }
 
@@ -10544,6 +10553,14 @@ mod tests {
         // a listener put another item in the slot: it stays as it is
         let replaced = ItemStack::new(3, &Item::DIRT);
         assert!(Player::used_hand_stack(&replaced, &before, &after).is_none());
+
+        // a use that converts the stack replaces the listener's edit, like `setItemInHand`
+        let bucket = ItemStack::new(1, &Item::LAVA_BUCKET);
+        let mut renamed_bucket = bucket.clone();
+        renamed_bucket.set_custom_name("Plugin".to_string());
+        let emptied = ItemStack::new(1, &Item::BUCKET);
+        let stack = Player::used_hand_stack(&renamed_bucket, &bucket, &emptied).unwrap();
+        assert_eq!(stack.item, &Item::BUCKET);
 
         // the last item used up the listener's stack
         let single = ItemStack::new(1, &Item::STONE);
