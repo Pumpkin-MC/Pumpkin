@@ -12,7 +12,10 @@ use crate::{
     block::entities::trial_spawner::{SpawnData, TrialSpawner},
     entity::{EntityBase, mob::cube_mob::CubeMob},
     server::server_test_manager::server_world,
-    world::scoreboard::{CollisionRule, NameTagVisibility, Team},
+    world::{
+        World,
+        scoreboard::{CollisionRule, NameTagVisibility, Team},
+    },
 };
 
 const ARENA_SIZE: i32 = 9;
@@ -34,6 +37,22 @@ fn cube(entity: &dyn EntityBase) -> GameTestResult<&dyn CubeMob> {
         .get_mob()
         .and_then(|mob| mob.as_cube_mob())
         .ok_or_else(|| GameTestError::World("Entity is not a cube mob".to_string()))
+}
+
+/// Removes the team of a test when the test ends, however it ends.
+struct TestTeam {
+    world: Arc<World>,
+    name: String,
+}
+
+impl Drop for TestTeam {
+    fn drop(&mut self) {
+        self.world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_team(&*self.world, &self.name);
+    }
 }
 
 fn team(name: &str) -> Team {
@@ -82,12 +101,16 @@ pub(super) async fn test_slime_splits_into_named_halves(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .add_team(&*world, team(&team_name));
     slime.get_entity().join_team(&team_name);
+    let team = Arc::new(TestTeam {
+        world: world.clone(),
+        name: team_name,
+    });
     slime.kill(slime.as_ref());
 
     let center = test.absolute_vec(CENTER);
     test.succeed_when(move |test| {
         let world = world.clone();
-        let (team_name, name) = (team_name.clone(), name.clone());
+        let (team, name) = (team.clone(), name.clone());
         async move {
             let halves: Vec<_> = world
                 .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))
@@ -110,7 +133,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
                     "A split slime lost the name of its parent",
                 )?;
                 test.assert_true(
-                    half.get_team_name().as_ref() == Some(&team_name),
+                    half.get_team_name().as_ref() == Some(&team.name),
                     "A split slime left the team of its parent",
                 )?;
                 test.assert_true(
