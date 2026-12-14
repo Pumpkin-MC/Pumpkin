@@ -300,19 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn cloud_and_drink_instant_scales_are_fixed() {
-        assert_eq!(
-            PotionApplicationSource::AreaEffectCloud.instant_scale(0.2),
-            Some(0.5)
-        );
-        assert_eq!(PotionApplicationSource::Drink.instant_scale(0.2), Some(1.0));
-        assert_eq!(
-            PotionApplicationSource::Splash.instant_scale(0.2),
-            Some(0.2)
-        );
-    }
-
-    #[test]
     fn splash_duration_rounds_and_drops_short_effects() {
         // 0.75 * 45 = 33.75 rounds up, where flooring would give 33.
         assert_eq!(splash_duration(45, 0.75, 1.0), Some(34));

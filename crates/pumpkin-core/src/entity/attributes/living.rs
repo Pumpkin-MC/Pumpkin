@@ -608,6 +608,43 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enchantment_attributes_follow_the_slot_they_are_held_in() -> TestResult {
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ZOMBIE,
+        ));
+        let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
+        let mining = &Attributes::MINING_EFFICIENCY;
+
+        living.apply_and_send_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            pickaxe.clone(),
+        )]);
+        // Vanilla `EnchantmentAttributeEffect.makeId`; Efficiency III gives 3² + 1.
+        assert_eq!(
+            living.get_attribute_modifier(mining, "minecraft:enchantment.efficiency/mainhand"),
+            Some((10.0, ModifierOperation::Add))
+        );
+
+        // Efficiency only counts in the main hand.
+        living.apply_and_send_equipment_attribute_modifiers(&[
+            (EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone()),
+            (EquipmentSlot::OFF_HAND, pickaxe),
+        ]);
+        assert_eq!(living.get_attribute_value(mining).to_bits(), 0.0f64.to_bits());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_attributes_carry_current_health_and_absorption() -> TestResult {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;

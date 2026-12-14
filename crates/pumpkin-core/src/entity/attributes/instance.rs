@@ -138,17 +138,25 @@ impl Clone for AttributeInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::entity::EntityType;
 
     #[test]
-    fn player_base_attributes() {
-        let speed_attr = EntityType::PLAYER
-            .attributes
-            .iter()
-            .find(|(attr, _)| attr.id == Attributes::MOVEMENT_SPEED.id);
-        assert!(speed_attr.is_some());
-        let (_, base_speed) = speed_attr.unwrap();
-        assert!((base_speed - 0.1).abs() < 1e-4);
+    fn unchanged_modifiers_do_not_resync() {
+        let modifier = |amount| Modifier {
+            id: "test:boost".to_string(),
+            amount,
+            operation: ModifierOperation::Add,
+        };
+        let mut instance = AttributeInstance::new(1.0);
+        instance.add_or_replace_modifier(modifier(0.5));
+        instance.synced.store(false, Ordering::Relaxed);
+
+        instance.add_or_replace_modifier(modifier(0.5));
+        instance.remove_modifier("test:absent");
+        assert!(!instance.synced.load(Ordering::Relaxed));
+
+        instance.add_or_replace_modifier(modifier(0.25));
+        assert!(instance.synced.load(Ordering::Relaxed));
+        assert!((instance.value() - 1.25).abs() < f64::EPSILON);
     }
 
     #[test]
