@@ -40,7 +40,7 @@ impl From<pumpkin_data::data_component_impl::Operation> for ModifierOperation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modifier {
-    pub id: String,
+    pub id: Box<str>,
     pub amount: f64,
     pub operation: ModifierOperation,
 }
@@ -83,7 +83,7 @@ impl ModifierSpec {
     #[must_use]
     pub fn modifier(&self, amount: f64) -> Modifier {
         Modifier {
-            id: self.id.to_owned(),
+            id: self.id.into(),
             amount,
             operation: self.operation,
         }

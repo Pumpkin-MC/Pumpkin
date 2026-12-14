@@ -86,6 +86,8 @@ impl LivingEntity {
 
     /// Vanilla respawn builds a fresh player keeping only base values: every modifier goes.
     pub fn clear_attribute_modifiers(&self) {
+        // The powder snow slow is gone too, so it is set again on the next tick.
+        self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
         self.equipment_attribute_modifier_ids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -140,7 +142,7 @@ impl LivingEntity {
             }
             let operation = ModifierOperation::from(item_mod.operation);
             let modifier = Modifier {
-                id: item_mod.id.to_string(),
+                id: item_mod.id.as_ref().into(),
                 amount: item_mod.amount,
                 operation,
             };
@@ -149,7 +151,7 @@ impl LivingEntity {
                 modifier,
                 AttributeCause::Item(AttributeItemCause::Equipment),
             ) {
-                applied.push((item_mod.r#type.id, item_mod.id.to_string()));
+                applied.push((item_mod.r#type.id, item_mod.id.as_ref().into()));
             }
         }
 
@@ -164,7 +166,7 @@ impl LivingEntity {
                 continue;
             }
             for effect in enchantment.effects.attributes {
-                let id = format!("{}/{}", effect.id, slot.to_name());
+                let id: Box<str> = format!("{}/{}", effect.id, slot.to_name()).into();
                 let modifier = Modifier {
                     id: id.clone(),
                     amount: f64::from(effect.amount.calculate(*level)),
@@ -183,7 +185,7 @@ impl LivingEntity {
         self.track_equipment_modifiers(slot, applied);
     }
 
-    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<(u8, String)>) {
+    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<(u8, Box<str>)>) {
         if !applied.is_empty() {
             self.equipment_attribute_modifier_ids
                 .lock()
@@ -232,12 +234,17 @@ impl LivingEntity {
 
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
+        // Runs every tick: a read lock, and a plain load before the swap that dirties the line.
         let updated: Vec<u8> = self
             .attributes
-            .write()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
+            .iter()
+            .filter(|(_, instance)| {
+                instance.updated.load(Ordering::Relaxed)
+                    && instance.updated.swap(false, Ordering::Relaxed)
+            })
+            .map(|(id, _)| *id)
             .collect();
         for &attribute in &updated {
             self.on_attribute_updated(caller, attribute);
@@ -264,11 +271,15 @@ impl LivingEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(_, instance)| instance.synced.swap(false, Ordering::Relaxed))
+            .filter(|(_, instance)| {
+                instance.synced.load(Ordering::Relaxed)
+                    && instance.synced.swap(false, Ordering::Relaxed)
+            })
             .filter_map(|(id, _)| attributes_by_id(*id))
             .collect();
         let mut bedrock_changed = changed.clone();
-        if self.absorption_synced.swap(false, Ordering::Relaxed)
+        if self.absorption_synced.load(Ordering::Relaxed)
+            && self.absorption_synced.swap(false, Ordering::Relaxed)
             && !changed
                 .iter()
                 .any(|attribute| attribute.id == Attributes::MAX_ABSORPTION.id)
@@ -311,6 +322,9 @@ impl LivingEntity {
 
     /// Drops every modifier and restores the entity type's base value.
     pub fn reset_attribute(&self, attribute: &Attributes) {
+        if attribute.id == Attributes::MOVEMENT_SPEED.id {
+            self.powder_snow_slow_ticks.store(0, Ordering::Relaxed);
+        }
         let base = self.default_attribute_base(attribute);
         self.attributes
             .write()
@@ -447,7 +461,7 @@ impl LivingEntity {
             .get(&attribute.id)?
             .modifiers
             .iter()
-            .find(|modifier| modifier.id == id)
+            .find(|modifier| &*modifier.id == id)
             .map(|modifier| (modifier.amount, modifier.operation))
     }
 
@@ -787,7 +801,7 @@ mod tests {
             &EntityType::PIG,
         ));
         let modifier = || Modifier {
-            id: "test:boost".to_owned(),
+            id: "test:boost".into(),
             amount: 0.1,
             operation: ModifierOperation::Add,
         };

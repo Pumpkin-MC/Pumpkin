@@ -18,7 +18,7 @@ impl AttributeInstance {
             .filter(|modifier| self.permanent_modifiers.contains(&modifier.id))
             .map(|modifier| {
                 let mut tag = NbtCompound::new();
-                tag.put_string("id", modifier.id.clone());
+                tag.put_string("id", modifier.id.to_string());
                 tag.put_double("amount", modifier.amount);
                 tag.put_string("operation", modifier.operation.name().to_string());
                 NbtTag::Compound(tag)
@@ -46,7 +46,7 @@ impl AttributeInstance {
                 continue;
             };
             self.add_or_replace_permanent_modifier(Modifier {
-                id: id.to_string(),
+                id: id.into(),
                 amount,
                 operation,
             });

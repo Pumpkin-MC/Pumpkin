@@ -309,7 +309,7 @@ impl HostLivingEntity for PluginHostState {
         let attribute = from_wit_attribute(attr);
         if let Some(living) = entity.get_living_entity() {
             let internal_mod = pumpkin_core::entity::attributes::Modifier {
-                id: modifier.id,
+                id: modifier.id.into(),
                 amount: modifier.amount,
                 operation: from_wit_modifier_op(modifier.operation),
             };

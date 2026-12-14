@@ -254,7 +254,7 @@ impl CommandExecutor for ModifierAddExecutor {
         if !living.add_permanent_attribute_modifier(
             &attribute,
             crate::entity::attributes::Modifier {
-                id: modifier_id.clone(),
+                id: modifier_id.as_str().into(),
                 amount: value,
                 operation: self.operation,
             },
@@ -361,7 +361,7 @@ impl CommandExecutor for ModifierGetExecutor {
             let modifier = inst
                 .modifiers
                 .iter()
-                .find(|m| m.id == modifier_id)
+                .find(|m| *m.id == *modifier_id)
                 .ok_or_else(|| {
                     NO_MODIFIER_ERROR.create_without_context(
                         TextComponent::translate(attribute_translation_key(&attribute), []),

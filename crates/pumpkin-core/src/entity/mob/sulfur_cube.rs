@@ -440,7 +440,7 @@ impl SulfurCubeEntity {
                 self.mob_entity.living_entity.add_attribute_modifier(
                     modifier.attribute,
                     Modifier {
-                        id: modifier.id.to_string(),
+                        id: modifier.id.into(),
                         amount: modifier.amount,
                         operation: ModifierOperation::from(modifier.operation),
                     },

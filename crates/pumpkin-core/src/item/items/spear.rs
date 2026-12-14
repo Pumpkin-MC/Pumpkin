@@ -475,7 +475,7 @@ impl SpearItem {
                 instance
                     .modifiers
                     .iter()
-                    .any(|modifier| modifier.id == modifier_id)
+                    .any(|modifier| &*modifier.id == modifier_id)
             });
         if already_applied {
             return value;

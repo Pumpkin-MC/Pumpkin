@@ -356,7 +356,7 @@ impl ZombieEntityBase {
         living.add_permanent_attribute_modifier(
             &Attributes::KNOCKBACK_RESISTANCE,
             Modifier {
-                id: RANDOM_SPAWN_BONUS_ID.to_string(),
+                id: RANDOM_SPAWN_BONUS_ID.into(),
                 amount: knockback_bonus,
                 operation: ModifierOperation::Add,
             },
@@ -367,7 +367,7 @@ impl ZombieEntityBase {
             living.add_permanent_attribute_modifier(
                 &Attributes::FOLLOW_RANGE,
                 Modifier {
-                    id: ZOMBIE_RANDOM_SPAWN_BONUS_ID.to_string(),
+                    id: ZOMBIE_RANDOM_SPAWN_BONUS_ID.into(),
                     amount: follow_range_modifier,
                     operation: ModifierOperation::MultiplyTotal,
                 },
@@ -380,7 +380,7 @@ impl ZombieEntityBase {
             living.add_permanent_attribute_modifier(
                 &Attributes::SPAWN_REINFORCEMENTS,
                 Modifier {
-                    id: LEADER_ZOMBIE_BONUS_ID.to_string(),
+                    id: LEADER_ZOMBIE_BONUS_ID.into(),
                     amount: reinforcement_bonus,
                     operation: ModifierOperation::Add,
                 },
@@ -390,7 +390,7 @@ impl ZombieEntityBase {
             living.add_permanent_attribute_modifier(
                 &Attributes::MAX_HEALTH,
                 Modifier {
-                    id: LEADER_ZOMBIE_BONUS_ID.to_string(),
+                    id: LEADER_ZOMBIE_BONUS_ID.into(),
                     amount: health_bonus,
                     operation: ModifierOperation::MultiplyTotal,
                 },
@@ -548,7 +548,7 @@ impl ZombieEntityBase {
             living.add_permanent_attribute_modifier(
                 &Attributes::SPAWN_REINFORCEMENTS,
                 Modifier {
-                    id: REINFORCEMENT_CALLER_CHARGE_ID.to_string(),
+                    id: REINFORCEMENT_CALLER_CHARGE_ID.into(),
                     amount: existing - REINFORCEMENT_CHARGE,
                     operation: ModifierOperation::Add,
                 },
@@ -560,7 +560,7 @@ impl ZombieEntityBase {
                 .add_permanent_attribute_modifier(
                     &Attributes::SPAWN_REINFORCEMENTS,
                     Modifier {
-                        id: REINFORCEMENT_CALLEE_CHARGE_ID.to_string(),
+                        id: REINFORCEMENT_CALLEE_CHARGE_ID.into(),
                         amount: -f64::from(REINFORCEMENT_CHARGE as f32),
                         operation: ModifierOperation::Add,
                     },

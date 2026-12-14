@@ -93,6 +93,8 @@ pub struct LivingEntity {
     pub absorption: AtomicCell<f32>,
     /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
     pub(crate) absorption_synced: AtomicBool,
+    /// Frozen ticks the powder snow slow was last set for, so unchanged ticks skip it.
+    pub(crate) powder_snow_slow_ticks: AtomicI32,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -162,7 +164,7 @@ pub struct LivingEntity {
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     pub(crate) equipment_attribute_modifier_ids:
-        std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
+        std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, Box<str>)>>>,
 }
 
 pub(crate) fn is_allowed_by_team_rules(
@@ -463,6 +465,7 @@ impl LivingEntity {
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
             absorption_synced: AtomicBool::new(false),
+            powder_snow_slow_ticks: AtomicI32::new(0),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),

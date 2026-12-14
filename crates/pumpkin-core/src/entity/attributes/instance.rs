@@ -9,7 +9,7 @@ use super::{Modifier, ModifierOperation};
 pub struct AttributeInstance {
     pub base_value: f64,
     pub modifiers: Vec<Modifier>,
-    pub permanent_modifiers: Vec<String>,
+    pub permanent_modifiers: Vec<Box<str>>,
     pub cached_value: AtomicU64,
     pub dirty: AtomicBool,
     /// Vanilla `AttributeMap.attributesToUpdate` membership, drained by the owner's tick.
@@ -107,8 +107,9 @@ impl AttributeInstance {
     }
 
     pub fn remove_modifier(&mut self, id: &str) {
-        self.permanent_modifiers.retain(|permanent| permanent != id);
-        if let Some(pos) = self.modifiers.iter().position(|m| m.id == id) {
+        self.permanent_modifiers
+            .retain(|permanent| &**permanent != id);
+        if let Some(pos) = self.modifiers.iter().position(|m| &*m.id == id) {
             self.modifiers.swap_remove(pos);
             self.mark_dirty();
         }
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn unchanged_modifiers_do_not_resync() {
         let modifier = |amount| Modifier {
-            id: "test:boost".to_string(),
+            id: "test:boost".into(),
             amount,
             operation: ModifierOperation::Add,
         };
@@ -159,7 +160,7 @@ mod tests {
         assert!((instance.value() - 0.1).abs() < f64::EPSILON);
 
         let sprinting_mod = Modifier {
-            id: "minecraft:sprinting".to_string(),
+            id: "minecraft:sprinting".into(),
             amount: 0.300_000_011_920_928_96,
             operation: ModifierOperation::MultiplyTotal,
         };
@@ -179,12 +180,12 @@ mod tests {
 
         // ADD: 10.0 + 2.0 + 3.0 = 15.0
         instance.add_or_replace_modifier(Modifier {
-            id: "add_1".to_string(),
+            id: "add_1".into(),
             amount: 2.0,
             operation: ModifierOperation::Add,
         });
         instance.add_or_replace_modifier(Modifier {
-            id: "add_2".to_string(),
+            id: "add_2".into(),
             amount: 3.0,
             operation: ModifierOperation::Add,
         });
@@ -192,12 +193,12 @@ mod tests {
 
         // MULTIPLY_BASE: 15.0 * (1.0 + 0.5 + 0.2) = 15.0 * 1.7 = 25.5
         instance.add_or_replace_modifier(Modifier {
-            id: "mul_base_1".to_string(),
+            id: "mul_base_1".into(),
             amount: 0.5,
             operation: ModifierOperation::MultiplyBase,
         });
         instance.add_or_replace_modifier(Modifier {
-            id: "mul_base_2".to_string(),
+            id: "mul_base_2".into(),
             amount: 0.2,
             operation: ModifierOperation::MultiplyBase,
         });
@@ -205,12 +206,12 @@ mod tests {
 
         // MULTIPLY_TOTAL: 25.5 * (1.0 + 0.1) * (1.0 + 0.2) = 25.5 * 1.1 * 1.2 = 33.66
         instance.add_or_replace_modifier(Modifier {
-            id: "mul_total_1".to_string(),
+            id: "mul_total_1".into(),
             amount: 0.1,
             operation: ModifierOperation::MultiplyTotal,
         });
         instance.add_or_replace_modifier(Modifier {
-            id: "mul_total_2".to_string(),
+            id: "mul_total_2".into(),
             amount: 0.2,
             operation: ModifierOperation::MultiplyTotal,
         });
@@ -222,14 +223,14 @@ mod tests {
         // ARMOR has bounds 0.0..=30.0
         let mut armor = AttributeInstance::new(10.0);
         armor.add_or_replace_modifier(Modifier {
-            id: "overflow".to_string(),
+            id: "overflow".into(),
             amount: 50.0,
             operation: ModifierOperation::Add,
         });
         assert!((armor.sanitized_value(&Attributes::ARMOR) - 30.0).abs() < f64::EPSILON);
 
         armor.add_or_replace_modifier(Modifier {
-            id: "underflow".to_string(),
+            id: "underflow".into(),
             amount: -100.0,
             operation: ModifierOperation::Add,
         });

@@ -133,7 +133,7 @@ pub fn java_attribute_update(
                     let modifiers = instance
                         .modifiers
                         .iter()
-                        .map(|m| JeAttrMod::new(m.id.clone(), m.amount, m.operation as i8))
+                        .map(|m| JeAttrMod::new(m.id.to_string(), m.amount, m.operation as i8))
                         .collect();
                     (instance.base_value, modifiers)
                 },

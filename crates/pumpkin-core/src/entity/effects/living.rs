@@ -519,7 +519,7 @@ impl LivingEntity {
             for m in effect.effect_type.attribute_modifiers {
                 let op = ModifierOperation::from(m.operation);
                 let mod_inst = Modifier {
-                    id: m.id.to_string(),
+                    id: m.id.into(),
                     amount: strength::per_level(m.base_value, effect.amplifier),
                     operation: op,
                 };

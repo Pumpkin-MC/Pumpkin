@@ -46,7 +46,11 @@ pub fn get_attribute_behaviour(id: u8) -> Option<&'static dyn AttributeBehaviour
 
 #[must_use]
 pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
-    Attributes::ALL.iter().find(|attr| attr.id == id)
+    // `ALL` is ordered by id.
+    Attributes::ALL
+        .get(usize::from(id))
+        .filter(|attr| attr.id == id)
+        .or_else(|| Attributes::ALL.iter().find(|attr| attr.id == id))
 }
 
 #[must_use]
