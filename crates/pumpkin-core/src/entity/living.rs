@@ -2237,33 +2237,25 @@ impl LivingEntity {
         }
 
         if self.jumping.load(SeqCst) && should_swim_in_fluids {
-            let in_lava = self.entity.touching_lava.load(SeqCst);
-
-            let in_water = self.entity.touching_water.load(SeqCst);
-
-            let fluid_height = if in_lava {
-                self.entity.lava_height.load()
-            } else {
-                self.entity.water_height.load()
-            };
-
-            let swim_height = self.get_swim_height();
-
             let on_ground = self.entity.on_ground.load(SeqCst);
-
-            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
-                // Swim upward
-
+            let threshold = if on_ground {
+                self.get_swim_height()
+            } else {
+                0.0
+            };
+            let in_lava = self.entity.lava_height.load() > threshold;
+            let in_water = self.entity.water_height.load() > threshold;
+            if in_water || in_lava {
                 let mut velo = self.entity.velocity.load();
 
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                if let Some(mob) = caller.get_mob() {
+                    mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                } else {
+                    velo.y += 0.04;
+                }
 
                 self.entity.velocity.store(velo);
-            } else if (on_ground || in_water && fluid_height <= swim_height)
-                && self.jumping_cooldown.load(SeqCst) == 0
-            {
+            } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
                 self.jump(caller);
 
                 self.jumping_cooldown.store(10, SeqCst);
@@ -2804,8 +2796,12 @@ impl LivingEntity {
         }
     }
 
-    fn jump(&self, caller: &dyn EntityBase) {
+    pub(super) fn jump(&self, caller: &dyn EntityBase) {
         let mob = caller.get_mob();
+        if let Some(cube) = mob.and_then(crate::entity::mob::Mob::as_cube_mob) {
+            crate::entity::mob::cube_mob::jump_from_ground(cube);
+            return;
+        }
         self.jump_from_ground(mob.map_or(1.0, crate::entity::mob::Mob::jump_power_multiplier));
         if let Some(mob) = mob {
             mob.on_jump_from_ground();
@@ -3238,7 +3234,13 @@ impl LivingEntity {
                 }
             }
 
-            self.reset_effects_and_attributes();
+            // Vanilla keeps the effects until the removal, where split cubes copy them.
+            if dyn_self
+                .get_mob()
+                .is_none_or(|mob| mob.as_cube_mob().is_none())
+            {
+                self.reset_effects_and_attributes();
+            }
         }
     }
 

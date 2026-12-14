@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use arc_swap::ArcSwapOption;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_nbt::compound::NbtCompound;
@@ -23,6 +24,7 @@ pub(super) struct SpawnerMinecart {
     max_nearby_entities: AtomicI32,
     required_player_range: AtomicI32,
     entity_type: AtomicCell<Option<&'static EntityType>>,
+    entity_nbt: ArcSwapOption<NbtCompound>,
 }
 
 impl SpawnerMinecart {
@@ -38,6 +40,7 @@ impl SpawnerMinecart {
                 MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE,
             ),
             entity_type: AtomicCell::new(None),
+            entity_nbt: ArcSwapOption::const_empty(),
         }
     }
 
@@ -51,6 +54,7 @@ impl SpawnerMinecart {
             max_nearby_entities: self.max_nearby_entities.load(Ordering::Relaxed),
             required_player_range: self.required_player_range.load(Ordering::Relaxed),
             entity_type: self.entity_type.load(),
+            entity_nbt: self.entity_nbt.load_full(),
         }
     }
 
@@ -81,5 +85,6 @@ impl SpawnerMinecart {
         self.required_player_range
             .store(params.required_player_range, Ordering::Relaxed);
         self.entity_type.store(params.entity_type);
+        self.entity_nbt.store(params.entity_nbt);
     }
 }

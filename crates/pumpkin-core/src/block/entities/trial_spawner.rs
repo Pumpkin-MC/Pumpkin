@@ -242,12 +242,20 @@ impl From<&pumpkin_data::trial_spawner::TrialSpawnerConfigData> for TrialSpawner
                     }
                     cmp
                 });
+                let mut entity = NbtCompound::new();
+                entity.put_string("id", sp.entity_id.to_string());
+                if let Some(size) = sp.size {
+                    entity.put_int("Size", size);
+                }
+                if let Some(baby) = sp.is_baby {
+                    entity.put_byte("IsBaby", baby);
+                }
                 WeightedSpawnData {
                     data: SpawnData {
                         entity_type,
                         custom_spawn_rules: None,
                         equipment,
-                        raw_entity_nbt: None,
+                        raw_entity_nbt: Some(entity),
                     },
                     weight: sp.weight,
                 }
@@ -833,8 +841,8 @@ pub struct TrialSpawner {
     pub is_ominous: bool,
 }
 
-struct TrialSpawnerSpawn {
-    entity: Arc<dyn EntityBase>,
+pub(crate) struct TrialSpawnerSpawn {
+    pub(crate) entity: Arc<dyn EntityBase>,
     position: BlockPos,
 }
 
@@ -1091,12 +1099,12 @@ impl TrialSpawner {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn spawn_mob(
+    pub(crate) fn spawn_mob(
         &mut self,
         world: &Arc<World>,
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
-        let (entity_type, spawn_range, equipment_loot_table, is_baby, slime_size, only_id) = {
+        let (entity_type, spawn_range, equipment_loot_table, entity_nbt) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1111,36 +1119,22 @@ impl TrialSpawner {
                         .and_then(|eq| eq.get_string("loot_table"))
                 })
                 .map(ToString::to_string);
-            let raw = spawn_data.and_then(|sd| sd.raw_entity_nbt.as_ref());
-            let baby = raw
-                .and_then(|r| {
-                    r.get_bool("IsBaby")
-                        .or_else(|| r.get_byte("IsBaby").map(|b| b != 0))
-                })
-                .unwrap_or(false);
-            let size = raw.and_then(|r| {
-                r.get_byte("Size")
-                    .or_else(|| r.get_int("Size").map(|i| i as i8))
-            });
-            // finalizes only when the entity compound is just the id.
-            let only_id = raw.is_none_or(|r| r.child_tags.len() <= 1);
-            (ent_type, active_cfg.spawn_range, equip, baby, size, only_id)
+            let entity_nbt = spawn_data
+                .and_then(|sd| sd.raw_entity_nbt.clone())
+                .unwrap_or_default();
+            (ent_type, active_cfg.spawn_range, equip, entity_nbt)
         };
 
         let mut rng = rand::rng();
-        let spawn_pos = Vector3::new(
-            f64::from(spawner_pos.0.x)
-                + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-            f64::from(spawner_pos.0.y + rng.random_range(0..3) - 1),
-            f64::from(spawner_pos.0.z)
-                + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-        );
-
+        let spawn_pos =
+            super::mob_spawner::spawn_position(Some(&entity_nbt), spawner_pos, spawn_range);
         let spawn_block_pos = BlockPos::floored_v(spawn_pos);
+        if !World::is_valid(spawn_block_pos) {
+            return None;
+        }
         let spawn_box = entity_type.get_spawn_bounding_box(spawn_pos.x, spawn_pos.y, spawn_pos.z);
         if !world.is_space_empty(spawn_box)
+            || !world.no_entity_collision(None, spawn_box)
             || !Self::in_line_of_sight(world, spawner_pos.to_centered_f64(), spawn_pos)
             || !crate::entity::r#type::check_spawn_rules(
                 entity_type,
@@ -1153,28 +1147,17 @@ impl TrialSpawner {
             return None;
         }
 
-        let entity =
-            crate::entity::r#type::from_type(entity_type, spawn_pos, world, Uuid::new_v4());
-
-        let yaw = rng.random::<f32>() * 360.0;
-        entity.get_entity().set_rotation(yaw, 0.0);
-
-        if is_baby && let Some(mob) = entity.get_mob() {
-            // Each mob type syncs its own baby flag (zombie, piglin, ageable...); poking a
-            // single tracked-data key here would send the wrong field type to some mobs.
-            mob.spawn_as_baby();
+        let entity = crate::entity::r#type::load_entity(entity_type, spawn_pos, &entity_nbt, world);
+        let entities = crate::entity::r#type::self_and_passengers(&entity);
+        for loaded in &entities {
+            let base = loaded.get_entity();
+            base.set_pos(spawn_pos);
+            base.set_rotation(rng.random::<f32>() * 360.0, 0.0);
         }
 
-        if let Some(size) = slime_size {
-            entity
-                .get_entity()
-                .set_synced_data(pumpkin_data::tracked_data::slime::ID_SIZE, i32::from(size));
-        }
-
-        if !world.no_entity_collision(Some(entity.as_ref()), spawn_box)
-            || entity
-                .get_mob()
-                .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
+        if entity
+            .get_mob()
+            .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
         {
             return None;
         }
@@ -1188,8 +1171,8 @@ impl TrialSpawner {
             return None;
         }
 
-        // TODO: load the spawn data entity NBT into the mob instead of the baby/slime-size special cases.
-        if only_id {
+        // finalizes only when the entity compound is just the id.
+        if entity_nbt.child_tags.len() <= 1 {
             crate::entity::mob::spawn::finalize_spawn(
                 &entity,
                 world,
@@ -1229,7 +1212,7 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        if !world.spawn_entity(entity.clone()) {
+        if !super::mob_spawner::spawn_with_passengers(world, &entities) {
             return None;
         }
 
