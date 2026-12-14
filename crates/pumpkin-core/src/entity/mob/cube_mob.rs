@@ -317,12 +317,16 @@ pub fn split_on_removal(cube: &dyn CubeMob) {
                 cancelled: false,
             },
         );
-        if event.cancelled {
+        if event.cancelled || event.count <= 0 {
             return;
         }
         count = event.count;
     }
 
+    // World::discard_entity handles passenger dismounts once, even if a plugin vetoes them.
+    if entity.is_leashed() {
+        entity.drop_leash();
+    }
     let team = cube.get_team_name();
     let half_size = size / 2;
     let xz_offset = entity.entity_dimension.load().width / 2.0;

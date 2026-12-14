@@ -217,10 +217,67 @@ impl Mob for SlimeEntity {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use pumpkin_nbt::compound::NbtCompound;
 
     use super::*;
     use crate::entity::ai::test_support::world;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_dismount::EntityDismountEvent},
+    };
+    use crate::server::Server;
+
+    struct CancelDismount(AtomicUsize);
+
+    impl EventRwHandler<EntityDismountEvent> for CancelDismount {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityDismountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn split_attempts_dismount_once() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let listener = Arc::new(CancelDismount(AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityDismountEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let slime = SlimeEntity::new(Entity::new(world.clone(), pos, &EntityType::SLIME));
+        let rider = SlimeEntity::new(Entity::new(world.clone(), pos, &EntityType::SLIME));
+        slime.set_size(4, true);
+        world.add_entity_silent(slime.clone());
+        slime
+            .get_entity()
+            .add_passenger_silently(slime.clone(), rider);
+        slime.entity.living_entity.set_health(0.0);
+        world.remove_entity(slime.as_ref());
+        let children = world
+            .entities
+            .load()
+            .iter()
+            .filter(|child| child.get_entity().entity_type == &EntityType::SLIME)
+            .count();
+        server.shutdown().await;
+        assert!((2..=4).contains(&children));
+        assert_eq!(listener.0.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn zero_speed_requests_are_consumed_as_movement_operations()

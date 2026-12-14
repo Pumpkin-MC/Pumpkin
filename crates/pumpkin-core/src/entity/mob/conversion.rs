@@ -74,12 +74,6 @@ pub fn split_on_death(
     let Some(to) = converted.get_mob() else {
         return;
     };
-    if let Some(passenger) = from.get_mob_entity().first_passenger() {
-        passenger.get_entity().stop_riding();
-    }
-    if from_entity.is_leashed() {
-        from_entity.drop_leash();
-    }
     convert_common(from, to, ConversionParams::single(false, false));
     after_conversion(to);
     if world.spawn_entity(converted.clone())
