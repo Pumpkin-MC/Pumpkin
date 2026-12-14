@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -307,7 +306,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{
-    Block, BlockId, BlockState, BlockStateId, Enchantment, screen::WindowType, tag, translation,
+    Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
@@ -741,9 +740,6 @@ pub struct Player {
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
     pub current_block_breaking_speed: AtomicU32,
-    /// The held item's Efficiency level last synced to the client via the `mining_efficiency`
-    /// attribute. -1 means never synced
-    pub synced_mining_efficiency_level: AtomicI32,
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
@@ -1086,7 +1082,6 @@ impl Player {
             hunger_manager: HungerManager::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
-            synced_mining_efficiency_level: AtomicI32::new(-1),
             enchantment_seed: AtomicI32::new(rand::random()),
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
@@ -1912,6 +1907,8 @@ impl Player {
                     }
                 }
             }
+            knockback_level +=
+                crate::enchantment::EnchantmentHelper::modify_melee_knockback(stack, 0.0) as u32;
             if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
                 for (enchantment, level) in enchantments.enchantment.iter() {
                     enchantment.modify_damage_against(
@@ -1919,9 +1916,6 @@ impl Player {
                         &mut extra_ench_damage,
                         Some(victim_entity.entity_type),
                     );
-                    let mut kb = 0.0f32;
-                    enchantment.modify_knockback(*level, &mut kb);
-                    knockback_level += kb as u32;
                 }
             }
         }
@@ -1963,7 +1957,6 @@ impl Player {
 
         // Modify the added damage based on the multiplier.
         let mut damage = base_damage * damage_multiplier;
-        damage += extra_ench_damage * attack_cooldown_progress;
 
         if let Some(strength) = self
             .living_entity
@@ -2001,6 +1994,9 @@ impl Player {
             damage *= 1.5;
         }
 
+        let magic_boost = extra_ench_damage * attack_cooldown_progress;
+        damage = (damage + magic_boost).max(0.0);
+
         let old_movement = victim_entity.velocity.load();
         let damage_type = if is_mace_smash {
             DamageType::MACE_SMASH
@@ -2021,6 +2017,10 @@ impl Player {
                 Sound::EntityPlayerAttackNodamage,
                 SoundCategory::Players,
                 &self.living_entity.entity.pos.load(),
+            );
+            crate::enchantment::EnchantmentHelper::on_post_piercing_attack(
+                self,
+                &self.living_entity,
             );
             return;
         }
@@ -2087,6 +2087,21 @@ impl Player {
 
         self.living_entity.set_last_hurt_mob(victim.as_ref());
 
+        if magic_boost > 0.0 {
+            let je_packet = CEntityAnimation::new(
+                victim_entity.entity_id.into(),
+                Animation::MagicCriticaleffect,
+            );
+            let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
+                action: pumpkin_protocol::bedrock::server::animate::AnimateAction::MagicCriticalHit,
+                target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
+                data: 0.0,
+                swing_source: None,
+                hand: 0,
+            };
+            world.broadcast_editioned(&je_packet, &be_packet);
+        }
+
         if victim.get_living_entity().is_some() {
             // Vanilla `Player.attack` adds `LivingEntity.getKnockback()` - ATTACK_KNOCKBACK
             // plus the Knockback enchantment, halved - plus 0.5 for a sprint attack, on top
@@ -2097,49 +2112,8 @@ impl Player {
                 + self
                     .living_entity
                     .get_attribute_value(&Attributes::ATTACK_KNOCKBACK);
-            match attack_type {
-                AttackType::Knockback => knockback_strength += 1.0,
-                AttackType::Sweeping => {
-                    combat::spawn_sweep_particle(attacker_entity, &world);
-
-                    let mut sweep_damage = 1.0;
-                    if let Some(enchantments) = item_stack.get_data_component::<EnchantmentsImpl>()
-                    {
-                        for (enchantment, level) in enchantments.enchantment.iter() {
-                            if **enchantment == Enchantment::SWEEPING_EDGE {
-                                sweep_damage +=
-                                    damage as f32 * (*level as f32 / (*level as f32 + 1.0));
-                            }
-                        }
-                    }
-
-                    let search_box = BoundingBox::new(
-                        Vector3::new(pos.x - 1.0, pos.y - 0.5, pos.z - 1.0),
-                        Vector3::new(pos.x + 1.0, pos.y + 0.5, pos.z + 1.0),
-                    );
-                    let victims = world.get_all_at_box(&search_box);
-                    for other_victim in victims {
-                        if other_victim.get_entity().entity_id != victim_entity.entity_id
-                            && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                            && other_victim.damage_with_context(
-                                other_victim.as_ref(),
-                                sweep_damage,
-                                DamageType::PLAYER_ATTACK,
-                                None,
-                                Some(self),
-                                Some(self),
-                            )
-                        {
-                            crate::enchantment::EnchantmentHelper::on_post_attack(
-                                self,
-                                other_victim.as_ref(),
-                                &item_stack,
-                                DamageType::PLAYER_ATTACK,
-                            );
-                        }
-                    }
-                }
-                _ => {}
+            if matches!(attack_type, AttackType::Knockback) {
+                knockback_strength += 1.0;
             }
             // Vanilla only pushes the victim when the extra knockback is non-zero;
             // `Entity::knockback` halves the current velocity, so calling it with 0.0
@@ -2152,6 +2126,37 @@ impl Player {
                     damage as f32,
                 );
             }
+        } else if config.knockback {
+            let strength = (f64::from(knockback_level)
+                + self
+                    .living_entity
+                    .get_attribute_value(&Attributes::ATTACK_KNOCKBACK)
+                + f64::from(u8::from(matches!(attack_type, AttackType::Knockback))))
+                / 2.0;
+            if strength > 0.0 {
+                let yaw = attacker_entity.yaw.load().to_radians();
+                victim_entity.add_velocity(Vector3::new(
+                    -f64::from(pumpkin_util::math::sin(yaw)) * strength,
+                    0.1,
+                    f64::from(pumpkin_util::math::cos(yaw)) * strength,
+                ));
+                let velocity = attacker_entity.velocity.load();
+                attacker_entity
+                    .velocity
+                    .store(velocity.multiply(0.6, 1.0, 0.6));
+            }
+        }
+
+        if matches!(attack_type, AttackType::Sweeping) {
+            combat::sweep_attack(
+                self,
+                victim.as_ref(),
+                damage - extra_ench_damage * attack_cooldown_progress,
+                &item_stack,
+                damage_type,
+                attack_cooldown_progress as f32,
+                config.knockback,
+            );
         }
 
         combat::sync_hit_player_velocity(victim.as_ref(), old_movement);
@@ -2184,6 +2189,7 @@ impl Player {
         // case returned early above.
         self.add_exhaustion(0.1);
 
+        crate::enchantment::EnchantmentHelper::on_post_piercing_attack(self, &self.living_entity);
         if config.swing {}
     }
 
@@ -2471,20 +2477,6 @@ impl Player {
         }
 
         false
-    }
-
-    /// Checks and triggers location-based enchantments (e.g. Frost Walker) on the player's equipped armor.
-    pub fn check_location_enchantments(&self, pos: Vector3<f64>, on_ground: bool) {
-        if on_ground {
-            let boots = self.inventory.get_slot(36);
-            if !boots.is_empty() {
-                crate::enchantment::EnchantmentHelper::on_location_changed(
-                    self.get_entity(),
-                    &boots,
-                    pos,
-                );
-            }
-        }
     }
 
     /// Convenience wrapper – damages the currently held (main-hand) item.
@@ -3646,6 +3638,7 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.tick_shoulders();
+        self.living_entity.report_equipment_changes(self);
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -7232,6 +7225,11 @@ impl Player {
             }
             entity.on_ground.store(false, Ordering::Relaxed);
             self.living_entity.entity.fall_distance.store(0.0);
+            crate::enchantment::EnchantmentHelper::stop_location_based_effects(&self.living_entity);
+        }
+
+        if gamemode != GameMode::Spectator && event.previous_gamemode == GameMode::Spectator {
+            crate::enchantment::EnchantmentHelper::run_location_changed_effects(&**self);
         }
 
         if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
@@ -7348,41 +7346,7 @@ impl Player {
         true
     }
 
-    /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
-    const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
-
-    fn sync_mining_efficiency(&self) {
-        let level = self
-            .inventory()
-            .held_item()
-            .get_enchantment_level(&Enchantment::EFFICIENCY);
-        if self
-            .synced_mining_efficiency_level
-            .swap(level, Ordering::Relaxed)
-            == level
-        {
-            return;
-        }
-        self.living_entity
-            .update_attribute(&Attributes::MINING_EFFICIENCY, |inst| {
-                if level > 0 {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
-                        amount: f64::from(level * level + 1),
-                        operation: ModifierOperation::Add,
-                    });
-                } else {
-                    inst.remove_modifier(Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID);
-                }
-            });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::MINING_EFFICIENCY],
-        );
-    }
-
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
-        self.sync_mining_efficiency();
         let held_item = self.inventory.held_item();
         let mut speed = held_item.get_speed(block);
         // Effi only gets applied if tool's break speed for block is alreadyabove 1 (meaning it's
@@ -7408,7 +7372,12 @@ impl Player {
             };
             speed *= fatigue_speed;
         }
-        // TODO: Handle when in water
+        if self.living_entity.entity.is_submerged_in_water() {
+            speed *= self
+                .living_entity
+                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED)
+                as f32;
+        }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
@@ -8024,74 +7993,90 @@ impl Player {
     }
 
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {
-        if xp <= 0 {
-            return xp;
-        }
+        while xp > 0 {
+            let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
 
-        let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
-
-        let selected_slot = self.inventory.get_selected_slot() as usize;
-        let mut slot_pairs: Vec<(usize, EquipmentSlot)> = vec![
-            (selected_slot, EquipmentSlot::MAIN_HAND),
-            (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
-        ];
-        for (slot_index, slot) in self.inventory.equipment_slots.iter() {
-            if slot.is_armor_slot() {
-                slot_pairs.push((*slot_index, slot.clone()));
+            let selected_slot = self.inventory.get_selected_slot() as usize;
+            let mut slot_pairs: Vec<(usize, EquipmentSlot)> = vec![
+                (selected_slot, EquipmentSlot::MAIN_HAND),
+                (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
+            ];
+            for (slot_index, slot) in self.inventory.equipment_slots.iter() {
+                if slot.is_armor_slot() {
+                    slot_pairs.push((*slot_index, slot.clone()));
+                }
             }
-        }
 
-        for (slot_index, equipment_slot) in slot_pairs {
-            let stack = self.inventory.get_slot(slot_index);
-            if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0 {
-                candidates.push((slot_index, equipment_slot, stack));
+            for (slot_index, equipment_slot) in slot_pairs {
+                let stack = self.inventory.get_slot(slot_index);
+                if stack.get_damage() > 0
+                    && stack
+                        .get_data_component::<EnchantmentsImpl>()
+                        .is_some_and(|enchantments| {
+                            enchantments.enchantment.iter().any(|(enchantment, _)| {
+                                !enchantment.effects.repair_with_xp.is_empty()
+                            })
+                        })
+                {
+                    candidates.push((slot_index, equipment_slot, stack));
+                }
             }
-        }
 
-        if candidates.is_empty() {
-            return xp;
-        }
-
-        let idx = rand::random::<u32>() as usize % candidates.len();
-        let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
-
-        let repaired = stack.repair_item(xp.saturating_mul(2));
-        if repaired <= 0 {
-            return xp;
-        }
-
-        let xp_used = (repaired + 1) / 2;
-
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-            && let Some(server) = self.world().server.upgrade()
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
-                    player: player_arc,
-                    item_name: stack.item.registry_key.to_string(),
-                    repair_amount: repaired,
-                    exp_consumed: xp_used,
-                    cancelled: false,
-                };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if candidates.is_empty() {
                 return xp;
             }
+
+            let idx = pumpkin_util::random::RandomImpl::next_bounded_i32(
+                &mut pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
+                    pumpkin_util::random::get_seed(),
+                ),
+                candidates.len() as i32,
+            ) as usize;
+            let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
+
+            let to_repair =
+                crate::enchantment::EnchantmentHelper::modify_durability_to_repair_from_xp(
+                    &stack, xp as f32,
+                )
+                .max(0.0) as i32;
+            let repair = to_repair.min(stack.get_damage());
+            if repair <= 0 {
+                return 0;
+            }
+            let remaining = xp - (i64::from(repair) * i64::from(xp) / i64::from(to_repair)) as i32;
+
+            if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+                && let Some(server) = self.world().server.upgrade()
+            {
+                let mut event =
+                    crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
+                        player: player_arc,
+                        item_name: stack.item.registry_key.to_string(),
+                        repair_amount: repair,
+                        exp_consumed: xp - remaining,
+                        cancelled: false,
+                    };
+                event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return xp;
+                }
+            }
+
+            stack.repair_item(repair);
+            let updated_stack = stack.clone();
+            self.inventory.set_slot(slot_index, updated_stack.clone());
+
+            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                (slot_index as i32).into(),
+                &ItemStackSerializer::from(updated_stack.clone()),
+            ));
+            self.sync_inventory_to_client();
+
+            self.living_entity
+                .send_equipment_changes(&[(equipment_slot, updated_stack)]);
+
+            xp = remaining;
         }
-
-        let updated_stack = stack.clone();
-        self.inventory.set_slot(slot_index, updated_stack.clone());
-
-        xp = xp.saturating_sub(xp_used);
-
-        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-            (slot_index as i32).into(),
-            &ItemStackSerializer::from(updated_stack.clone()),
-        ));
-        self.sync_inventory_to_client();
-
-        self.living_entity
-            .send_equipment_changes(&[(equipment_slot, updated_stack)]);
 
         xp
     }
@@ -9553,6 +9538,7 @@ impl EntityBase for Player {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
+        let ticks = self.living_entity.burning_ticks(ticks);
         let ticks = if entity.invulnerable.load(Ordering::Relaxed) {
             1
         } else {
