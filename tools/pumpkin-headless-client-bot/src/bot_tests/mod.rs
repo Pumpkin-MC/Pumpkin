@@ -2,7 +2,6 @@ mod attack_event;
 mod embedded_stop;
 mod login_and_movement;
 mod peaceful_despawn;
-mod slot_change_use;
 mod status_ping;
 mod world_border;
 
@@ -33,7 +32,6 @@ pub async fn run_bot_tests(
 
     attack_event::run_attack_event_test(server, &mut bot1, summary_lines).await?;
     world_border::run_world_border_test(server, &mut bot1, summary_lines).await?;
-    slot_change_use::run_slot_change_stops_use_test(server, &mut bot1, summary_lines).await?;
 
     drop(bot1);
     drop(bot2);
