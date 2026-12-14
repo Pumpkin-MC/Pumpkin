@@ -299,6 +299,23 @@ impl LivingEntity {
         true
     }
 
+    /// Vanilla `triggerOnDeathMobEffects` on removal after death. Vanilla then drops the
+    /// effects; a removed mob is gone and a respawning player is reset by `reset_state`.
+    pub(crate) fn trigger_on_death_mob_effects(&self) {
+        let effects: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(|effect| (effect.effect_type, effect.amplifier))
+            .collect();
+        for (effect_type, amplifier) in effects {
+            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
+                mob_effect.on_mob_removed(self, amplifier);
+            }
+        }
+    }
+
     /// Clears every effect, and with them the attribute modifiers they added.
     pub fn reset_effects_and_attributes(&self, cause: EffectCause) {
         self.remove_all_effects(cause);
@@ -406,7 +423,9 @@ impl LivingEntity {
             self.entity.set_glowing_from_effect(true);
         }
 
+        // Vanilla `MobEffect.onEffectAdded`.
         if merged.added
+            && !self.entity.is_silent()
             && let Some(sound) = effect_type.apply_sound
         {
             let category = self.entity.entity_type.sound_source;
@@ -674,9 +693,18 @@ impl LivingEntity {
             .load()
             .send_remove_mob_effect(&self.entity, effect_type);
 
-        // Health and absorption above the new maximum are clamped by `on_attribute_updated`.
         for m in effect_type.attribute_modifiers {
             self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
+        }
+        // Vanilla `onEffectsRemoved` refreshes at once, clamping health and absorption.
+        if !effect_type.attribute_modifiers.is_empty()
+            && let Some(caller) = self
+                .entity
+                .world
+                .load()
+                .get_entity_by_id(self.entity.entity_id)
+        {
+            self.refresh_dirty_attributes(caller.as_ref());
         }
 
         // If invisible effect removed, disable invisibility

@@ -5290,6 +5290,10 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
+        // The dead player is removed as killed.
+        if !alive {
+            player.living_entity.trigger_on_death_mob_effects();
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 

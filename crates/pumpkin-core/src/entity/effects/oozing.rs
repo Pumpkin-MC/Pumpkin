@@ -52,7 +52,7 @@ fn count_nearby_slimes(living: &LivingEntity, max_results: i32) -> i32 {
 }
 
 impl MobEffect for OozingMobEffect {
-    fn on_mob_death(&self, living: &LivingEntity, _amplifier: u8, _damage_type: &DamageType) {
+    fn on_mob_removed(&self, living: &LivingEntity, _amplifier: u8) {
         // Slimes are immune
         if living.entity.entity_type == &EntityType::SLIME {
             return;

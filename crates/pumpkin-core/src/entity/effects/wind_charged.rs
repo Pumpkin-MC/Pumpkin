@@ -17,7 +17,7 @@ impl WindChargedMobEffect {
 }
 
 impl MobEffect for WindChargedMobEffect {
-    fn on_mob_death(&self, living: &LivingEntity, _amplifier: u8, _damage_type: &DamageType) {
+    fn on_mob_removed(&self, living: &LivingEntity, _amplifier: u8) {
         let world = living.entity.world.load();
         let pos = living.entity.pos.load();
         let height = living.entity.height();

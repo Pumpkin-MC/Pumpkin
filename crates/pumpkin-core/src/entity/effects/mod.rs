@@ -61,8 +61,8 @@ pub trait MobEffect: Send + Sync {
     ) {
     }
 
-    /// Called when an entity carrying this effect dies.
-    fn on_mob_death(&self, _living: &LivingEntity, _amplifier: u8, _damage_type: &DamageType) {}
+    /// Vanilla `onMobRemoved` with `KILLED`: the entity is removed after dying.
+    fn on_mob_removed(&self, _living: &LivingEntity, _amplifier: u8) {}
 }
 
 pub static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
