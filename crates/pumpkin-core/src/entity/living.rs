@@ -65,6 +65,9 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 use std::sync::RwLock;
 
+/// Attribute id and modifier id of each modifier an equipment slot added.
+pub(crate) type EquipmentModifierIds = FxHashMap<EquipmentSlot, Vec<(u8, Box<str>)>>;
+
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
     uuid: Uuid,
@@ -163,8 +166,7 @@ pub struct LivingEntity {
     pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
-    pub(crate) equipment_attribute_modifier_ids:
-        std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, Box<str>)>>>,
+    pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<EquipmentModifierIds>,
 }
 
 pub(crate) fn is_allowed_by_team_rules(

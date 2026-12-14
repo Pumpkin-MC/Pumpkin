@@ -609,13 +609,14 @@ impl LivingEntity {
         {
             send(&player);
         }
-        let passengers = self
+        // Sending only queues packets, so the list is read under its lock instead of cloned.
+        for passenger in self
             .entity
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
+            .iter()
+        {
             if let Some(player) = passenger.get_player() {
                 send(player);
             }
@@ -624,14 +625,12 @@ impl LivingEntity {
 
     /// Vanilla `PlayerList.sendActiveEffects`: every effect of this entity, to `player`.
     pub fn send_active_effects_to(&self, player: &crate::entity::player::Player) {
-        let effects: Vec<Effect> = self
+        for effect in self
             .active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-            .cloned()
-            .collect();
-        for effect in &effects {
+        {
             let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
                 self.entity.entity_id,
                 effect,

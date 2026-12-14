@@ -266,7 +266,7 @@ impl LivingEntity {
     /// Vanilla `ServerEntity.sendDirtyEntityData` for attributes: sends the ones changed since
     /// the last call to the entity's viewers and, for a player, to itself.
     pub fn send_dirty_attributes(&self) {
-        let changed: Vec<&'static Attributes> = self
+        let mut changed: Vec<&'static Attributes> = self
             .attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -277,22 +277,24 @@ impl LivingEntity {
             })
             .filter_map(|(id, _)| attributes_by_id(*id))
             .collect();
-        let mut bedrock_changed = changed.clone();
+        // Bedrock also resyncs absorption, which it carries on `MAX_ABSORPTION`:
+        // one list, Java sends its first `java_len` entries.
+        let java_len = changed.len();
         if self.absorption_synced.load(Ordering::Relaxed)
             && self.absorption_synced.swap(false, Ordering::Relaxed)
             && !changed
                 .iter()
                 .any(|attribute| attribute.id == Attributes::MAX_ABSORPTION.id)
         {
-            bedrock_changed.push(&Attributes::MAX_ABSORPTION);
+            changed.push(&Attributes::MAX_ABSORPTION);
         }
-        if bedrock_changed.is_empty() {
+        if changed.is_empty() {
             return;
         }
         let packets = || {
             (
-                java_attribute_update(self, &changed),
-                bedrock_attribute_update(self, &bedrock_changed),
+                java_attribute_update(self, &changed[..java_len]),
+                bedrock_attribute_update(self, &changed),
             )
         };
         let world = self.entity.world.load();
@@ -549,6 +551,14 @@ impl LivingEntity {
         amount: Option<f64>,
         cause: AttributeCause,
     ) -> bool {
+        // Already as asked (the vanilla callers' `hasModifier` check): no modifier to build,
+        // no plugin event.
+        let current = self.get_attribute_modifier(spec.attribute, spec.id);
+        if current.map(|(amount, operation)| (amount.to_bits(), operation))
+            == amount.map(|amount| (amount.to_bits(), spec.operation))
+        {
+            return true;
+        }
         amount.map_or_else(
             // Removing a modifier the attribute does not have is no failure.
             || {
