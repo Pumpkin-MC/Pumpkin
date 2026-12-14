@@ -164,21 +164,18 @@ impl ZoglinEntity {
             if !still_owned {
                 return;
             }
-            match approved {
-                Some(target) => {
-                    let overridden = target.get_entity().entity_id != attacker_id;
-                    brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
-                    brain.attack_target_is_plugin_override = overridden;
-                    brain.set_with_expiry(
-                        types::ATTACK_TARGET,
-                        target,
-                        i64::from(Self::ATTACK_DURATION),
-                    );
-                }
-                None => {
-                    brain.attack_target_is_plugin_override = false;
-                    brain.erase(types::ATTACK_TARGET.id());
-                }
+            if let Some(target) = approved {
+                let overridden = target.get_entity().entity_id != attacker_id;
+                brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+                brain.attack_target_is_plugin_override = overridden;
+                brain.set_with_expiry(
+                    types::ATTACK_TARGET,
+                    target,
+                    i64::from(Self::ATTACK_DURATION),
+                );
+            } else {
+                brain.attack_target_is_plugin_override = false;
+                brain.erase(types::ATTACK_TARGET.id());
             }
         });
     }
