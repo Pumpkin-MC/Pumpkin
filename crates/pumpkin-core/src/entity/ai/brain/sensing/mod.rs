@@ -59,6 +59,7 @@ pub enum SensorType {
     AxolotlAttackables,
     ArmadilloScareDetected,
     PiglinSpecific,
+    PiglinBruteSpecific,
     BreezeAttackEntity,
 }
 
@@ -86,6 +87,7 @@ impl SensorType {
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
             Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
             Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
+            Self::PiglinBruteSpecific => "minecraft:piglin_brute_specific_sensor",
             Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
         }
     }
@@ -110,6 +112,7 @@ impl SensorType {
             | Self::VillagerHostiles
             | Self::AxolotlAttackables
             | Self::PiglinSpecific
+            | Self::PiglinBruteSpecific
             | Self::BreezeAttackEntity => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
@@ -141,6 +144,7 @@ impl SensorType {
                 Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
             }
             Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
+            Self::PiglinBruteSpecific => Box::new(piglin_specific::PiglinBruteSpecificSensor),
             Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
         }
     }
