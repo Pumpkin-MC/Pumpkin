@@ -341,3 +341,145 @@ impl Mob for GuardianEntity {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::Ordering::Relaxed};
+
+    use pumpkin_data::{
+        Block, Enchantment, attributes::Attributes, data_component_impl::EquipmentSlot,
+        dimension::Dimension, effect::StatusEffect, entity::EntityType, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_util::{
+        Difficulty,
+        math::{position::BlockPos, vector3::Vector3},
+    };
+    use pumpkin_world::chunk::{ChunkData, format::LightContainer};
+
+    use super::{GuardianEntity, SpawnRuleLevel};
+    use crate::entity::{Entity, EntityBase, ai::test_support, living::LivingEntity, mob::Mob};
+
+    #[tokio::test]
+    async fn guardian_sky_check_looks_through_water_but_not_kelp()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = BlockPos::new(4, world.sea_level - 3, 4);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sky_light = (0..chunk.section.count)
+            .map(|_| LightContainer::new_empty(0))
+            .collect();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), chunk.clone());
+        for y in pos.0.y..world.sea_level {
+            chunk.set_block_absolute_y(4, y, 4, Block::WATER.default_state.id);
+        }
+        world.set_sky_light_level(
+            &BlockPos::new(4, world.sea_level, 4),
+            crate::world::MAX_LIGHT_LEVEL,
+        );
+        assert!(!world.can_see_sky(&pos));
+        assert!(world.can_see_sky_from_below_water(&pos));
+        chunk.set_block_absolute_y(4, pos.0.y + 1, 4, Block::KELP.default_state.id);
+        assert!(!world.can_see_sky_from_below_water(&pos));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guardian_beam_locks_and_deals_damage_on_schedule()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.set_difficulty(Difficulty::Hard);
+        for (kind, hit_tick, impaling, damage) in [
+            (&EntityType::GUARDIAN, 90, false, 3.0),
+            (&EntityType::GUARDIAN, 90, true, 16.5),
+            (&EntityType::ELDER_GUARDIAN, 70, false, 5.0),
+        ] {
+            let guardian = GuardianEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(2.5, 64.0, 4.5),
+                kind,
+            ));
+            let squid = Arc::new(LivingEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(8.5, 64.0, 4.5),
+                &EntityType::SQUID,
+            )));
+            squid.set_max_health(20.0);
+            squid.set_health(20.0);
+            let full = squid.health.load();
+            if impaling {
+                let mut trident = ItemStack::new(1, &Item::TRIDENT);
+                trident.add_enchantment(&Enchantment::IMPALING, 1);
+                guardian
+                    .mob_entity
+                    .set_item_slot(&EquipmentSlot::MAIN_HAND, trident);
+            } else {
+                // Isolate the magic hit, normally masked by the stronger melee hit.
+                guardian
+                    .mob_entity
+                    .living_entity
+                    .set_attribute_base(&Attributes::ATTACK_DAMAGE, 0.0);
+            }
+            guardian.mob_entity.set_target(Some(squid.clone()));
+            let entity = guardian.get_entity();
+            for tick in 1..=hit_tick {
+                entity.tick_count.store(tick, Relaxed);
+                guardian
+                    .mob_entity
+                    .server_ai_step(guardian.as_ref(), guardian.as_ref());
+                if tick == 9 {
+                    assert_eq!(guardian.state.attack_target.load(Relaxed), 0);
+                } else if tick == 10 {
+                    assert_eq!(
+                        guardian.state.attack_target.load(Relaxed),
+                        squid.entity.entity_id
+                    );
+                }
+                if tick < hit_tick {
+                    assert_eq!(squid.health.load(), full);
+                }
+            }
+            assert_eq!(squid.health.load(), full - damage);
+            assert!(guardian.mob_entity.get_target().is_none());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn elder_guardian_curse_excludes_the_radius_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Diver")?;
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let elder = GuardianEntity::new(Entity::new(world, pos, &EntityType::ELDER_GUARDIAN));
+        let entity = elder.get_entity();
+        let tick = 1200 - entity.entity_id.rem_euclid(1200);
+        player.get_entity().set_pos(pos.add_raw(50.0, 0.0, 0.0));
+        entity.tick_count.store(tick, Relaxed);
+        elder.custom_server_ai_step(elder.as_ref());
+        assert!(player.get_effect(&StatusEffect::MINING_FATIGUE).is_none());
+        player.get_entity().set_pos(pos.add_raw(49.0, 0.0, 0.0));
+        entity.tick_count.store(tick + 1200, Relaxed);
+        elder.custom_server_ai_step(elder.as_ref());
+        let fatigue = player
+            .get_effect(&StatusEffect::MINING_FATIGUE)
+            .ok_or("missing elder curse")?;
+        assert_eq!((fatigue.amplifier, fatigue.duration), (2, 6000));
+        server.shutdown().await;
+        Ok(())
+    }
+}

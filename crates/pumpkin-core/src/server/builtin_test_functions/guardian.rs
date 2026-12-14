@@ -8,7 +8,7 @@ const POOL_SIZE: i32 = 13;
 const POOL_HEIGHT: i32 = 6;
 const WATER_DEPTH: i32 = 3;
 /// Vanilla aims for 10 ticks and charges for 80 before the first hit.
-const FIRST_HIT_NOT_BEFORE: u32 = 80;
+const FIRST_HIT_NOT_BEFORE: u32 = 89;
 /// 1 magic and 6 melee, the second only counting what exceeds the first.
 const BEAM_HIT_DAMAGE: f32 = 6.0;
 
@@ -47,8 +47,8 @@ pub(super) async fn test_guardian_beam_hurts_squid(test: GameTestContext) -> Gam
             let squid = squid.clone();
             async move {
                 test.assert_true(
-                    health(&squid) <= full - BEAM_HIT_DAMAGE,
-                    "The guardian has not hit the squid yet",
+                    health(&squid) == full - BEAM_HIT_DAMAGE,
+                    "Expected six damage from the first beam",
                 )
             }
         })
@@ -85,7 +85,7 @@ pub(super) async fn test_guardian_thorns_hurt_a_melee_attacker(
         let cow = cow.clone();
         async move {
             test.assert_true(
-                health(&cow) <= full - 2.0,
+                health(&cow) == full - 2.0,
                 "The guardian did not hurt its attacker",
             )
         }
