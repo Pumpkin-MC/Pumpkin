@@ -36,6 +36,7 @@ pub(super) async fn test_guardian_beam_hurts_squid(test: GameTestContext) -> Gam
     let squid = spawn_passive(&test, "minecraft:squid", Vector3::new(9.5, 1.5, 6.5)).await?;
     let full = health(&squid);
     let early_squid = squid.clone();
+    let damaged_squid = squid.clone();
 
     test.start_sequence()
         .then_idle(FIRST_HIT_NOT_BEFORE)
@@ -45,6 +46,15 @@ pub(super) async fn test_guardian_beam_hurts_squid(test: GameTestContext) -> Gam
         })
         .then_wait_until(move |test| {
             let squid = squid.clone();
+            async move {
+                test.assert_true(
+                    health(&squid) < full,
+                    "Expected the guardian beam to hurt the squid",
+                )
+            }
+        })
+        .then_execute(move |test| {
+            let squid = damaged_squid.clone();
             async move {
                 test.assert_true(
                     health(&squid) == full - BEAM_HIT_DAMAGE,

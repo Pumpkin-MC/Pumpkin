@@ -4621,7 +4621,7 @@ impl LivingEntity {
         }
 
         if let Some(mob) = caller.get_mob() {
-            mob.on_damage_attempt(damage_type, cause);
+            mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
 
         let world = self.entity.world.load();

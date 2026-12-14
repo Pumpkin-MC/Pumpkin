@@ -4,6 +4,9 @@ use std::sync::{Arc, Weak};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{damage::DamageType, sound::Sound, tracked_data};
+use pumpkin_protocol::bedrock::client::set_actor_data::{
+    MetadataValue, SyncedActorDataList, entity_data_key,
+};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
@@ -77,8 +80,12 @@ impl GuardianState {
         }
     }
 
+    pub fn attack_target_id(&self) -> i32 {
+        self.attack_target.load(Relaxed)
+    }
+
     pub fn has_active_attack_target(&self) -> bool {
-        self.attack_target.load(Relaxed) != 0
+        self.attack_target_id() != 0
     }
 
     /// `0` clears the beam.
@@ -88,6 +95,16 @@ impl GuardianState {
                 tracked_data::guardian::DATA_ID_ATTACK_TARGET,
                 VarInt(target_id),
             );
+            let mut bedrock_meta = SyncedActorDataList::new();
+            bedrock_meta.set(
+                entity_data_key::TARGET,
+                MetadataValue::Int64(if target_id == 0 {
+                    -1
+                } else {
+                    i64::from(target_id)
+                }),
+            );
+            entity.send_bedrock_actor_data(&bedrock_meta);
         }
     }
 }
@@ -238,6 +255,19 @@ impl Mob for GuardianEntity {
         self.mob_entity.set_target(target);
     }
 
+    fn mob_bedrock_spawn_metadata(&self) -> Option<SyncedActorDataList> {
+        let target_id = self.state.attack_target_id();
+        if target_id == 0 {
+            return None;
+        }
+        let mut data = SyncedActorDataList::new();
+        data.set(
+            entity_data_key::TARGET,
+            MetadataValue::Int64(i64::from(target_id)),
+        );
+        Some(data)
+    }
+
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         level.world().is_unobstructed(self.get_entity())
     }
@@ -320,7 +350,12 @@ impl Mob for GuardianEntity {
     }
 
     /// The thorns part of vanilla `Guardian.hurtServer`, which runs before the damage is applied.
-    fn pre_damage(&self, damage_type: DamageType, source: Option<&dyn EntityBase>) -> bool {
+    fn on_damage_attempt_with_context(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        _cause: Option<&dyn EntityBase>,
+    ) {
         if !self.state.moving.load(Relaxed)
             && !damage_type.has_tag(&tag::DamageType::MINECRAFT_AVOIDS_GUARDIAN_THORNS)
             && damage_type != DamageType::THORNS
@@ -338,7 +373,6 @@ impl Mob for GuardianEntity {
             );
         }
         self.state.stroll_trigger.store(true, Relaxed);
-        true
     }
 }
 
@@ -479,6 +513,60 @@ mod tests {
             .get_effect(&StatusEffect::MINING_FATIGUE)
             .ok_or("missing elder curse")?;
         assert_eq!((fatigue.amplifier, fatigue.duration), (2, 6000));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guardian_beam_recharges_when_target_changes_mid_charge()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let guardian = GuardianEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(2.5, 64.0, 4.5),
+            &EntityType::GUARDIAN,
+        ));
+        let first = Arc::new(LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 4.5),
+            &EntityType::SQUID,
+        )));
+        let second = Arc::new(LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 6.5),
+            &EntityType::SQUID,
+        )));
+        let second_full = second.health.load();
+        guardian.mob_entity.set_target(Some(first.clone()));
+        let entity = guardian.get_entity();
+        for tick in 1..=89 {
+            entity.tick_count.store(tick, Relaxed);
+            guardian
+                .mob_entity
+                .server_ai_step(guardian.as_ref(), guardian.as_ref());
+        }
+        assert_eq!(guardian.state.attack_target_id(), first.entity.entity_id);
+
+        // Replace target directly (as clear+reacquire or WASM set_target does).
+        guardian.mob_entity.set_target(Some(second.clone()));
+        entity.tick_count.store(90, Relaxed);
+        guardian
+            .mob_entity
+            .server_ai_step(guardian.as_ref(), guardian.as_ref());
+        assert_eq!(guardian.state.attack_target_id(), 0);
+        assert_eq!(second.health.load(), second_full);
+
+        for tick in 91..=99 {
+            entity.tick_count.store(tick, Relaxed);
+            guardian
+                .mob_entity
+                .server_ai_step(guardian.as_ref(), guardian.as_ref());
+        }
+        assert_eq!(guardian.state.attack_target_id(), second.entity.entity_id);
+        assert_eq!(second.health.load(), second_full);
+
         server.shutdown().await;
         Ok(())
     }

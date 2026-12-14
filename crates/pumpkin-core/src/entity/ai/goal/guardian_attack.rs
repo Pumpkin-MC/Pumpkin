@@ -140,24 +140,25 @@ impl Goal for GuardianAttackGoal {
             return;
         }
 
-        if self.attack_time >= 0 && !self.state.has_active_attack_target() {
+        let entity = mob.get_entity();
+        let target_id = target.get_entity().entity_id;
+        if self.attack_time >= 0 && self.state.attack_target_id() != target_id {
+            self.state.set_attack_target(entity, 0);
             self.attack_time = -WARMUP_TICKS;
         }
         self.attack_time += 1;
-        let entity = mob.get_entity();
         let duration = if self.elder {
             ELDER_ATTACK_TIME
         } else {
             ATTACK_TIME
         };
         if self.attack_time == 0 {
-            self.state
-                .set_attack_target(entity, target.get_entity().entity_id);
+            self.state.set_attack_target(entity, target_id);
             if !entity.is_silent() {
                 entity.world.load().send_entity_status(
                     entity,
                     EntityStatus::GuardianAttackSound,
-                    ActorEventID::None,
+                    ActorEventID::GuardianAttackSound,
                 );
             }
         } else if self.attack_time >= duration {
