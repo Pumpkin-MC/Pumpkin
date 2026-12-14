@@ -8,6 +8,7 @@ use crate::{
     server::Server,
 };
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -585,7 +586,7 @@ mod tests {
         use pumpkin_nbt::compound::NbtCompound;
 
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let new_cloud = || {
             AreaEffectCloudEntity::new(Entity::new(

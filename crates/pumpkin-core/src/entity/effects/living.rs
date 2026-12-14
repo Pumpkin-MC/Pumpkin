@@ -697,7 +697,7 @@ impl LivingEntity {
                 );
             }
 
-            let mut touched_attrs: Vec<pumpkin_data::attributes::Attributes> = Vec::new();
+            let mut touched_attrs: Vec<Attributes> = Vec::new();
             for m in effect.effect_type.attribute_modifiers {
                 if !touched_attrs.iter().any(|a| a.id == m.attribute.id) {
                     touched_attrs.push(m.attribute.clone());
@@ -705,10 +705,10 @@ impl LivingEntity {
             }
             let touches_max_health = touched_attrs
                 .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_HEALTH.id);
+                .any(|a| a.id == Attributes::MAX_HEALTH.id);
             let touches_max_absorption = touched_attrs
                 .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_ABSORPTION.id);
+                .any(|a| a.id == Attributes::MAX_ABSORPTION.id);
 
             if touches_max_health {
                 let max_health = self.get_max_health();
@@ -732,7 +732,7 @@ impl LivingEntity {
         let bedrock_event = if added {
             CMobEffect::EVENT_ADD
         } else {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
+            CMobEffect::EVENT_MODIFY
         };
         let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
             self.entity.entity_id,
@@ -758,7 +758,7 @@ impl LivingEntity {
             self.entity.entity_id,
             effect,
             false,
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
+            CMobEffect::EVENT_MODIFY,
         );
         self.for_self_and_passengers(|player| match &be_packet {
             Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
@@ -767,7 +767,7 @@ impl LivingEntity {
     }
 
     /// The players vanilla sends effect packets to: the entity itself and its passengers.
-    fn for_self_and_passengers(&self, mut send: impl FnMut(&crate::entity::player::Player)) {
+    fn for_self_and_passengers(&self, mut send: impl FnMut(&Player)) {
         if let Some(player) = self
             .entity
             .world
@@ -791,7 +791,7 @@ impl LivingEntity {
     }
 
     /// Vanilla `PlayerList.sendActiveEffects`: every effect of this entity, to `player`.
-    pub fn send_active_effects_to(&self, player: &crate::entity::player::Player) {
+    pub fn send_active_effects_to(&self, player: &Player) {
         // Copied out, so nothing that runs while sending waits on the lock.
         let effects: Vec<Effect> = self
             .active_effects
@@ -805,7 +805,7 @@ impl LivingEntity {
                 self.entity.entity_id,
                 effect,
                 false,
-                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                CMobEffect::EVENT_ADD,
             );
             match &be_packet {
                 Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
@@ -909,7 +909,7 @@ impl LivingEntity {
         }
 
         // Vanilla `onEffectsRemoved`: the entity's own player and its passengers.
-        let je_packet = pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
+        let je_packet = CRemoveMobEffect::new(
             self.entity.entity_id.into(),
             pumpkin_protocol::codec::var_int::VarInt(i32::from(effect_type.id)),
         );
@@ -1297,14 +1297,12 @@ mod tests {
 
     struct Listener<F>(F);
 
-    impl<E: crate::plugin::Payload, F: Fn(&mut E) + Send + Sync> crate::plugin::EventRwHandler<E>
-        for Listener<F>
-    {
+    impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
         fn handle<'a>(
             &'a self,
-            _server: &'a std::sync::Arc<crate::server::Server>,
+            _server: &'a std::sync::Arc<Server>,
             event: &'a mut E,
-        ) -> crate::plugin::BoxFuture<'a, ()> {
+        ) -> BoxFuture<'a, ()> {
             Box::pin(async move { (self.0)(event) })
         }
     }
@@ -1476,7 +1474,7 @@ mod tests {
     #[test]
     fn regeneration_particle_metadata_uses_vanilla_argb_color() {
         let effect = Effect::new(&StatusEffect::REGENERATION, 200, 0);
-        let metadata = pumpkin_protocol::java::client::play::Metadata::new(
+        let metadata = Metadata::new(
             tracked_data::living_entity::EFFECT_PARTICLES,
             EffectParticles(vec![EffectParticle::from_effect(&effect)]),
         );

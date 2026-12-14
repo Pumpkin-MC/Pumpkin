@@ -598,8 +598,8 @@ mod tests {
             4799
         );
         living.add_effect(
-            pumpkin_data::potion::Effect::new(&StatusEffect::BREATH_OF_THE_NAUTILUS, 100, 0),
-            crate::plugin::api::events::entity::EffectCause::Unknown,
+            Effect::new(&StatusEffect::BREATH_OF_THE_NAUTILUS, 100, 0),
+            EffectCause::Unknown,
         );
         dolphin.base_tick();
         assert_eq!(
@@ -607,8 +607,8 @@ mod tests {
             4799
         );
         living.add_effect(
-            pumpkin_data::potion::Effect::new(&StatusEffect::WATER_BREATHING, 100, 0),
-            crate::plugin::api::events::entity::EffectCause::Unknown,
+            Effect::new(&StatusEffect::WATER_BREATHING, 100, 0),
+            EffectCause::Unknown,
         );
         dolphin.base_tick();
         assert_eq!(

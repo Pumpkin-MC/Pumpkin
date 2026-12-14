@@ -171,6 +171,7 @@ mod tests {
     use super::{
         poison::PoisonMobEffect, regeneration::RegenerationMobEffect, wither::WitherMobEffect,
     };
+    use pumpkin_data::effect::StatusEffect;
     #[test]
     fn mob_effects_are_found_by_id() {
         for &(effect_type, mob_effect) in super::MOB_EFFECTS {

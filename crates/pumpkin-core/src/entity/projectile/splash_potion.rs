@@ -12,6 +12,7 @@ use crate::{
 use pumpkin_data::block_properties::{
     CampfireLikeProperties, CandleCakeProperties, CandleLikeProperties,
 };
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};

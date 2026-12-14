@@ -3756,7 +3756,7 @@ impl LivingEntity {
         }
 
         for (effect_type, amplifier) in hurt_effects {
-            if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type) {
+            if let Some(mob_effect) = get_mob_effect(effect_type) {
                 mob_effect.on_mob_hurt(self, amplifier, &damage_type, amount);
             }
         }
@@ -4293,12 +4293,10 @@ impl LivingEntity {
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
             // A player drinker is both source and owner, so harming deals indirect magic.
-            let drinker = caller
-                .get_player()
-                .map(|_| crate::entity::effects::EffectSource {
-                    direct: caller,
-                    owner: Some(caller),
-                });
+            let drinker = caller.get_player().map(|_| EffectSource {
+                direct: caller,
+                owner: Some(caller),
+            });
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,

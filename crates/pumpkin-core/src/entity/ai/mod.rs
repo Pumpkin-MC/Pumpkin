@@ -56,9 +56,9 @@ pub(crate) mod test_support {
 
     /// A living entity of `entity_type` at the spawn, not added to the world.
     pub fn living(world: &Arc<World>, entity_type: &'static EntityType) -> LivingEntity {
-        crate::entity::living::LivingEntity::new(crate::entity::Entity::new(
+        crate::entity::living::LivingEntity::new(Entity::new(
             world.clone(),
-            pumpkin_util::math::vector3::Vector3::new(0.5, 64.0, 0.5),
+            Vector3::new(0.5, 64.0, 0.5),
             entity_type,
         ))
     }
