@@ -2010,30 +2010,57 @@ impl Player {
                 AttackType::Sweeping => {
                     combat::spawn_sweep_particle(attacker_entity, &world);
 
-                    // Sweeping edge is a modifier of this attribute.
+                    // Vanilla `Player.doSweepAttack`; sweeping edge is a modifier of the ratio.
                     let sweep_damage = (self
                         .living_entity
                         .get_attribute_value(&Attributes::SWEEPING_DAMAGE_RATIO)
                         as f32)
-                        .mul_add(damage as f32, 1.0);
-
-                    let search_box = BoundingBox::new(
-                        Vector3::new(pos.x - 1.0, pos.y - 0.5, pos.z - 1.0),
-                        Vector3::new(pos.x + 1.0, pos.y + 0.5, pos.z + 1.0),
-                    );
-                    let victims = world.get_all_at_box(&search_box);
-                    for other_victim in victims {
-                        if other_victim.get_entity().entity_id != victim_entity.entity_id
-                            && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                            && other_victim.damage_with_context(
-                                other_victim.as_ref(),
-                                sweep_damage,
-                                DamageType::PLAYER_ATTACK,
-                                None,
-                                Some(self),
-                                Some(self),
-                            )
+                        .mul_add(base_damage as f32, 1.0);
+                    let search_box = victim_entity.bounding_box.load().expand(1.0, 0.25, 1.0);
+                    let attacker_pos = attacker_entity.pos.load();
+                    for other_victim in world.get_all_at_box(&search_box) {
+                        let other = other_victim.get_entity();
+                        if other.entity_id == victim_entity.entity_id
+                            || other.entity_id == attacker_entity.entity_id
+                            || other_victim.get_living_entity().is_none()
+                            || attacker_entity.is_allied_to(other_victim.as_ref())
+                            || other_victim
+                                .cast_any()
+                                .downcast_ref::<crate::entity::decoration::armor_stand::ArmorStandEntity>()
+                                .is_some_and(crate::entity::decoration::armor_stand::ArmorStandEntity::is_marker)
+                            || attacker_pos.squared_distance_to_vec(&other.pos.load()) >= 9.0
                         {
+                            continue;
+                        }
+                        let mut enchanted = 0.0;
+                        if let Some(enchantments) =
+                            item_stack.get_data_component::<EnchantmentsImpl>()
+                        {
+                            for (enchantment, level) in enchantments.enchantment.iter() {
+                                enchantment.modify_damage_against(
+                                    *level,
+                                    &mut enchanted,
+                                    Some(other.entity_type),
+                                );
+                            }
+                        }
+                        let damage = (sweep_damage + enchanted as f32)
+                            * attack_cooldown_progress as f32;
+                        if other_victim.damage_with_context(
+                            other_victim.as_ref(),
+                            damage,
+                            DamageType::PLAYER_ATTACK,
+                            None,
+                            Some(self),
+                            Some(self),
+                        ) {
+                            // Vanilla knocks each back by 0.4; `handle_knockback` halves.
+                            combat::handle_knockback(
+                                attacker_entity,
+                                other_victim.as_ref(),
+                                0.8,
+                                damage,
+                            );
                             crate::enchantment::EnchantmentHelper::on_post_attack(
                                 self,
                                 other_victim.as_ref(),
@@ -7023,17 +7050,7 @@ impl Player {
     }
 
     pub fn send_active_effects(&self) {
-        let effects: Vec<_> = self
-            .living_entity
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
-        for effect in &effects {
-            self.send_effect(effect);
-        }
+        self.living_entity.send_active_effects_to(self);
     }
 
     /**
@@ -7053,7 +7070,6 @@ impl Player {
         }
     }
 
-    /// The removal packet reaches the player through the world broadcast.
     pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
         self.living_entity.remove_effect(effect_type, cause)
     }
@@ -8705,13 +8721,19 @@ impl EntityBase for Player {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
-        let ticks = if entity.invulnerable.load(Ordering::Relaxed) {
-            1
-        } else {
-            ticks
-        };
-        if entity.fire_ticks.load(Ordering::Relaxed) < ticks as i32 {
-            entity.fire_ticks.store(ticks as i32, Ordering::Relaxed);
+        // Vanilla `LivingEntity.igniteForTicks`, then `Player.setRemainingFireTicks`.
+        let ticks = (f64::from(ticks)
+            * self
+                .living_entity
+                .get_attribute_value(&Attributes::BURNING_TIME))
+        .ceil() as i32;
+        if entity.fire_ticks.load(Ordering::Relaxed) < ticks {
+            let ticks = if entity.invulnerable.load(Ordering::Relaxed) {
+                ticks.min(1)
+            } else {
+                ticks
+            };
+            entity.fire_ticks.store(ticks, Ordering::Relaxed);
         }
     }
 

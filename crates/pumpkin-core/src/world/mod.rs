@@ -1161,23 +1161,6 @@ impl World {
         self.broadcast_entity_event(entity, java_status, bedrock_status);
     }
 
-    pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
-        let je_packet =
-            CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
-        match crate::entity::effects::bedrock_remove_effect_packet(entity.entity_id, effect_type) {
-            Some(be_packet) => {
-                self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
-            }
-            None => {
-                if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
-                    tracked.send_to_tracking_players_and_self(&je_packet, self);
-                } else if let Some(player) = self.get_player_by_id(entity.entity_id) {
-                    player.try_send_client_packet(&je_packet);
-                }
-            }
-        }
-    }
-
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, entity: &Entity, packet: &P) {
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players(packet, self);
@@ -5293,6 +5276,10 @@ impl World {
         // The dead player is removed as killed.
         if !alive {
             player.living_entity.trigger_on_death_mob_effects();
+            player.living_entity.clear_attribute_modifiers();
+            player
+                .living_entity
+                .send_current_equipment_attribute_modifiers();
         }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();

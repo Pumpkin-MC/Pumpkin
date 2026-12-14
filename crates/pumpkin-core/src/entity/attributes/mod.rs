@@ -68,12 +68,14 @@ pub const fn attribute_modifier_slot_matches(
         AttributeModifierSlot::Legs => matches!(equipment_slot, EquipmentSlot::Legs(_)),
         AttributeModifierSlot::Chest => matches!(equipment_slot, EquipmentSlot::Chest(_)),
         AttributeModifierSlot::Head => matches!(equipment_slot, EquipmentSlot::Head(_)),
+        // Vanilla `EquipmentSlot.isArmor` includes the body slot.
         AttributeModifierSlot::Armor => matches!(
             equipment_slot,
             EquipmentSlot::Feet(_)
                 | EquipmentSlot::Legs(_)
                 | EquipmentSlot::Chest(_)
                 | EquipmentSlot::Head(_)
+                | EquipmentSlot::Body(_)
         ),
         AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
         AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),

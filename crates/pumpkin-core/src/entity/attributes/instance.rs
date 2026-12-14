@@ -40,24 +40,17 @@ impl AttributeInstance {
         self.synced.store(true, Ordering::Relaxed);
     }
 
+    /// Vanilla `AttributeInstance.calculateValue`, in its order of operations.
     fn calculate_raw_value(&self) -> f64 {
-        let mut value = self.base_value;
-
-        let mut add_sum = 0.0;
-        let mut mul_base = 0.0;
-        let mut mul_total = 1.0;
-        for m in &self.modifiers {
-            match m.operation {
-                ModifierOperation::Add => add_sum += m.amount,
-                ModifierOperation::MultiplyBase => mul_base += m.amount,
-                ModifierOperation::MultiplyTotal => mul_total *= 1.0 + m.amount,
-            }
-        }
-
-        value += add_sum;
-        value *= 1.0 + mul_base;
-        value *= mul_total;
-        value
+        let of = |operation| {
+            self.modifiers
+                .iter()
+                .filter(move |m| m.operation == operation)
+                .map(|m| m.amount)
+        };
+        let base = of(ModifierOperation::Add).fold(self.base_value, |base, amount| base + amount);
+        let value = of(ModifierOperation::MultiplyBase).fold(base, |value, amount| value + base * amount);
+        of(ModifierOperation::MultiplyTotal).fold(value, |value, amount| value * (1.0 + amount))
     }
 
     /// Computes and caches the attribute value clamped to `attribute.min_value..=attribute.max_value`

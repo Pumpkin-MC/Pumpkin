@@ -573,11 +573,14 @@ impl LivingEntity {
             added,
             bedrock_event,
         );
-        let chunk_pos = self.entity.chunk_pos.load();
-        let world = self.entity.world.load();
-        match &be_packet {
-            Some(be_packet) => world.broadcast_to_chunk_editioned(chunk_pos, &je_packet, be_packet),
-            None => world.broadcast_to_chunk(chunk_pos, &je_packet),
+        self.for_self_and_passengers(|player| match &be_packet {
+            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
+            None => player.try_send_client_packet(&je_packet),
+        });
+        // Bedrock viewers keep getting other entities' effects.
+        if let Some(be_packet) = &be_packet {
+            let world = self.entity.world.load();
+            world.broadcast_to_chunk_bedrock(self.entity.chunk_pos.load(), be_packet);
         }
     }
 
@@ -590,10 +593,14 @@ impl LivingEntity {
             false,
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
         );
-        let send = |player: &crate::entity::player::Player| match &be_packet {
+        self.for_self_and_passengers(|player| match &be_packet {
             Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
             None => player.try_send_client_packet(&je_packet),
-        };
+        });
+    }
+
+    /// The players vanilla sends effect packets to: the entity itself and its passengers.
+    fn for_self_and_passengers(&self, mut send: impl FnMut(&crate::entity::player::Player)) {
         if let Some(player) = self
             .entity
             .world
@@ -611,6 +618,29 @@ impl LivingEntity {
         for passenger in passengers {
             if let Some(player) = passenger.get_player() {
                 send(player);
+            }
+        }
+    }
+
+    /// Vanilla `PlayerList.sendActiveEffects`: every effect of this entity, to `player`.
+    pub fn send_active_effects_to(&self, player: &crate::entity::player::Player) {
+        let effects: Vec<Effect> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for effect in &effects {
+            let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
+                self.entity.entity_id,
+                effect,
+                false,
+                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            );
+            match &be_packet {
+                Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
+                None => player.try_send_client_packet(&je_packet),
             }
         }
     }
@@ -688,10 +718,23 @@ impl LivingEntity {
             return false;
         }
 
-        self.entity
-            .world
-            .load()
-            .send_remove_mob_effect(&self.entity, effect_type);
+        // Vanilla `onEffectsRemoved`: the entity's own player and its passengers.
+        let je_packet = pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
+            self.entity.entity_id.into(),
+            pumpkin_protocol::codec::var_int::VarInt(i32::from(effect_type.id)),
+        );
+        let be_packet =
+            crate::entity::effects::bedrock_remove_effect_packet(self.entity.entity_id, effect_type);
+        self.for_self_and_passengers(|player| match &be_packet {
+            Some(be_packet) => player.try_enqueue_packet_editioned(&je_packet, be_packet),
+            None => player.try_send_client_packet(&je_packet),
+        });
+        if let Some(be_packet) = &be_packet {
+            self.entity
+                .world
+                .load()
+                .send_to_tracking_players_bedrock(&self.entity, be_packet);
+        }
 
         for m in effect_type.attribute_modifiers {
             self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);

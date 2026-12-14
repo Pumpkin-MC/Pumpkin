@@ -29,7 +29,7 @@ impl LivingEntity {
     /// Vanilla `updateFrozenEffectMovementSpeedPenalty`: slower the more frozen.
     pub fn update_frozen_effect_movement_speed_penalty(&self) {
         let slow = (self.entity.get_frozen_ticks() > 0)
-            .then(|| POWDER_SNOW_SLOW.amount * f64::from(self.entity.percent_frozen()));
+            .then(|| f64::from(POWDER_SNOW_SLOW.amount as f32 * self.entity.percent_frozen()));
         self.toggle_modifier_amount(&POWDER_SNOW_SLOW, slow, AttributeCause::Freeze);
     }
 }

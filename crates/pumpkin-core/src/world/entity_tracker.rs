@@ -959,19 +959,7 @@ impl TrackedEntity {
                             self.enqueue_java_pairing(client, viewer, data, None);
                         }
                     }
-                    if let Ok(effects) = living.active_effects.try_lock() {
-                        for effect in effects.values() {
-                            let (packet, _) = crate::entity::effects::effect_update_packets(
-                                self.entity_id,
-                                effect,
-                                false,
-                                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                            );
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                self.enqueue_java_pairing(client, viewer, data, None);
-                            }
-                        }
-                    }
+                    // Vanilla `ServerEntity.sendPairingData` sends no effects.
                 }
                 ClientPlatform::Bedrock(client) => {
                     self.send_bedrock_equipment(viewer, client, living);

@@ -1122,11 +1122,18 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
         // Vanilla `LivingEntity.igniteForTicks`: scaled by `burning_time`, e.g. fire protection.
-        let ticks = self.get_living_entity().map_or(ticks, |living| {
-            (f64::from(ticks)
-                * living.get_attribute_value(&pumpkin_data::attributes::Attributes::BURNING_TIME))
-            .ceil() as u32
+        let burning_time = |living: &LivingEntity| {
+            living.get_attribute_value(&pumpkin_data::attributes::Attributes::BURNING_TIME)
+        };
+        // A plain `Entity` caller is resolved to its living entity, if it is one.
+        let burning_time = self.get_living_entity().map(burning_time).or_else(|| {
+            entity
+                .world
+                .load()
+                .get_entity_by_id(entity.entity_id)
+                .and_then(|base| base.get_living_entity().map(burning_time))
         });
+        let ticks = burning_time.map_or(ticks, |scale| (f64::from(ticks) * scale).ceil() as u32);
         let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
             entity.entity_id,
             ticks as f32 / 20.0,
@@ -6683,6 +6690,13 @@ impl Entity {
             &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
             &be_link,
         );
+
+        // Vanilla `ServerPlayer.startRiding` sends a living vehicle's effects.
+        if let Some(player) = passenger.get_player()
+            && let Some(living) = vehicle.get_living_entity()
+        {
+            living.send_active_effects_to(player);
+        }
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
         true

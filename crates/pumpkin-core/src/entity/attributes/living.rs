@@ -49,16 +49,59 @@ impl LivingEntity {
         self.apply_and_send_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
     }
 
+    /// Every slot, like vanilla `collectEquipmentChanges`: empty slots still holding modifiers
+    /// included, and a player's main hand, which lives in its inventory.
     fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
-        let guard = self
+        let mut stacks: Vec<(EquipmentSlot, ItemStack)> = self
             .entity_equipment
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .equipment
             .iter()
             .map(|(slot, stack)| (slot.clone(), stack.clone()))
-            .collect()
+            .collect();
+        if let Some(player) = self
+            .entity
+            .world
+            .load()
+            .get_player_by_id(self.entity.entity_id)
+        {
+            stacks.retain(|(slot, _)| !matches!(slot, EquipmentSlot::MainHand(_)));
+            stacks.push((EquipmentSlot::MAIN_HAND, player.inventory.held_item()));
+        }
+        let tracked: Vec<EquipmentSlot> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        for slot in tracked {
+            if !stacks.iter().any(|(held, _)| *held == slot) {
+                stacks.push((slot, ItemStack::EMPTY.clone()));
+            }
+        }
+        stacks
+    }
+
+    /// Vanilla respawn builds a fresh player keeping only base values: every modifier goes.
+    pub fn clear_attribute_modifiers(&self) {
+        self.equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        for instance in self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values_mut()
+        {
+            instance.permanent_modifiers.clear();
+            if !instance.modifiers.is_empty() {
+                instance.modifiers.clear();
+                instance.mark_dirty();
+            }
+        }
     }
 
     /// Vanilla `ItemStack.forEachModifier`: the item's own modifiers, then its enchantments'.
@@ -272,7 +315,12 @@ impl LivingEntity {
         self.attributes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(attribute.id, AttributeInstance::new(base));
+            .insert(attribute.id, {
+                let instance = AttributeInstance::new(base);
+                // Health and absorption get clamped like after any other change.
+                instance.mark_dirty();
+                instance
+            });
     }
 
     /// Queues every attribute for the next sync, for a client that dropped them.
@@ -430,6 +478,15 @@ impl LivingEntity {
         permanent: bool,
         cause: AttributeCause,
     ) -> bool {
+        // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
+        if !self
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&attribute.id)
+        {
+            return false;
+        }
         let old = self.get_attribute_modifier(attribute, &modifier.id);
         // Re-adding the same modifier changes nothing, so plugins are not asked.
         let unchanged = old.is_some_and(|(amount, operation)| {
