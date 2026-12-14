@@ -133,7 +133,10 @@ impl From<VillagerTradeSet> for DynamicVillagerTradeSet {
 #[derive(Clone, Debug, Deserialize)]
 pub struct TradeCostDefinition {
     pub id: String,
-    #[serde(default = "default_trade_cost_count")]
+    #[serde(
+        default = "default_trade_cost_count",
+        deserialize_with = "deserialize_trade_cost_count"
+    )]
     pub count: ContextIntProvider,
 }
 
@@ -152,6 +155,9 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(default_item_count());
+    }
     let count = value
         .as_f64()
         .and_then(number_to_int)
@@ -185,6 +191,40 @@ const fn default_reputation_discount() -> ContextFloatProvider {
     ContextFloatProvider::Constant(0.0)
 }
 
+// Vanilla's `JsonOps` reports an explicit `null` as an absent key, so an
+// `optionalFieldOf` default applies there. These mirror that for our fields.
+fn deserialize_trade_cost_count<'de, D>(deserializer: D) -> Result<ContextIntProvider, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<ContextIntProvider>::deserialize(deserializer)?
+        .unwrap_or_else(default_trade_cost_count))
+}
+
+fn deserialize_max_uses<'de, D>(deserializer: D) -> Result<ContextIntProvider, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<ContextIntProvider>::deserialize(deserializer)?.unwrap_or_else(default_max_uses))
+}
+
+fn deserialize_xp<'de, D>(deserializer: D) -> Result<ContextIntProvider, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<ContextIntProvider>::deserialize(deserializer)?.unwrap_or_else(default_xp))
+}
+
+fn deserialize_reputation_discount<'de, D>(
+    deserializer: D,
+) -> Result<ContextFloatProvider, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<ContextFloatProvider>::deserialize(deserializer)?
+        .unwrap_or_else(default_reputation_discount))
+}
+
 fn deserialize_one_or_many_values<'de, D>(deserializer: D) -> Result<Vec<Value>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -203,11 +243,18 @@ pub struct VillagerTradeDefinition {
     #[serde(alias = "wants_b", default)]
     pub additional_wants: Option<TradeCostDefinition>,
     pub gives: TradeItemDefinition,
-    #[serde(default = "default_max_uses")]
+    #[serde(
+        default = "default_max_uses",
+        deserialize_with = "deserialize_max_uses"
+    )]
     pub max_uses: ContextIntProvider,
-    #[serde(default = "default_xp")]
+    #[serde(default = "default_xp", deserialize_with = "deserialize_xp")]
     pub xp: ContextIntProvider,
-    #[serde(alias = "price_multiplier", default = "default_reputation_discount")]
+    #[serde(
+        alias = "price_multiplier",
+        default = "default_reputation_discount",
+        deserialize_with = "deserialize_reputation_discount"
+    )]
     pub reputation_discount: ContextFloatProvider,
     #[serde(
         default,
@@ -963,6 +1010,28 @@ mod tests {
         let trade = reg.resolve_trade_definition("test:defaults").unwrap();
         let mut rng = StdRng::seed_from_u64(0);
         assert_eq!(trade.wants.count.get_int(&mut rng), 1);
+        assert_eq!(trade.max_uses.get_int(&mut rng), 4);
+        assert_eq!(trade.xp.get_int(&mut rng), 1);
+        assert_eq!(trade.price_multiplier.get_float(&mut rng), 0.0);
+    }
+
+    #[test]
+    fn explicit_null_fields_use_the_codec_defaults() {
+        let json = r#"{
+            "wants": { "id": "minecraft:emerald", "count": null },
+            "gives": { "id": "minecraft:bread", "count": null },
+            "max_uses": null,
+            "xp": null,
+            "reputation_discount": null
+        }"#;
+        let def: VillagerTradeDefinition = serde_json::from_str(json).unwrap();
+        let mut reg = TradeRegistry::new();
+        reg.trades.insert("test:nulls".to_string(), def);
+
+        let trade = reg.resolve_trade_definition("test:nulls").unwrap();
+        let mut rng = StdRng::seed_from_u64(0);
+        assert_eq!(trade.wants.count.get_int(&mut rng), 1);
+        assert_eq!(trade.gives.count, 1);
         assert_eq!(trade.max_uses.get_int(&mut rng), 4);
         assert_eq!(trade.xp.get_int(&mut rng), 1);
         assert_eq!(trade.price_multiplier.get_float(&mut rng), 0.0);
