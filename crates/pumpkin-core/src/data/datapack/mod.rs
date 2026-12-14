@@ -1566,14 +1566,14 @@ impl DatapackManager {
                 "vanilla".to_string(),
                 "vanilla".to_string(),
                 "The default data pack".to_string(),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if Self::is_embedded_pack(resolved_name) {
             (
                 resolved_name.to_owned(),
                 resolved_name.to_owned(),
                 format!("Embedded datapack: {resolved_name}"),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
             let pack_path = server
@@ -2333,6 +2333,19 @@ pub fn merge_damage_type_entries<S: std::hash::BuildHasher>(
     merged
 }
 
+fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let mut json = fs::read_to_string(path)?;
+    strip_json_bom(&mut json);
+    Ok(json)
+}
+
+// Gson's `JsonReader` skips one leading byte order mark.
+fn strip_json_bom(json: &mut String) {
+    if json.starts_with('\u{feff}') {
+        json.remove(0);
+    }
+}
+
 /// Vanilla `PackSource` of the packs a world can select.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PackSource {
@@ -2611,10 +2624,9 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
             "pack.mcmeta is larger than {MAX_PACK_MCMETA_BYTES} bytes"
         )));
     }
-    // Gson's `JsonReader` skips a leading byte order mark.
-    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
-    let meta: serde_json::Value =
-        serde_json::from_str(content).map_err(|error| PackMetaError::Invalid(error.to_string()))?;
+    strip_json_bom(&mut content);
+    let meta: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| PackMetaError::Invalid(error.to_string()))?;
     let meta = meta
         .as_object()
         .ok_or_else(|| PackMetaError::Invalid("pack.mcmeta is not a JSON object".to_owned()))?;
@@ -2668,7 +2680,7 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
 
 fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
     let mcmeta_path = pack_path.join("pack.mcmeta");
-    if let Ok(content) = fs::read_to_string(mcmeta_path)
+    if let Ok(content) = read_json_file(mcmeta_path)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
     {
         let pack = val.get("pack");
@@ -2686,7 +2698,8 @@ fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
                     .or_else(|| p.get("min_format"))
             })
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(61) as u32;
+            .unwrap_or(pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u64)
+            as u32;
 
         let mut known_packs = Vec::new();
         let parse_item = |item: &serde_json::Value| -> Option<KnownPackData> {
@@ -2759,7 +2772,7 @@ fn load_recipes_recursive(
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            if let Ok(content) = fs::read_to_string(&path)
+            if let Ok(content) = read_json_file(&path)
                 && let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content)
             {
                 all_recipes.push(recipe);
@@ -3450,13 +3463,13 @@ mod tests {
         };
 
         let counts = super::load_pack_contents(&datapack_path, &mut acc);
-        assert_eq!(counts.recipes, 2042, "all vanilla recipes must load");
+        assert_eq!(counts.recipes, 2107, "all vanilla recipes must load");
         assert_eq!(
-            counts.loot_tables, 1447,
+            counts.loot_tables, 1473,
             "all vanilla loot tables must load"
         );
         assert_eq!(
-            counts.advancements, 1866,
+            counts.advancements, 1919,
             "all vanilla advancements must load"
         );
         assert_eq!(counts.structures, 1511, "all vanilla structures must load");

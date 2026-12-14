@@ -1,5 +1,6 @@
+use crate::command::CommandSource;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
-use crate::command::argument_types::argument_type::JavaClientArgumentType;
+use crate::command::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
 use crate::command::argument_types::client_parsed::{ClientParsed, WordArgumentType};
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
@@ -12,9 +13,12 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::string_reader::StringReader;
+use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::world::scoreboard::{
     Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
 };
+use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::RenderType;
@@ -28,6 +32,7 @@ const PERMISSION: &str = "minecraft:command.scoreboard";
 const ARG_OBJECTIVE: &str = "objective";
 const ARG_CRITERION: &str = "criteria";
 const ARG_DISPLAY_NAME: &str = "displayName";
+const ARG_SLOT: &str = "slot";
 const ARG_TARGETS: &str = "targets";
 const ARG_SCORE: &str = "score";
 const ARG_OPERATION: &str = "operation";
@@ -53,6 +58,135 @@ const FAILED_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
 );
+
+const INVALID_DISPLAY_SLOT: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
+    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
+);
+
+const DISPLAY_SLOT_ALREADY_EMPTY: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+);
+
+const DISPLAY_SLOT_ALREADY_SET: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+);
+
+const DISPLAY_SLOTS: &[(&str, ScoreboardDisplaySlot)] = &[
+    ("list", ScoreboardDisplaySlot::List),
+    ("sidebar", ScoreboardDisplaySlot::Sidebar),
+    ("below_name", ScoreboardDisplaySlot::BelowName),
+    ("sidebar.team.black", ScoreboardDisplaySlot::TeamBlack),
+    (
+        "sidebar.team.dark_blue",
+        ScoreboardDisplaySlot::TeamDarkBlue,
+    ),
+    (
+        "sidebar.team.dark_green",
+        ScoreboardDisplaySlot::TeamDarkGreen,
+    ),
+    (
+        "sidebar.team.dark_aqua",
+        ScoreboardDisplaySlot::TeamDarkAqua,
+    ),
+    ("sidebar.team.dark_red", ScoreboardDisplaySlot::TeamDarkRed),
+    (
+        "sidebar.team.dark_purple",
+        ScoreboardDisplaySlot::TeamDarkPurple,
+    ),
+    ("sidebar.team.gold", ScoreboardDisplaySlot::TeamGold),
+    ("sidebar.team.gray", ScoreboardDisplaySlot::TeamGray),
+    (
+        "sidebar.team.dark_gray",
+        ScoreboardDisplaySlot::TeamDarkGray,
+    ),
+    ("sidebar.team.blue", ScoreboardDisplaySlot::TeamBlue),
+    ("sidebar.team.green", ScoreboardDisplaySlot::TeamGreen),
+    ("sidebar.team.aqua", ScoreboardDisplaySlot::TeamAqua),
+    ("sidebar.team.red", ScoreboardDisplaySlot::TeamRed),
+    (
+        "sidebar.team.light_purple",
+        ScoreboardDisplaySlot::TeamLightPurple,
+    ),
+    ("sidebar.team.yellow", ScoreboardDisplaySlot::TeamYellow),
+    ("sidebar.team.white", ScoreboardDisplaySlot::TeamWhite),
+];
+
+struct ScoreboardSlotArgument;
+
+impl ArgumentType<CommandSource> for ScoreboardSlotArgument {
+    type Item = (&'static str, ScoreboardDisplaySlot);
+
+    fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+        let name = reader.read_unquoted_string();
+        DISPLAY_SLOTS
+            .iter()
+            .copied()
+            .find(|(slot, _)| *slot == name)
+            .ok_or_else(|| INVALID_DISPLAY_SLOT.create(reader, TextComponent::text(name)))
+    }
+
+    fn client_side_parser(&self) -> JavaClientArgumentType {
+        JavaClientArgumentType::ScoreboardSlot
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> Suggestions {
+        for &(slot, _) in DISPLAY_SLOTS {
+            builder = builder.filter_and_suggest_one(slot);
+        }
+        builder.build()
+    }
+}
+
+struct ObjectivesSetDisplayExecutor {
+    has_objective: bool,
+}
+
+impl CommandExecutor for ObjectivesSetDisplayExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let &(slot_name, slot) = context.get_argument::<(&str, ScoreboardDisplaySlot)>(ARG_SLOT)?;
+        let world = context.world();
+        let mut scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot_name = TextComponent::text(slot_name);
+
+        let (objective, feedback) = if self.has_objective {
+            let name = ObjectiveArgumentType::get(context, ARG_OBJECTIVE)?;
+            let objective = ObjectiveArgumentType::objective_or_error(&scoreboard, name)?;
+            if scoreboard.get_display_objective(slot) == Some(name) {
+                return Err(DISPLAY_SLOT_ALREADY_SET.create_without_context());
+            }
+            let key = translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_SET;
+            (
+                Some(name),
+                TextComponent::translate_cross(
+                    key,
+                    key,
+                    [slot_name, objective.display_name.clone()],
+                ),
+            )
+        } else {
+            if scoreboard.get_display_objective(slot).is_none() {
+                return Err(DISPLAY_SLOT_ALREADY_EMPTY.create_without_context());
+            }
+            let key = translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_CLEARED;
+            (None, TextComponent::translate_cross(key, key, [slot_name]))
+        };
+
+        scoreboard.set_display_objective(world, slot, objective);
+        drop(scoreboard);
+        context.source.send_feedback(feedback, true);
+        Ok(0)
+    }
+}
 
 struct ObjectivesAddExecutor {
     has_display_name: bool,
@@ -652,6 +786,19 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                         literal("remove").then(
                             argument(ARG_OBJECTIVE, ObjectiveArgumentType)
                                 .executes(ObjectivesRemoveExecutor),
+                        ),
+                    )
+                    .then(
+                        literal("setdisplay").then(
+                            argument(ARG_SLOT, ScoreboardSlotArgument)
+                                .executes(ObjectivesSetDisplayExecutor {
+                                    has_objective: false,
+                                })
+                                .then(argument(ARG_OBJECTIVE, ObjectiveArgumentType).executes(
+                                    ObjectivesSetDisplayExecutor {
+                                        has_objective: true,
+                                    },
+                                )),
                         ),
                     ),
             )

@@ -136,6 +136,7 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
     player.teleport(start, None, None, other_world.clone());
 
     let destination_world = other_world.clone();
+    let disconnected = player.clone();
     test.start_sequence()
         .then_wait_until(move |test| {
             let player = player.clone();
@@ -146,7 +147,8 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
                     Arc::ptr_eq(&player.world(), &destination_world)
                         && player.position() == start
                         && world.get_player_by_id(player_id).is_none()
-                        && destination_world.get_player_by_id(player_id).is_some(),
+                        && destination_world.get_player_by_id(player_id).is_some()
+                        && !player.get_entity().is_removed(),
                     "Simulated player did not teleport to the destination world",
                 )
             }
@@ -154,11 +156,16 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
         .then_execute(move |test| {
             let simulated_player = simulated_player.clone();
             let other_world = other_world.clone();
+            let disconnected = disconnected.clone();
             async move {
                 simulated_player.disconnect().await?;
                 test.assert_true(
                     other_world.get_player_by_id(player_id).is_none(),
                     "Simulated player remained in the destination world after disconnect",
+                )?;
+                test.assert_true(
+                    disconnected.get_entity().is_removed(),
+                    "Simulated player was not marked as removed after disconnect",
                 )
             }
         })
@@ -214,6 +221,70 @@ pub(super) async fn test_simulated_player_actions(test: GameTestContext) -> Game
         !simulated_player.is_sprinting(),
         "Stopping sprint did not update player state",
     )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_simulated_player_slot_change_stops_item_use(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    test.build_floor(3, 3, &Block::STONE).await?;
+    let simulated_player = test
+        .spawn_simulated_player(
+            "SlotChangeTester",
+            Vector3::new(1.5, 1.0, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = server_world(&test)?
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    let active_hand = || {
+        *player
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+
+    let potion = ItemStack::new(1, &Item::POTION);
+    let duration = potion.get_max_use_time();
+    test.assert_true(duration > 0, "A potion cannot be used")?;
+
+    simulated_player.set_selected_hotbar_slot(0)?;
+    simulated_player.set_held_item(Hand::Right, potion.clone())?;
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, potion.clone(), duration);
+    test.assert_true(
+        active_hand() == Some(Hand::Right),
+        "Main hand item use did not start",
+    )?;
+
+    simulated_player.set_selected_hotbar_slot(0)?;
+    test.assert_true(
+        active_hand() == Some(Hand::Right),
+        "Selecting the same slot stopped the item use",
+    )?;
+
+    simulated_player.set_selected_hotbar_slot(1)?;
+    test.assert_true(
+        active_hand().is_none(),
+        "Changing the slot did not stop the main hand item use",
+    )?;
+
+    simulated_player.set_selected_hotbar_slot(0)?;
+    simulated_player.set_held_item(Hand::Left, potion.clone())?;
+    player
+        .living_entity
+        .set_active_hand(Hand::Left, potion, duration);
+    simulated_player.set_selected_hotbar_slot(1)?;
+    test.assert_true(
+        active_hand() == Some(Hand::Left),
+        "Changing the slot stopped the off hand item use",
+    )?;
+
     test.succeed();
     Ok(())
 }

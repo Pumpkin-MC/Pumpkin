@@ -310,9 +310,12 @@ macro_rules! fish_mob_hooks {
             )
         }
 
-        fn check_spawn_obstruction(&self, world: &$crate::world::World) -> bool {
+        fn check_spawn_obstruction(
+            &self,
+            level: &dyn $crate::entity::mob::spawn::SpawnRuleLevel,
+        ) -> bool {
             $crate::entity::passive::water_animal::WaterAnimal::water_animal_spawn_obstruction(
-                self, world,
+                self, level,
             )
         }
 

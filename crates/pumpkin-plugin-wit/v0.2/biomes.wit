@@ -29,6 +29,7 @@ interface biomes {
     frozen-peaks,
     frozen-river,
     grove,
+    ice-caves,
     ice-spikes,
     jagged-peaks,
     jungle,

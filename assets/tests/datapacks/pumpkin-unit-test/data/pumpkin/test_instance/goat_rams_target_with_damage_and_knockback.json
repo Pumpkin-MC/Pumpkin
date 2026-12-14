@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:goat_rams_target_with_damage_and_knockback",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}

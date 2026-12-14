@@ -32,7 +32,7 @@ pub(super) fn damage_source_ignites_tnt(
                 damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE)
                     || damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
             },
-            |projectile| projectile.get_entity().is_on_fire(),
+            EntityBase::is_on_fire,
         )
 }
 

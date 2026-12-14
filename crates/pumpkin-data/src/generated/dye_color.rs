@@ -165,27 +165,6 @@ impl DyeColor {
         }
     }
     #[must_use]
-    pub const fn text_color(&self) -> u32 {
-        match self {
-            Self::White => 16777215u32,
-            Self::Orange => 16738335u32,
-            Self::Magenta => 16711935u32,
-            Self::LightBlue => 10141901u32,
-            Self::Yellow => 16776960u32,
-            Self::Lime => 12582656u32,
-            Self::Pink => 16738740u32,
-            Self::Gray => 8421504u32,
-            Self::LightGray => 13882323u32,
-            Self::Cyan => 65535u32,
-            Self::Purple => 10494192u32,
-            Self::Blue => 255u32,
-            Self::Brown => 9127187u32,
-            Self::Green => 65280u32,
-            Self::Red => 16711680u32,
-            Self::Black => 0u32,
-        }
-    }
-    #[must_use]
     pub const fn by_id(id: u8) -> Option<Self> {
         match id {
             0u8 => Some(Self::White),

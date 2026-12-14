@@ -41,6 +41,7 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 pub mod drowned;
+pub mod frostbite;
 pub mod husk;
 #[allow(clippy::module_inception)]
 pub mod zombie;
@@ -68,10 +69,10 @@ const REINFORCEMENT_PLAYER_DISTANCE: f64 = 7.0;
 const BREAK_DOOR_CHANCE: f32 = 0.1;
 pub const BABY_CHANCE: f32 = 0.05;
 const CHICKEN_JOCKEY_CHANCE: f32 = 0.05;
-const HALLOWEEN_HEAD_CHANCE: f32 = 0.25;
-const JACK_O_LANTERN_CHANCE: f32 = 0.1;
 const DROWNING_AFFLICTION_TICKS: i32 = 600;
 const DROWNING_CONVERSION_TICKS: i32 = 300;
+const FREEZING_AFFLICTION_TICKS: i32 = 140;
+const FREEZING_CONVERSION_TICKS: i32 = 300;
 
 /// Shared state and behaviour of every zombie-family mob.
 pub struct ZombieEntityBase {
@@ -79,6 +80,7 @@ pub struct ZombieEntityBase {
     pub can_break_doors: AtomicBool,
     pub is_baby: AtomicBool,
     drowning: ConversionTracker,
+    freezing: ConversionTracker,
 }
 
 impl ZombieEntityBase {
@@ -122,6 +124,13 @@ impl ZombieEntityBase {
                 DROWNING_AFFLICTION_TICKS,
                 "DrownedConversionTime",
                 DROWNING_CONVERSION_TICKS,
+            ),
+            freezing: ConversionTracker::new(
+                tracked_data::zombie::DATA_FROSTBITE_CONVERSION_ID,
+                "FreezingTime",
+                FREEZING_AFFLICTION_TICKS,
+                "FrostbiteConversionTime",
+                FREEZING_CONVERSION_TICKS,
             ),
         };
         let mob_arc = Arc::new(zombie);
@@ -208,6 +217,30 @@ impl ZombieEntityBase {
     }
 
     #[must_use]
+    pub fn is_freezing_converting(&self) -> bool {
+        self.freezing.is_converting()
+    }
+
+    fn converts_in_water(&self) -> bool {
+        let entity_type = self.mob_entity.living_entity.entity.entity_type;
+        entity_type == &EntityType::ZOMBIE
+            || entity_type == &EntityType::HUSK
+            || entity_type == &EntityType::FROSTBITE
+    }
+
+    fn converts_when_freezing(&self) -> bool {
+        let entity_type = self.mob_entity.living_entity.entity.entity_type;
+        entity_type == &EntityType::ZOMBIE
+            || entity_type == &EntityType::HUSK
+            || entity_type == &EntityType::DROWNED
+    }
+
+    fn is_freezing_for_conversion(&self) -> bool {
+        let living = &self.mob_entity.living_entity;
+        living.entity.is_in_powder_snow() && !living.is_wearing_freeze_immune_wearables()
+    }
+
+    #[must_use]
     pub fn can_hold_item(&self, stack: &ItemStack) -> bool {
         !(stack.item.has_tag(&pumpkin_data::tag::Item::MINECRAFT_EGGS)
             && self.is_baby()
@@ -262,31 +295,7 @@ impl ZombieEntityBase {
             }
         }
 
-        if self
-            .mob_entity
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&EquipmentSlot::HEAD)
-            .is_empty()
-            && is_halloween()
-            && rng.random::<f32>() < HALLOWEEN_HEAD_CHANCE
-        {
-            let head = if rng.random::<f32>() < JACK_O_LANTERN_CHANCE {
-                &Item::JACK_O_LANTERN
-            } else {
-                &Item::CARVED_PUMPKIN
-            };
-            self.mob_entity
-                .set_item_slot(&EquipmentSlot::HEAD, ItemStack::new(1, head));
-            self.mob_entity
-                .living_entity
-                .equipment_drop_chances
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(EquipmentSlot::HEAD, 0.0);
-        }
+        super::equipment::roll_halloween_head(&self.mob_entity, &mut rng);
 
         self.handle_attributes(mob, difficulty_modifier, reason);
         group_data
@@ -397,28 +406,42 @@ impl ZombieEntityBase {
         conversion_sound: WorldEvent,
     ) {
         let afflicted = self.mob_entity.living_entity.entity.is_submerged_in_water();
-        self.drowning.tick(mob, afflicted, || {
-            let world = mob.get_entity().world.load_full();
-            convert_to(
-                mob,
-                converts_to,
-                ConversionParams::single(true, true),
-                |converted| {
-                    if let Some(zombie) = converted.as_zombie() {
-                        let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
-                        zombie.handle_attributes(
-                            converted,
-                            difficulty_modifier,
-                            EntitySpawnReason::Conversion,
-                        );
-                    }
-                    let converted = converted.get_entity();
-                    if !converted.is_silent() {
-                        world.sync_world_event(conversion_sound, converted.block_pos.load(), 0);
-                    }
-                },
+        self.drowning.tick_conversion(
+            mob,
+            afflicted,
+            converts_to,
+            conversion_sound,
+            Self::reroll_conversion_attributes,
+        );
+    }
+
+    /// Converts to `converts_to` after freezing in powder snow long enough.
+    pub fn tick_freezing(
+        &self,
+        mob: &dyn Mob,
+        converts_to: &'static EntityType,
+        conversion_sound: WorldEvent,
+    ) {
+        let afflicted = self.is_freezing_for_conversion();
+        self.freezing.tick_conversion(
+            mob,
+            afflicted,
+            converts_to,
+            conversion_sound,
+            Self::reroll_conversion_attributes,
+        );
+    }
+
+    fn reroll_conversion_attributes(converted: &dyn Mob) {
+        if let Some(zombie) = converted.as_zombie() {
+            let world = converted.get_entity().world.load_full();
+            let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
+            zombie.handle_attributes(
+                converted,
+                difficulty_modifier,
+                EntitySpawnReason::Conversion,
             );
-        });
+        }
     }
 
     /// Hard difficulty can call reinforcements from up to 40 blocks away when hurt.
@@ -478,7 +501,7 @@ impl ZombieEntityBase {
             if !is_spawn_position_ok(&world, &spawn_pos, entity_type)
                 || !check_spawn_rules(
                     entity_type,
-                    &world,
+                    world.as_ref(),
                     &spawn_pos,
                     world.is_thundering(),
                     EntitySpawnReason::Reinforcement,
@@ -591,17 +614,28 @@ impl ZombieEntityBase {
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_bool("IsBaby", self.is_baby());
         nbt.put_bool("CanBreakDoors", self.can_break_doors());
-        self.drowning.write_nbt(
-            nbt,
-            self.mob_entity.living_entity.entity.is_submerged_in_water(),
-        );
+        if self.converts_in_water() {
+            self.drowning.write_nbt(
+                nbt,
+                self.mob_entity.living_entity.entity.is_submerged_in_water(),
+            );
+        }
+        if self.converts_when_freezing() {
+            self.freezing
+                .write_nbt(nbt, self.is_freezing_for_conversion());
+        }
     }
 
     pub fn read_nbt(&self, mob: &dyn Mob, nbt: &NbtCompound) {
         self.set_baby(nbt.get_bool("IsBaby").unwrap_or(false));
         self.set_can_break_doors(nbt.get_bool("CanBreakDoors").unwrap_or(false), mob);
-        self.drowning
-            .read_nbt(&self.mob_entity.living_entity.entity, nbt);
+        let entity = &self.mob_entity.living_entity.entity;
+        if self.converts_in_water() {
+            self.drowning.read_nbt(entity, nbt);
+        }
+        if self.converts_when_freezing() {
+            self.freezing.read_nbt(entity, nbt);
+        }
     }
 }
 
@@ -641,12 +675,6 @@ fn convert_villager_to_zombie_villager(
             }
         },
     )
-}
-
-/// The server's local date is October 31st.
-fn is_halloween() -> bool {
-    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    now.month() == time::Month::October && now.day() == 31
 }
 
 pub fn wants_to_pick_up<M: Mob + ?Sized>(mob: &M, stack: &ItemStack) -> bool {

@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use pumpkin_data::command_registry::{argument_type, suggestion_type};
 use pumpkin_data::packet::clientbound::play::COMMANDS;
 use pumpkin_macros::java_packet;
 use pumpkin_util::identifier::Identifier;
@@ -170,7 +171,11 @@ impl ProtoNode<'_> {
                     let suggestion_type = override_suggestion_type.as_ref().ok_or_else(|| {
                         WritingError::Message("ProtoNode::FLAG_HAS_SUGGESTION_TYPE set but override_suggestion_type is None".into())
                     })?;
-                    write.write_string(suggestion_type.resource_location())?;
+                    if *version >= JavaMinecraftVersion::V_26_4 {
+                        write.write_var_int(&suggestion_type.registry_id().into())?;
+                    } else {
+                        write.write_string(suggestion_type.resource_location())?;
+                    }
                 }
                 _ => return Err(WritingError::Message(
                     "`ProtoNode::FLAG_HAS_SUGGESTION_TYPE` is only implemented for `ProtoNodeType::Argument`".into()
@@ -186,17 +191,35 @@ impl ProtoNode<'_> {
 #[repr(u32)]
 pub enum ArgumentType {
     Bool,
-    Float { min: Option<f32>, max: Option<f32> },
-    Double { min: Option<f64>, max: Option<f64> },
-    Integer { min: Option<i32>, max: Option<i32> },
-    Long { min: Option<i64>, max: Option<i64> },
+    Float {
+        min: Option<f32>,
+        max: Option<f32>,
+    },
+    Double {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    Integer {
+        min: Option<i32>,
+        max: Option<i32>,
+    },
+    Long {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
     String(StringProtoArgBehavior),
-    Entity { flags: u8 },
+    Entity {
+        flags: u8,
+    },
     GameProfile,
     BlockPos,
     ColumnPos,
-    Vec3,
-    Vec2,
+    Vec3 {
+        center_correct: bool,
+    },
+    Vec2 {
+        center_correct: bool,
+    },
     BlockState,
     BlockPredicate,
     ItemStack,
@@ -216,7 +239,9 @@ pub enum ArgumentType {
     Angle,
     Rotation,
     ScoreboardSlot,
-    ScoreHolder { flags: u8 },
+    ScoreHolder {
+        flags: u8,
+    },
     Swizzle,
     Team,
     ItemSlot,
@@ -228,21 +253,47 @@ pub enum ArgumentType {
     FloatRange,
     Dimension,
     Gamemode,
-    Time { min: i32 },
-    ResourceOrTag { identifier: Identifier },
-    ResourceOrTagKey { identifier: Identifier },
-    Resource { identifier: Identifier },
-    ResourceKey { identifier: Identifier },
-    ResourceSelector { identifier: Identifier },
+    /// `i32::MIN` and `i32::MAX` mean no bound.
+    Time {
+        min: i32,
+        max: i32,
+    },
+    ResourceOrTag {
+        identifier: Identifier,
+    },
+    ResourceOrTagKey {
+        identifier: Identifier,
+    },
+    Resource {
+        identifier: Identifier,
+    },
+    ResourceKey {
+        identifier: Identifier,
+    },
+    ResourceSelector {
+        identifier: Identifier,
+    },
     TemplateMirror,
     TemplateRotation,
     Heightmap,
-    LootTable,
-    LootPredicate,
-    LootModifier,
-    ContextFloatProvider,
-    ContextIntProvider,
-    SlotSource,
+    LootTable {
+        context: i32,
+    },
+    LootPredicate {
+        context: i32,
+    },
+    LootModifier {
+        context: i32,
+    },
+    ContextFloatProvider {
+        context: i32,
+    },
+    ContextIntProvider {
+        context: i32,
+    },
+    SlotSource {
+        context: i32,
+    },
     Dialog,
     Feature,
     SwingAnimation,
@@ -285,8 +336,8 @@ impl ArgumentType {
             Self::GameProfile => ("minecraft:game_profile", false),
             Self::BlockPos => ("minecraft:block_pos", false),
             Self::ColumnPos => ("minecraft:column_pos", false),
-            Self::Vec3 => ("minecraft:vec3", false),
-            Self::Vec2 => ("minecraft:vec2", false),
+            Self::Vec3 { .. } => ("minecraft:vec3", false),
+            Self::Vec2 { .. } => ("minecraft:vec2", false),
             Self::BlockState => ("minecraft:block_state", false),
             Self::BlockPredicate => ("minecraft:block_predicate", false),
             Self::ItemStack => ("minecraft:item_stack", false),
@@ -376,6 +427,9 @@ impl ArgumentType {
         write: &mut impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
+        if *version >= JavaMinecraftVersion::V_26_4 {
+            return self.write_serializable(write);
+        }
         if *version >= JavaMinecraftVersion::V_1_19 {
             let id = self.to_id(version);
             write.write_var_int(&(id).into())?;
@@ -396,7 +450,7 @@ impl ArgumentType {
                 Self::Long { min, max } => Self::write_number_arg(*min, *max, write),
                 Self::Entity { flags } => Self::write_with_flags(*flags, write),
                 Self::ScoreHolder { flags } => Self::write_with_flags(*flags, write),
-                Self::Time { min } => {
+                Self::Time { min, .. } => {
                     if *version >= JavaMinecraftVersion::V_1_19_4 {
                         write.write_i32_be(*min)
                     } else {
@@ -448,6 +502,112 @@ impl ArgumentType {
                 Self::Time { .. } => Ok(()),
                 _ => Ok(()),
             }
+        }
+    }
+
+    #[must_use]
+    pub const fn serializable_id(&self) -> i32 {
+        match self {
+            Self::Bool => argument_type::BOOL,
+            Self::Float { .. } => argument_type::FLOAT,
+            Self::Double { .. } => argument_type::DOUBLE,
+            Self::Integer { .. } => argument_type::INTEGER,
+            Self::Long { .. } => argument_type::LONG,
+            Self::String(StringProtoArgBehavior::SingleWord) => argument_type::WORD,
+            Self::String(StringProtoArgBehavior::QuotablePhrase) => argument_type::QUOTED_STRING,
+            Self::String(StringProtoArgBehavior::GreedyPhrase) => argument_type::GREEDY_STRING,
+            Self::Entity { .. } => argument_type::ENTITY,
+            Self::GameProfile => argument_type::GAME_PROFILE,
+            Self::BlockPos => argument_type::BLOCK_POS,
+            Self::ColumnPos => argument_type::COLUMN_POS,
+            Self::Vec3 { .. } => argument_type::VEC3,
+            Self::Vec2 { .. } => argument_type::VEC2,
+            Self::BlockState => argument_type::BLOCK_STATE,
+            Self::BlockPredicate => argument_type::BLOCK_PREDICATE,
+            Self::ItemStack => argument_type::ITEM_STACK,
+            Self::ItemPredicate => argument_type::ITEM_PREDICATE,
+            Self::Color => argument_type::TEAM_COLOR,
+            Self::HexColor => argument_type::HEX_COLOR,
+            Self::Component => argument_type::COMPONENT,
+            Self::Style => argument_type::STYLE,
+            Self::Message => argument_type::MESSAGE,
+            Self::NbtCompound => argument_type::NBT_COMPOUND_TAG,
+            Self::NbtTag => argument_type::NBT_TAG,
+            Self::NbtPath => argument_type::NBT_PATH,
+            Self::Objective => argument_type::OBJECTIVE,
+            Self::ObjectiveCriteria => argument_type::OBJECTIVE_CRITERIA,
+            Self::Operation => argument_type::OPERATION,
+            Self::Particle => argument_type::PARTICLE,
+            Self::Angle => argument_type::ANGLE,
+            Self::Rotation => argument_type::ROTATION,
+            Self::ScoreboardSlot => argument_type::SCOREBOARD_SLOT,
+            Self::ScoreHolder { .. } => argument_type::SCORE_HOLDER,
+            Self::Swizzle => argument_type::SWIZZLE,
+            Self::Team => argument_type::TEAM,
+            Self::ItemSlot => argument_type::ITEM_SLOT,
+            Self::ItemSlots => argument_type::ITEM_SLOTS,
+            Self::ResourceLocation => argument_type::RESOURCE_LOCATION,
+            Self::Function => argument_type::FUNCTION,
+            Self::EntityAnchor => argument_type::ENTITY_ANCHOR,
+            Self::IntRange => argument_type::INT_RANGE,
+            Self::FloatRange => argument_type::FLOAT_RANGE,
+            Self::Dimension => argument_type::DIMENSION,
+            Self::Gamemode => argument_type::GAMEMODE,
+            Self::Time { .. } => argument_type::TIME,
+            Self::ResourceOrTag { .. } | Self::ResourceOrTagKey { .. } => {
+                argument_type::RESOURCE_OR_TAG
+            }
+            Self::Resource { .. } | Self::ResourceKey { .. } => argument_type::RESOURCE,
+            Self::ResourceSelector { .. } => argument_type::RESOURCE_SELECTOR,
+            Self::TemplateMirror => argument_type::TEMPLATE_MIRROR,
+            Self::TemplateRotation => argument_type::TEMPLATE_ROTATION,
+            Self::Heightmap => argument_type::HEIGHTMAP,
+            Self::LootTable { .. } => argument_type::LOOT_TABLE,
+            Self::LootPredicate { .. } => argument_type::LOOT_PREDICATE,
+            Self::LootModifier { .. } => argument_type::LOOT_MODIFIER,
+            Self::ContextFloatProvider { .. } => argument_type::CONTEXT_FLOAT_PROVIDER,
+            Self::ContextIntProvider { .. } => argument_type::CONTEXT_INT_PROVIDER,
+            Self::SlotSource { .. } => argument_type::SLOT_SOURCE,
+            Self::Dialog => argument_type::DIALOG,
+            Self::Feature => argument_type::FEATURE,
+            Self::SwingAnimation => argument_type::SWING_ANIMATION,
+            Self::Uuid => argument_type::UUID,
+        }
+    }
+
+    fn write_serializable(&self, write: &mut impl Write) -> Result<(), WritingError> {
+        write.write_var_int(&self.serializable_id().into())?;
+        match self {
+            Self::Float { min, max } => Self::write_number_arg(*min, *max, write),
+            Self::Double { min, max } => Self::write_number_arg(*min, *max, write),
+            Self::Integer { min, max } => Self::write_number_arg(*min, *max, write),
+            Self::Long { min, max } => Self::write_number_arg(*min, *max, write),
+            Self::Time { min, max } => Self::write_number_arg(
+                (*min != i32::MIN).then_some(*min),
+                (*max != i32::MAX).then_some(*max),
+                write,
+            ),
+            Self::Entity { flags } => Self::write_with_flags(*flags, write),
+            Self::ScoreHolder { flags } => {
+                write.write_bool(flags & Self::SCORE_HOLDER_FLAG_ALLOW_MULTIPLE != 0)
+            }
+            Self::Vec3 { center_correct } | Self::Vec2 { center_correct } => {
+                write.write_bool(*center_correct)
+            }
+            Self::ResourceOrTag { identifier }
+            | Self::ResourceOrTagKey { identifier }
+            | Self::Resource { identifier }
+            | Self::ResourceKey { identifier }
+            | Self::ResourceSelector { identifier } => {
+                Self::write_with_identifier(identifier, write)
+            }
+            Self::LootTable { context }
+            | Self::LootPredicate { context }
+            | Self::LootModifier { context }
+            | Self::ContextFloatProvider { context }
+            | Self::ContextIntProvider { context }
+            | Self::SlotSource { context } => write.write_var_int(&(*context).into()),
+            _ => Ok(()),
         }
     }
 
@@ -532,6 +692,14 @@ pub enum SuggestionProviders {
 }
 
 impl SuggestionProviders {
+    const fn registry_id(self) -> i32 {
+        match self {
+            Self::AskServer | Self::AllRecipes => suggestion_type::ASK_SERVER,
+            Self::AvailableSounds => suggestion_type::AVAILABLE_SOUNDS,
+            Self::SummonableEntities => suggestion_type::SUMMONABLE_ENTITIES,
+        }
+    }
+
     const fn resource_location(self) -> &'static str {
         match self {
             Self::AskServer => "minecraft:ask_server",
@@ -545,17 +713,24 @@ impl SuggestionProviders {
 #[cfg(test)]
 mod argument_type_id_tests {
     use super::ArgumentType;
+    use pumpkin_data::command_registry::argument_type;
     use pumpkin_util::identifier::Identifier;
     use pumpkin_util::version::JavaMinecraftVersion;
 
-    /// Ids of `ArgumentTypeInfos` in 26.3.
+    // IDs of `ArgumentType` in current version.
     #[test]
     fn ids_follow_vanilla() {
-        let v = JavaMinecraftVersion::V_26_3;
-        assert_eq!(ArgumentType::LootModifier.to_id(&v), 54);
-        assert_eq!(ArgumentType::ContextFloatProvider.to_id(&v), 55);
-        assert_eq!(ArgumentType::ContextIntProvider.to_id(&v), 56);
-        assert_eq!(ArgumentType::SlotSource.to_id(&v), 57);
+        let v = JavaMinecraftVersion::V_26_4;
+        assert_eq!(ArgumentType::LootModifier { context: 0 }.to_id(&v), 54);
+        assert_eq!(
+            ArgumentType::ContextFloatProvider { context: 0 }.to_id(&v),
+            55
+        );
+        assert_eq!(
+            ArgumentType::ContextIntProvider { context: 0 }.to_id(&v),
+            56
+        );
+        assert_eq!(ArgumentType::SlotSource { context: 0 }.to_id(&v), 57);
         assert_eq!(ArgumentType::Dialog.to_id(&v), 58);
         assert_eq!(ArgumentType::Feature.to_id(&v), 59);
         assert_eq!(ArgumentType::SwingAnimation.to_id(&v), 60);
@@ -570,10 +745,10 @@ mod argument_type_id_tests {
         };
         assert!(
             parser
-                .write_to_buffer(&mut bytes, &JavaMinecraftVersion::V_26_3)
+                .write_to_buffer(&mut bytes, &JavaMinecraftVersion::V_26_4)
                 .is_ok()
         );
-        let mut expected = vec![48, 23];
+        let mut expected = vec![argument_type::RESOURCE_SELECTOR as u8, 23];
         expected.extend_from_slice(b"minecraft:test_instance");
         assert_eq!(bytes, expected);
     }

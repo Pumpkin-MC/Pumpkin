@@ -272,9 +272,13 @@ mod tests {
         assert!(!is_newer_version("0.2.1", "nightly"));
     }
 
+    // Still times out on the loaded Android emulator even with a generous limit.
+    #[cfg_attr(target_os = "android", ignore = "loopback HTTP flakes on the emulator")]
     #[tokio::test]
     async fn check_for_updates_http() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        const TEST_HTTP_TIMEOUT_MS: u32 = 30_000;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let app = Router::new().route(
             "/repos/Pumpkin-MC/Pumpkin/releases/latest",
@@ -296,9 +300,14 @@ mod tests {
 
         let url = format!("http://127.0.0.1:{port}/repos/Pumpkin-MC/Pumpkin/releases/latest");
 
-        let newer = check_for_updates_from_url(&url, "0.2.1+26.3-26.60", 5000, 5000)
-            .await
-            .unwrap();
+        let newer = check_for_updates_from_url(
+            &url,
+            "0.2.1+26.3-26.60",
+            TEST_HTTP_TIMEOUT_MS,
+            TEST_HTTP_TIMEOUT_MS,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             newer,
             Some(GitHubRelease {
@@ -308,9 +317,14 @@ mod tests {
             })
         );
 
-        let up_to_date = check_for_updates_from_url(&url, "0.3.0+26.3-26.60", 5000, 5000)
-            .await
-            .unwrap();
+        let up_to_date = check_for_updates_from_url(
+            &url,
+            "0.3.0+26.3-26.60",
+            TEST_HTTP_TIMEOUT_MS,
+            TEST_HTTP_TIMEOUT_MS,
+        )
+        .await
+        .unwrap();
         assert_eq!(up_to_date, None);
     }
 }

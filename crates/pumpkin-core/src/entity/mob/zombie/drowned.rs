@@ -11,6 +11,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
@@ -32,6 +33,7 @@ use crate::entity::ai::util::default_random_pos;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::equipment::{self, RegionalDifficulty};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::zombie::ZombieEntityBase;
 use crate::entity::mob::{Mob, RangedAttackMob};
@@ -238,7 +240,11 @@ impl RangedAttackMob for DrownedEntity {
 impl Mob for DrownedEntity {
     crate::zombie_mob_hooks!(entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         !stack.item.has_tag(&tag::Item::MINECRAFT_SPEARS) && super::wants_to_pick_up(self, stack)
     }
 
@@ -260,6 +266,11 @@ impl Mob for DrownedEntity {
         } else {
             Sound::EntityDrownedAmbient
         })
+    }
+
+    fn post_tick(&self) {
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundDrownedToZombie);
     }
 
     fn finalize_spawn(
@@ -365,8 +376,8 @@ impl Mob for DrownedEntity {
         Some(&tag::Item::MINECRAFT_DROWNED_PREFERRED_WEAPONS)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
@@ -393,15 +404,7 @@ impl Mob for DrownedEntity {
     }
 
     fn mob_ride_tick(&self) {
-        let entity = self.get_entity();
-        if let Some(vehicle) = entity.get_vehicle()
-            && vehicle.get_mob().is_some()
-            && vehicle
-                .get_controlling_passenger()
-                .is_some_and(|controller| controller.get_entity().entity_id == entity.entity_id)
-        {
-            entity.body_yaw.store(vehicle.get_entity().body_yaw.load());
-        }
+        crate::entity::mob::copy_steered_vehicle_body_yaw(self);
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {

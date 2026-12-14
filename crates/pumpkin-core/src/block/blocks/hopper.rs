@@ -131,10 +131,28 @@ impl BlockBehaviour for HopperBlock {
 }
 
 fn check_powered_state(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateId, block: &Block) {
-    let signal = !block_receives_redstone_power(world, pos);
+    let powered = block_receives_redstone_power(world, pos);
     let mut state = HopperLikeProperties::from_state_id(state_id);
-    if signal != state.enabled {
-        state.enabled = signal;
-        world.set_block_state(pos, state.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
+    let was_powered = !state.enabled;
+    if powered != was_powered {
+        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            world,
+            *pos,
+            state_id,
+            was_powered,
+            powered,
+        ) else {
+            return;
+        };
+        let signal = !powered;
+        if signal != state.enabled {
+            state.enabled = signal;
+            world.set_block_state_if(
+                pos,
+                state.to_state_id(block),
+                BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
+            );
+        }
     }
 }

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:fox_trust_and_breeding_inheritance",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}
