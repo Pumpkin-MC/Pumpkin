@@ -586,6 +586,9 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // TODO: avoid this allocation on every merge. Let `update_effect` work on the active
+        // effect and the queue in place (or on the queue's own `Vec` with the active effect
+        // pushed in front) instead of building a new `Vec` and splitting it apart again.
         let mut chain = vec![current.clone()];
         chain.extend(
             hidden_effects
