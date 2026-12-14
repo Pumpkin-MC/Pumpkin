@@ -242,12 +242,20 @@ impl From<&pumpkin_data::trial_spawner::TrialSpawnerConfigData> for TrialSpawner
                     }
                     cmp
                 });
+                let mut entity = NbtCompound::new();
+                entity.put_string("id", sp.entity_id.to_string());
+                if let Some(size) = sp.size {
+                    entity.put_int("Size", size);
+                }
+                if let Some(baby) = sp.is_baby {
+                    entity.put_byte("IsBaby", baby);
+                }
                 WeightedSpawnData {
                     data: SpawnData {
                         entity_type,
                         custom_spawn_rules: None,
                         equipment,
-                        raw_entity_nbt: None,
+                        raw_entity_nbt: Some(entity),
                     },
                     weight: sp.weight,
                 }
@@ -1118,17 +1126,33 @@ impl TrialSpawner {
         };
 
         let mut rng = rand::rng();
-        let spawn_pos = Vector3::new(
-            f64::from(spawner_pos.0.x)
-                + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-            f64::from(spawner_pos.0.y + rng.random_range(0..3) - 1),
-            f64::from(spawner_pos.0.z)
-                + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-        );
+        let spawn_pos = entity_nbt
+            .get_list("Pos")
+            .and_then(|pos| {
+                let [x, y, z] = pos else { return None };
+                Some(Vector3::new(
+                    x.as_numeric_double()?,
+                    y.as_numeric_double()?,
+                    z.as_numeric_double()?,
+                ))
+            })
+            .filter(|pos| pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite())
+            .unwrap_or_else(|| {
+                Vector3::new(
+                    f64::from(spawner_pos.0.x)
+                        + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
+                        + 0.5,
+                    f64::from(spawner_pos.0.y + rng.random_range(0..3) - 1),
+                    f64::from(spawner_pos.0.z)
+                        + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
+                        + 0.5,
+                )
+            });
 
         let spawn_block_pos = BlockPos::floored_v(spawn_pos);
+        if !World::is_valid(spawn_block_pos) {
+            return None;
+        }
         let spawn_box = entity_type.get_spawn_bounding_box(spawn_pos.x, spawn_pos.y, spawn_pos.z);
         if !world.is_space_empty(spawn_box)
             || !Self::in_line_of_sight(world, spawner_pos.to_centered_f64(), spawn_pos)
@@ -1144,9 +1168,12 @@ impl TrialSpawner {
         }
 
         let entity = crate::entity::r#type::load_entity(entity_type, spawn_pos, &entity_nbt, world);
-        let base_entity = entity.get_entity();
-        base_entity.set_pos(spawn_pos);
-        base_entity.set_rotation(rng.random::<f32>() * 360.0, 0.0);
+        let entities = crate::entity::r#type::self_and_passengers(&entity);
+        for loaded in &entities {
+            let base = loaded.get_entity();
+            base.set_pos(spawn_pos);
+            base.set_rotation(rng.random::<f32>() * 360.0, 0.0);
+        }
 
         if !world.no_entity_collision(Some(entity.as_ref()), spawn_box)
             || entity
@@ -1206,7 +1233,6 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        let entities = crate::entity::r#type::self_and_passengers(&entity);
         if entities.iter().any(|entity| {
             world
                 .get_entity_by_uuid(entity.get_entity().entity_uuid)
@@ -1215,8 +1241,18 @@ impl TrialSpawner {
         {
             return None;
         }
+        // Parents come first. A cancelled spawn must not leave a saved rider or spawn its children.
         for passenger in entities.into_iter().skip(1) {
-            world.spawn_entity(passenger);
+            let Some(vehicle) = passenger.get_entity().get_vehicle() else {
+                continue;
+            };
+            let parent = vehicle.get_entity();
+            if world.get_entity_by_id(parent.entity_id).is_some() {
+                let id = passenger.get_entity().entity_id;
+                if !world.spawn_entity(passenger) {
+                    parent.remove_passenger_sync(id);
+                }
+            }
         }
 
         let flame_data = i32::from(self.is_ominous);

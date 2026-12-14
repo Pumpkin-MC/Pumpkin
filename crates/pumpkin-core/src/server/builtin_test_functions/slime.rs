@@ -3,7 +3,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use pumpkin_data::{Block, attributes::Attributes, effect::StatusEffect, potion::Effect};
+use pumpkin_data::{
+    Block, attributes::Attributes, effect::StatusEffect, potion::Effect,
+    trial_spawner::TrialSpawnerKey,
+};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
@@ -14,7 +17,7 @@ use pumpkin_util::{
 use super::TestEventHandlers;
 
 use crate::{
-    block::entities::trial_spawner::{SpawnData, TrialSpawner},
+    block::entities::trial_spawner::{TrialSpawner, TrialSpawnerFullConfig},
     entity::{EntityBase, mob::cube_mob::CubeMob},
     plugin::{BoxFuture, EventRwHandler, api::events::entity::slime_split::SlimeSplitEvent},
     server::{Server, server_test_manager::server_world},
@@ -280,45 +283,75 @@ pub(super) async fn test_trial_spawner_loads_slime_data(
     test.build_floor(ARENA_SIZE, ARENA_SIZE, &Block::STONE)
         .await?;
 
-    let mut slime = NbtCompound::new();
-    slime.put_string("id", "minecraft:slime".to_string());
-    slime.put_int("Size", 1);
+    let config = TrialSpawnerFullConfig::from_key(&TrialSpawnerKey::SmallMeleeSlime);
+    let mut data = config
+        .normal
+        .spawn_potentials
+        .iter()
+        .find(|entry| entry.weight == 1)
+        .ok_or_else(|| GameTestError::World("Missing rare slime spawn".to_string()))?
+        .data
+        .clone();
+    let slime = data
+        .raw_entity_nbt
+        .as_mut()
+        .ok_or_else(|| GameTestError::World("Missing trial chamber slime data".to_string()))?;
+    let pos = test.absolute_vec(CENTER);
+    slime.put_list("Pos", vec![pos.x.into(), pos.y.into(), pos.z.into()]);
     slime.put_bool("NoAI", true);
-    slime.put_uuid("UUID", uuid::Uuid::new_v4());
-    let mut spawn_data = NbtCompound::new();
-    spawn_data.put_compound("entity", slime);
+    let uuid = uuid::Uuid::new_v4();
+    slime.put_uuid("UUID", uuid);
+
+    // The rider conflicts with its vehicle only after the vehicle enters the world.
+    let mut rider = NbtCompound::new();
+    rider.put_string("id", "minecraft:zombie".to_string());
+    rider.put_uuid("UUID", uuid);
+    let mut child = NbtCompound::new();
+    let child_uuid = uuid::Uuid::new_v4();
+    child.put_string("id", "minecraft:chicken".to_string());
+    child.put_uuid("UUID", child_uuid);
+    rider.put_list("Passengers", vec![child.into()]);
+    slime.put_list("Passengers", vec![rider.into()]);
 
     let world = server_world(&test)?;
     let spawner_pos = test.absolute_pos(&BlockPos::new(4, 1, 4));
-    test.succeed_when(move |test| {
-        let world = world.clone();
-        let mut spawner = TrialSpawner::default();
-        spawner.data.next_spawn_data = Some(SpawnData::from_nbt(&spawn_data));
-        async move {
-            let slime = spawner
-                .spawn_mob(&world, spawner_pos)
-                .map(|spawn| spawn.entity)
-                .ok_or_else(|| GameTestError::World("No slime was spawned".to_string()))?;
-            test.assert_true(
-                cube(slime.as_ref())?.get_size() == 2,
-                "The slime does not have the size from the spawn data",
-            )?;
-            test.assert_true(
-                slime
-                    .get_mob()
-                    .is_some_and(|mob| mob.get_mob_entity().is_no_ai()),
-                "The slime lost the rest of the spawn data",
-            )?;
-            // Out of the way, so that only the UUID can stop all of the later spawns.
-            slime
-                .get_entity()
-                .set_pos(test.absolute_vec(Vector3::new(4.5, 5.0, 4.5)));
-            test.assert_true(
-                (0..100).all(|_| spawner.spawn_mob(&world, spawner_pos).is_none()),
-                "A slime with a UUID in use counted as spawned",
-            )
-        }
-    })?;
+    let mut spawner = TrialSpawner::default();
+    spawner.data.next_spawn_data = Some(data);
+    let slime = spawner
+        .spawn_mob(&world, spawner_pos)
+        .ok_or_else(|| GameTestError::World("No slime was spawned".to_string()))?
+        .entity;
+    test.assert_true(
+        cube(slime.as_ref())?.get_size() == 3,
+        "The slime lost its configured size",
+    )?;
+    test.assert_true(
+        slime.get_entity().pos.load() == pos,
+        "The slime ignored its configured position",
+    )?;
+    test.assert_true(
+        slime
+            .get_mob()
+            .is_some_and(|mob| mob.get_mob_entity().is_no_ai()),
+        "The slime lost the rest of the spawn data",
+    )?;
+    test.assert_true(
+        !slime.get_entity().has_passengers(),
+        "The rejected rider stayed attached",
+    )?;
+    test.assert_true(
+        world.get_entity_by_uuid(child_uuid).is_none(),
+        "A rejected rider's passenger spawned",
+    )?;
+
+    slime
+        .get_entity()
+        .set_pos(test.absolute_vec(Vector3::new(4.5, 5.0, 4.5)));
+    test.assert_true(
+        spawner.spawn_mob(&world, spawner_pos).is_none(),
+        "A slime with a UUID in use counted as spawned",
+    )?;
+    test.succeed();
     Ok(())
 }
 
