@@ -107,6 +107,7 @@ impl BedrockClient {
             client_throttle_enabled: false,
             client_throttle_threshold: 0,
             client_throttle_scalar: 0.0,
+            sctp_recovery_profile: CNetworkSettings::SCTP_RECOVERY_PROFILE_FAST,
         })
         .await;
         self.set_compression(compression).await;
@@ -122,12 +123,12 @@ mod tests {
     fn accepts_current_and_registered_bedrock_protocols() {
         let versions = BedrockVersions::new();
         assert!(matches!(
-            incompatible_protocol_status(2224, &versions),
+            incompatible_protocol_status(2258, &versions),
             Some(CPlayStatus::OutdatedClient)
         ));
-        assert!(incompatible_protocol_status(2225, &versions).is_none());
+        assert!(incompatible_protocol_status(2259, &versions).is_none());
         assert!(matches!(
-            incompatible_protocol_status(2226, &versions),
+            incompatible_protocol_status(2260, &versions),
             Some(CPlayStatus::OutdatedServer)
         ));
 

@@ -10,6 +10,7 @@ use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 use crate::entity::ai::behavior::hunting;
 use crate::entity::effect::add_effect_to_players_around;
 use crate::entity::mob::guardian::GUARDIAN_HUNTS;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -18,7 +19,6 @@ use crate::entity::{
     },
     mob::{Mob, MobEntity},
 };
-use crate::world::World;
 
 const EFFECT_INTERVAL: i32 = 1200;
 const EFFECT_RADIUS: f64 = 50.0;
@@ -57,12 +57,20 @@ impl ElderGuardianEntity {
 }
 
 impl Mob for ElderGuardianEntity {
+    fn get_walk_target_value_in(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        crate::entity::mob::guardian::guardian_walk_target_value(level, pos)
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {

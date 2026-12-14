@@ -101,6 +101,13 @@ impl ItemBehaviour for CushionItem {
         entity.set_rotation(rotation, 0.0);
 
         let pos = entity.pos.load();
+        let cushion = Arc::new(CushionEntity::new(
+            entity,
+            CushionEntity::color_from_stack(item),
+        ));
+        if !world.spawn_entity(cushion.clone()) {
+            return BlockActionResult::Fail;
+        }
         world.play_sound_fine(
             Sound::EntityCushionPlace,
             SoundCategory::Blocks,
@@ -109,10 +116,9 @@ impl ItemBehaviour for CushionItem {
             0.8,
         );
 
-        let cushion = CushionEntity::new(entity, CushionEntity::color_from_stack(item));
-        world.spawn_entity(Arc::new(cushion));
         world.emit_game_event(GameEvent::EntityPlace.name(), pos);
         item.decrement_unless_creative(player.gamemode.load(), 1);
+        cushion.destroy_if_in_fire();
         BlockActionResult::Success
     }
 

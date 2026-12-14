@@ -1,114 +1,74 @@
-//! Pumpkin plugin API.
-#![warn(missing_docs)]
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::option_if_let_else,
-    clippy::collection_is_never_read,
+//! Rust SDK for plugins targeting `pumpkin:plugin@0.2.0`.
+//!
+//! Implement [`Plugin`] and export it with [`register_plugin!`]. Register handlers in
+//! [`Plugin::on_load`]; [`Plugin::new`] and [`Plugin::metadata`] stay synchronous.
+//!
+//! Generated imports are available through [`host`]. Their signatures follow the WIT:
+//! await async calls. Constructors and event/task registration remain synchronous.
+//! Recipe and enchantment registration helpers are async, as are the typed methods on
+//! [`PersistentDataHolder`]. Initialization installs the SDK's `tracing` subscriber.
+//!
+//! A suspended callback may overlap another invocation in the same component. Do not
+//! hold locks or mutable borrows across `.await`. Callback futures need not be `Send`.
+//! Dropping a future does not undo host operations that have already completed.
+//!
+//! ## Early Development Warning
+//! This SDK is in preview. Events are borrowed host resources that handlers read and edit
+//! through [`events::EventRef`].
+//!
+
+use std::sync::{Arc, OnceLock};
+
+pub use registry::LocalBoxFuture;
+
+pub mod block;
+pub mod datapack;
+pub mod enchantment;
+mod ext;
+pub mod forms;
+pub mod inventory;
+pub mod item;
+mod keys;
+pub mod logging;
+pub mod mobs;
+pub mod permissions;
+pub mod persistent_data;
+pub mod recipe;
+pub mod team;
+
+pub mod ai;
+pub mod commands;
+pub mod display;
+pub mod events;
+pub mod gametest;
+mod registry;
+pub mod scheduler;
+pub mod worldgen;
+
+/// The generated `pumpkin:plugin@0.2.0` guest bindings
+#[allow(
     clippy::all,
     clippy::pedantic,
     clippy::nursery,
     clippy::cargo,
-    clippy::panic
+    clippy::too_many_arguments,
+    missing_docs
 )]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-//!
-//! This crate provides everything needed to write a Pumpkin server plugin compiled
-//! to WebAssembly. A plugin consists of a type that implements [`Plugin`], registered
-//! with the [`register_plugin!`] macro.
-//!
-//! # Quick start
-//!
-//! ```rust,ignore
-//! use pumpkin_plugin_api::{Plugin, PluginMetadata, Context, register_plugin, permissions::permissions};
-//!
-//! struct MyPlugin;
-//!
-//! impl Plugin for MyPlugin {
-//!     fn new() -> Self { MyPlugin }
-//!     fn metadata(&self) -> PluginMetadata {
-//!         PluginMetadata {
-//!             name: "my-plugin".into(),
-//!             version: "0.1.0".into(),
-//!             authors: vec!["you".into()],
-//!             description: "An example plugin.".into(),
-//!             dependencies: vec![],
-//!             permissions: vec![permissions::NETWORK_DNS.into()],
-//!         }
-//!     }
-//! }
-//!
-//! register_plugin!(MyPlugin);
-//! ```
-//!
-//! # Persisting data
-//!
-//! Plugins run as WebAssembly with WASI, so a plugin stores data that survives
-//! server restarts by reading and writing its own files with your language's
-//! normal file API (for example `std::fs` in Rust). There is no separate
-//! storage API; the file system is the storage.
-//!
-//! Each plugin has a private data folder. To use it:
-//!
-//! 1. Request the `fs.read.data` and/or `fs.write.data` permissions
-//!    (`permissions::FS_READ_DATA` / `permissions::FS_WRITE_DATA`) in your
-//!    [`PluginMetadata`]. Without them the folder is not accessible.
-//! 2. Get the folder path from the context's `get_data_folder` method inside
-//!    `on_load` or `on_unload`. The returned path is the folder as seen from
-//!    inside the WASI sandbox.
-//! 3. Read and write files under that path with your normal file API.
-//!
-//! ```rust,ignore
-//! fn on_load(&self, context: &Context) -> Result<(), String> {
-//!     let path = format!("{}/state.json", context.get_data_folder());
-//!     let saved = std::fs::read_to_string(&path).unwrap_or_default();
-//!     // ...parse and use `saved`, then later write it back...
-//!     Ok(())
-//! }
-//! ```
+pub mod wit {
+    wit_bindgen::generate!({
+        path: "../pumpkin-plugin-wit/v0.2",
+        world: "plugin",
+        pub_export_macro: true,
+        chainable_methods: [
+            "pumpkin:plugin/command@0.2.0#command",
+            "pumpkin:plugin/command@0.2.0#command-node",
+            "pumpkin:plugin/text@0.2.0#text-component"
+        ]
+    });
+}
 
-use crate::{
-    commands::{COMMAND_HANDLERS, COMMAND_SUGGESTION_HANDLERS},
-    events::EVENT_HANDLERS,
-    logging::WitSubscriber,
-    scheduler::TASK_HANDLERS,
-    text::TextComponent,
-};
-use std::sync::OnceLock;
-
-/// Block definitions and block type helpers.
-pub mod block;
-/// Plugin command registration and handling utilities.
-pub mod commands;
-/// Datapack management and query utilities.
-pub mod datapack;
-/// Display and interaction entity utilities and builders.
-pub mod display;
-/// Custom enchantment registration and builder utilities.
-pub mod enchantment;
-/// Event system and event handlers.
-pub mod events;
-mod ext;
-/// Bedrock UI form builders.
-pub mod forms;
-pub(crate) mod generated;
-/// Unified inventory and container management utilities.
-pub mod inventory;
-/// Typed item definitions and `ItemStack` construction helpers.
-pub mod item;
-/// Specialized mob entity wrappers and helpers.
-pub mod mobs;
-/// Constants for plugin permissions.
-///
-/// Use these in your `PluginMetadata` to request access to specific host features.
-pub mod permissions;
-/// Custom recipe registration and builder utilities.
-pub mod recipe;
-/// Scheduler utilities.
-pub mod scheduler;
-/// Scoreboard team management and builder utilities.
-pub mod team;
-/// Custom world and chunk generation utilities and traits.
-pub mod worldgen;
+/// Host interfaces, with the async and synchronous functions the WIT declares
+pub use wit::pumpkin::plugin as host;
 
 /// Command WIT API re-exports.
 pub mod command {
@@ -121,45 +81,46 @@ pub mod command {
 pub use wit::pumpkin::plugin::{
     advancement as advancement_wit, bedrock_packets, block_entity, boss_bar,
     command as command_wit, common,
-    context::{self, Context, MarketplaceMetadata, Server},
+    context::{self, MarketplaceMetadata},
     damage_types as damage_types_wit, data_components, datapack as datapack_wit,
     display as display_wit, enchantments as enchantments_wit, entity,
     entity_statuses as entity_statuses_wit,
     entity_types::EntityType,
-    event::{self as events_wit, EventType},
-    game_events as game_events_wit, gui, i18n, inventory as inventory_wit, ipc, item_stack,
-    java_dialogs, java_packets, particles, permission, player, potions as potions_wit,
-    recipe as recipe_wit, scoreboard, screens as screens_wit, server, statistics as statistics_wit,
-    text, uuid, world,
+    event as events_wit, game_events as game_events_wit, gui, i18n, inventory as inventory_wit,
+    ipc, item_stack, java_dialogs, java_packets, particles, permission, player,
+    potions as potions_wit, recipe as recipe_wit, scoreboard, screens as screens_wit, server,
+    statistics as statistics_wit, uuid, world,
 };
 
 // Convenience re-exports of commonly-used plugin types so plugin authors can
 // name them directly (e.g. build an `ItemStack` for a GUI or `/give`).
-pub use block::{BlockStateTypeExt, BlockType, BlockTypeExt, IntoBlockKey};
+pub use block::{BlockStateTypeExt, BlockTypeExt, IntoBlockKey};
 pub use damage_types_wit::DamageType;
 pub use datapack::{DatapackInfo, DatapackManager, EnablePosition};
 pub use display::{
     BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayEntityExt, DisplayTransformation,
-    EntityDisplayExt, InteractionEntity, ItemDisplayEntity, ItemDisplayEntityExt, ItemDisplayMode,
-    Quaternionf, TextAlignment, TextDisplayEntity, TextDisplayEntityExt, TransformationBuilder,
-    Vector3f,
+    EntityDisplayExt, InteractionEntity, ItemDisplayEntity, ItemDisplayMode, Quaternionf,
+    TextAlignment, TextDisplayEntity, TextDisplayEntityExt, TransformationBuilder, Vector3f,
 };
 pub use enchantment::{
     AttributeModifierSlot, CustomEnchantment, CustomEnchantmentValue, Enchantment,
     EnchantmentBuilder, EnchantmentError, EnchantmentManager, RegistrableEnchantment,
 };
 pub use entity_statuses_wit::EntityStatus;
-pub use events::{EventHandler, FromIntoEvent};
+pub use events::{EventAccessError, EventHandler, EventKind, EventRef};
 pub use ext::player::{PlayerCooldownExt, PlayerEnderChestExt};
 pub use game_events_wit::GameEvent;
+pub use host::game_rules::{GameRule, GameRuleValue};
+pub use host::world::{ChunkBuffer, GenerationPhase};
 pub use inventory::{Inventory, PlayerInventory};
-pub use item::{IntoItemKey, Item, ItemStackExt};
+pub use item::{IntoItemKey, ItemStackExt};
 pub use mobs::{
     Ageable, AgeableData, Cat, CatData, Creeper, CreeperData, DyeColor, Enderman, EndermanData,
     EntityCastExt, Fox, FoxData, IronGolem, IronGolemData, MobCast, MobData, Sheep, SheepData,
     Shulker, ShulkerData, Slime, SlimeData, Villager, VillagerData, VillagerProfession, Wolf,
     WolfData, Zombie, ZombieData,
 };
+pub use persistent_data::PersistentDataHolder;
 pub use potions_wit::PotionType;
 pub use recipe::{
     CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
@@ -176,10 +137,10 @@ pub use wit::pumpkin::plugin::player::{
 pub use wit::pumpkin::plugin::scoreboard::{CollisionRule, NametagVisibility, TeamSettings};
 pub use wit::pumpkin::plugin::server::Dimension;
 pub use wit::pumpkin::plugin::world::{
-    Block, BlockDirection, BlockState, BlockStateInfo, Entity, Flammable, LivingEntity, Mob,
-    PathNodeType, RayTraceBlockResult, RayTraceEntityResult, RaycastResult, World, WorldBorder,
+    Block, BlockDirection, BlockState, BlockStateInfo, Flammable, LivingEntity, Mob, PathNodeType,
+    RayTraceBlockResult, RayTraceEntityResult, RaycastResult, World, WorldBorder,
 };
-pub use worldgen::{ChunkBuffer, ChunkGenerator, GenerationPhase, GeneratorManager};
+pub use worldgen::{ChunkGenerator, GeneratorManager, register_chunk_generator};
 
 /// Advancement WIT API re-exports.
 pub mod advancement {
@@ -197,330 +158,489 @@ pub mod java_dialog {
     };
 }
 
-/// WIT-based logging subscriber.
-pub mod logging;
+// The types most plugins name directly
+pub use host::{
+    context::Context,
+    event::{Event, EventPriority, EventType},
+    ipc::{IpcMessage, PluginId},
+    server::Server,
+    text::{self, TextComponent},
+    world::Entity,
+};
 
-#[allow(clippy::too_many_arguments, missing_docs)]
-pub mod wit {
-    wit_bindgen::generate!({
-        skip: ["init-plugin"],
-        path: "../pumpkin-plugin-wit/v0.1",
-        world: "plugin",
-        chainable_methods: [
-            "pumpkin:plugin/command@0.1.0#command",
-            "pumpkin:plugin/command@0.1.0#command-node",
-            "pumpkin:plugin/text@0.1.0#text-component"
-        ]
-    });
-
-    use super::Component;
-    export!(Component);
-}
-
-struct Component;
-
-/// Metadata that describes a plugin to the server.
-pub struct PluginMetadata {
-    /// The human-readable name of the plugin.
-    pub name: String,
-    /// The plugin's version string (e.g. `"1.0.0"`).
-    pub version: String,
-    /// The list of plugin authors.
-    pub authors: Vec<String>,
-    /// A short description of what the plugin does.
-    pub description: String,
-    /// The list of plugin dependencies.
-    pub dependencies: Vec<String>,
-    /// The list of permissions requested by the plugin.
-    pub permissions: Vec<String>,
-}
-
-impl wit::exports::pumpkin::plugin::metadata::Guest for Component {
-    /// Returns the plugin metadata to the host.
-    fn get_metadata() -> wit::exports::pumpkin::plugin::metadata::PluginMetadata {
-        let metadata = plugin().metadata();
-        wit::exports::pumpkin::plugin::metadata::PluginMetadata {
-            name: metadata.name,
-            version: metadata.version,
-            authors: metadata.authors,
-            description: metadata.description,
-            dependencies: metadata.dependencies,
-            permissions: metadata.permissions,
-        }
-    }
-}
-
-impl wit::Guest for Component {
-    /// WIT entry point — delegates to [`Plugin::on_load`].
-    fn on_load(context: Context) -> Result<(), String> {
-        plugin().on_load(context)
-    }
-
-    /// WIT entry point — delegates to [`Plugin::on_unload`].
-    fn on_unload(context: Context) -> Result<(), String> {
-        plugin().on_unload(context)
-    }
-
-    /// WIT entry point — dispatches an incoming event to the registered handler for `event_id`.
-    ///
-    /// Returns the event unchanged if no handler is registered for the given id.
-    fn handle_event(event_id: u32, server: Server, event: events::Event) -> events::Event {
-        let handler = EVENT_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&event_id)
-            .cloned();
-        if let Some(handler) = handler {
-            handler.handle_erased(server, event)
-        } else {
-            event
-        }
-    }
-
-    /// WIT entry point — dispatches an incoming command invocation to the registered handler for `command_id`.
-    ///
-    /// Returns a [`CommandError`](command::CommandError) if no handler is registered for the given id.
-    fn handle_command(
-        command_id: u32,
-        sender: command::CommandSender,
-        server: Server,
-        args: command::ConsumedArgs,
-    ) -> Result<i32, command::CommandError> {
-        let handler = COMMAND_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&command_id)
-            .cloned();
-        handler.map_or_else(
-            || {
-                Err(command::CommandError::CommandFailed(TextComponent::text(
-                    &format!("no handler registered for command id {command_id}"),
-                )))
-            },
-            |handler| handler.handle(sender, server, args),
-        )
-    }
-
-    /// WIT entry point — dispatches an incoming command suggestion request to the registered handler.
-    fn handle_command_suggestion(
-        handler_id: u32,
-        sender: command::CommandSender,
-        server: Server,
-        request: command::SuggestionRequest,
-    ) -> command::CommandSuggestions {
-        let handler = COMMAND_SUGGESTION_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&handler_id)
-            .cloned();
-        if let Some(handler) = handler {
-            handler.suggest(sender, server, request)
-        } else {
-            command::CommandSuggestions {
-                start: request.start,
-                length: 0,
-                values: Vec::new(),
-            }
-        }
-    }
-
-    /// WIT entry point — dispatches a scheduled task invocation to the registered handler for `handler_id`.
-    fn handle_task(handler_id: u32, server: Server) {
-        let handler = TASK_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(handler_id);
-        if let Some(handler) = handler {
-            handler(server);
-        }
-    }
-
-    fn handle_ai_goal_can_start(goal_id: u32, server: Server, entity: entity::Entity) -> bool {
-        let goal = crate::ai::AI_GOAL_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(goal_id);
-        if let Some(goal) = goal {
-            goal.can_start(server, entity)
-        } else {
-            false
-        }
-    }
-
-    fn handle_ai_goal_should_continue(
-        goal_id: u32,
-        server: Server,
-        entity: entity::Entity,
-    ) -> bool {
-        let goal = crate::ai::AI_GOAL_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(goal_id);
-        if let Some(goal) = goal {
-            goal.should_continue(server, entity)
-        } else {
-            false
-        }
-    }
-
-    fn handle_ai_goal_start(goal_id: u32, server: Server, entity: entity::Entity) {
-        let goal = crate::ai::AI_GOAL_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(goal_id);
-        if let Some(goal) = goal {
-            goal.start(server, entity);
-        }
-    }
-
-    fn handle_ai_goal_tick(goal_id: u32, server: Server, entity: entity::Entity) {
-        let goal = crate::ai::AI_GOAL_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(goal_id);
-        if let Some(goal) = goal {
-            goal.tick(server, entity);
-        }
-    }
-
-    fn handle_ai_goal_stop(goal_id: u32, server: Server, entity: entity::Entity) {
-        let goal = crate::ai::AI_GOAL_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(goal_id);
-        if let Some(goal) = goal {
-            goal.stop(server, entity);
-        }
-    }
-
-    fn handle_ipc_message(
-        sender: wit::PluginId,
-        message: wit::IpcMessage,
-    ) -> Result<wit::IpcMessage, String> {
-        plugin().handle_ipc_message(sender, message)
-    }
-
-    fn handle_generate_phase(
-        generator_id: u32,
-        phase: wit::pumpkin::plugin::world::GenerationPhase,
-        chunk: wit::pumpkin::plugin::world::ChunkBuffer,
-    ) {
-        let generator = crate::worldgen::GENERATOR_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&generator_id)
-            .cloned();
-        if let Some(generator) = generator {
-            let mut buffer = crate::worldgen::ChunkBuffer::new(chunk);
-            match phase {
-                wit::pumpkin::plugin::world::GenerationPhase::Biomes => {
-                    generator.generate_biomes(&mut buffer);
-                }
-                wit::pumpkin::plugin::world::GenerationPhase::Noise => {
-                    generator.generate_noise(&mut buffer);
-                }
-                wit::pumpkin::plugin::world::GenerationPhase::Surface => {
-                    generator.generate_surface(&mut buffer);
-                }
-                wit::pumpkin::plugin::world::GenerationPhase::Features => {
-                    generator.generate_features(&mut buffer);
-                }
-            }
-        }
-    }
-}
-
-/// Convenience alias for `core::result::Result<T, String>` used throughout the plugin API.
+/// The result type used by plugin callbacks
 pub type Result<T, E = String> = core::result::Result<T, E>;
 
-/// The trait that every Pumpkin plugin must implement.
+pub use wit::exports::pumpkin::plugin::metadata::PluginMetadata;
+
+/// The entry point of a plugin
 ///
-/// Use the [`register_plugin!`] macro to register your implementation with the runtime.
-/// Lifecycle and IPC callbacks use shared references so the runtime can safely re-enter a
-/// plugin. Implementations that mutate plugin state must use thread-safe interior mutability.
-/// Do not hold a non-reentrant lock across a host API call: that call may synchronously deliver
-/// an event or IPC callback back into the same plugin before the original call returns.
-pub trait Plugin: Send + Sync {
-    /// Creates a new instance of the plugin.
+/// Implement it on one type and hand that type to [`register_plugin!`]; the host creates it once
+/// and then drives it through [`on_load`](Self::on_load), the callbacks and [`on_unload`](Self::on_unload)
+///
+/// Only [`new`](Self::new) and [`metadata`](Self::metadata) are required
+#[allow(
+    async_fn_in_trait,
+    unused_variables,
+    reason = "guest futures are intentionally not Send and defaults ignore their arguments"
+)]
+pub trait Plugin: Send + Sync + 'static {
+    /// Creates the plugin
     ///
-    /// Called once by the runtime before [`on_load`](Plugin::on_load).
+    /// The host calls this once from the synchronous `init-plugin` export for bootstrap wiring
+    /// The [`Context`] and awaitable setup belong in [`on_load`](Self::on_load)
     fn new() -> Self
     where
         Self: Sized;
 
-    /// Returns the metadata for this plugin.
+    /// Returns a pure snapshot of the plugin metadata
+    ///
+    /// The host reads this once, right after `init-plugin`; it is a synchronous export that
+    /// returns by value, so it must not call host imports
     fn metadata(&self) -> PluginMetadata;
 
-    /// Called when the plugin is loaded by the server.
+    /// Called when the plugin is loaded
     ///
-    /// Use this to register event handlers, commands, and perform any setup work.
-    fn on_load(&self, _context: Context) -> Result<()> {
+    /// This is where handlers are registered, through the [`Context`] for events, commands and
+    /// permissions and through the [`scheduler`], [`ai`] and [`worldgen`] modules for the rest
+    ///
+    /// # Errors
+    ///
+    /// An error fails the load: the host reports it as an initialization failure, calls
+    /// [`on_unload`](Self::on_unload) and discards the plugin
+    async fn on_load(&self, context: Context) -> Result<()> {
         Ok(())
     }
 
-    /// Called when the plugin is unloaded by the server.
+    /// Called before the plugin goes away
     ///
-    /// Use this to clean up any resources acquired during [`on_load`](Plugin::on_load).
-    fn on_unload(&self, _context: Context) -> Result<()> {
+    /// The host also calls this after a failed [`on_load`](Self::on_load), so it has to cope with
+    /// registrations that are only partly done
+    ///
+    /// # Errors
+    ///
+    /// The host ignores the result at every call site, so an error here is dropped
+    async fn on_unload(&self, context: Context) -> Result<()> {
         Ok(())
     }
 
-    /// Called when the plugin receives a message from another plugin.
+    /// Called when another plugin sends this one a message with [`host::ipc::send_ipc_message`]
+    ///
+    /// `sender` is the name of the sending plugin, and the sender awaits the reply; the default
+    /// rejects every message
+    ///
+    /// # Errors
+    ///
+    /// The error string reaches the sender as the inner `Err` of its `send_ipc_message` call
+    async fn handle_ipc_message(
+        &self,
+        sender: PluginId,
+        message: IpcMessage,
+    ) -> Result<IpcMessage, String> {
+        Err("this plugin cannot receive messages".to_string())
+    }
+}
+
+trait ErasedPlugin: Send + Sync {
+    fn metadata(&self) -> PluginMetadata;
+    fn on_load(&self, context: Context) -> LocalBoxFuture<'_, Result<()>>;
+    fn on_unload(&self, context: Context) -> LocalBoxFuture<'_, Result<()>>;
     fn handle_ipc_message(
         &self,
-        _sender: wit::PluginId,
-        _message: wit::IpcMessage,
-    ) -> Result<wit::IpcMessage, String> {
-        Err("This plugin cannot receive messages.".to_string())
+        sender: PluginId,
+        message: IpcMessage,
+    ) -> LocalBoxFuture<'_, Result<IpcMessage, String>>;
+}
+
+impl<P: Plugin> ErasedPlugin for P {
+    fn metadata(&self) -> PluginMetadata {
+        Plugin::metadata(self)
+    }
+
+    fn on_load(&self, context: Context) -> LocalBoxFuture<'_, Result<()>> {
+        Box::pin(Plugin::on_load(self, context))
+    }
+
+    fn on_unload(&self, context: Context) -> LocalBoxFuture<'_, Result<()>> {
+        Box::pin(Plugin::on_unload(self, context))
+    }
+
+    fn handle_ipc_message(
+        &self,
+        sender: PluginId,
+        message: IpcMessage,
+    ) -> LocalBoxFuture<'_, Result<IpcMessage, String>> {
+        Box::pin(Plugin::handle_ipc_message(self, sender, message))
     }
 }
 
-#[doc(hidden)]
-pub fn register_plugin(build_plugin: fn() -> Box<dyn Plugin>) {
-    let _ = tracing::subscriber::set_global_default(WitSubscriber::new());
-    assert!(
-        PLUGIN.set(build_plugin()).is_ok(),
-        "register_plugin must only be called once"
-    );
-}
+static PLUGIN: OnceLock<Arc<dyn ErasedPlugin>> = OnceLock::new();
 
-/// Returns a reference to the currently loaded plugin instance.
-///
-/// # Panics
-/// If called before [`register_plugin`] has initialized `PLUGIN`.
-fn plugin() -> &'static dyn Plugin {
-    #[allow(clippy::expect_used)]
+// The plugin is cloned out of the cell, so no borrow of the cell outlives the lookup
+fn plugin() -> Arc<dyn ErasedPlugin> {
+    #[allow(
+        clippy::expect_used,
+        reason = "the host calls init-plugin before any callback"
+    )]
     PLUGIN
         .get()
-        .map(Box::as_ref)
-        .expect("PLUGIN must be initialized with register_plugin before use")
+        .cloned()
+        .expect("init-plugin must run before other plugin callbacks")
 }
 
-/// The singleton plugin instance, initialised by [`register_plugin`].
-static PLUGIN: OnceLock<Box<dyn Plugin>> = OnceLock::new();
+/// The functions [`register_plugin!`] forwards every export to, not part of the public API
+///
+/// Each one is a thin hop into a table in this crate; keeping them here instead of in the macro
+/// means the logic is compiled once and the expansion stays easy to read
+#[doc(hidden)]
+pub mod runtime {
+    use super::{
+        Arc, Context, IpcMessage, PLUGIN, Plugin, PluginId, PluginMetadata, Result, plugin,
+    };
+    use crate::{
+        Event, Server, ai, commands, events,
+        host::{
+            command::{
+                CommandError, CommandSender, CommandSuggestions, ConsumedArgs, SuggestionRequest,
+            },
+            world::{ChunkBuffer, Entity, GenerationPhase},
+        },
+        scheduler, worldgen,
+    };
 
-/// Registers the provided type as a Pumpkin plugin.
+    pub use crate::gametest::{
+        invoke_async_test, invoke_block_predicate, invoke_entity_predicate, invoke_test,
+        invoke_void,
+    };
+
+    pub fn init_plugin<P: Plugin>() {
+        let _ = tracing::subscriber::set_global_default(crate::logging::WitSubscriber::new());
+        PLUGIN.get_or_init(|| Arc::new(P::new()));
+    }
+
+    #[must_use]
+    pub fn metadata() -> PluginMetadata {
+        plugin().metadata()
+    }
+
+    pub async fn on_load(context: Context) -> Result<()> {
+        plugin().on_load(context).await
+    }
+
+    pub async fn on_unload(context: Context) -> Result<()> {
+        plugin().on_unload(context).await
+    }
+
+    pub async fn handle_event(event_id: u32, server: Server, event: &Event) {
+        events::dispatch(event_id, server, event).await;
+    }
+
+    pub async fn handle_command(
+        command_id: u32,
+        sender: CommandSender,
+        server: Server,
+        args: ConsumedArgs,
+    ) -> Result<i32, CommandError> {
+        commands::dispatch_command(command_id, sender, server, args).await
+    }
+
+    pub async fn handle_command_suggestion(
+        handler_id: u32,
+        sender: CommandSender,
+        server: Server,
+        request: SuggestionRequest,
+    ) -> CommandSuggestions {
+        commands::dispatch_suggestion(handler_id, sender, server, request).await
+    }
+
+    pub async fn handle_task(handler_id: u32, server: Server) {
+        scheduler::dispatch(handler_id, server).await;
+    }
+
+    pub async fn handle_ipc_message(
+        sender: PluginId,
+        message: IpcMessage,
+    ) -> Result<IpcMessage, String> {
+        plugin().handle_ipc_message(sender, message).await
+    }
+
+    pub async fn handle_ai_goal_can_start(goal_id: u32, server: Server, entity: Entity) -> bool {
+        ai::can_start(goal_id, server, entity).await
+    }
+
+    pub async fn handle_ai_goal_should_continue(
+        goal_id: u32,
+        server: Server,
+        entity: Entity,
+    ) -> bool {
+        ai::should_continue(goal_id, server, entity).await
+    }
+
+    pub async fn handle_ai_goal_start(goal_id: u32, server: Server, entity: Entity) {
+        ai::start(goal_id, server, entity).await;
+    }
+
+    pub async fn handle_ai_goal_tick(goal_id: u32, server: Server, entity: Entity) {
+        ai::tick(goal_id, server, entity).await;
+    }
+
+    pub async fn handle_ai_goal_stop(goal_id: u32, server: Server, entity: Entity) {
+        ai::stop(goal_id, server, entity).await;
+    }
+
+    pub async fn handle_generate_phase(
+        generator_id: u32,
+        phase: GenerationPhase,
+        chunk: ChunkBuffer,
+    ) {
+        worldgen::dispatch(generator_id, phase, chunk).await;
+    }
+}
+
+/// Runtime glue used by [`register_plugin!`] on native (`cdylib`) targets to bridge
+/// `wit-bindgen`'s Rust-level `register_import_resolver` and `cabi_realloc` to the host loader
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod native_wit_rt {
+    use core::ptr::NonNull;
+
+    struct SendPtr(*mut ());
+
+    // SAFETY: The host passes a thread-safe context pointer (or null) alongside a `'static`
+    // resolver function pointer whose lifetime spans the loaded dynamic library.
+    unsafe impl Send for SendPtr {}
+    // SAFETY: Same as `Send`; the host resolver is required to be safe to invoke concurrently.
+    unsafe impl Sync for SendPtr {}
+
+    pub unsafe fn cabi_realloc(
+        old_ptr: *mut u8,
+        old_len: usize,
+        align: usize,
+        new_len: usize,
+    ) -> *mut u8 {
+        // SAFETY: forwards the host's allocation request unchanged to wit-bindgen's allocator.
+        unsafe { wit_bindgen::rt::cabi_realloc(old_ptr, old_len, align, new_len) }
+    }
+
+    pub unsafe fn set_import_resolver(
+        resolver: unsafe extern "C" fn(*mut (), *const u8, usize, *const u8, usize) -> *mut (),
+        ctx: *mut (),
+    ) {
+        let ctx = SendPtr(ctx);
+        // SAFETY: the resolver and context stay valid for the lifetime of the loaded library.
+        unsafe {
+            wit_bindgen::rt::register_import_resolver(move |module, name| {
+                let ctx = &ctx;
+                let ptr = resolver(
+                    ctx.0,
+                    module.as_ptr(),
+                    module.len(),
+                    name.as_ptr(),
+                    name.len(),
+                );
+                NonNull::new(ptr)
+            });
+        }
+    }
+}
+
+/// Registers a type as the plugin and exports the plugin world from the final component
 ///
-/// This macro generates the WebAssembly export entry point that the server uses to
-/// instantiate the plugin. The type must implement the [`Plugin`] trait.
+/// Call it once, at the top level of the plugin crate, with a type that implements [`Plugin`]
 ///
-/// # Example
+/// # Why this is a macro
+///
+/// `init-plugin` has to construct your plugin type, and the generated `Guest` traits are
+/// implemented in the crate that exports them
+///
+/// The macro implements the three `Guest` traits of the world (the callbacks, `metadata` and the
+/// `GameTest` callbacks) on a private type and exports it, so no symbol has to be resolved at
+/// link time; each method forwards to this crate's tables and holds no logic of its own
+///
 /// ```rust,ignore
 /// register_plugin!(MyPlugin);
 /// ```
 #[macro_export]
 macro_rules! register_plugin {
     ($plugin_type:ty) => {
-        #[unsafe(export_name = "init-plugin")]
-        pub extern "C" fn __init_plugin() {
-            $crate::register_plugin(|| Box::new(<$plugin_type as $crate::Plugin>::new()));
-        }
+        const _: () = {
+            struct PumpkinPluginComponent;
+
+            impl $crate::wit::Guest for PumpkinPluginComponent {
+                fn init_plugin() {
+                    $crate::runtime::init_plugin::<$plugin_type>();
+                }
+
+                async fn on_load(
+                    context: $crate::host::context::Context,
+                ) -> ::core::result::Result<(), ::std::string::String> {
+                    $crate::runtime::on_load(context).await
+                }
+
+                async fn on_unload(
+                    context: $crate::host::context::Context,
+                ) -> ::core::result::Result<(), ::std::string::String> {
+                    $crate::runtime::on_unload(context).await
+                }
+
+                async fn handle_event(
+                    event_id: u32,
+                    server: $crate::host::server::Server,
+                    event: &$crate::host::event::Event,
+                ) {
+                    $crate::runtime::handle_event(event_id, server, event).await;
+                }
+
+                async fn handle_command(
+                    command_id: u32,
+                    sender: $crate::host::command::CommandSender,
+                    server: $crate::host::server::Server,
+                    args: $crate::host::command::ConsumedArgs,
+                ) -> ::core::result::Result<i32, $crate::host::command::CommandError> {
+                    $crate::runtime::handle_command(command_id, sender, server, args).await
+                }
+
+                async fn handle_command_suggestion(
+                    handler_id: u32,
+                    sender: $crate::host::command::CommandSender,
+                    server: $crate::host::server::Server,
+                    request: $crate::host::command::SuggestionRequest,
+                ) -> $crate::host::command::CommandSuggestions {
+                    $crate::runtime::handle_command_suggestion(handler_id, sender, server, request)
+                        .await
+                }
+
+                async fn handle_task(handler_id: u32, server: $crate::host::server::Server) {
+                    $crate::runtime::handle_task(handler_id, server).await;
+                }
+
+                async fn handle_ipc_message(
+                    sender: $crate::host::ipc::PluginId,
+                    message: $crate::host::ipc::IpcMessage,
+                ) -> ::core::result::Result<$crate::host::ipc::IpcMessage, ::std::string::String>
+                {
+                    $crate::runtime::handle_ipc_message(sender, message).await
+                }
+
+                async fn handle_ai_goal_can_start(
+                    goal_id: u32,
+                    server: $crate::host::server::Server,
+                    entity: $crate::host::world::Entity,
+                ) -> bool {
+                    $crate::runtime::handle_ai_goal_can_start(goal_id, server, entity).await
+                }
+
+                async fn handle_ai_goal_should_continue(
+                    goal_id: u32,
+                    server: $crate::host::server::Server,
+                    entity: $crate::host::world::Entity,
+                ) -> bool {
+                    $crate::runtime::handle_ai_goal_should_continue(goal_id, server, entity).await
+                }
+
+                async fn handle_ai_goal_start(
+                    goal_id: u32,
+                    server: $crate::host::server::Server,
+                    entity: $crate::host::world::Entity,
+                ) {
+                    $crate::runtime::handle_ai_goal_start(goal_id, server, entity).await;
+                }
+
+                async fn handle_ai_goal_tick(
+                    goal_id: u32,
+                    server: $crate::host::server::Server,
+                    entity: $crate::host::world::Entity,
+                ) {
+                    $crate::runtime::handle_ai_goal_tick(goal_id, server, entity).await;
+                }
+
+                async fn handle_ai_goal_stop(
+                    goal_id: u32,
+                    server: $crate::host::server::Server,
+                    entity: $crate::host::world::Entity,
+                ) {
+                    $crate::runtime::handle_ai_goal_stop(goal_id, server, entity).await;
+                }
+
+                async fn handle_generate_phase(
+                    generator_id: u32,
+                    phase: $crate::host::world::GenerationPhase,
+                    chunk: $crate::host::world::ChunkBuffer,
+                ) {
+                    $crate::runtime::handle_generate_phase(generator_id, phase, chunk).await;
+                }
+            }
+
+            impl $crate::wit::exports::pumpkin::plugin::metadata::Guest for PumpkinPluginComponent {
+                fn get_metadata() -> $crate::wit::exports::pumpkin::plugin::metadata::PluginMetadata
+                {
+                    $crate::runtime::metadata()
+                }
+            }
+
+            impl $crate::wit::exports::pumpkin::plugin::gametest_callbacks::Guest
+                for PumpkinPluginComponent
+            {
+                fn invoke_void(callback: $crate::gametest::VoidCallbackId) {
+                    $crate::runtime::invoke_void(&callback);
+                }
+
+                fn invoke_test(
+                    callback: $crate::gametest::TestCallbackId,
+                    test: $crate::gametest::Test,
+                ) {
+                    $crate::runtime::invoke_test(&callback, test);
+                }
+
+                async fn invoke_async_test(
+                    callback: $crate::gametest::AsyncTestCallbackId,
+                    test: $crate::gametest::Test,
+                ) {
+                    $crate::runtime::invoke_async_test(&callback, test).await;
+                }
+
+                fn invoke_block_predicate(
+                    callback: $crate::gametest::BlockPredicateCallbackId,
+                    permutation: $crate::gametest::BlockPermutation,
+                ) -> bool {
+                    $crate::runtime::invoke_block_predicate(&callback, permutation)
+                }
+
+                fn invoke_entity_predicate(
+                    callback: $crate::gametest::EntityPredicateCallbackId,
+                    entity: &$crate::host::world::Entity,
+                ) -> bool {
+                    $crate::runtime::invoke_entity_predicate(&callback, entity)
+                }
+            }
+
+    $crate::wit::export!(PumpkinPluginComponent with_types_in $crate::wit);
+
+            #[cfg(not(target_family = "wasm"))]
+            #[unsafe(export_name = "__pumpkin_native_wit_cabi_realloc")]
+            pub unsafe extern "C" fn __pumpkin_native_wit_cabi_realloc(
+                old_ptr: *mut u8,
+                old_len: usize,
+                align: usize,
+                new_len: usize,
+            ) -> *mut u8 {
+                unsafe { $crate::native_wit_rt::cabi_realloc(old_ptr, old_len, align, new_len) }
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            #[unsafe(export_name = "__pumpkin_native_wit_set_import_resolver")]
+            pub unsafe extern "C" fn __pumpkin_native_wit_set_import_resolver(
+                resolver: unsafe extern "C" fn(
+                    *mut (),
+                    *const u8,
+                    usize,
+                    *const u8,
+                    usize,
+                ) -> *mut (),
+                ctx: *mut (),
+            ) {
+                unsafe { $crate::native_wit_rt::set_import_resolver(resolver, ctx) };
+            }
+        };
     };
 }
-/// AI and mob goal utilities.
-pub mod ai;
-/// Persistent custom data containers (Bukkit-style `PersistentDataHolder`).
-pub mod persistent_data;
-pub use persistent_data::PersistentDataHolder;
-/// Game rules definitions and values.
-pub use wit::pumpkin::plugin::game_rules::{GameRule, GameRuleValue};

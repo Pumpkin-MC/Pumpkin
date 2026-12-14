@@ -215,7 +215,7 @@ fn spawn_golem_in_world(
     }
     for (pos, state_id) in &cells {
         world.sync_world_event(
-            WorldEvent::ParticlesDestroyBlock,
+            WorldEvent::ParticlesAndSoundDestroyBlock,
             *pos,
             i32::from(state_id.as_u16()),
         );

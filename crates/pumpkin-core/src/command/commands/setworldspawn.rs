@@ -71,6 +71,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
 
         let mut new_info = (**current_info).clone();
 
+        new_info.spawn_dimension = world.dimension.minecraft_name.to_string();
         new_info.spawn_x = new_position.0.x;
         new_info.spawn_y = new_position.0.y;
         new_info.spawn_z = new_position.0.z;

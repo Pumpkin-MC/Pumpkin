@@ -2,6 +2,7 @@ use pumpkin_data::tag::Taggable;
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -22,6 +23,7 @@ use crate::entity::{
         equipment::{RegionalDifficulty, roll_halloween_head},
         spawn::SpawnGroupData,
     },
+    projectile::arrow::ArrowEntity,
 };
 use crate::world::World;
 
@@ -140,6 +142,19 @@ pub fn finalize_skeleton_spawn<M: Mob + ?Sized>(
     let group_data = mob.default_finalize_spawn(world, group_data);
     roll_halloween_head(mob.get_mob_entity(), &mut mob.get_random());
     group_data
+}
+
+/// The `getArrow` override of stray, bogged and parched: a vanilla `Arrow` (plain or tipped)
+/// gets an extra effect, a spectral arrow doesn't.
+pub fn arrow_with_effect(
+    arrow: ArrowEntity,
+    effect: &'static StatusEffect,
+    duration: i32,
+) -> ArrowEntity {
+    if arrow.entity.entity_type.id == EntityType::ARROW.id {
+        arrow.add_effect(effect, duration);
+    }
+    arrow
 }
 
 /// Vanilla `AbstractSkeleton.canUseNonMeleeWeapon`.

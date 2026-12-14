@@ -49,6 +49,27 @@ impl MinecartInventory {
         !self.drops_claimed.swap(true, Ordering::AcqRel)
     }
 
+    pub fn drop_on_removal(
+        self: &Arc<Self>,
+        entity: &crate::entity::Entity,
+        reason: crate::entity::RemovalReason,
+    ) {
+        let world = entity.world.load();
+        if !reason.should_destroy()
+            || !world.level_info.load().game_rules.entity_drops
+            || !self.claim_drops()
+        {
+            return;
+        }
+        self.unpack_loot(&crate::world::loot::LootContextParameters {
+            world: Some(&world),
+            position: Some(entity.pos.load()),
+            ..Default::default()
+        });
+        let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.clone();
+        world.scatter_inventory(&entity.block_pos.load(), &inventory);
+    }
+
     pub fn read_nbt(&self, nbt: &NbtCompound) {
         let loot_table = nbt.get_string("LootTable").map(|loot_table| {
             (
