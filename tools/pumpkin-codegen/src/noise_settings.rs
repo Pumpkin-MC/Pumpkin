@@ -45,7 +45,8 @@ pub struct NoiseSettingsFileStruct {
     pub legacy_random_source: bool,
     pub sea_level: i32,
     pub default_fluid: BlockStateCodecStruct,
-    pub default_block: BlockStateCodecStruct,
+    #[serde(default)]
+    pub default_block: Option<BlockStateCodecStruct>,
     #[serde(rename = "noise")]
     pub shape: GenerationShapeConfigStruct,
     #[serde(default)]
@@ -244,6 +245,38 @@ impl ToTokens for NoiseSettingsStruct {
     }
 }
 
+/// The base block is the material rule's final, unconditional `block` entry. Pumpkin fills
+/// terrain with a default block before applying the rule, so it is taken from there.
+fn material_rule_fallback_block(rule: &serde_json::Value) -> BlockStateCodecStruct {
+    match rule {
+        serde_json::Value::String(id) => {
+            let path =
+                std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/material_rule")
+                    .join(format!(
+                        "{}.json",
+                        id.strip_prefix("minecraft:").unwrap_or(id)
+                    ));
+            let content = fs::read_to_string(&path)
+                .unwrap_or_else(|_| panic!("Failed to read material rule {}", path.display()));
+            material_rule_fallback_block(
+                &serde_json::from_str(&content).expect("Failed to parse material rule JSON"),
+            )
+        }
+        serde_json::Value::Object(rule) => match rule.get("type").and_then(|t| t.as_str()) {
+            Some("minecraft:block") => serde_json::from_value(rule["result_state"].clone())
+                .expect("Failed to parse material rule block state"),
+            Some("minecraft:sequence") => material_rule_fallback_block(
+                rule["sequence"]
+                    .as_array()
+                    .and_then(|sequence| sequence.last())
+                    .expect("Empty material rule sequence"),
+            ),
+            other => panic!("Material rule ends in {other:?} instead of a block"),
+        },
+        other => panic!("Unexpected material rule {other}"),
+    }
+}
+
 /// Reads noise_settings files from datapack and generates NoiseSettings constants.
 pub fn build() -> TokenStream {
     let noise_settings_dir =
@@ -303,7 +336,14 @@ pub fn build() -> TokenStream {
             legacy_random_source: noise_settings.legacy_random_source,
             sea_level: noise_settings.sea_level,
             default_fluid: noise_settings.default_fluid,
-            default_block: noise_settings.default_block,
+            default_block: noise_settings.default_block.unwrap_or_else(|| {
+                material_rule_fallback_block(
+                    noise_settings
+                        .material_rule
+                        .as_ref()
+                        .expect("Noise settings without default_block need a material_rule"),
+                )
+            }),
             shape,
             spawn_target,
         };

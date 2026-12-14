@@ -62,7 +62,9 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for Vec2ArgumentType {
     }
 
     fn client_side_parser(&self) -> JavaClientArgumentType {
-        JavaClientArgumentType::Vec2
+        JavaClientArgumentType::Vec2 {
+            center_correct: self.centers_integers(),
+        }
     }
 
     fn examples(&self) -> Vec<String> {

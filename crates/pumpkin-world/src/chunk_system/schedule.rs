@@ -632,6 +632,24 @@ impl GenerationSchedule {
                 self.dependency_gc_pending = true;
             }
             holder.target_stage = new_stage;
+            if holder.refused {
+                if new_stage == StagedChunkEnum::None {
+                    if holder.dependency_stage != StagedChunkEnum::None {
+                        let has_valid_task = self.graph.prune_edge_chain(&mut holder.occupied_by);
+                        if !has_valid_task {
+                            holder.dependency_stage = StagedChunkEnum::None;
+                        }
+                    }
+                    if holder.dependency_stage != StagedChunkEnum::None {
+                        self.chunk_map.insert(pos, holder);
+                    }
+                } else {
+                    self.listener
+                        .fail_single_chunk_listeners(pos, "Chunk has an unsupported DataVersion");
+                    self.chunk_map.insert(pos, holder);
+                }
+                continue;
+            }
 
             // Effective target is what we actually need to schedule tasks up to.
             let effective_old = old_stage.max(holder.dependency_stage);
@@ -927,10 +945,12 @@ impl GenerationSchedule {
         }
     }
 
-    fn process_unload_queue(&mut self) {
+    fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
             return;
         }
+
+        let hook = level.chunk_save_hook();
 
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
@@ -972,6 +992,9 @@ impl GenerationSchedule {
             if let Some(tmp) = holder.chunk {
                 match tmp {
                     Chunk::Level(chunk) => {
+                        if let Some(hook) = hook.as_ref() {
+                            hook.before_chunk_save(&chunk, true);
+                        }
                         // Save chunk to disk if dirty
                         if chunk.is_dirty() {
                             chunks.push((pos, Chunk::Level(chunk)));
@@ -1005,11 +1028,17 @@ impl GenerationSchedule {
         }
     }
 
-    fn save_all_chunk(&mut self, save_proto_chunk: bool) {
+    fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
+        let hook = level.chunk_save_hook();
 
         for (pos, holder) in &mut self.chunk_map {
             if let Some(chunk) = &holder.chunk {
+                if let Chunk::Level(sync_chunk) = chunk
+                    && let Some(hook) = hook.as_ref()
+                {
+                    hook.before_chunk_save(sync_chunk, false);
+                }
                 let should_save = match chunk {
                     Chunk::Level(sync_chunk) => sync_chunk.is_dirty(),
                     Chunk::Proto(proto) => {
@@ -1335,6 +1364,40 @@ impl GenerationSchedule {
                     error!("Failed to find holder for failed chunk {:?}", pos);
                 }
             }
+            RecvChunk::UnsupportedVersion {
+                pos: fail_pos,
+                error,
+            } => {
+                error!(
+                    "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
+                    fail_pos, error
+                );
+                self.listener.fail_single_chunk_listeners(fail_pos, &error);
+                if let Some(mut holder) = self.chunk_map.remove(&pos) {
+                    if !holder.occupied.is_null() {
+                        if self.graph.nodes.contains_key(holder.occupied) {
+                            self.drop_node(holder.occupied);
+                        }
+                        holder.occupied = NodeKey::null();
+                    }
+                    for i in 0..holder.tasks.len() {
+                        if !holder.tasks[i].is_null() {
+                            self.waiting_for_chunks.remove(&holder.tasks[i]);
+                            self.drop_node(holder.tasks[i]);
+                            holder.tasks[i] = NodeKey::null();
+                        }
+                    }
+                    holder.current_stage = StagedChunkEnum::None;
+                    holder.chunk = None;
+                    holder.refused = true;
+                    // Keep the holder while ticket bookkeeping still tracks a non-None stage.
+                    if holder.target_stage != StagedChunkEnum::None
+                        || holder.dependency_stage != StagedChunkEnum::None
+                    {
+                        self.chunk_map.insert(pos, holder);
+                    }
+                }
+            }
         }
         self.running_task_count -= 1;
     }
@@ -1349,16 +1412,50 @@ impl GenerationSchedule {
         loop {
             if level.should_unload.swap(false, Relaxed) {
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
+                self.process_unload_queue(level);
+                // SlotMap retains its high-water capacity and dead `occupied_by` edges until
+                // reset. Once no nodes or queued/in-flight tasks remain, clear stale holder keys
+                // and drop the DAG even while chunks stay loaded.
+                if self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && self.graph.nodes.is_empty()
+                    && (self.graph.edges.capacity() > 0 || self.graph.nodes.capacity() > 0)
+                {
+                    for holder in self.chunk_map.values_mut() {
+                        holder.occupied = NodeKey::null();
+                        holder.occupied_by = EdgeKey::null();
+                        holder.tasks = [NodeKey::null(); StagedChunkEnum::COUNT];
+                    }
+                    self.graph = DAG::default();
+                }
+                if self.chunk_map.is_empty()
+                    && self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.unload_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && (self.chunk_map.capacity() > 0
+                        || self.queue.capacity() > 0
+                        || self.waiting_for_chunks.capacity() > 0
+                        || self.unload_chunks.capacity() > 0)
+                {
+                    self.chunk_map.shrink_to_fit();
+                    self.queue.shrink_to_fit();
+                    self.waiting_for_chunks.shrink_to_fit();
+                    self.unload_chunks.shrink_to_fit();
+                    self.generation_pool.spawn_broadcast(|_| {
+                        crate::generation::noise::router::density_volume::clear_density_buffers();
+                    });
+                }
             }
             if level.should_save.swap(false, Relaxed) {
-                self.save_all_chunk(false);
+                self.save_all_chunk(false, level);
             }
             if level.shut_down_chunk_system.load(Relaxed) {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
-                self.save_all_chunk(true);
+                self.process_unload_queue(level);
+                self.save_all_chunk(true, level);
                 break;
             }
 
@@ -1379,7 +1476,7 @@ impl GenerationSchedule {
             // is what puts stale dependency holders into the queue in the first place.
             if self.last_unload.elapsed() >= std::time::Duration::from_secs(1) {
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
+                self.process_unload_queue(level);
                 self.check_waiting_tasks();
                 self.last_unload = std::time::Instant::now();
             }
@@ -1416,7 +1513,7 @@ impl GenerationSchedule {
                 if level.shut_down_chunk_system.load(Relaxed) {
                     self.queue.push(task);
                     info!("Shutdown detected during task processing, saving chunks...");
-                    self.save_all_chunk(true);
+                    self.save_all_chunk(true, level);
                     break 'out2;
                 }
 
@@ -1511,7 +1608,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true);
+                            self.save_all_chunk(true, level);
                             break 'out2;
                         }
                     } else {
@@ -1523,7 +1620,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true);
+                            self.save_all_chunk(true, level);
                             break 'out2;
                         }
 
@@ -1654,7 +1751,7 @@ impl GenerationSchedule {
                     .is_err()
             {
                 info!("IO read thread closed, saving remaining chunks...");
-                self.save_all_chunk(true);
+                self.save_all_chunk(true, level);
             }
 
             // 5. Wait for work or results

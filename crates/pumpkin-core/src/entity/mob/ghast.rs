@@ -1,46 +1,49 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::control::ghast_move_control::GhastMoveControl;
 use crate::entity::ai::goal::random_float_around::RandomFloatAroundGoal;
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::custom_sound::CustomSound;
 use crate::entity::projectile::fireball::FireballEntity;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{Controls, Goal},
     mob::{Mob, MobEntity},
 };
-use crate::world::World;
 
 const GHAST_HUNTS: &[Hunt] = &[Hunt::new(1, TargetMatch::Type(&EntityType::PLAYER), true)
     .matching(hunting::within_four_blocks_height)];
 
+/// Ghasts only face and shoot targets within 64 blocks.
+const MAX_TARGET_DISTANCE_SQUARED: f64 = 4096.0;
+const FIREBALL_SPAWN_DISTANCE: f64 = 4.0;
+
 pub struct GhastEntity {
     pub mob_entity: MobEntity,
     pub is_charging: AtomicBool,
-    pub explosion_power: AtomicU8,
+    pub explosion_power: AtomicI32,
 }
 
 impl GhastEntity {
-    pub const DEFAULT_EXPLOSION_POWER: u8 = 1;
-    pub const XP_REWARD: u32 = 5;
-    pub const FLYING_SPEED: f64 = 0.06;
+    pub const DEFAULT_EXPLOSION_POWER: i32 = 1;
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
         let ghast = Self {
             mob_entity,
             is_charging: AtomicBool::new(false),
-            explosion_power: AtomicU8::new(Self::DEFAULT_EXPLOSION_POWER),
+            explosion_power: AtomicI32::new(Self::DEFAULT_EXPLOSION_POWER),
         };
 
         let mob_arc = Arc::new(ghast);
@@ -88,30 +91,69 @@ impl GhastEntity {
     }
 
     #[must_use]
-    pub fn get_explosion_power(&self) -> u8 {
+    pub fn get_explosion_power(&self) -> i32 {
         self.explosion_power.load(Ordering::Relaxed)
     }
 
-    pub fn set_explosion_power(&self, power: u8) {
+    pub fn set_explosion_power(&self, power: i32) {
         self.explosion_power.store(power, Ordering::Relaxed);
     }
 
-    #[must_use]
-    pub fn check_ghast_spawn_rules(world: &World, pos: &BlockPos) -> bool {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
+    fn shoot_fireball(&self, target: &Entity) {
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        let pos = entity.pos.load();
+        let view = Vector3::rotation_vector(
+            f64::from(entity.pitch.load()),
+            f64::from(entity.head_yaw.load()),
+        );
+        let spawn_pos = Vector3::new(
+            pos.x + view.x * FIREBALL_SPAWN_DISTANCE,
+            entity.get_y(0.5) + 0.5,
+            pos.z + view.z * FIREBALL_SPAWN_DISTANCE,
+        );
+        let target_pos = target.pos.load();
+        let target_center = Vector3::new(target_pos.x, target.get_y(0.5), target_pos.z);
+
+        if !entity.is_silent() {
+            world.sync_world_event(WorldEvent::SoundGhastFireball, entity.block_pos.load(), 0);
         }
-        if rand::random_range(0..20) != 0 {
-            return false;
-        }
-        let state = world.get_block_state(pos);
-        state.is_air()
+
+        let base = Entity::new(world.clone(), spawn_pos, &EntityType::FIREBALL);
+        let fireball = FireballEntity::new_shot(base, entity, target_center - spawn_pos);
+        fireball.set_explosion_power(self.get_explosion_power() as f32);
+        world.spawn_entity(Arc::new(fireball));
     }
 }
 
+fn is_reflected_fireball(source: Option<&dyn EntityBase>, cause: Option<&dyn EntityBase>) -> bool {
+    source.is_some_and(|source| source.get_entity().entity_type == &EntityType::FIREBALL)
+        && cause.is_some_and(|cause| cause.get_player().is_some())
+}
+
 impl Mob for GhastEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn mob_support_quad_leash_as_holder(&self) -> bool {
         true
+    }
+
+    fn mob_leash_elastic_distance(&self) -> f64 {
+        10.0
+    }
+
+    fn mob_leash_snap_distance(&self) -> f64 {
+        16.0
+    }
+
+    fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
+        Some(self)
+    }
+
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.ambient_sound
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
@@ -122,12 +164,15 @@ impl Mob for GhastEntity {
         false
     }
 
-    fn get_mob_gravity(&self) -> f64 {
-        0.0 // Ghasts fly, no gravity applied in standard travel
+    fn should_check_fall_damage(&self) -> bool {
+        false
     }
 
-    fn get_mob_y_velocity_drag(&self) -> Option<f64> {
-        Some(0.95)
+    fn travel(&self, caller: &dyn EntityBase) -> bool {
+        self.mob_entity
+            .living_entity
+            .travel_flying_with_speed(caller, 0.02);
+        true
     }
 
     fn mob_init_data_tracker(&self) {
@@ -138,26 +183,65 @@ impl Mob for GhastEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        let power = self.get_explosion_power();
-        nbt.put_byte("ExplosionPower", i8::try_from(power).unwrap_or(1));
+        nbt.put_byte("ExplosionPower", self.get_explosion_power() as i8);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(power) = nbt.get_byte("ExplosionPower") {
-            self.set_explosion_power(u8::try_from(power).unwrap_or(Self::DEFAULT_EXPLOSION_POWER));
-        }
+        self.set_explosion_power(
+            nbt.get_numeric_int("ExplosionPower")
+                .map_or(Self::DEFAULT_EXPLOSION_POWER, |power| {
+                    i32::from(power as i8)
+                }),
+        );
     }
 
-    fn modify_incoming_damage(&self, amount: f32, damage_type: DamageType) -> f32 {
-        if damage_type.id == DamageType::FIREBALL.id {
-            1000.0
-        } else {
-            amount
-        }
+    fn mob_is_invulnerable_to(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let entity = self.get_entity();
+        (entity.invulnerable.load(Ordering::Relaxed)
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY))
+            || (!is_reflected_fireball(source, cause)
+                && entity.is_invulnerable_to(damage_type, cause))
     }
 
-    fn xp_reward(&self) -> u32 {
-        Self::XP_REWARD
+    fn mob_hurt_server(
+        &self,
+        _amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        if !is_reflected_fireball(source, cause) {
+            return None;
+        }
+        self.mob_entity.living_entity.damage_with_context(
+            self,
+            1000.0,
+            damage_type,
+            position,
+            source,
+            cause,
+        );
+        Some(true)
+    }
+}
+
+impl CustomSound for GhastEntity {
+    fn death_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.death_sound
+    }
+
+    fn hurt_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.hurt_sound
+    }
+
+    fn sound_volume(&self) -> f32 {
+        5.0
     }
 }
 
@@ -190,28 +274,19 @@ impl Goal for GhastLookGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let mob_entity = mob.get_mob_entity();
-        let target_opt = mob_entity.get_target();
-
-        if let Some(target) = target_opt {
-            let mob_pos = mob_entity.living_entity.entity.pos.load();
-            let target_pos = target.get_entity().pos.load();
-
-            if mob_pos.squared_distance_to_vec(&target_pos) < 4096.0 {
-                let dx = target_pos.x - mob_pos.x;
-                let dz = target_pos.z - mob_pos.z;
-                let yaw = (-f64::atan2(dx, dz).to_degrees()) as f32;
-                mob_entity.living_entity.entity.yaw.store(yaw);
-                mob_entity.living_entity.entity.head_yaw.store(yaw);
+        let entity = mob.get_entity();
+        let direction = if let Some(target) = mob.get_mob_entity().get_target() {
+            let delta = target.get_entity().pos.load() - entity.pos.load();
+            if delta.length_squared() >= MAX_TARGET_DISTANCE_SQUARED {
+                return;
             }
+            delta
         } else {
-            let velocity = mob_entity.living_entity.entity.velocity.load();
-            if velocity.x != 0.0 || velocity.z != 0.0 {
-                let yaw = (-f64::atan2(velocity.x, velocity.z).to_degrees()) as f32;
-                mob_entity.living_entity.entity.yaw.store(yaw);
-                mob_entity.living_entity.entity.head_yaw.store(yaw);
-            }
-        }
+            entity.velocity.load()
+        };
+        let yaw = -(direction.x.atan2(direction.z) as f32).to_degrees();
+        entity.yaw.store(yaw);
+        entity.body_yaw.store(yaw);
     }
 
     fn controls(&self) -> Controls {
@@ -235,20 +310,8 @@ impl GhastShootFireballGoal {
 }
 
 impl Goal for GhastShootFireballGoal {
-    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
-        let Some(ghast) = self.ghast.upgrade() else {
-            return false;
-        };
-        let target = ghast.mob_entity.get_target();
-        target.is_some_and(|t| t.get_entity().is_alive())
-    }
-
-    fn should_continue(&mut self, _mob: &dyn Mob) -> bool {
-        let Some(ghast) = self.ghast.upgrade() else {
-            return false;
-        };
-        let target = ghast.mob_entity.get_target();
-        target.is_some_and(|t| t.get_entity().is_alive())
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        mob.get_mob_entity().get_target().is_some()
     }
 
     fn start(&mut self, _mob: &dyn Mob) {
@@ -265,74 +328,34 @@ impl Goal for GhastShootFireballGoal {
         true
     }
 
-    fn tick(&mut self, _mob: &dyn Mob) {
+    fn tick(&mut self, mob: &dyn Mob) {
         let Some(ghast) = self.ghast.upgrade() else {
             return;
         };
-
-        let target_opt = ghast.mob_entity.get_target();
-        let Some(target) = target_opt else {
+        let Some(target) = ghast.mob_entity.get_target() else {
             return;
         };
 
-        let entity = &ghast.mob_entity.living_entity.entity;
-        let ghast_pos = entity.pos.load();
-        let target_pos = target.get_entity().pos.load();
-        let dist_sq = ghast_pos.squared_distance_to_vec(&target_pos);
+        let entity = ghast.get_entity();
+        let target = target.get_entity();
+        let distance_sq = entity
+            .pos
+            .load()
+            .squared_distance_to_vec(&target.pos.load());
 
-        if dist_sq < 4096.0 {
-            let world = entity.world.load();
+        if distance_sq < MAX_TARGET_DISTANCE_SQUARED && mob.has_line_of_sight(target) {
             self.charge_time += 1;
 
-            if self.charge_time == 10 {
-                world.play_sound_fine(
-                    Sound::EntityGhastWarn,
-                    SoundCategory::Hostile,
-                    &ghast_pos,
-                    5.0,
-                    1.0,
+            if self.charge_time == 10 && !entity.is_silent() {
+                entity.world.load().sync_world_event(
+                    WorldEvent::SoundGhastWarning,
+                    entity.block_pos.load(),
+                    0,
                 );
             }
 
             if self.charge_time == 20 {
-                world.play_sound_fine(
-                    Sound::EntityGhastShoot,
-                    SoundCategory::Hostile,
-                    &ghast_pos,
-                    5.0,
-                    1.0,
-                );
-
-                let yaw_rad = f64::from(entity.yaw.load()).to_radians();
-                let pitch_rad = f64::from(entity.pitch.load()).to_radians();
-                let view_x = -pitch_rad.cos() * yaw_rad.sin();
-                let view_z = pitch_rad.cos() * yaw_rad.cos();
-
-                let spawn_pos = Vector3::new(
-                    ghast_pos.x + view_x * 4.0,
-                    ghast_pos.y + 2.5,
-                    ghast_pos.z + view_z * 4.0,
-                );
-
-                let target_y = target_pos.y + target.get_entity().get_eye_height() * 0.5;
-                let dir_x = target_pos.x - spawn_pos.x;
-                let dir_y = target_y - spawn_pos.y;
-                let dir_z = target_pos.z - spawn_pos.z;
-                let direction = Vector3::new(dir_x, dir_y, dir_z);
-
-                let fireball_base = Entity::from_uuid(
-                    uuid::Uuid::new_v4(),
-                    world.clone(),
-                    spawn_pos,
-                    &EntityType::FIREBALL,
-                );
-
-                let fireball = FireballEntity::new_shot(fireball_base, entity, direction);
-                fireball
-                    .explosion_power
-                    .store(f32::from(ghast.get_explosion_power()), Ordering::Relaxed);
-
-                world.spawn_entity_non_save(Arc::new(fireball));
+                ghast.shoot_fireball(target);
                 self.charge_time = -40;
             }
         } else if self.charge_time > 0 {

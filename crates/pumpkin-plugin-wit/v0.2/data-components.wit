@@ -47,6 +47,7 @@ interface data-components {
     additional-trade-cost,
     block-transformer,
     villager-food,
+    dispense-behavior,
     stored-enchantments,
     dye,
     dyed-color,

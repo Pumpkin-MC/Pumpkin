@@ -67,7 +67,10 @@ impl SpongeBlock {
             false
         } else {
             let mut event =
-                crate::plugin::api::events::block::sponge_absorb::SpongeAbsorbEvent::new(*position);
+                crate::plugin::api::events::block::sponge_absorb::SpongeAbsorbEvent::new(
+                    world.clone(),
+                    *position,
+                );
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
             }

@@ -223,10 +223,7 @@ impl FoxEntity {
             goal_selector.add_goal(0, Box::new(FoxFloatGoal));
             goal_selector.add_goal(0, Box::new(ClimbOnTopOfPowderSnowGoal));
             goal_selector.add_goal(1, Box::new(FaceplantGoal::default()));
-            goal_selector.add_goal(
-                2,
-                Box::new(FoxGoal::new(*EscapeDangerGoal::new(2.2)).start_if(not_defending)),
-            );
+            goal_selector.add_goal(2, EscapeDangerGoal::new(2.2).when(is_not_defending));
             goal_selector.add_goal(3, Box::new(FoxBreedGoal::new(1.0)));
             fleeing::apply(goal_selector, FOX_FLEES);
             goal_selector.add_goal(5, Box::new(StalkPreyGoal));
@@ -434,7 +431,11 @@ impl FoxEntity {
                 let pos = entity.block_pos.load();
                 let state = world.get_block_state_id(&pos);
                 world.sync_world_event(
-                    WorldEvent::ParticlesAndSoundDestroyBlock,
+                    if entity.is_silent() {
+                        WorldEvent::ParticlesDestroyBlock
+                    } else {
+                        WorldEvent::ParticlesAndSoundDestroyBlock
+                    },
                     pos,
                     i32::from(state.as_u16()),
                 );
@@ -498,6 +499,21 @@ impl FoxEntity {
         thrown_item.set_thrower(entity.entity_uuid);
         self.play_entity_sound(Sound::EntityFoxSpit, 1.0, 1.0);
         world.spawn_entity(thrown_item);
+    }
+
+    fn drop_item_stack(&self, stack: ItemStack) {
+        if stack.is_empty() {
+            return;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        let item = Entity::new(world.clone(), entity.pos.load(), &EntityType::ITEM);
+        if !world.fire_item_spawn_event(&item, &stack) {
+            return;
+        }
+        let dropped_item = ItemEntity::new(item, stack);
+        dropped_item.set_pickup_delay(0);
+        world.spawn_entity(Arc::new(dropped_item));
     }
 }
 
@@ -612,7 +628,11 @@ impl Mob for FoxEntity {
                 && !Self::is_consumable_food(&held))
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 
@@ -638,9 +658,7 @@ impl Mob for FoxEntity {
         else {
             return;
         };
-        if !remainder.is_empty() {
-            self.get_entity().spawn_at_location(remainder);
-        }
+        self.drop_item_stack(remainder);
         let previous = self
             .mob_entity
             .set_item_slot(&EquipmentSlot::MAIN_HAND, taken);
@@ -679,13 +697,16 @@ impl Mob for FoxEntity {
     }
 
     fn play_ambient_sound(&self) {
-        let Some(sound) = self.get_ambient_sound() else {
-            return;
-        };
-        if sound == Sound::EntityFoxScreech {
+        if self.get_ambient_sound() == Some(Sound::EntityFoxScreech) {
             let living = &self.mob_entity.living_entity;
-            living.make_sound(sound, self.sound_source(), 2.0, living.get_pitch());
-        } else {
+            living.make_sound(
+                Sound::EntityFoxScreech,
+                self.sound_source(),
+                2.0,
+                living.get_pitch(),
+            );
+        } else if let Some(sound) = self.get_ambient_sound() {
+            // `Mob.playAmbientSound` rolls again, so this can be a screech at normal volume.
             self.make_sound(sound);
         }
     }
@@ -1017,7 +1038,7 @@ mod tests {
         let baseline = fox
             .get_entity()
             .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4);
         assert_eq!(
             baseline.as_deref(),
             Some(&[15u8, 0, 8, 255][..]),
@@ -1043,7 +1064,7 @@ mod tests {
         let packed = fox
             .get_entity()
             .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4);
         assert_ne!(packed, baseline, "trusted UUIDs must sync to tracked data");
 
         fox.set_variant(FoxVariant::Snow);
@@ -1065,7 +1086,7 @@ mod tests {
             restored
                 .get_entity()
                 .synched_data
-                .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3)
+                .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4)
                 .is_some()
         );
 
@@ -1124,10 +1145,14 @@ mod tests {
             .filter_map(|e| {
                 let item = e.get_item_entity()?;
                 let stack = item.get_item_stack().lock().ok()?.clone();
-                (stack.item.id == Item::EMERALD.id).then_some(stack.item_count)
+                (stack.item.id == Item::EMERALD.id && item.get_pickup_delay() == 0)
+                    .then_some(stack.item_count)
             })
             .sum();
-        assert_eq!(remainder_emeralds, 2);
+        assert_eq!(
+            remainder_emeralds, 2,
+            "the rest of the stack drops with no pickup delay"
+        );
 
         // With `ticks_since_eaten == 0`, the fox must not immediately replace an item.
         let berries = drop_ground(&Item::SWEET_BERRIES, 1);
@@ -1278,6 +1303,70 @@ mod tests {
             )
             .is_some(),
             "every goal in FoxEntity::target_selector must implement tick_reach"
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn breeding_cooldown_persists_in_age_and_panic_is_observable() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        stone_floor(&world, 63);
+        let parent_a = spawn_fox(&world, 0.5, 64.0, 0.5);
+        let parent_b = spawn_fox(&world, 1.5, 64.0, 0.5);
+
+        assert_eq!(
+            parent_a.get_ambient_sound_interval(),
+            crate::entity::passive::animal::DEFAULT_AMBIENT_SOUND_INTERVAL
+        );
+
+        parent_a.mob_entity.set_love_ticks(600, None);
+        parent_b.mob_entity.set_love_ticks(600, None);
+        crate::entity::ai::goal::breed::BreedGoal::breed(
+            parent_a.as_ref(),
+            parent_b.as_ref(),
+            |_| {},
+        );
+        assert_eq!(parent_a.get_age(), 6000);
+        assert_eq!(parent_b.get_age(), 6000);
+        assert!(!parent_a.mob_entity.is_breeding_ready());
+        assert!(!parent_b.mob_entity.is_breeding_ready());
+
+        let mut nbt = NbtCompound::new();
+        parent_a.write_custom_nbt(&mut nbt);
+        let reloaded = spawn_fox(&world, 3.5, 64.0, 0.5);
+        reloaded.read_custom_nbt(&nbt);
+        assert_eq!(reloaded.get_age(), 6000);
+        assert!(!reloaded.mob_entity.is_breeding_ready());
+
+        // Panic runs directly as EscapeDangerGoal so `EntityBase::is_panicking` observes it,
+        // while a defending fox does not panic.
+        let panicker = spawn_fox(&world, -3.5, 64.0, 0.5);
+        let defender = spawn_fox(&world, -6.5, 64.0, 0.5);
+        defender.set_defending(true);
+        panicker.damage(
+            panicker.as_ref(),
+            1.0,
+            pumpkin_data::damage::DamageType::CACTUS,
+        );
+        defender.damage(
+            defender.as_ref(),
+            1.0,
+            pumpkin_data::damage::DamageType::CACTUS,
+        );
+        let panicked = (1..=20).any(|tick| {
+            for fox in [&panicker, &defender] {
+                fox.get_entity().tick_count.store(tick, Ordering::Relaxed);
+                fox.mob_entity.server_ai_step(fox.as_ref(), fox.as_ref());
+            }
+            EntityBase::is_panicking(panicker.as_ref())
+        });
+        assert!(panicked, "fox did not report panic through is_panicking");
+        assert!(
+            !EntityBase::is_panicking(defender.as_ref()),
+            "defending fox must not panic"
         );
 
         world.level.shutdown().await;

@@ -143,20 +143,14 @@ fn sample_spline_with(spline: &SplineRepr, location_of: &mut impl FnMut(usize) -
             let start_derivative = previous.derivative;
             let end_derivative = current.derivative;
 
-            let t = (location - start_x) / (end_x - start_x);
+            let x_delta = end_x - start_x;
+            let value_delta = end_value - start_value;
+            let t = (location - start_x) / x_delta;
+            let start_slope = start_derivative * x_delta - value_delta;
+            let end_slope = -end_derivative * x_delta + value_delta;
 
-            let h00 = (1.0 + 2.0 * t) * (1.0 - t) * (1.0 - t);
-            let h10 = t * (1.0 - t) * (1.0 - t);
-            let h01 = t * t * (3.0 - 2.0 * t);
-            let h11 = t * t * (t - 1.0);
-
-            h00.mul_add(
-                start_value,
-                h10.mul_add(
-                    start_derivative * (end_x - start_x),
-                    h01.mul_add(end_value, h11 * (end_derivative * (end_x - start_x))),
-                ),
-            )
+            (start_value + t * value_delta)
+                + t * (1.0 - t) * (start_slope + t * (end_slope - start_slope))
         }
     }
 }

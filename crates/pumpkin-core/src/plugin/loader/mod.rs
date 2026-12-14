@@ -1,5 +1,5 @@
 use crate::{
-    plugin::{PluginMetadata, api::Plugin},
+    plugin::{PluginMetadata, api::Plugin, cache::calculate_hash_for_bytes},
     server::Server,
 };
 use std::{any::Any, path::Path, pin::Pin, sync::Arc};
@@ -22,8 +22,26 @@ pub type PluginLoadFuture<'a> = Pin<
 pub type PluginUnloadFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), LoaderError>> + Send + 'a>>;
 
+/// Wrap loader data with the identity of the artifact actually used to instantiate the plugin.
+/// The manager passes the original data back to the loader; unwrapped data opts out of caching.
+pub struct HashedPluginData {
+    pub(super) hash: String,
+    pub(super) data: Box<dyn Any + Send + Sync>,
+}
+
+impl HashedPluginData {
+    #[must_use]
+    pub fn new(loaded_bytes: &[u8], data: Box<dyn Any + Send + Sync>) -> Self {
+        Self {
+            hash: calculate_hash_for_bytes(loaded_bytes),
+            data,
+        }
+    }
+}
+
 pub trait PluginLoader: Send + Sync {
-    /// Load a plugin from the specified path
+    /// Load a plugin from the specified path. Only return [`HashedPluginData`] if the
+    /// loader can identify the exact bytes it loaded without reopening the path.
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a>;
 
     /// Check if this loader can handle the given file

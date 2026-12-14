@@ -315,7 +315,9 @@ impl ClientPacket for CLogin<'_> {
                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
                 }
                 write.write_string(self.spawn_data.dimension.minecraft_name)?;
-                write.write_i64_be(self.spawn_data.hashed_seed)?;
+                if *version < JavaMinecraftVersion::V_26_4 {
+                    write.write_i64_be(self.spawn_data.hashed_seed)?;
+                }
                 write_game_modes(
                     &mut write,
                     self.spawn_data.game_mode,
@@ -323,7 +325,9 @@ impl ClientPacket for CLogin<'_> {
                     *version,
                 )?;
             }
-            write.write_bool(self.spawn_data.debug)?;
+            if *version < JavaMinecraftVersion::V_26_4 {
+                write.write_bool(self.spawn_data.debug)?;
+            }
             write.write_bool(self.spawn_data.is_flat)?;
         } else {
             write.write_u8(self.max_players.0 as u8)?;
@@ -427,8 +431,8 @@ mod tests {
         let mut slice = &serialized[..];
         let packet_id = slice.get_var_int().expect("packet_id").0;
         assert_eq!(
-            packet_id, 0x32,
-            "Login packet ID must match native 26.3 packet ID"
+            packet_id, 0x33,
+            "Login packet ID must match the native 26.4 packet ID"
         );
 
         let entity_id = slice.get_i32_be().expect("entity_id");

@@ -1,5 +1,6 @@
 use pumpkin_macros::packet;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use uuid::Uuid;
 
 use crate::{codec::var_long::VarLong, serial::PacketWrite};
 
@@ -25,6 +26,10 @@ pub struct PassengerOfBlockData {
     pub rotation_limit: f32,
     /// Visual riding emote/pose.
     pub emote_type: u8,
+    /// Hashed serialized ID of the block the entity is riding.
+    pub block_type: u64,
+    /// UUID of the behavior pack used to start riding the block.
+    pub pack_uuid: Uuid,
 }
 
 /// Sent by the server to attach or detach an entity to/from a block.
