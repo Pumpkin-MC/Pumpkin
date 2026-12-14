@@ -8,17 +8,19 @@ use futures::channel::oneshot;
 
 use crate::{RegionContext, SchedulerError};
 
-/// Selects a work queue and its limit on concurrent jobs.
+const MIN_BACKGROUND_WORKERS: usize = 2;
+
+/// Selects a CPU work queue.
 ///
-/// Compute, generation, and compilation share the background pool. Generation leaves
-/// one worker available for other background work; compilation runs one job at a time.
+/// Background work uses CPU capacity left by simulation jobs. Generation leaves one
+/// background slot for other work; compilation runs one job at a time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CpuWorkClass {
     /// Synchronous gameplay that contributes to a server tick.
     Simulation,
     /// Other CPU work, such as encryption and packet compression.
     Compute,
-    /// Chunk generation and lighting, whose backlog must not fill the simulation pool.
+    /// Chunk generation and lighting, leaving capacity for other background work.
     Generation,
     /// Expensive module compilation, limited separately from terrain generation.
     Compilation,
@@ -49,7 +51,7 @@ struct WorkerPools {
     simulation: rayon::ThreadPool,
     background: rayon::ThreadPool,
     queues: Mutex<WorkQueues>,
-    generation_limit: usize,
+    background_reserve: usize,
 }
 
 impl WorkerPools {
@@ -62,11 +64,19 @@ impl WorkerPools {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let simulation_ready = !queues.jobs[0].is_empty()
                     && queues.running[0] < self.simulation.current_num_threads();
-                let background_ready = queues.running[1..].iter().sum::<usize>()
-                    < self.background.current_num_threads();
-                let generation_ready = background_ready
-                    && !queues.jobs[2].is_empty()
-                    && queues.running[2] < self.generation_limit;
+                // A simulation job can use the whole pool through nested Rayon work.
+                let background_limit = if queues.running[0] == 0 && queues.jobs[0].is_empty() {
+                    self.background.current_num_threads()
+                } else {
+                    self.background_reserve
+                };
+                let background_running = queues.running[1..].iter().sum::<usize>();
+                // Keep a compute slot free even when generation and compilation overlap.
+                let compute_slot = usize::from(queues.running[1] == 0);
+                let background_ready = background_running < background_limit - compute_slot;
+                let compute_ready = background_running < self.background.current_num_threads()
+                    && (background_running < background_limit || queues.running[1] == 0);
+                let generation_ready = background_ready && !queues.jobs[2].is_empty();
                 let compilation_ready =
                     background_ready && !queues.jobs[3].is_empty() && queues.running[3] == 0;
                 let background = if compilation_ready
@@ -85,7 +95,7 @@ impl WorkerPools {
                 } else if let Some(class) = background.filter(|_| queues.foreground_dispatches >= 8)
                 {
                     class
-                } else if background_ready && !queues.jobs[1].is_empty() {
+                } else if compute_ready && !queues.jobs[1].is_empty() {
                     1
                 } else if let Some(class) = background {
                     class
@@ -145,6 +155,11 @@ static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new()
 
 /// Runs synchronous jobs on the CPU worker pools.
 ///
+/// Background jobs can use the simulation CPU budget while no simulation work is active.
+/// When simulation starts, running background jobs finish normally; generation and
+/// compilation wait until they fit the background reserve. Compute keeps one slot to
+/// make progress while those jobs finish. Simulation may use its pool in parallel.
+///
 /// Limits apply to running jobs; queued jobs still hold their input data in memory.
 ///
 /// Callers must limit that memory use and keep any required region locks until the job
@@ -171,10 +186,11 @@ impl CpuExecutor {
     }
 
     fn build(threads: usize) -> Result<Arc<WorkerPools>, rayon::ThreadPoolBuildError> {
-        // Synchronous gameplay can wait for background results. Keep at least one
-        // simulation worker and two background workers, including on small machines.
-        let background_threads = (threads / 3).max(2);
-        let simulation_threads = threads.saturating_sub(background_threads).max(1);
+        // Simulation can wait synchronously for background results. Separate pools keep
+        // those results runnable; their shared CPU budget shrinks as simulation starts.
+        let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
+        let simulation_threads = threads.saturating_sub(background_reserve).max(1);
+        let background_threads = simulation_threads + background_reserve;
         Ok(Arc::new(WorkerPools {
             simulation: rayon::ThreadPoolBuilder::new()
                 .num_threads(simulation_threads)
@@ -193,7 +209,7 @@ impl CpuExecutor {
                 })
                 .build()?,
             queues: Mutex::new(WorkQueues::default()),
-            generation_limit: background_threads - 1,
+            background_reserve,
         }))
     }
 
@@ -243,9 +259,23 @@ impl CpuExecutor {
     pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
         assert_eq!(self.class, CpuWorkClass::Simulation);
         let region = RegionContext::current();
-        self.pools
-            .simulation
-            .install(move || RegionContext::with_optional(region, job))
+        let pools = &self.pools;
+        let track_job = pools.simulation.current_thread_index().is_none();
+        pools.simulation.install(move || {
+            // Reentry already occupies a simulation slot on this worker.
+            let _finished = track_job.then(|| {
+                pools
+                    .queues
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .running[0] += 1;
+                RunningJobGuard {
+                    pools: pools.clone(),
+                    class: 0,
+                }
+            });
+            RegionContext::with_optional(region, job)
+        })
     }
 
     #[must_use]
@@ -315,39 +345,75 @@ mod tests {
     }
 
     #[test]
-    fn generation_backlog_leaves_workers_for_foreground_jobs() {
-        let pools = CpuExecutor::build(2).unwrap();
-        let generation = CpuExecutor {
+    fn generation_uses_idle_capacity_and_returns_it_to_foreground_work() {
+        let pools = CpuExecutor::build(6).unwrap();
+        let executor = |class| CpuExecutor {
             pools: pools.clone(),
-            class: CpuWorkClass::Generation,
+            class,
         };
-        let compute = CpuExecutor {
-            pools,
-            class: CpuWorkClass::Compute,
-        };
+        let generation = executor(CpuWorkClass::Generation);
+        let simulation = executor(CpuWorkClass::Simulation);
+        let compute = executor(CpuWorkClass::Compute);
         let (started, ready) = mpsc::channel();
-        let (release, wait) = mpsc::channel();
-        generation.spawn(move || {
-            started.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let block = |executor: &CpuExecutor| {
+            let (release, wait) = mpsc::channel();
+            let started = started.clone();
+            executor.spawn(move || {
+                started.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            });
+            release
+        };
+        let mut generators: Vec<_> = (0..5).map(|_| block(&generation)).collect();
+        for _ in 0..5 {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let (sent, received) = mpsc::channel();
+        compute.spawn(move || sent.send(()).unwrap());
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // One simulation entry can occupy its entire pool through nested Rayon work.
+        let (simulations, waits): (Vec<_>, Vec<_>) = (0..4).map(|_| mpsc::channel()).unzip();
+        let started = started.clone();
+        simulation.spawn(move || {
+            rayon::scope(|scope| {
+                for wait in waits {
+                    let started = started.clone();
+                    scope.spawn(move |_| {
+                        started.send(()).unwrap();
+                        let _ = wait.recv_timeout(Duration::from_secs(10));
+                    });
+                }
+            });
         });
-        ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (background_done, background_result) = mpsc::channel();
-        generation.spawn(move || {
-            background_done.send(()).unwrap();
-        });
-        let (foreground_done, foreground_result) = mpsc::channel();
+        for _ in 0..4 {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let (generated, generated_result) = mpsc::channel();
+        generation.spawn(move || generated.send(()).unwrap());
+        let (foreground, foreground_result) = mpsc::channel();
+        let (release_foreground, wait_foreground) = mpsc::channel();
         compute.spawn(move || {
-            foreground_done.send(()).unwrap();
+            foreground.send(()).unwrap();
+            let _ = wait_foreground.recv_timeout(Duration::from_secs(10));
         });
-        let foreground = foreground_result.recv_timeout(Duration::from_secs(5));
-        let background_waited = background_result.try_recv().is_err();
-        release.send(()).unwrap();
-        foreground.unwrap();
-        assert!(background_waited);
-        background_result
+        foreground_result
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
+        for _ in 0..4 {
+            generators.pop().unwrap().send(()).unwrap();
+        }
+        let generation_waited = generated_result.try_recv().is_err();
+        for release in simulations {
+            release.send(()).unwrap();
+        }
+        let generated = generated_result.recv_timeout(Duration::from_secs(5));
+        for release in generators {
+            release.send(()).unwrap();
+        }
+        release_foreground.send(()).unwrap();
+        assert!(generation_waited);
+        generated.unwrap();
     }
 
     #[tokio::test]
