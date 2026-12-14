@@ -19,7 +19,7 @@ use crate::entity::ai::brain::{
         start_attacking, stop_attacking_if_target_invalid, stop_being_angry_if_target_dead,
     },
     memory::{MemoryModuleId, PackedMemories, types},
-    sensing::SensorType,
+    sensing::{DEFAULT_SCAN_RATE, SensorType},
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 
@@ -60,16 +60,9 @@ fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
             Activity::Idle,
             10,
             vec![
-                Box::new(start_attacking::create_with_reason(
-                    |_| true,
+                Box::new(start_attacking::create_with_retry(
                     find_nearest_valid_attack_target,
-                    |target| {
-                        if target.get_player().is_some() {
-                            TargetReason::ClosestPlayer
-                        } else {
-                            TargetReason::ClosestEntity
-                        }
-                    },
+                    DEFAULT_SCAN_RATE,
                 )),
                 Box::new(create_idle_look_behaviors()),
                 Box::new(create_idle_movement_behaviors()),
@@ -84,7 +77,7 @@ fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
                     |tick, target| {
                         !tick.state.attack_target_is_plugin_override
                             && find_nearest_valid_attack_target(tick)
-                                .is_none_or(|nearest| !Arc::ptr_eq(&nearest, target))
+                                .is_none_or(|(nearest, _)| !Arc::ptr_eq(&nearest, target))
                     },
                     |_, _| {},
                 )),
@@ -148,14 +141,18 @@ fn create_idle_movement_behaviors() -> GateBehavior {
     ])
 }
 
-fn find_nearest_valid_attack_target(tick: &BrainTick<'_>) -> Option<Arc<dyn EntityBase>> {
+fn find_nearest_valid_attack_target(
+    tick: &BrainTick<'_>,
+) -> Option<(Arc<dyn EntityBase>, TargetReason)> {
     if let Some(target) = PiglinAi::anger_target(tick) {
-        return Some(target);
+        return Some((target, TargetReason::TargetAttackedEntity));
     }
     if let Some(player) = tick.state.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER) {
-        return Some(player.clone());
+        return Some((player.clone(), TargetReason::ClosestPlayer));
     }
-    tick.state.get(types::NEAREST_VISIBLE_NEMESIS).cloned()
+    tick.state
+        .get(types::NEAREST_VISIBLE_NEMESIS)
+        .map(|target| (target.clone(), TargetReason::ClosestEntity))
 }
 
 pub(super) fn update_activity(brute: &PiglinBruteEntity) {

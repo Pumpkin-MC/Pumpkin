@@ -192,6 +192,84 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
 
+    use crate::plugin::{
+        EventPriority, EventRwHandler,
+        api::events::entity::entity_target::{EntityTargetEvent, TargetReason},
+    };
+    use crate::server::Server;
+    use futures::future::BoxFuture;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct VetoFirstTarget(Mutex<Vec<TargetReason>>);
+
+    impl EventRwHandler<EntityTargetEvent> for VetoFirstTarget {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityTargetEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.target_id.is_some() {
+                    let mut calls = self
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    event.cancelled = calls.is_empty();
+                    calls.push(event.reason);
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vetoed_brute_retries_immediately_when_the_same_target_attacks() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
+        let brute = brute_in(&world, 0.5);
+        let attacker = from_type(
+            &EntityType::WITHER_SKELETON,
+            Vector3::new(2.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(brute.clone()));
+        assert!(world.spawn_entity(attacker.clone()));
+        let listener = Arc::new(VetoFirstTarget::default());
+        srv.plugin_manager
+            .register_blocking::<EntityTargetEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        // Let both sensors scan, then keep the world clock inside the retry cooldown.
+        for _ in 0..2 * DEFAULT_SCAN_RATE + 3 {
+            brute.custom_server_ai_step(brute.as_ref());
+        }
+        assert!(brute.mob_entity.get_target().is_none());
+        brute.on_damage_with_context(DamageType::MOB_ATTACK, None, Some(attacker.as_ref()));
+        brute.custom_server_ai_step(brute.as_ref());
+        assert!(
+            brute
+                .mob_entity
+                .get_target()
+                .is_some_and(|target| Arc::ptr_eq(&target, &attacker))
+        );
+        assert_eq!(
+            *listener
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [
+                TargetReason::ClosestEntity,
+                TargetReason::TargetAttackedEntity
+            ]
+        );
+        srv.shutdown().await;
+        Ok(())
+    }
+
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn brute_in(world: &Arc<World>, x: f64) -> Arc<PiglinBruteEntity> {
