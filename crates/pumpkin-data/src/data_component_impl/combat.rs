@@ -313,6 +313,36 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
+/// Pumpkin bounds for adventure predicates. Vanilla has none: its stream codecs use an
+/// unbounded `ByteBufCodecs.list()`, capped only by the packet size, and `/give` takes any size.
+/// Items over these bounds are rejected here so they can always be sent.
+pub const MAX_ADVENTURE_PREDICATES: usize = 256;
+pub const MAX_STATE_PROPERTIES: usize = 64;
+
+/// The predicate compounds of a `can_break` / `can_place_on` tag.
+#[must_use]
+pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
+    match tag {
+        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
+            || vec![c],
+            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        ),
+        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Rejects predicates over the bounds, so accepted items stay sendable.
+fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
+    let preds = adventure_predicates(data);
+    let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
+        && preds.iter().all(|p| {
+            p.get_compound("state")
+                .is_none_or(|s| s.child_tags.len() <= MAX_STATE_PROPERTIES)
+        });
+    fits.then(|| data.clone())
+}
+
 fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
     match predicate {
         NbtTag::Compound(c) => {
@@ -353,7 +383,7 @@ pub struct CanPlaceOnImpl {
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 
@@ -379,7 +409,7 @@ pub struct CanBreakImpl {
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 

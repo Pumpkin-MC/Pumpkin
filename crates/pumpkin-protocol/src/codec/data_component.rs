@@ -18,8 +18,6 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 const MAX_STATUS_EFFECTS: usize = 128;
 const MAX_INITIAL_COLLECTION_SIZE: usize = 65536;
-const MAX_ADVENTURE_PREDICATES: usize = 256;
-const MAX_STATE_PROPERTIES: usize = 64;
 
 fn read_count(seq: &mut impl NetworkReadExt, max_size: usize) -> Result<usize, ReadingError> {
     let count = seq.get_var_int()?.0;
@@ -1663,14 +1661,7 @@ fn serialize_adventure_predicate(
     predicate: &NbtTag,
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
-    let list: Vec<&pumpkin_nbt::compound::NbtCompound> = match predicate {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    };
+    let list = adventure_predicates(predicate);
     if list.len() > MAX_ADVENTURE_PREDICATES {
         return Err(WritingError::Message(format!(
             "Too many block predicates {}",
@@ -3819,6 +3810,24 @@ mod tests {
         // one predicate, no blocks, properties with count 65, then no nbt or components
         let bytes = [1, 0, 1, 65, 0, 0, 0];
         assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_component_rejects_unsendable_predicate() {
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        for i in 0..=MAX_STATE_PROPERTIES {
+            state.put_string(&format!("p{i}"), "1".to_string());
+        }
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        assert!(CanBreakImpl::read_data(&NbtTag::Compound(predicate.clone())).is_none());
+        let many = NbtTag::List(vec![
+            NbtTag::Compound(
+                pumpkin_nbt::compound::NbtCompound::new()
+            );
+            MAX_ADVENTURE_PREDICATES + 1
+        ]);
+        assert!(CanPlaceOnImpl::read_data(&many).is_none());
     }
 
     #[test]
