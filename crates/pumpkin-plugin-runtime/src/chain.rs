@@ -4,7 +4,7 @@ use std::{
     mem,
     pin::pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
@@ -25,18 +25,24 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
-    /// Chain of the root that holds the permit, 0 while free. A copied context
-    /// stays valid only as long as its root.
-    active_chain: AtomicU64,
+    /// The chain holding the permit. Empty once its last lease is gone, so a copied
+    /// context of a finished chain is not admitted.
+    holder: Mutex<Weak<ChainHold>>,
     gate: Arc<Semaphore>,
 }
 
-pub struct RootAdmissionGuard {
-    state: Arc<RootAdmissionState>,
+/// One root's admission. The permit is released when the last lease drops.
+struct ChainHold {
     context: ReentryContext,
     acquired_at: Instant,
-    permit: Option<OwnedSemaphorePermit>,
+    _permit: OwnedSemaphorePermit,
 }
+
+/// A lease on a root's admission. The root and every piece of accepted work that
+/// carries its chain hold one, so that work can finish its descendant calls even
+/// after the root returned, while independent roots keep waiting.
+#[derive(Clone)]
+pub struct RootAdmissionGuard(Arc<ChainHold>);
 
 impl RootAdmission {
     pub fn new() -> Self {
@@ -44,7 +50,7 @@ impl RootAdmission {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
-                active_chain: AtomicU64::new(0),
+                holder: Mutex::new(Weak::new()),
                 gate: Arc::new(Semaphore::new(1)),
             }),
         }
@@ -59,9 +65,18 @@ impl RootAdmission {
         }
     }
 
-    pub fn admits(&self, context: ReentryContext) -> bool {
-        context.admission_id == self.state.id
-            && context.chain_id == self.state.active_chain.load(Ordering::Acquire)
+    /// A lease on the admission when `context` belongs to the chain holding it.
+    pub fn lease(&self, context: ReentryContext) -> Option<RootAdmissionGuard> {
+        if context.admission_id != self.state.id {
+            return None;
+        }
+        let hold = self
+            .state
+            .holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()?;
+        (hold.context.chain_id == context.chain_id).then_some(RootAdmissionGuard(hold))
     }
 
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
@@ -86,26 +101,27 @@ impl RootAdmission {
             "Acquired legacy Wasm plugin root admission"
         );
 
-        self.state
-            .active_chain
-            .store(context.chain_id, Ordering::Release);
-
-        Ok(RootAdmissionGuard {
-            state: Arc::clone(&self.state),
+        let hold = Arc::new(ChainHold {
             context,
             acquired_at,
-            permit: Some(permit),
-        })
+            _permit: permit,
+        });
+        *self
+            .state
+            .holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&hold);
+        Ok(RootAdmissionGuard(hold))
     }
 }
 
 impl RootAdmissionGuard {
-    pub const fn context(&self) -> ReentryContext {
-        self.context
+    pub fn context(&self) -> ReentryContext {
+        self.0.context
     }
 }
 
-impl Drop for RootAdmissionGuard {
+impl Drop for ChainHold {
     fn drop(&mut self) {
         tracing::trace!(
             wasm_plugin_admission_id = self.context.admission_id,
@@ -113,14 +129,6 @@ impl Drop for RootAdmissionGuard {
             wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
             "Releasing legacy Wasm plugin root admission"
         );
-        // Before the permit: the next root must not see this chain as active.
-        let _ = self.state.active_chain.compare_exchange(
-            self.context.chain_id,
-            0,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
-        drop(self.permit.take());
     }
 }
 

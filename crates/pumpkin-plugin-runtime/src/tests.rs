@@ -916,6 +916,49 @@ async fn context_of_a_finished_root_waits_for_admission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepted_job_of_a_finished_root_does_not_block_shutdown() {
+    let policy = LegacySyncReentry::new();
+    let root = legacy_store(test_store(), &policy).await;
+    let target = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+    let gate = Arc::new(Notify::new());
+
+    let (job_target, job_other, job_gate) = (target.clone(), other.clone(), Arc::clone(&gate));
+    root.call_guest(move |_| {
+        Box::pin(async move {
+            let job = job_target.run_with_accessor(move |_| {
+                Box::pin(async move {
+                    job_gate.notified().await;
+                    job_other.call_guest(|_| Box::pin(async { Ok(()) })).await
+                })
+            });
+            // The caller gives up; the accepted job outlives this root.
+            let _ = timeout(Duration::from_millis(10), job).await;
+            Ok(())
+        })
+    })
+    .await
+    .expect("root call");
+
+    let shutdown =
+        tokio::spawn(async move { target.shutdown(|_| Box::pin(async { Ok(()) })).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.notify_one();
+    timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("shutdown waits on an accepted job that waits on the shutdown's admission")
+        .expect("shutdown task")
+        .expect("shutdown result");
+
+    for store in [root, other] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn active_context_recursion_is_bounded_and_releases_admission() {
     timeout(Duration::from_secs(10), async {
         for blocking in [false, true] {

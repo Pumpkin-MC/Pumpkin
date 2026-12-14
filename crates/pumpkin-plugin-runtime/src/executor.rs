@@ -147,6 +147,7 @@ struct AccessorCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
     context: Option<ReentryContext>,
+    lease: Option<RootAdmissionGuard>,
 }
 
 impl<T, F, R> AccessorJob<T> for AccessorCall<F, R>
@@ -160,10 +161,12 @@ where
             call,
             result,
             context,
+            lease,
         } = *self;
         Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
+            drop(lease);
             Ok(())
         }))
     }
@@ -173,6 +176,7 @@ struct BlockingAccessorCall<F, R> {
     call: F,
     result: std::sync::mpsc::SyncSender<wasmtime::Result<R>>,
     context: Option<ReentryContext>,
+    lease: Option<RootAdmissionGuard>,
 }
 
 impl<T, F, R> AccessorJob<T> for BlockingAccessorCall<F, R>
@@ -186,10 +190,12 @@ where
             call,
             result,
             context,
+            lease,
         } = *self;
         Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
+            drop(lease);
             Ok(())
         }))
     }
@@ -218,6 +224,7 @@ struct ShutdownStoreCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
     context: ReentryContext,
+    admission: RootAdmissionGuard,
 }
 
 impl<F, R> ShutdownStoreCall<F, R>
@@ -254,10 +261,12 @@ where
             call,
             result,
             context,
+            admission,
         } = *self;
         let future = call(LegacyGuestScope::concurrent(
             accessor,
             Arc::new(GuestCallFailure::default()),
+            admission,
         ));
         Box::pin(Self::finish(context, result, future))
     }
@@ -269,7 +278,8 @@ struct GuestStoreCall<F, R> {
     context: ReentryContext,
     reentry: Arc<ReentryState>,
     guest_call_failure: Arc<GuestCallFailure>,
-    root_admission: Option<RootAdmissionGuard>,
+    /// The root's admission or a lease on it, held until the call finishes.
+    root_admission: RootAdmissionGuard,
 }
 
 #[derive(Default)]
@@ -293,7 +303,7 @@ where
 {
     async fn execute<'a, T>(
         self,
-        make_scope: impl FnOnce(Arc<GuestCallFailure>) -> LegacyGuestScope<'a, T>,
+        make_scope: impl FnOnce(Arc<GuestCallFailure>, RootAdmissionGuard) -> LegacyGuestScope<'a, T>,
     ) -> wasmtime::Result<()>
     where
         T: Send + 'static,
@@ -310,9 +320,10 @@ where
             root_admission,
         } = self;
         let failure_for_scope = Arc::clone(&guest_call_failure);
+        let scope_admission = root_admission.clone();
         let output = scope(context, async move {
             let _active_context = reentry.enter_active_context(context);
-            call(make_scope(failure_for_scope)).await
+            call(make_scope(failure_for_scope, scope_admission)).await
         })
         .await;
         let guest_call_failure = guest_call_failure.message();
@@ -338,7 +349,9 @@ where
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        Box::pin((*self).execute(move |failure| LegacyGuestScope::concurrent(accessor, failure)))
+        Box::pin((*self).execute(move |failure, admission| {
+            LegacyGuestScope::concurrent(accessor, failure, admission)
+        }))
     }
 }
 
@@ -349,6 +362,7 @@ where
 pub struct LegacyGuestScope<'a, T: 'static> {
     accessor: &'a Accessor<T>,
     guest_call_failure: Arc<GuestCallFailure>,
+    admission: RootAdmissionGuard,
 }
 
 impl<'a, T> LegacyGuestScope<'a, T>
@@ -358,10 +372,12 @@ where
     const fn concurrent(
         accessor: &'a Accessor<T>,
         guest_call_failure: Arc<GuestCallFailure>,
+        admission: RootAdmissionGuard,
     ) -> Self {
         Self {
             accessor,
             guest_call_failure,
+            admission,
         }
     }
     #[cfg(test)]
@@ -429,8 +445,11 @@ where
         }
         let result = {
             let context = ReentryContext::current();
+            // The export keeps running if this call is dropped, so it keeps the admission too.
+            let lease = self.admission.clone();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
+                let _lease = lease;
                 let outcome = catch_unwind(AssertUnwindSafe(move || match context {
                     Some(ctx) => sync_scope(ctx, call),
                     None => call(),
@@ -474,7 +493,7 @@ enum StoreMessage<T> {
     GuestCall(Box<dyn GuestStoreJob<T>>),
     Shutdown {
         job: Box<dyn StoreJob<T>>,
-        root_admission: Option<RootAdmissionGuard>,
+        root_admission: RootAdmissionGuard,
     },
 }
 
@@ -560,12 +579,14 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = oneshot::channel();
+        let (context, lease) = self.submitter_chain();
         self.shared
             .accessor_sender
             .send(Box::new(AccessorCall {
                 call,
                 result,
-                context: ReentryContext::current(),
+                context,
+                lease,
             }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         self.receive_result(receiver, "Wasm plugin accessor operation did not complete")
@@ -581,17 +602,27 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
+        let (context, lease) = self.submitter_chain();
         self.shared
             .accessor_sender
             .send(Box::new(BlockingAccessorCall {
                 call,
                 result,
-                context: ReentryContext::current(),
+                context,
+                lease,
             }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         receiver.recv().unwrap_or_else(|_| {
             Err(self.terminal_error("Wasm plugin accessor operation did not complete"))
         })
+    }
+
+    /// The submitting thread's chain, leased while it is live so the job can finish
+    /// its descendant calls even if the submitter stops waiting.
+    fn submitter_chain(&self) -> (Option<ReentryContext>, Option<RootAdmissionGuard>) {
+        let context = ReentryContext::current();
+        let lease = context.and_then(|context| self.shared.policy.lease(context));
+        (context, lease)
     }
 
     fn ensure_accepting(&self, message: &'static str) -> wasmtime::Result<()> {
@@ -668,18 +699,18 @@ where
         }
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
-        let (context, root_admission) = if let Some(context) = inherited_context {
+        let (context, root_admission) = if let Some((context, lease)) = inherited_context {
             tracing::trace!(
                 wasm_plugin_admission_id = context.admission_id,
                 wasm_plugin_chain_id = context.chain_id,
                 wasm_plugin_reentry_depth = context.depth,
                 "Inherited legacy Wasm plugin root admission"
             );
-            (context, None)
+            (context, lease)
         } else {
             self.ensure_accepting("Wasm plugin store is shutting down")?;
             let admission = self.shared.policy.acquire_root().await?;
-            (admission.context(), Some(admission))
+            (admission.context(), admission)
         };
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
@@ -903,7 +934,7 @@ where
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
         let inherited_context = self.handle.shared.policy.inherited_context()?;
-        let (context, root_admission) = if let Some(context) = inherited_context {
+        let (context, root_admission) = if let Some((context, lease)) = inherited_context {
             if self.handle.shared.reentry.has_active_context(context) {
                 return Err(wasmtime::Error::msg(
                     "Cannot shut down a Wasm plugin store while it is active in the current causal chain",
@@ -915,10 +946,10 @@ where
                 wasm_plugin_reentry_depth = context.depth,
                 "Inherited legacy Wasm plugin root admission"
             );
-            (context, None)
+            (context, lease)
         } else {
             let admission = self.handle.shared.policy.acquire_root().await?;
-            (admission.context(), Some(admission))
+            (admission.context(), admission)
         };
         let send_guard = self.handle.shared.send_gate.lock().await;
         self.handle
@@ -942,6 +973,7 @@ where
                 call,
                 result,
                 context,
+                admission: root_admission.clone(),
             }),
             root_admission,
         });
