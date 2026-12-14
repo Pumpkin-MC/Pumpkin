@@ -17,7 +17,7 @@ mod nbt;
 mod sync;
 
 pub use instance::AttributeInstance;
-pub use modifier::{Modifier, ModifierOperation, ModifierSpec};
+pub use modifier::{Modifier, ModifierId, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
 pub use sync::{
     bedrock_attribute_name, bedrock_attribute_update, bedrock_synced_attributes,

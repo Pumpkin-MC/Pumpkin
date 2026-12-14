@@ -254,7 +254,7 @@ impl CommandExecutor for ModifierAddExecutor {
         if !living.add_permanent_attribute_modifier(
             &attribute,
             crate::entity::attributes::Modifier {
-                id: modifier_id.as_str().into(),
+                id: modifier_id.clone().into(),
                 amount: value,
                 operation: self.operation,
             },

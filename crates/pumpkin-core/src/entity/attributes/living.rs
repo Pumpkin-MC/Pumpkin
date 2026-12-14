@@ -13,7 +13,7 @@ use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as B
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use super::{
-    ATTRIBUTE_COUNT, AttributeInstance, Modifier, ModifierOperation, ModifierSpec,
+    ATTRIBUTE_COUNT, AttributeInstance, Modifier, ModifierId, ModifierOperation, ModifierSpec,
     attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
     bedrock_synced_attributes, get_attribute_behaviour, java_attribute_update,
 };
@@ -152,7 +152,7 @@ impl LivingEntity {
                 modifier,
                 AttributeCause::Item(AttributeItemCause::Equipment),
             ) {
-                applied.push((item_mod.r#type.id, item_mod.id.as_ref().into()));
+                applied.push((item_mod.r#type.id, item_mod.id.clone()));
             }
         }
 
@@ -167,7 +167,7 @@ impl LivingEntity {
                 continue;
             }
             for effect in enchantment.effects.attributes {
-                let id: Box<str> = format!("{}/{}", effect.id, slot.to_name()).into();
+                let id: ModifierId = format!("{}/{}", effect.id, slot.to_name()).into();
                 let modifier = Modifier {
                     id: id.clone(),
                     amount: f64::from(effect.amount.calculate(*level)),
@@ -186,7 +186,7 @@ impl LivingEntity {
         self.track_equipment_modifiers(slot, applied);
     }
 
-    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<(u8, Box<str>)>) {
+    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<(u8, ModifierId)>) {
         if !applied.is_empty() {
             self.equipment_attribute_modifier_ids
                 .lock()
