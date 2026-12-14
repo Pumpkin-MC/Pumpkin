@@ -15,7 +15,6 @@ use crate::entity::{
     player::{ClientMove, ClientMoveOutcome, Player},
 };
 use crate::item::registry::should_try_block_placement;
-use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::server::Server;
 
 /// The result of a simulated player action.
@@ -119,20 +118,9 @@ impl SimulatedPlayer {
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let event = PlayerItemHeldEvent::new(
-            self.player.clone(),
-            self.player.inventory.get_selected_slot(),
-            slot,
-        );
-        let event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
+        if !self.player.change_selected_slot(&server, slot) {
             return Err("Held slot change was cancelled".to_string());
         }
-        self.player.inventory.set_selected_slot(slot);
-        self.player.living_entity.send_equipment_changes(&[(
-            EquipmentSlot::MAIN_HAND,
-            self.player.inventory.held_item(),
-        )]);
         Ok(())
     }
 

@@ -14,27 +14,8 @@ impl JavaClient {
         let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id) else {
             return;
         };
-        let mut event = PlayerItemHeldEvent::new(player_arc, previous_slot, slot);
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        if !player_arc.change_selected_slot(server, slot) {
             player.try_send_client_packet(&CSetSelectedSlot::new(previous_slot as i8));
-            return;
         }
-
-        let uses_main_hand = *player
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            == Some(Hand::Right);
-        if slot != previous_slot && uses_main_hand {
-            player.living_entity.clear_active_hand();
-        }
-
-        let inv = player.inventory();
-        inv.set_selected_slot(slot);
-        let stack = inv.held_item();
-        let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];
-        player.living_entity.send_equipment_changes(equipment);
     }
 }
