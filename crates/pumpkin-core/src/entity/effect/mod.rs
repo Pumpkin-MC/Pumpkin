@@ -216,9 +216,10 @@ const BEDROCK_EFFECT_IDS: &[(&StatusEffect, i32)] = &[
     (&StatusEffect::BREATH_OF_THE_NAUTILUS, 37),
 ];
 
-/// The Java and Bedrock packets that add or update `effect` on `entity_id`. `blend` sets the
-/// Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or `CMobEffect::EVENT_MODIFY`.
-/// No Bedrock packet for a Java-only effect.
+/// The Java and Bedrock packets that add or update `effect` on `entity_id`.
+///
+/// `blend` sets the Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or
+/// `CMobEffect::EVENT_MODIFY`. No Bedrock packet for a Java-only effect.
 #[must_use]
 pub fn effect_update_packets(
     entity_id: i32,

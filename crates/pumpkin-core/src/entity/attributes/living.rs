@@ -1,6 +1,5 @@
 //! The attributes of a living entity: changing them, equipment modifiers and syncing.
 
-use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
@@ -74,15 +73,15 @@ impl LivingEntity {
         // A removal a plugin cancels stays tracked, so the next change can still take it off.
         let mut applied = Vec::new();
         for (attr_id, modifier_id) in previous {
-            if let Some(attr) = attributes_by_id(attr_id) {
-                if !self.remove_attribute_modifier(
+            if let Some(attr) = attributes_by_id(attr_id)
+                && !self.remove_attribute_modifier(
                     attr,
                     &modifier_id,
                     AttributeCause::Item(AttributeItemCause::Equipment),
-                ) && self.get_attribute_modifier(attr, &modifier_id).is_some()
-                {
-                    applied.push((attr_id, modifier_id));
-                }
+                )
+                && self.get_attribute_modifier(attr, &modifier_id).is_some()
+            {
+                applied.push((attr_id, modifier_id));
             }
         }
 

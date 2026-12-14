@@ -171,7 +171,7 @@ pub fn bedrock_attribute_update(
             modifiers: Vec::new(),
         })
         .collect();
-    (!attribute_list.is_empty()).then(|| BeUpdateAttributes {
+    (!attribute_list.is_empty()).then_some(BeUpdateAttributes {
         target_runtime_id: VarULong(living.entity.entity_id as u64),
         attribute_list,
         tick: VarULong(0),

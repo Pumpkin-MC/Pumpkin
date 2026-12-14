@@ -24,8 +24,6 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage};
 use crate::entity::ai::util::RandomExt;
-use crate::entity::attributes::ModifierOperation;
-use crate::entity::attributes::ModifierSpec;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};

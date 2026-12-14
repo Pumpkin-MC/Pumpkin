@@ -44,10 +44,12 @@ pub fn get_attribute_behaviour(id: u8) -> Option<&'static dyn AttributeBehaviour
         .map(|&(_, behaviour)| behaviour)
 }
 
+#[must_use]
 pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
     Attributes::ALL.iter().find(|attr| attr.id == id)
 }
 
+#[must_use]
 pub const fn attribute_modifier_slot_matches(
     modifier_slot: &AttributeModifierSlot,
     equipment_slot: &EquipmentSlot,
