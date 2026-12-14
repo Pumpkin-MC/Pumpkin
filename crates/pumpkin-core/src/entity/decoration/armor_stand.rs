@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
@@ -255,8 +256,12 @@ impl EntityBase for ArmorStandEntity {
         self.is_invisible() || !explosion.should_affect_blocklike_entities(world)
     }
 
-    fn ignores_piston_push(&self) -> bool {
-        self.is_marker()
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        if self.is_marker() {
+            PistonBehavior::Ignore
+        } else {
+            PistonBehavior::Normal
+        }
     }
 
     fn can_hit(&self) -> bool {

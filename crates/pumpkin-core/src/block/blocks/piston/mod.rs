@@ -6,6 +6,7 @@ use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::world::World;
+use crate::world::redstone::moving_block_chunks;
 
 #[expect(clippy::module_inception)]
 pub mod piston;
@@ -82,10 +83,10 @@ impl<'a> PistonHandler<'a> {
         self.broken_blocks.clear();
         let (block, block_state) = self.get_block_and_state(&self.pos_to);
 
-        if !PistonBlock::is_movable(
+        if !self.is_pushable(
+            &self.pos_to,
             block,
             block_state,
-            self.motion_direction,
             false,
             self.piston_direction,
         ) {
@@ -98,28 +99,46 @@ impl<'a> PistonHandler<'a> {
         if !self.try_move(self.pos_to, self.motion_direction) {
             return false;
         }
-        for i in 0..self.moved_blocks.len() {
+        // Vanilla re-reads the size, so blocks added while branching branch too.
+        let mut i = 0;
+        while i < self.moved_blocks.len() {
             let block_pos = self.moved_blocks[i];
             let block = self.get_block(&block_pos);
-            if Self::is_block_sticky(block) && !self.try_move_adjacent_block(block, &block_pos) {
+            if self.is_sticky(block) && !self.try_move_adjacent_block(block, &block_pos) {
                 return false;
             }
+            i += 1;
         }
         true
     }
 
-    fn is_block_sticky(block: &Block) -> bool {
-        block == &Block::SLIME_BLOCK || block == &Block::HONEY_BLOCK
+    /// Vanilla `PistonBaseBlock.isPushable` with the push direction.
+    fn is_pushable(
+        &self,
+        pos: &BlockPos,
+        block: &Block,
+        state: &BlockState,
+        allow_destroyable: bool,
+        connection_direction: BlockDirection,
+    ) -> bool {
+        moving_block_chunks::is_pushable_at(self.world, pos, state, self.motion_direction)
+            && PistonBlock::is_movable(
+                block,
+                state,
+                self.motion_direction,
+                allow_destroyable,
+                connection_direction,
+            )
     }
 
-    fn is_adjacent_block_stuck(state: &Block, adjacent_state: &Block) -> bool {
-        if state == &Block::HONEY_BLOCK && adjacent_state == &Block::SLIME_BLOCK {
-            return false;
-        }
-        if state == &Block::SLIME_BLOCK && adjacent_state == &Block::HONEY_BLOCK {
-            return false;
-        }
-        Self::is_block_sticky(state) || Self::is_block_sticky(adjacent_state)
+    fn is_sticky(&self, block: &Block) -> bool {
+        self.world.block_registry.is_sticky(block)
+    }
+
+    fn can_stick_to_each_other(&self, block: &Block, other: &Block) -> bool {
+        self.world
+            .block_registry
+            .can_stick_to_each_other(block, other)
     }
 
     fn is_piston_head_or_base(&self, pos: BlockPos) -> bool {
@@ -132,7 +151,7 @@ impl<'a> PistonHandler<'a> {
         if block_state.is_air() {
             return true;
         }
-        if !PistonBlock::is_movable(block, block_state, self.motion_direction, false, dir) {
+        if !self.is_pushable(&pos, block, block_state, false, dir) {
             return true;
         }
         if self.is_piston_head_or_base(pos) {
@@ -145,16 +164,16 @@ impl<'a> PistonHandler<'a> {
         if i + self.moved_blocks.len() > MAX_MOVABLE_BLOCKS {
             return false;
         }
-        while Self::is_block_sticky(block) {
+        while self.is_sticky(block) {
             let block_pos = pos.offset_dir(self.motion_direction.opposite().to_offset(), i as i32);
             let block2 = block;
             let (next_block, next_state) = self.get_block_and_state(&block_pos);
             if next_state.is_air()
-                || !Self::is_adjacent_block_stuck(block2, next_block)
-                || !PistonBlock::is_movable(
+                || !self.can_stick_to_each_other(block2, next_block)
+                || !self.is_pushable(
+                    &block_pos,
                     next_block,
                     next_state,
-                    self.motion_direction,
                     false,
                     self.motion_direction.opposite(),
                 )
@@ -182,9 +201,7 @@ impl<'a> PistonHandler<'a> {
                 for m in 0..=(l + j) {
                     let block_pos3 = self.moved_blocks[m];
                     let block = self.get_block(&block_pos3);
-                    if Self::is_block_sticky(block)
-                        && !self.try_move_adjacent_block(block, &block_pos3)
-                    {
+                    if self.is_sticky(block) && !self.try_move_adjacent_block(block, &block_pos3) {
                         return false;
                     }
                 }
@@ -195,15 +212,11 @@ impl<'a> PistonHandler<'a> {
                 || (!self.retracted
                     && block_pos2 == self.pos_from.offset(self.piston_direction.to_offset()))
             {
-                return true;
+                // An unloaded cell reads as air, a block moved into it would be lost.
+                return self.world.is_loaded(&block_pos2);
             }
-            if !PistonBlock::is_movable(
-                block,
-                block_state,
-                self.motion_direction,
-                true,
-                self.motion_direction,
-            ) || self.is_piston_head_or_base(block_pos2)
+            if !self.is_pushable(&block_pos2, block, block_state, true, self.motion_direction)
+                || self.is_piston_head_or_base(block_pos2)
             {
                 return false;
             }
@@ -240,7 +253,7 @@ impl<'a> PistonHandler<'a> {
             }
             let block_pos = pos.offset(direction.to_offset());
             let block_state2 = self.get_block(&block_pos);
-            if Self::is_adjacent_block_stuck(block_state2, block)
+            if self.can_stick_to_each_other(block_state2, block)
                 && !self.try_move(block_pos, direction)
             {
                 return false;

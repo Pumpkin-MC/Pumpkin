@@ -1,6 +1,6 @@
 use crate::block::PathComputationType;
 use crate::entity::EntityBase;
-use crate::entity::mob::spawn::{SpawnRuleLevel, finalize_spawn};
+use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use arc_swap::ArcSwap;
@@ -700,15 +700,10 @@ pub fn spawn_mobs_for_chunk_generation(
                     let check_pos = BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32);
 
                     let spawn_bb = entity_type.get_spawn_bounding_box(fx, f64::from(pos.0.y), fz);
+                    let reason = EntitySpawnReason::ChunkGeneration(region.get_biome(&check_pos));
                     // WorldGenRegion has no live entities in its collision query.
                     if !region.is_space_empty(spawn_bb)
-                        || !check_spawn_rules(
-                            entity_type,
-                            &region,
-                            &check_pos,
-                            false,
-                            crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
-                        )
+                        || !check_spawn_rules(entity_type, &region, &check_pos, false, reason)
                     {
                         continue;
                     }
@@ -720,12 +715,7 @@ pub fn spawn_mobs_for_chunk_generation(
                     if entity.get_mob().is_some_and(|mob| {
                         mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region)
                     }) {
-                        group_data = finalize_spawn(
-                            &entity,
-                            world,
-                            crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
-                            group_data,
-                        );
+                        group_data = finalize_spawn(&entity, world, reason, group_data);
                         entity.init_data_tracker();
                         world.spawn_entity_non_save(entity);
                         success = true;
@@ -922,12 +912,8 @@ pub fn spawn_category_for_position(
                     });
 
                     if is_valid_for_mob {
-                        group_data = finalize_spawn(
-                            &entity,
-                            world,
-                            crate::entity::mob::spawn::EntitySpawnReason::Natural,
-                            group_data,
-                        );
+                        group_data =
+                            finalize_spawn(&entity, world, EntitySpawnReason::Natural, group_data);
                         cluster_size += 1;
                         group_size += 1;
                         let max_group_size_reached = entity
@@ -1148,7 +1134,7 @@ pub fn is_valid_spawn_position_for_type(
         world.as_ref(),
         block_pos,
         is_thundering,
-        crate::entity::mob::spawn::EntitySpawnReason::Natural,
+        EntitySpawnReason::Natural,
     ) {
         return false;
     }
@@ -1342,6 +1328,37 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wolf_pack_uses_first_spawn_biome_before_chunk_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, mob::spawn::SpawnGroupData};
+        use pumpkin_data::wolf_variant::WolfVariant;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mut group = None;
+        for (x, biome) in [(4.0, &Biome::GROVE), (8.0, &Biome::FOREST)] {
+            let wolf = from_type(
+                &EntityType::WOLF,
+                Vector3::new(x, 64.0, 4.0),
+                &world,
+                Uuid::new_v4(),
+            );
+            group = finalize_spawn(
+                &wolf,
+                &world,
+                EntitySpawnReason::ChunkGeneration(biome),
+                group,
+            );
+            assert!(matches!(
+                group,
+                Some(SpawnGroupData::WolfPack(WolfVariant::Snowy))
+            ));
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn spawn_state_counts_entities_outside_active_chunks()

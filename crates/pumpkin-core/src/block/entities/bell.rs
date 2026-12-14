@@ -373,7 +373,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::NOTIFY_ALL);
         let block_entity = world
-            .get_registered_block_entity(&pos)
+            .get_live_block_entity(&pos)
             .ok_or("placing the bell did not register a block entity")?;
         let bell = block_entity
             .as_any()

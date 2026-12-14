@@ -168,9 +168,10 @@ impl ThrownItemEntity {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         entity.set_pos(new_pos);
         update_rotation(entity, false);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
-        let packet = CEntityVelocity::new(entity.entity_id.into(), velocity);
+        // Block effects can change the velocity.
+        let packet = CEntityVelocity::new(entity.entity_id.into(), entity.velocity.load());
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
@@ -436,7 +437,7 @@ impl HurtingProjectile {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         rotate_towards_movement(entity, 0.2);
         entity.set_pos(new_pos);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
         // The current and the shot's vibration use the position after the move.
         self.owner.tick(entity);
         entity.base_tick(caller);

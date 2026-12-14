@@ -1488,7 +1488,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
 
-        let current = world_ref.get_registered_block_entity(&internal_pos);
+        let current = world_ref.get_live_block_entity(&internal_pos);
         // The block decides the block entity type, as in vanilla.
         if let Some(current) = &current
             && block_entity.resource_location() != current.resource_location()
@@ -3255,7 +3255,7 @@ mod tests {
         custom_data.put_int("marker", 17);
         saved_barrel.put_compound("BukkitValues", custom_data);
         world.add_block_entity_nbt(barrel, &saved_barrel);
-        let barrel_was_pending = world.get_registered_block_entity(&barrel).is_none();
+        let barrel_was_pending = world.get_live_block_entity(&barrel).is_none();
 
         let mut host = PluginHostState::new();
         let world_resource = host.add::<World>(world.clone())?;
@@ -3270,7 +3270,7 @@ mod tests {
                 pending_record(&chunk, &position),
                 expected,
                 world.custom_block_entity_data.contains_key(&position),
-                world.get_registered_block_entity(&position).is_some(),
+                world.get_live_block_entity(&position).is_some(),
             )
         });
         let borrow_world = || Resource::new_borrow(world_resource.rep());
@@ -3305,7 +3305,7 @@ mod tests {
         let position = BlockPos::new(8, 64, 8);
         let bed = Block::RED_BED.default_state;
         chunk.set_block_absolute_y(8, 64, 8, bed.id);
-        let was_vacant = world.get_registered_block_entity(&position).is_none();
+        let was_vacant = world.get_live_block_entity(&position).is_none();
 
         let mut host = PluginHostState::new();
         let world_resource = host.add::<World>(world.clone())?;
@@ -3315,7 +3315,7 @@ mod tests {
         custom_data.put_int("marker", 31);
         nbt.put_compound("BukkitValues", custom_data.clone());
         let first_result = restore_through_wit(&mut host, &world_resource, position, nbt);
-        let first = world.get_registered_block_entity(&position);
+        let first = world.get_live_block_entity(&position);
         let first_pending = pending_record(&chunk, &position);
         let first_custom = world
             .custom_block_entity_data
@@ -3326,7 +3326,7 @@ mod tests {
         let mut nbt = test_record("minecraft:bed", position);
         nbt.put_int("RawMarker", 29);
         let second_result = restore_through_wit(&mut host, &world_resource, position, nbt);
-        let second = world.get_registered_block_entity(&position);
+        let second = world.get_live_block_entity(&position);
         let bytes = pumpkin::plugin::world::HostWorld::get_block_entity_nbt(
             &mut host,
             Resource::new_borrow(world_resource.rep()),
