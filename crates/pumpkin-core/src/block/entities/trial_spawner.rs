@@ -1126,35 +1126,15 @@ impl TrialSpawner {
         };
 
         let mut rng = rand::rng();
-        let spawn_pos = entity_nbt
-            .get_list("Pos")
-            .and_then(|pos| {
-                let [x, y, z] = pos else { return None };
-                Some(Vector3::new(
-                    x.as_numeric_double()?,
-                    y.as_numeric_double()?,
-                    z.as_numeric_double()?,
-                ))
-            })
-            .filter(|pos| pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite())
-            .unwrap_or_else(|| {
-                Vector3::new(
-                    f64::from(spawner_pos.0.x)
-                        + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                        + 0.5,
-                    f64::from(spawner_pos.0.y + rng.random_range(0..3) - 1),
-                    f64::from(spawner_pos.0.z)
-                        + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
-                        + 0.5,
-                )
-            });
-
+        let spawn_pos =
+            super::mob_spawner::spawn_position(Some(&entity_nbt), spawner_pos, spawn_range);
         let spawn_block_pos = BlockPos::floored_v(spawn_pos);
         if !World::is_valid(spawn_block_pos) {
             return None;
         }
         let spawn_box = entity_type.get_spawn_bounding_box(spawn_pos.x, spawn_pos.y, spawn_pos.z);
         if !world.is_space_empty(spawn_box)
+            || !world.no_entity_collision(None, spawn_box)
             || !Self::in_line_of_sight(world, spawner_pos.to_centered_f64(), spawn_pos)
             || !crate::entity::r#type::check_spawn_rules(
                 entity_type,
@@ -1175,10 +1155,9 @@ impl TrialSpawner {
             base.set_rotation(rng.random::<f32>() * 360.0, 0.0);
         }
 
-        if !world.no_entity_collision(Some(entity.as_ref()), spawn_box)
-            || entity
-                .get_mob()
-                .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
+        if entity
+            .get_mob()
+            .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
         {
             return None;
         }
@@ -1233,26 +1212,8 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        if entities.iter().any(|entity| {
-            world
-                .get_entity_by_uuid(entity.get_entity().entity_uuid)
-                .is_some()
-        }) || !world.spawn_entity(entity.clone())
-        {
+        if !super::mob_spawner::spawn_with_passengers(world, &entities) {
             return None;
-        }
-        // Parents come first. A cancelled spawn must not leave a saved rider or spawn its children.
-        for passenger in entities.into_iter().skip(1) {
-            let Some(vehicle) = passenger.get_entity().get_vehicle() else {
-                continue;
-            };
-            let parent = vehicle.get_entity();
-            if world.get_entity_by_id(parent.entity_id).is_some() {
-                let id = passenger.get_entity().entity_id;
-                if !world.spawn_entity(passenger) {
-                    parent.remove_passenger_sync(id);
-                }
-            }
         }
 
         let flame_data = i32::from(self.is_ominous);
