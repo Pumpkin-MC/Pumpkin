@@ -299,6 +299,7 @@ mod test {
         let (success, loaded_data) = storage.load_player_data(&uuid).unwrap();
         assert!(success);
         assert_eq!(loaded_data.get_int("level").unwrap(), 1);
+        assert!(!storage.get_player_data_path(&uuid).exists());
 
         let corrupted_copies = std::fs::read_dir(&path)
             .unwrap()
@@ -312,6 +313,15 @@ mod test {
             })
             .count();
         assert_eq!(corrupted_copies, 1);
+
+        // Saving after a fallback load must keep the readable `.dat_old` intact.
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("level", 3);
+        storage.save_player_data(&uuid, nbt).unwrap();
+        std::fs::remove_file(storage.get_player_data_path(&uuid)).unwrap();
+        let (success, fallback_data) = storage.load_player_data(&uuid).unwrap();
+        assert!(success);
+        assert_eq!(fallback_data.get_int("level").unwrap(), 1);
     }
 
     #[tokio::test]

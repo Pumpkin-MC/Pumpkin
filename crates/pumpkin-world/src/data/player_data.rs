@@ -112,7 +112,8 @@ impl PlayerDataStorage {
         }
     }
 
-    /// Keeps a timestamped copy of an unreadable data file, since the next save replaces it.
+    /// Moves an unreadable data file to a timestamped backup path so the next save cannot rotate
+    /// the corrupt file over `<uuid>.dat_old`.
     fn back_up_corrupted_player_data(&self, uuid: &Uuid) {
         let now = OffsetDateTime::now_utc();
         let backup_path = self.get_data_path().join(format!(
@@ -124,7 +125,7 @@ impl PlayerDataStorage {
             now.minute(),
             now.second()
         ));
-        if let Err(e) = fs::copy(self.get_player_data_path(uuid), &backup_path) {
+        if let Err(e) = fs::rename(self.get_player_data_path(uuid), &backup_path) {
             error!("Failed to back up corrupted player data for {uuid}: {e}");
         }
     }
@@ -186,6 +187,8 @@ impl PlayerDataStorage {
         temporary
             .persist(&path)
             .map_err(|e| PlayerDataError::Io(e.error))?;
+        #[cfg(unix)]
+        File::open(self.get_data_path())?.sync_all()?;
         Ok(())
     }
 }
