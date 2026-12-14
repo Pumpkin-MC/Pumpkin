@@ -7,6 +7,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::plugin::api::events::entity::AttributeCause;
 use pumpkin_data::attributes::Attributes;
@@ -261,7 +262,7 @@ impl CommandExecutor for ModifierAddExecutor {
         }
         if !living.add_permanent_attribute_modifier(
             &attribute,
-            crate::entity::attributes::Modifier {
+            Modifier {
                 id: modifier_id.clone().into(),
                 amount: value,
                 operation: self.operation,

@@ -1,3 +1,4 @@
+use crate::item::potion::PotionApplicationSource;
 use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
@@ -337,7 +338,7 @@ impl WitchEntity {
                 living,
                 effects,
                 scale,
-                crate::item::potion::PotionApplicationSource::Drink,
+                PotionApplicationSource::Drink,
                 None,
                 None,
             );

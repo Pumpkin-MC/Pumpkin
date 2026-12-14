@@ -804,6 +804,7 @@ fn send_to_self(
 
 #[cfg(test)]
 mod tests {
+    use crate::entity::ai::test_support;
     use std::sync::Arc;
 
     use pumpkin_data::dimension::Dimension;
@@ -831,9 +832,9 @@ mod tests {
         use pumpkin_data::item::Item;
 
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
+        let living = test_support::living(&world, &EntityType::PLAYER);
         let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
         pickaxe.add_enchantment(&Enchantment::EFFICIENCY, 3);
         let mining = &Attributes::MINING_EFFICIENCY;
@@ -859,7 +860,7 @@ mod tests {
         );
 
         // Vanilla `AttributeMap.getInstance` is null for an attribute the type lacks.
-        let zombie = crate::entity::ai::test_support::living(&world, &EntityType::ZOMBIE);
+        let zombie = test_support::living(&world, &EntityType::ZOMBIE);
         zombie.apply_and_send_equipment_attribute_modifiers(&[(
             EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::DIAMOND_SWORD),
@@ -878,9 +879,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_attributes_carry_current_health_and_absorption() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
         living.health.store(4.0);
         living.set_absorption(2.0);
         let attributes = [
@@ -919,7 +920,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plugins_can_cancel_and_change_every_attribute_action() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         server.plugin_manager.register_blocking(
             Arc::new(Listener(|event: &mut EntityAttributeChangeEvent| {
@@ -938,7 +939,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
         let modifier = || Modifier {
             id: "test:boost".into(),
             amount: 0.1,
@@ -979,9 +980,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn re_adding_the_same_modifier_does_not_resync() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PIG);
+        let living = test_support::living(&world, &EntityType::PIG);
         let speed = &Attributes::MOVEMENT_SPEED;
         let modifier = || Modifier {
             id: "test:boost".into(),
@@ -1023,7 +1024,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let asked = Arc::new(AtomicUsize::new(0));
         let counter = asked.clone();
@@ -1036,7 +1037,7 @@ mod tests {
             EventPriority::Normal,
             None,
         );
-        let living = crate::entity::ai::test_support::living(&world, &EntityType::PLAYER);
+        let living = test_support::living(&world, &EntityType::PLAYER);
         let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
         let damage = &Attributes::ATTACK_DAMAGE;
 

@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::EffectCause;
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +22,11 @@ use uuid::Uuid;
 
 use super::BlockEntity;
 use crate::entity::EntityBase;
+use crate::entity::effects::strength;
+use crate::plugin::api::events::entity::EffectCause;
 use crate::world::{World, game_event::GameEventContext};
+
+const TRIAL_OMEN_PER_BAD_OMEN_LEVEL: i32 = 18000;
 
 /// Flame particle type used by trial spawners for world events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -965,8 +968,7 @@ impl TrialSpawner {
                 let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) else {
                     return true;
                 };
-                let amplifier = crate::entity::effects::strength::level(bad_omen.amplifier);
-                let duration = 18000 * amplifier;
+                let duration = TRIAL_OMEN_PER_BAD_OMEN_LEVEL * strength::level(bad_omen.amplifier);
                 player.living_entity.convert_effect(
                     &StatusEffect::BAD_OMEN,
                     Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),

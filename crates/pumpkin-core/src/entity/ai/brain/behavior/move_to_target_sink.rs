@@ -246,6 +246,7 @@ impl Behavior for MoveToTargetSink {
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::api::events::entity::AttributeCause;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
@@ -347,7 +348,7 @@ mod tests {
         mob.0.living_entity.set_attribute_base(
             &Attributes::FOLLOW_RANGE,
             0.0,
-            crate::plugin::api::events::entity::AttributeCause::Unknown,
+            AttributeCause::Unknown,
         );
         let mut brain = walking_to(BlockPos::new(8, 64, 0));
 
@@ -383,7 +384,7 @@ mod tests {
         mob.mob_entity.living_entity.set_attribute_base(
             &Attributes::FOLLOW_RANGE,
             0.0,
-            crate::plugin::api::events::entity::AttributeCause::Unknown,
+            AttributeCause::Unknown,
         );
         *mob.mob_entity
             .navigator

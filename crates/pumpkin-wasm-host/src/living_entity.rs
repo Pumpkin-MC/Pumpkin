@@ -1,6 +1,7 @@
 use super::{AccessorExt, run_blocking};
 use crate::LockIgnorePoison;
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
+use pumpkin_core::entity::attributes::Modifier;
 use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_core::plugin::api::events::entity::EffectCause;
 
@@ -603,7 +604,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         modifier: WitAttributeModifier,
     ) -> wasmtime::Result<()> {
         let attribute = from_wit_attribute(attr);
-        let modifier = pumpkin_core::entity::attributes::Modifier {
+        let modifier = Modifier {
             id: modifier.id.into(),
             amount: modifier.amount,
             operation: from_wit_modifier_op(modifier.operation),

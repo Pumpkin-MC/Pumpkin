@@ -4429,6 +4429,7 @@ mod lifecycle_tests {
         mob::slime::SlimeEntity,
         passive::cow::CowEntity,
     };
+    use crate::plugin::api::events::entity::AttributeCause;
 
     struct ControlProbe(Controls, Arc<AtomicBool>);
 
@@ -4445,7 +4446,7 @@ mod lifecycle_tests {
         cow.get_mob_entity().living_entity.set_attribute_base(
             &Attributes::STEP_HEIGHT,
             10.0,
-            crate::plugin::api::events::entity::AttributeCause::Unknown,
+            AttributeCause::Unknown,
         );
         let shulker = super::shulker::ShulkerEntity::new(Entity::new(
             world.clone(),

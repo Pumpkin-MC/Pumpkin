@@ -1,3 +1,4 @@
+use crate::entity::effects::effect_update_packets;
 use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
@@ -1255,12 +1256,9 @@ impl TrackedEntity {
     ) {
         use pumpkin_protocol::bedrock::client::CMobEffect;
         for (effect, generation) in living.bedrock_pairing_effects() {
-            let (_, Some(packet)) = crate::entity::effects::effect_update_packets(
-                self.entity_id,
-                &effect,
-                false,
-                CMobEffect::EVENT_ADD,
-            ) else {
+            let (_, Some(packet)) =
+                effect_update_packets(self.entity_id, &effect, false, CMobEffect::EVENT_ADD)
+            else {
                 continue;
             };
             if let Ok(data) = client.serialize_packet(&packet) {

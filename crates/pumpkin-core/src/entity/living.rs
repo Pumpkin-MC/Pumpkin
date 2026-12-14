@@ -1,3 +1,6 @@
+use crate::entity::attributes::ModifierId;
+use crate::entity::effects::EffectSource;
+use crate::entity::effects::get_mob_effect;
 use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -67,8 +70,7 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 /// Attribute id and modifier id of each modifier an equipment slot added.
-pub(crate) type EquipmentModifierIds =
-    FxHashMap<EquipmentSlot, Vec<(u8, crate::entity::attributes::ModifierId)>>;
+pub(crate) type EquipmentModifierIds = FxHashMap<EquipmentSlot, Vec<(u8, ModifierId)>>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {

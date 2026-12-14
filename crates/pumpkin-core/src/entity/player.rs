@@ -7,6 +7,7 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
+use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::plugin::api::events::entity::AttributeCause;
 use crate::plugin::api::events::entity::EffectCause;
 use core::f32;
@@ -2074,8 +2075,8 @@ impl Player {
                             || (self as &dyn EntityBase).is_allied_to(other_victim.as_ref())
                             || other_victim
                                 .cast_any()
-                                .downcast_ref::<crate::entity::decoration::armor_stand::ArmorStandEntity>()
-                                .is_some_and(crate::entity::decoration::armor_stand::ArmorStandEntity::is_marker)
+                                .downcast_ref::<ArmorStandEntity>()
+                                .is_some_and(ArmorStandEntity::is_marker)
                             || attacker_pos.squared_distance_to_vec(&other.pos.load()) >= 9.0
                         {
                             continue;

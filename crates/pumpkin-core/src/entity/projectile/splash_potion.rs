@@ -1,3 +1,4 @@
+use crate::entity::effects::EffectSource;
 use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -207,7 +208,7 @@ pub(crate) fn is_affected_by_potions(entity: &dyn EntityBase) -> bool {
     entity
         .get_living_entity()
         .is_some_and(|living| !living.is_dead_or_dying())
-        && *entity.get_entity().entity_type != pumpkin_data::entity::EntityType::ARMOR_STAND
+        && *entity.get_entity().entity_type != EntityType::ARMOR_STAND
         && !entity.is_spectator()
 }
 
@@ -400,7 +401,7 @@ impl EntityBase for SplashPotionEntity {
                     effects.clone(),
                     scale,
                     duration_scale,
-                    Some(crate::entity::effects::EffectSource {
+                    Some(EffectSource {
                         direct: self,
                         owner: owner.as_deref(),
                     }),

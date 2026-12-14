@@ -1,3 +1,4 @@
+use crate::entity::effects::RefusesEffects;
 use crossbeam::atomic::AtomicCell;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -75,7 +76,7 @@ pub struct WitherEntity {
 
 impl WitherEntity {
     pub fn new(mut entity: Entity) -> Arc<Self> {
-        entity.behavior = Some(Arc::new(crate::entity::effects::RefusesEffects));
+        entity.behavior = Some(Arc::new(RefusesEffects));
         let mob_entity = MobEntity::new(entity);
         let wither = Self {
             mob_entity,

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use pumpkin_data::effect::StatusEffect;
 
 use crate::entity::effects::MobEffect;
@@ -19,7 +20,7 @@ impl MobEffect for HealOrHarmMobEffect {
             amplifier,
             None,
             None,
-            crate::plugin::api::events::entity::entity_potion_effect::EffectCause::Unknown,
+            EffectCause::Unknown,
         );
         true
     }

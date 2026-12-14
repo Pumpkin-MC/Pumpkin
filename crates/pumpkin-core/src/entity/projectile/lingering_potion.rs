@@ -1,3 +1,4 @@
+use crate::entity::area_effect_cloud::AreaEffectCloudEntity;
 use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::RwLock;
 
@@ -165,12 +166,8 @@ impl EntityBase for LingeringPotionEntity {
             .as_deref()
             .filter(|owner| owner.get_living_entity().is_some())
             .map(EntityBase::get_entity);
-        let cloud = crate::entity::area_effect_cloud::AreaEffectCloudEntity::create_lingering(
-            cloud_entity,
-            stack,
-            effects,
-            living_owner,
-        );
+        let cloud =
+            AreaEffectCloudEntity::create_lingering(cloud_entity, stack, effects, living_owner);
 
         world.spawn_entity(cloud);
     }

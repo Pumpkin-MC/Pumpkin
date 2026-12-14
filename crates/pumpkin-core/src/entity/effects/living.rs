@@ -1,6 +1,11 @@
 //! Status effects on a living entity: adding, merging, ticking, syncing and saving them.
 
+use crate::entity::player::Player;
 use crate::plugin::api::events::entity::AttributeCause;
+use pumpkin_data::attributes::Attributes;
+use pumpkin_protocol::bedrock::client::CMobEffect;
+use pumpkin_protocol::java::client::play::CRemoveMobEffect;
+use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -40,7 +45,7 @@ impl MetadataSerializer for EffectParticles {
     fn write_metadata(
         &self,
         writer: &mut impl std::io::Write,
-        _version: &pumpkin_util::version::JavaMinecraftVersion,
+        _version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
         let count = i32::try_from(self.0.len())
             .map_err(|_| WritingError::Message("Too many effect particles".into()))?;
@@ -725,7 +730,7 @@ impl LivingEntity {
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
         let bedrock_event = if added {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
+            CMobEffect::EVENT_ADD
         } else {
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
         };
@@ -1260,7 +1265,12 @@ impl LivingEntity {
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::BoxFuture;
+    use crate::plugin::EventRwHandler;
+    use crate::plugin::Payload;
+    use crate::server::Server;
     use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::client::play::Metadata;
 
     use super::*;
     use crate::entity::ai::test_support::world;
@@ -1473,10 +1483,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
-            .write(
-                &mut bytes,
-                &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
-            )
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         assert_eq!(bytes, [10, 17, 1, 28, 0xff, 0xcd, 0x5c, 0xab]);

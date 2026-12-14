@@ -153,7 +153,7 @@ pub fn add_effect_to_players_around(
                     < radius * radius
                 && player.get_effect(effect.effect_type).is_none_or(|current| {
                     current.amplifier < effect.amplifier
-                        || crate::entity::effects::ends_within(current.duration, display_limit - 1)
+                        || ends_within(current.duration, display_limit - 1)
                 })
         })
         .collect();
@@ -181,7 +181,7 @@ mod tests {
                 effect_type.minecraft_name
             );
         }
-        assert!(super::get_mob_effect(&pumpkin_data::effect::StatusEffect::SPEED).is_none());
+        assert!(super::get_mob_effect(&StatusEffect::SPEED).is_none());
     }
 
     #[test]

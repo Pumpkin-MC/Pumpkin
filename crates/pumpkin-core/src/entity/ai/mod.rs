@@ -11,6 +11,10 @@ pub mod util;
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use crate::entity::Entity;
+    use crate::entity::living::LivingEntity;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
     use std::sync::{Arc, Weak};
 
     use arc_swap::ArcSwap;
@@ -51,10 +55,7 @@ pub(crate) mod test_support {
     }
 
     /// A living entity of `entity_type` at the spawn, not added to the world.
-    pub fn living(
-        world: &Arc<World>,
-        entity_type: &'static pumpkin_data::entity::EntityType,
-    ) -> crate::entity::living::LivingEntity {
+    pub fn living(world: &Arc<World>, entity_type: &'static EntityType) -> LivingEntity {
         crate::entity::living::LivingEntity::new(crate::entity::Entity::new(
             world.clone(),
             pumpkin_util::math::vector3::Vector3::new(0.5, 64.0, 0.5),

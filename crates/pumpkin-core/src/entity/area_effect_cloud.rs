@@ -1,3 +1,4 @@
+use crate::entity::effects::EffectSource;
 use pumpkin_data::block_state::PistonBehavior;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -278,7 +279,7 @@ impl AreaEffectCloudEntity {
         for target in world.get_all_at_box(&search_box) {
             let target_entity = target.get_entity();
             if victims.contains_key(&target_entity.entity_id)
-                || *target_entity.entity_type == pumpkin_data::entity::EntityType::ENDER_DRAGON
+                || *target_entity.entity_type == EntityType::ENDER_DRAGON
                 || !is_affected_by_potions(target.as_ref())
             {
                 continue;
@@ -286,9 +287,10 @@ impl AreaEffectCloudEntity {
             let Some(living) = target.get_living_entity() else {
                 continue;
             };
-            if !effects.iter().any(|&(effect_type, ..)| {
-                living.can_be_affected(&pumpkin_data::potion::Effect::new(effect_type, 0, 0))
-            }) || !in_cloud(pos, target_entity.pos.load(), radius)
+            if !effects
+                .iter()
+                .any(|&(effect_type, ..)| living.can_be_affected(&Effect::new(effect_type, 0, 0)))
+                || !in_cloud(pos, target_entity.pos.load(), radius)
             {
                 continue;
             }
@@ -302,7 +304,7 @@ impl AreaEffectCloudEntity {
                 effects.clone(),
                 self.potion_duration_scale,
                 PotionApplicationSource::AreaEffectCloud,
-                Some(crate::entity::effects::EffectSource {
+                Some(EffectSource {
                     direct: self,
                     owner: owner.as_deref(),
                 }),
@@ -569,6 +571,7 @@ impl EntityBase for AreaEffectCloudEntity {
 #[cfg(test)]
 mod tests {
     use super::in_cloud;
+    use crate::entity::ai::test_support;
     use pumpkin_util::math::vector3::Vector3;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
