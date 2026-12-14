@@ -1081,6 +1081,13 @@ impl MobEntity {
         if !owns_target(brain) {
             return BrainCallbackResult::Superseded;
         }
+        if let Some(next) = &target
+            && brain
+                .get(types::ATTACK_TARGET)
+                .is_some_and(|old| old.get_entity().entity_id != next.get_entity().entity_id)
+        {
+            brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+        }
         brain.attack_target_is_plugin_override = target.is_some();
         brain.set_optional(types::ATTACK_TARGET, target);
         BrainCallbackResult::Complete

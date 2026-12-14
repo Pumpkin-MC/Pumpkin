@@ -128,11 +128,22 @@ pub(super) async fn test_creaking_accepts_protected_hits(
         test.execute_command(&position, &hit).await.is_err(),
         "the accepted attack must start the protection cooldown",
     )?;
+    let creaking = crate::server::server_test_manager::server_world(&test)?
+        .get_entity_by_uuid(target)
+        .ok_or_else(|| {
+            pumpkin_gametest::GameTestError::World("Missing protected Creaking".into())
+        })?;
     test.execute_command(
         &position,
         &format!("damage {target} 1 minecraft:generic_kill"),
     )
     .await?;
+    test.assert_true(
+        creaking
+            .get_living_entity()
+            .is_some_and(crate::entity::living::LivingEntity::is_dead_or_dying),
+        "generic_kill must kill the protected creaking",
+    )?;
     test.succeed();
     Ok(())
 }

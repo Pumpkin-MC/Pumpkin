@@ -6897,8 +6897,15 @@ impl World {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 heart.on_block_replaced(self, position);
             }
-            if self.get_block_state_id_if_loaded(position) != Some(block_state_id) {
-                // A teardown callback replaced the air. Comparators still lost the old input.
+            let Some(current) = self.get_block_state_id_if_loaded(position) else {
+                return replaced_block_state_id;
+            };
+            if current != block_state_id {
+                // The nested write only saw the intermediate state, not the outgoing heart.
+                if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
+                    self.send_block_updated(position, replaced_block_state_id, current);
+                }
+                self.update_block_lighting(position, replaced_block_state_id, current);
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
                     self.update_neighbour_for_output_signal(position, old_block);
                 }
@@ -6985,17 +6992,25 @@ impl World {
             self.update_poi(position, replaced_block_state_id, block_state_id);
         }
 
+        self.update_block_lighting(position, replaced_block_state_id, block_state_id);
+        replaced_block_state_id
+    }
+
+    fn update_block_lighting(
+        &self,
+        position: &BlockPos,
+        previous: BlockStateId,
+        current: BlockStateId,
+    ) {
         // Redstone re-routing, fences connecting, leaves updating their distance: most
         // block changes leave every light property alone and never reach the engine.
-        let old_state = replaced_block_state_id.to_state();
-        let new_state = block_state_id.to_state();
+        let old_state = previous.to_state();
+        let new_state = current.to_state();
         if pumpkin_world::lighting::LightEngine::has_different_light_properties(
             old_state, new_state,
         ) {
             self.level.light_engine.update_lighting_at(*position);
         }
-
-        replaced_block_state_id
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.
@@ -7083,9 +7098,14 @@ impl World {
         }
 
         let mut flags = flags;
-        let heart = (broken_block == &Block::CREAKING_HEART)
-            .then(|| self.get_block_entity(position))
-            .flatten();
+        let heart = if broken_block == &Block::CREAKING_HEART {
+            match self.get_block_entity_if_chunk_loaded(position) {
+                BlockEntityLookup::Loaded(heart) => heart,
+                BlockEntityLookup::Unloaded => return None,
+            }
+        } else {
+            None
+        };
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;

@@ -1233,6 +1233,11 @@ mod tests {
             .to_state_id(&Block::CREAKING_HEART);
             world.set_block_state(&position, state, BlockFlags::NOTIFY_ALL);
             assert!(world.get_block_entity(&position).is_some());
+            if natural && owned {
+                // Legacy chunks can contain just the heart state before activation.
+                world.remove_block_entity(&position);
+                assert!(world.get_block_entity(&position).is_none());
+            }
             let owner = owned.then(|| player.player().get_entity());
             let tnt = TNTEntity::primed(&world, &position, 80, owner);
             let mut explosion =

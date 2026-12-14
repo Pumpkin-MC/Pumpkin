@@ -19,7 +19,7 @@ use crate::block::{
     PlacedArgs,
 };
 use crate::entity::{EntityBase, experience_orb::ExperienceOrbEntity, player::Player};
-use crate::world::{Explosion, World};
+use crate::world::{BlockEntityLookup, Explosion, World};
 
 #[pumpkin_block("minecraft:creaking_heart")]
 pub struct CreakingHeartBlock;
@@ -194,7 +194,9 @@ impl BlockBehaviour for CreakingHeartBlock {
     fn remove_on_explosion(&self, args: &ExplodeArgs<'_>, state: BlockStateId) -> ExplosionRemoval {
         let world = args.world;
         let pos = args.position;
-        let heart = world.get_block_entity(pos);
+        let BlockEntityLookup::Loaded(heart) = world.get_block_entity_if_chunk_loaded(pos) else {
+            return ExplosionRemoval::Skip;
+        };
         if world
             .remove_creaking_heart(
                 pos,

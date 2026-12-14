@@ -108,8 +108,7 @@ impl CreakingEntity {
                 if result != BrainCallbackResult::Interrupted
                     && self.mob_entity.get_target().is_some()
                 {
-                    self.update_active_state(world, true, Sound::EntityCreakingActivate);
-                    return false;
+                    return !self.update_active_state(world, true, Sound::EntityCreakingActivate);
                 }
             }
         }
@@ -128,16 +127,26 @@ impl CreakingEntity {
         true
     }
 
-    fn update_active_state(&self, world: &World, active: bool, sound: Sound) {
+    fn update_active_state(&self, world: &World, active: bool, sound: Sound) -> bool {
+        let still_valid = || {
+            self.is_live_in_world(world)
+                && if active {
+                    self.mob_entity.get_target().is_some()
+                } else {
+                    self.mob_entity.stored_target().is_none()
+                }
+        };
         self.emit_entity_action();
-        if !self.is_live_in_world(world) {
-            return;
+        if !still_valid() {
+            return false;
         }
         self.bedrock_sound(if active { "activate" } else { "deactivate" });
         self.make_sound(sound);
-        if self.is_live_in_world(world) {
-            self.set_is_active(active);
+        if !still_valid() {
+            return false;
         }
+        self.set_is_active(active);
+        true
     }
 
     pub(super) fn update_gaze(&self) {
@@ -390,20 +399,17 @@ mod tests {
             redirect: Some((redirected.get_entity().entity_id, cow.clone())),
             ..Default::default()
         });
-        server
-            .plugin_manager
-            .register_blocking::<EntityTargetEvent, _>(
-                observer.clone(),
-                EventPriority::Normal,
-                None,
-            );
-        server
-            .plugin_manager
-            .register_blocking::<GenericGameEvent, _>(
-                observer.clone(),
-                EventPriority::Normal,
-                None,
-            );
+        let plugins = &server.plugin_manager;
+        plugins.register_blocking::<EntityTargetEvent, _>(
+            observer.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        plugins.register_blocking::<GenericGameEvent, _>(
+            observer.clone(),
+            EventPriority::Normal,
+            None,
+        );
         creaking.update_gaze();
         let activation_actions = observer.actions.swap(0, Relaxed);
 
