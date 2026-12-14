@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 
 use pumpkin_data::attributes::Attributes;
@@ -25,7 +26,8 @@ pub struct Property {
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct AttributeModifier {
-    pub id: String,
+    /// Borrowed for the fixed ids of code and data, so a sync copies no string.
+    pub id: Cow<'static, str>,
     pub amount: f64,
     pub operation: i8,
 }
@@ -53,7 +55,7 @@ impl Property {
 
 impl AttributeModifier {
     #[must_use]
-    pub const fn new(id: String, amount: f64, operation: i8) -> Self {
+    pub const fn new(id: Cow<'static, str>, amount: f64, operation: i8) -> Self {
         Self {
             id,
             amount,
@@ -64,7 +66,7 @@ impl AttributeModifier {
     #[must_use]
     pub fn from_uuid(uuid: uuid::Uuid, amount: f64, operation: i8) -> Self {
         Self {
-            id: uuid.to_string(),
+            id: Cow::Owned(uuid.to_string()),
             amount,
             operation,
         }
@@ -390,7 +392,7 @@ impl<'a> ServerPacket<'a> for CUpdateAttributes {
                 };
                 let amount = bytebuf.get_f64_be()?;
                 let operation = bytebuf.get_u8()? as i8;
-                modifiers.push(AttributeModifier::new(id, amount, operation));
+                modifiers.push(AttributeModifier::new(Cow::Owned(id), amount, operation));
             }
 
             properties.push(Property::new(id, value, modifiers));
@@ -420,7 +422,7 @@ mod tests {
                 VarInt(i32::from(Attributes::ARMOR.id)),
                 0.0,
                 vec![AttributeModifier::new(
-                    "minecraft:armor.chestplate".to_string(),
+                    "minecraft:armor.chestplate".into(),
                     8.0,
                     0,
                 )],

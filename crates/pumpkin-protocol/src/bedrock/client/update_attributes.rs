@@ -1,5 +1,7 @@
 // Last verified for v2169
 
+use std::borrow::Cow;
+
 use pumpkin_macros::packet;
 
 use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
@@ -32,7 +34,7 @@ pub struct AttributeData {
     /// Base default value without modifiers.
     pub default_value: f32,
     /// Identifier string for the attribute (e.g. `minecraft:health`).
-    pub name: String,
+    pub name: Cow<'static, str>,
     /// Active modifiers altering this attribute.
     pub modifiers: Vec<AttributeModifier>,
 }
@@ -41,9 +43,9 @@ pub struct AttributeData {
 #[derive(PacketWrite)]
 pub struct AttributeModifier {
     /// UUID of the modifier, as a string.
-    pub id: String,
+    pub id: Cow<'static, str>,
     /// Human-readable modifier name.
-    pub name: String,
+    pub name: Cow<'static, str>,
     /// Numeric modifier amount.
     pub amount: f32,
     /// `OPERATION_*`.

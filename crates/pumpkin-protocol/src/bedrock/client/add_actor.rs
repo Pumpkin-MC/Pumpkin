@@ -49,7 +49,7 @@ pub struct CAddActor {
 #[derive(PacketWrite)]
 pub struct SyncedAttribute {
     /// Identifier string for the attribute (e.g. `minecraft:health`).
-    pub attribute_name: String,
+    pub attribute_name: std::borrow::Cow<'static, str>,
     /// Minimum allowed attribute value.
     pub min_value: f32,
     /// Current active attribute value.
