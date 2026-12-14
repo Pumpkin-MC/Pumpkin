@@ -47,6 +47,7 @@ mod target_and_projectiles;
 mod tripwire;
 mod vindicator;
 mod walls_stairs_and_shapes;
+mod wolf;
 mod world_interaction;
 
 use std::sync::{Arc, Once};
@@ -104,6 +105,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);
         register_test_function("pumpkin:vindicator_ignores_dropped_items", vindicator::test_vindicator_ignores_dropped_items);
+        register_test_function("pumpkin:wolf_armor", wolf::test_wolf_armor);
         register_test_function("pumpkin:shearing_tool_loot_and_item_events", sheep_shearing::test_shearing_tool_loot_and_item_events);
         register_test_function("pumpkin:sign_authorization_click_commands_and_applicators", sign_authorization::test_sign_authorization_click_commands_and_applicators);
         register_test_function("pumpkin:block_tuning_and_invert", block_tuning_and_invert::test_block_tuning_and_invert);

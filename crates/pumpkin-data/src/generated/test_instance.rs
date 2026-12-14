@@ -747,6 +747,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:wither_pattern_spawns" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wither_pattern_spawns.json"
         )),
+        "pumpkin:wolf_armor" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wolf_armor.json"
+        )),
         "pumpkin:wooden_pressure_plate_activates_on_item_and_clears" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wooden_pressure_plate_activates_on_item_and_clears.json"
         )),
@@ -1010,6 +1013,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:water_lava_interactions",
         "pumpkin:waxed_copper_bulb_variants_toggle_and_remember_lit",
         "pumpkin:wither_pattern_spawns",
+        "pumpkin:wolf_armor",
         "pumpkin:wooden_pressure_plate_activates_on_item_and_clears",
         "pumpkin:world_block_use_and_break",
         "pumpkin:zombie_pathfinds_to_villager",

@@ -3336,7 +3336,25 @@ impl LivingEntity {
                     player.send_system_message(&final_death_message);
                 }
             }
-        } else if self.entity.custom_name.load().is_some() {
+            return;
+        }
+
+        if show_death_messages
+            && let Some(owner) = dyn_self
+                .get_mob()
+                .and_then(|mob| mob.as_tamable())
+                .and_then(super::passive::tamable::TamableAnimal::get_owner)
+            && let Some(server) = world.server.upgrade()
+            && let Some(player) = server.get_player_by_uuid(owner)
+        {
+            player.send_system_message(&Self::get_death_message(
+                dyn_self,
+                damage_type,
+                source,
+                cause,
+            ));
+        }
+        if self.entity.custom_name.load().is_some() {
             let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
             tracing::info!(
                 "Named entity {} died: {}",
@@ -3936,7 +3954,6 @@ impl LivingEntity {
             return false;
         }
         if result != DamageResult::Untouched {
-            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
             if result == DamageResult::Broken {
                 world.send_entity_status(
                     &self.entity,
@@ -3944,6 +3961,8 @@ impl LivingEntity {
                     ActorEventID::None,
                 );
             }
+            // The client looks up the old stack when handling the break event.
+            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
         }
         *expected = updated;
         result != DamageResult::Broken && !expected.is_empty()
@@ -4156,9 +4175,9 @@ impl LivingEntity {
         Self::death_sound_for_entity(self.entity.entity_type)
     }
 
-    fn hurt_sound(&self, entity: &dyn EntityBase) -> Sound {
+    fn hurt_sound(&self, entity: &dyn EntityBase, damage_type: DamageType) -> Sound {
         if let Some(sound_source) = entity.get_mob().and_then(|x| x.as_custom_sound())
-            && let Some(audio) = sound_source.hurt_sound()
+            && let Some(audio) = sound_source.hurt_sound_for_damage(damage_type)
         {
             return audio;
         }
@@ -4762,7 +4781,7 @@ impl LivingEntity {
                 mob.reset_ambient_sound_time();
             }
             if !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_HURT_SOUND) {
-                self.make_voice_sound(caller, self.hurt_sound(caller));
+                self.make_voice_sound(caller, self.hurt_sound(caller, damage_type));
             }
             self.play_secondary_hurt_sound(caller, damage_type);
         }
