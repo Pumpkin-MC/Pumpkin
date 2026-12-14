@@ -700,12 +700,14 @@ impl Level {
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
                 ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
 
-                // Remove from set if it no longer has ticks
-                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
-                }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                // Enqueue releases the queue lock before registering the chunk.
+                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                });
+            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
+                self.loaded_chunks.entry(pos)
+            {
+                self.chunks_with_scheduled_ticks.remove(&pos);
             }
         }
 

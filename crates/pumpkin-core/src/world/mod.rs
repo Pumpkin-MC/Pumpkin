@@ -6905,6 +6905,7 @@ impl World {
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
+                self.update_block_neighbors(position, replaced_block_state_id, current, flags);
                 self.update_block_lighting(position, replaced_block_state_id, current);
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
                     self.update_neighbour_for_output_signal(position, old_block);
@@ -6959,40 +6960,51 @@ impl World {
                 self.send_block_updated(position, replaced_block_state_id, block_state_id);
             }
 
-            if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
-                self.update_neighbors_at(position, old_block, None);
-                if block_state_id.has_analog_output_signal() {
-                    self.update_neighbour_for_output_signal(position, new_block);
-                }
-            }
-
-            if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
-                let mut neighbour_update_flags = flags;
-                neighbour_update_flags.remove(BlockFlags::NOTIFY_NEIGHBORS);
-                neighbour_update_flags.remove(BlockFlags::SKIP_DROPS);
-                self.block_registry.prepare(
-                    self,
-                    position,
-                    old_block,
-                    replaced_block_state_id,
-                    neighbour_update_flags,
-                );
-                self.block_registry
-                    .update_neighbors(self, position, neighbour_update_flags);
-                self.block_registry.prepare(
-                    self,
-                    position,
-                    new_block,
-                    block_state_id,
-                    neighbour_update_flags,
-                );
-            }
-
+            self.update_block_neighbors(position, replaced_block_state_id, block_state_id, flags);
             self.update_poi(position, replaced_block_state_id, block_state_id);
         }
 
         self.update_block_lighting(position, replaced_block_state_id, block_state_id);
         replaced_block_state_id
+    }
+
+    fn update_block_neighbors(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        replaced_block_state_id: BlockStateId,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+    ) {
+        let old_block = Block::from_state_id(replaced_block_state_id);
+        let new_block = Block::from_state_id(block_state_id);
+        if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
+            self.update_neighbors_at(position, old_block, None);
+            if block_state_id.has_analog_output_signal() {
+                self.update_neighbour_for_output_signal(position, new_block);
+            }
+        }
+
+        if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
+            let mut neighbour_update_flags = flags;
+            neighbour_update_flags.remove(BlockFlags::NOTIFY_NEIGHBORS);
+            neighbour_update_flags.remove(BlockFlags::SKIP_DROPS);
+            self.block_registry.prepare(
+                self,
+                position,
+                old_block,
+                replaced_block_state_id,
+                neighbour_update_flags,
+            );
+            self.block_registry
+                .update_neighbors(self, position, neighbour_update_flags);
+            self.block_registry.prepare(
+                self,
+                position,
+                new_block,
+                block_state_id,
+                neighbour_update_flags,
+            );
+        }
     }
 
     fn update_block_lighting(
@@ -7166,7 +7178,7 @@ impl World {
         }
 
         let block_entity = cause
-            .filter(|_| heart.is_none())
+            .filter(|_| broken_block != &Block::CREAKING_HEART)
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
             .filter(|_| broken_block.has_block_entity())
             .and_then(|player| {
@@ -10555,6 +10567,46 @@ mod tests {
             .downcast_ref::<CreakingHeartBlockEntity>()
             .ok_or("wrong original type")?;
         assert!(!original.destroy_protector(&world, None, None, None));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn heart_removal_updates_support_after_a_silent_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let above = BlockPos::new(8, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::CREAKING_HEART.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &above,
+            Block::TORCH.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let air = Block::AIR.default_state.id;
+        let change = world
+            .write_block_state_if(&pos, air, |_| true)
+            .ok_or("missing chunk")?;
+        world.set_block_state(
+            &pos,
+            Block::CAVE_AIR.default_state.id,
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        assert_eq!(world.get_block(&above), &Block::TORCH);
+        world.on_block_state_set(&pos, change, air, BlockFlags::NOTIFY_ALL);
+        assert_eq!(world.get_block(&pos), &Block::CAVE_AIR);
+        assert!(world.get_block_state(&above).is_air());
         world.level.shutdown().await;
         Ok(())
     }

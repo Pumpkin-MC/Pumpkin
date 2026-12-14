@@ -79,37 +79,47 @@ impl CreakingEntity {
             })
     }
 
+    fn potential_targets(&self) -> impl Iterator<Item = Arc<Player>> {
+        ai::nearest_players(self).into_iter().filter(|player| {
+            self.can_attack(player.as_ref()) && !self.considers_entity_as_ally(player.as_ref())
+        })
+    }
+
+    fn is_watching(&self, player: &Player, active: bool) -> bool {
+        let eligible = if active {
+            !Self::is_player_disguised(player)
+        } else {
+            self.get_entity()
+                .pos
+                .load()
+                .squared_distance_to_vec(&player.get_entity().pos.load())
+                < ACTIVATION_DISTANCE_SQUARED
+        };
+        eligible && self.is_looking_at_me(player)
+    }
+
     fn check_can_move(&self, world: &World) -> bool {
         let active = self.is_active();
-        let position = self.get_entity().pos.load();
         let mut has_potential_target = false;
-        for player in ai::nearest_players(self) {
-            if !self.can_attack(player.as_ref()) || self.considers_entity_as_ally(player.as_ref()) {
-                continue;
-            }
+        for player in self.potential_targets() {
             has_potential_target = true;
-            if active && Self::is_player_disguised(&player) || !self.is_looking_at_me(&player) {
+            if !self.is_watching(&player, active) {
                 continue;
             }
             if active {
                 return false;
             }
-            if position.squared_distance_to_vec(&player.get_entity().pos.load())
-                < ACTIVATION_DISTANCE_SQUARED
+            let result = self.mob_entity.change_brain_target(
+                self,
+                Some(player),
+                TargetReason::ClosestPlayer,
+            );
+            if !self.is_live_in_world(world) {
+                return self.can_move();
+            }
+            if result != BrainCallbackResult::Interrupted && self.mob_entity.get_target().is_some()
             {
-                let result = self.mob_entity.change_brain_target(
-                    self,
-                    Some(player),
-                    TargetReason::ClosestPlayer,
-                );
-                if !self.is_live_in_world(world) {
-                    return self.can_move();
-                }
-                if result != BrainCallbackResult::Interrupted
-                    && self.mob_entity.get_target().is_some()
-                {
-                    return !self.update_active_state(world, true, Sound::EntityCreakingActivate);
-                }
+                return !self.update_active_state(world, true, Sound::EntityCreakingActivate);
             }
         }
 
@@ -151,12 +161,21 @@ impl CreakingEntity {
 
     pub(super) fn update_gaze(&self) {
         let world = self.get_entity().world.load_full();
+        let was_active = self.is_active();
         let now_can_move = self.check_can_move(&world);
         if now_can_move == self.can_move() || !self.is_live_in_world(&world) {
             return;
         }
         self.emit_entity_action();
         if !self.is_live_in_world(&world) {
+            return;
+        }
+        // A listener can turn a watcher away. Do not repeat target or activation events.
+        let watched = self.is_active()
+            && self
+                .potential_targets()
+                .any(|player| self.is_watching(&player, was_active));
+        if watched == now_can_move {
             return;
         }
         self.bedrock_sound(if now_can_move { "unfreeze" } else { "freeze" });
@@ -217,6 +236,7 @@ mod tests {
     #[derive(Default)]
     struct GazeObserver {
         actions: AtomicUsize,
+        turn_away: Option<Arc<Player>>,
         redirect: Option<(i32, Arc<dyn EntityBase>)>,
     }
 
@@ -254,6 +274,9 @@ mod tests {
             Box::pin(async move {
                 if event.event_key.ends_with("entity_action") {
                     self.actions.fetch_add(1, Relaxed);
+                    if let Some(viewer) = &self.turn_away {
+                        viewer.get_entity().head_yaw.store(180.0);
+                    }
                 }
             })
         }
@@ -291,6 +314,24 @@ mod tests {
         );
         server.shutdown().await;
         Ok(())
+    }
+
+    fn assert_turning_away_prevents_freeze(
+        server: &Server,
+        viewer: Arc<Player>,
+        moving: &CreakingEntity,
+    ) {
+        moving.set_is_active(true);
+        let turn = Arc::new(GazeObserver {
+            turn_away: Some(viewer),
+            ..Default::default()
+        });
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(turn.clone(), EventPriority::Normal, None);
+        moving.update_gaze();
+        assert_eq!(turn.actions.load(Relaxed), 1);
+        assert!(moving.can_move());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -448,6 +489,7 @@ mod tests {
                 .map(|target| target.get_entity().entity_id),
             Some(cow.get_entity().entity_id),
         );
+        assert_turning_away_prevents_freeze(&server, viewer.player().clone(), &watching());
         server.shutdown().await;
 
         assert!(creaking.mob_entity.living_entity.is_dead_or_dying());
