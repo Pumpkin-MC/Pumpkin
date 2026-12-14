@@ -8142,13 +8142,13 @@ impl World {
     {
         // TODO: skip the state reads when no handler listens; this runs on every fluid spread.
         let state_id = self.get_block_state_id(position);
+        if Block::from_state_id(state_id) != block {
+            return None;
+        }
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        (!event.cancelled()
-            && Block::from_state_id(state_id) == block
-            && self.get_block_state_id(position) == state_id)
-            .then_some(event)
+        (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
     }
 
     /// Updates neighboring blocks of a block with a specified source block

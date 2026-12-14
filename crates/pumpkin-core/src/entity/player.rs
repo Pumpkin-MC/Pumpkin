@@ -6868,6 +6868,9 @@ impl Player {
         let Some(broken_state_id) = self.destroy_block(&server, world, position, flags) else {
             return false;
         };
+        if !Arc::ptr_eq(&self.world(), world) {
+            return true;
+        }
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
         server
             .block_registry

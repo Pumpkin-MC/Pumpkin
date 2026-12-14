@@ -1733,10 +1733,11 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
         }
         let has_props = seq.get_bool()?;
         if has_props {
+            const MAX_STATE_PROPERTIES: i32 = 64;
             let props_len = seq.get_var_int()?.0;
-            if props_len < 0 {
+            if !(0..=MAX_STATE_PROPERTIES).contains(&props_len) {
                 return Err(ReadingError::Message(format!(
-                    "Negative block state property count {props_len}"
+                    "Invalid block state property count {props_len}"
                 )));
             }
             let mut state = pumpkin_nbt::compound::NbtCompound::new();
@@ -3793,6 +3794,13 @@ mod tests {
     fn adventure_predicate_rejects_negative_property_count() {
         // one predicate, no blocks, properties with count -1, then no nbt or components
         let bytes = [1, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0];
+        assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_predicate_rejects_excessive_property_count() {
+        // one predicate, no blocks, properties with count 65, then no nbt or components
+        let bytes = [1, 0, 1, 65, 0, 0, 0];
         assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
     }
 
