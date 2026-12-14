@@ -116,6 +116,8 @@ pub struct LivingEntity {
     pub(crate) pairing_generations: crate::entity::effects::living::PairingGenerations,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
+    /// Run-out effects a plugin kept, not asked about again until they change.
+    pub(crate) expiration_vetoes: std::sync::Mutex<FxHashSet<&'static StatusEffect>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
@@ -481,6 +483,7 @@ impl LivingEntity {
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
             pairing_generations: crate::entity::effects::living::PairingGenerations::new(),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
+            expiration_vetoes: std::sync::Mutex::new(FxHashSet::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
             equipment_slots: Arc::new(build_equipment_slots()),

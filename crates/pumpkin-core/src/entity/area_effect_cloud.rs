@@ -56,7 +56,7 @@ pub struct AreaEffectCloudEntity {
     pub item_stack: Mutex<ItemStack>,
     pub effects: Mutex<Vec<EffectEntry>>,
     /// Vanilla `potionDurationScale`, from the item's `POTION_DURATION_SCALE`.
-    pub potion_duration_scale: f32,
+    pub potion_duration_scale: Mutex<f32>,
     pub radius: Mutex<f32>,
     /// Lifetime after the wait time, or `INFINITE_DURATION`.
     pub duration: Mutex<i32>,
@@ -99,7 +99,7 @@ impl AreaEffectCloudEntity {
             entity,
             item_stack: Mutex::new(ItemStack::new(0, &pumpkin_data::item::Item::GLASS_BOTTLE)),
             effects: Mutex::new(Vec::new()),
-            potion_duration_scale: 1.0,
+            potion_duration_scale: Mutex::new(1.0),
             radius: Mutex::new(Self::DEFAULT_RADIUS),
             duration: Mutex::new(INFINITE_DURATION),
             age: Mutex::new(0),
@@ -158,7 +158,7 @@ impl AreaEffectCloudEntity {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         Self {
             entity,
-            potion_duration_scale: PotionContents::duration_scale(&item_stack),
+            potion_duration_scale: Mutex::new(PotionContents::duration_scale(&item_stack)),
             item_stack: Mutex::new(item_stack),
             effects: Mutex::new(effects_in),
             radius: Mutex::new(radius_in),
@@ -232,7 +232,7 @@ impl AreaEffectCloudEntity {
         Arc::new(Self {
             entity,
             item_stack: Mutex::new(ItemStack::new(0, &pumpkin_data::item::Item::DRAGON_BREATH)),
-            potion_duration_scale: Self::DRAGON_BREATH_DURATION_SCALE,
+            potion_duration_scale: Mutex::new(Self::DRAGON_BREATH_DURATION_SCALE),
             effects: Mutex::new(vec![(
                 &StatusEffect::INSTANT_DAMAGE,
                 1,
@@ -300,7 +300,7 @@ impl AreaEffectCloudEntity {
             PotionContents::apply_effects_to(
                 living,
                 effects.clone(),
-                self.potion_duration_scale,
+                Self::lock(&self.potion_duration_scale),
                 PotionApplicationSource::AreaEffectCloud,
                 Some(EffectSource {
                     direct: self,
@@ -466,8 +466,7 @@ impl EntityBase for AreaEffectCloudEntity {
     }
 
     /// Vanilla `AreaEffectCloud.addAdditionalSaveData`.
-    // TODO: `custom_particle` and `potion_duration_scale` are not saved yet; the scale is a
-    // plain field set at creation, so a reloaded cloud applies unscaled durations.
+    // TODO: `custom_particle` is not saved yet.
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_int("Age", Self::lock(&self.age));
         nbt.put_int("Duration", Self::lock(&self.duration));
@@ -478,6 +477,10 @@ impl EntityBase for AreaEffectCloudEntity {
         nbt.put_float("RadiusPerTick", Self::lock(&self.radius_on_tick));
         nbt.put_float("Radius", Self::lock(&self.radius));
         self.owner.write_nbt(nbt, "Owner");
+        let scale = Self::lock(&self.potion_duration_scale);
+        if scale != 1.0 {
+            nbt.put_float("potion_duration_scale", scale);
+        }
         let effects = Self::lock_effects(&self.effects);
         if !effects.is_empty() {
             let custom_effects = effects
@@ -537,6 +540,10 @@ impl EntityBase for AreaEffectCloudEntity {
         );
         self.set_radius(nbt.get_float("Radius").unwrap_or(Self::DEFAULT_RADIUS));
         self.owner.read_nbt(nbt, "Owner");
+        Self::store(
+            &self.potion_duration_scale,
+            nbt.get_float("potion_duration_scale").unwrap_or(1.0),
+        );
         let effects: Vec<EffectEntry> = nbt
             .get_compound("potion_contents")
             .and_then(|contents| contents.get_list("custom_effects"))
@@ -609,6 +616,7 @@ mod tests {
                         AreaEffectCloudEntity::lock(&cloud.age),
                         AreaEffectCloudEntity::lock(&cloud.radius_on_tick),
                         AreaEffectCloudEntity::lock_effects(&cloud.effects),
+                        AreaEffectCloudEntity::lock(&cloud.potion_duration_scale),
                     )
                 })
         };
@@ -618,6 +626,7 @@ mod tests {
             AreaEffectCloudEntity::store(&cloud.duration, 300);
             AreaEffectCloudEntity::store(&cloud.age, 42);
             AreaEffectCloudEntity::store(&cloud.radius_on_tick, -0.01);
+            AreaEffectCloudEntity::store(&cloud.potion_duration_scale, 0.25);
             AreaEffectCloudEntity::store(
                 &cloud.effects,
                 vec![(&StatusEffect::POISON, 200, 1, false, true, true)],
@@ -628,8 +637,10 @@ mod tests {
 
         let restored = new_cloud();
         restored.read_custom_nbt(&saved);
-        let (duration, age, radius_on_tick, effects) = fields(&restored).ok_or("not a cloud")?;
+        let (duration, age, radius_on_tick, effects, scale) =
+            fields(&restored).ok_or("not a cloud")?;
         assert_eq!((duration, age), (300, 42));
+        assert_eq!(scale.to_bits(), 0.25f32.to_bits());
         assert_eq!(radius_on_tick.to_bits(), (-0.01f32).to_bits());
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].0.id, StatusEffect::POISON.id);

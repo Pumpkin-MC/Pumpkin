@@ -59,13 +59,14 @@ impl AttributeInstance {
     /// Computes and caches the attribute value clamped to `attribute.min_value..=attribute.max_value`
     /// (`AttributeInstance::calculateValue` -> `Attribute::sanitizeValue`).
     pub fn sanitized_value(&self, attribute: &Attributes) -> f64 {
-        if !self.dirty.load(Ordering::Relaxed) {
+        // Readers share the map's read lock: a clean flag must publish the value stored before it.
+        if !self.dirty.load(Ordering::Acquire) {
             return f64::from_bits(self.cached_value.load(Ordering::Relaxed));
         }
 
         let value = attribute.sanitize_value(self.calculate_raw_value());
         self.cached_value.store(value.to_bits(), Ordering::Relaxed);
-        self.dirty.store(false, Ordering::Relaxed);
+        self.dirty.store(false, Ordering::Release);
 
         value
     }

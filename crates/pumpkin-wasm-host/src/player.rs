@@ -1754,12 +1754,6 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         Ok(player.living_entity.entity.is_sprinting())
     }
 
-    fn set_sprinting(&mut self, player: Resource<Player>, sprinting: bool) -> wasmtime::Result<()> {
-        let player = self.get(&player)?;
-        player.set_sprinting(sprinting);
-        Ok(())
-    }
-
     fn is_on_ground(&mut self, player: Resource<Player>) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
         Ok(player
@@ -3461,6 +3455,15 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             player.open_ender_chest();
         })
         .await
+    }
+
+    async fn set_sprinting(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        sprinting: bool,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        run_blocking(accessor, move || player.set_sprinting(sprinting)).await
     }
 
     async fn set_gamemode(

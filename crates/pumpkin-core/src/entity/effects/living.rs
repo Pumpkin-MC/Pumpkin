@@ -20,7 +20,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::MetadataSerializer;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::stack_list::StackList;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     MobEffect, bedrock_remove_effect_packet, effect_update_packets, get_mob_effect,
@@ -475,20 +475,28 @@ impl LivingEntity {
 
     /// Turns `from` into `into` as one change, like bad omen into a raid or trial omen:
     /// plugins are asked about both halves before either happens, so a veto on one leaves
-    /// `from` as it is. `false` when cancelled or the entity does not have `from`.
+    /// `from` as it is. `false` when cancelled, or when the entity does not have `from` or a
+    /// plugin changed it while being asked.
     pub fn convert_effect(
         &self,
         from: &'static StatusEffect,
         into: Effect,
         cause: EffectCause,
     ) -> bool {
+        let Some(source) = self.get_effect(from) else {
+            return false;
+        };
         let Some(into) = self.approve_effect_add(into, cause) else {
             return false;
         };
-        if !self.approve_effect_removal(from, EffectAction::Removed, cause) {
+        if !self.approve_effect_removal(from, EffectAction::Removed, cause)
+            || !self
+                .get_effect(from)
+                .is_some_and(|current| same_effect(&current, &source))
+            || !self.remove_approved_effect(from)
+        {
             return false;
         }
-        self.remove_approved_effect(from);
         self.add_approved_effect(into, None);
         true
     }
@@ -585,6 +593,7 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(current) = effects.get_mut(&effect.effect_type) else {
             effects.insert(effect.effect_type, effect.clone());
+            self.forget_expiration_veto(effect.effect_type);
             return MergedEffect {
                 active: effect,
                 changed: true,
@@ -607,6 +616,7 @@ impl LivingEntity {
         let changed = update_effect(&mut chain, 0, &effect);
         if changed {
             self.invalidate_pairing_effect(effect.effect_type);
+            self.forget_expiration_veto(effect.effect_type);
         }
         let mut chain = chain.into_iter();
         if let Some(updated) = chain.next() {
@@ -818,13 +828,7 @@ impl LivingEntity {
         if !succeeded {
             return false;
         }
-
-        let je_packet = CRemoveMobEffect::new(
-            self.entity.entity_id.into(),
-            VarInt(i32::from(effect_type.id)),
-        );
-        let be_packet = bedrock_remove_effect_packet(self.entity.entity_id, effect_type);
-        self.send_effect_packets(&je_packet, &je_packet, be_packet.as_ref());
+        self.forget_expiration_veto(effect_type);
 
         for m in effect_type.attribute_modifiers {
             self.remove_modifier_unchecked(m.attribute, m.id);
@@ -838,6 +842,17 @@ impl LivingEntity {
         }
         if effect_type == &StatusEffect::GLOWING {
             self.entity.set_glowing_from_effect(false);
+        }
+
+        // Sent after the cleanup (vanilla `ServerPlayer.onEffectsRemoved`), and not at all once
+        // something re-added the effect meanwhile: its own update is newer.
+        if !self.has_effect(effect_type) {
+            let je_packet = CRemoveMobEffect::new(
+                self.entity.entity_id.into(),
+                VarInt(i32::from(effect_type.id)),
+            );
+            let be_packet = bedrock_remove_effect_packet(self.entity.entity_id, effect_type);
+            self.send_effect_packets(&je_packet, &je_packet, be_packet.as_ref());
         }
 
         self.sync_effect_particles();
@@ -924,13 +939,13 @@ impl LivingEntity {
 
             let count_down = match step {
                 TickStep::Expired => {
-                    self.remove_effect(effect_type, EffectCause::Expiration);
+                    self.expire_effect(effect_type);
                     continue;
                 }
                 // The behaviour runs unlocked: it may add or remove effects.
                 TickStep::Apply(mob_effect, amplifier) => {
                     if !mob_effect.apply_effect_tick(self, amplifier) {
-                        self.remove_effect(effect_type, EffectCause::Expiration);
+                        self.expire_effect(effect_type);
                         continue;
                     }
                     let counted = {
@@ -974,15 +989,13 @@ impl LivingEntity {
                 let mut attempts = TAKEOVER_ATTEMPTS;
                 let taken = loop {
                     attempts -= 1;
-                    let approved = self
-                        .effect_event(
-                            &next,
-                            Some(&current),
-                            EffectAction::Changed,
-                            EffectCause::Expiration,
-                        )
-                        .map(|approved| (&next, approved));
-                    match self.take_over(effect_type, approved, attempts == 0) {
+                    let approved = self.effect_event(
+                        &next,
+                        Some(&current),
+                        EffectAction::Changed,
+                        EffectCause::Expiration,
+                    );
+                    match self.take_over(effect_type, &next, approved, attempts == 0) {
                         TakeOver::Done(taken) => break taken,
                         TakeOver::HeadChanged {
                             current: now,
@@ -1008,20 +1021,42 @@ impl LivingEntity {
             self.send_effect_update(effect, false);
         }
         if expired {
-            self.remove_effect(effect_type, EffectCause::Expiration);
+            self.expire_effect(effect_type);
         }
         changed
     }
 
-    /// Replaces a run-out effect with the first queued one when `approved` for that very
-    /// candidate, else drops the queue. When the queue's head is no longer the approved
-    /// candidate, the approval is not applied to it: `HeadChanged` asks about the new head,
-    /// unless `last_attempt`, which drops the queue. `Done(None)` when the effect went away
-    /// meanwhile.
+    /// Removes an effect that ran out. A plugin that cancels this keeps it, and is not asked
+    /// again until the effect changes.
+    fn expire_effect(&self, effect_type: &'static StatusEffect) {
+        if self.expiration_vetoes().contains(&effect_type) {
+            return;
+        }
+        if !self.remove_effect(effect_type, EffectCause::Expiration) && self.has_effect(effect_type)
+        {
+            self.expiration_vetoes().insert(effect_type);
+        }
+    }
+
+    fn forget_expiration_veto(&self, effect_type: &'static StatusEffect) {
+        self.expiration_vetoes().remove(&effect_type);
+    }
+
+    fn expiration_vetoes(&self) -> std::sync::MutexGuard<'_, FxHashSet<&'static StatusEffect>> {
+        self.expiration_vetoes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Replaces a run-out effect with the queue's head when plugins `approved` `candidate`,
+    /// else drops the queue. Either answer is about `candidate` only: when the head is no
+    /// longer it, `HeadChanged` asks about the new head, unless `last_attempt`, which drops
+    /// the queue. `Done(None)` when the effect went away meanwhile.
     fn take_over(
         &self,
         effect_type: &'static StatusEffect,
-        approved: Option<(&Effect, (i32, u8))>,
+        candidate: &Effect,
+        approved: Option<(i32, u8)>,
         last_attempt: bool,
     ) -> TakeOver {
         let mut effects = self
@@ -1039,10 +1074,9 @@ impl LivingEntity {
         if effect.duration == 0
             && let Some(hidden) = hidden_effects.get_mut(&effect_type)
         {
-            let head_changed = matches!(
-                (approved, hidden.first()),
-                (Some((candidate, _)), Some(head)) if !same_effect(candidate, head)
-            );
+            let head_changed = hidden
+                .first()
+                .is_some_and(|head| !same_effect(candidate, head));
             if head_changed
                 && !last_attempt
                 && let Some(head) = hidden.first()
@@ -1052,11 +1086,12 @@ impl LivingEntity {
                     next: head.clone(),
                 };
             }
-            if let Some((_, (duration, amplifier))) = approved
+            if let Some((duration, amplifier)) = approved
                 && !head_changed
                 && !hidden.is_empty()
             {
                 self.invalidate_pairing_effect(effect_type);
+                self.forget_expiration_veto(effect_type);
                 *effect = Effect {
                     duration,
                     amplifier,

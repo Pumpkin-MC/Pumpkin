@@ -385,11 +385,12 @@ impl LivingEntity {
             };
             base
         };
-        if !modifiers
-            .iter()
-            .all(|id| self.approves_modifier_removal(attribute, id, cause))
-        {
-            return false;
+        let mut approvals = Vec::with_capacity(modifiers.len());
+        for id in modifiers {
+            let Some(approval) = self.approve_modifier_removal(attribute, &id, cause) else {
+                return false;
+            };
+            approvals.push((id, approval));
         }
 
         if attribute.id == Attributes::MOVEMENT_SPEED.id {
@@ -402,8 +403,11 @@ impl LivingEntity {
             .get_mut(&attribute.id)
         {
             instance.base_value = base;
-            instance.modifiers.clear();
-            instance.permanent_modifiers.clear();
+            // Only the modifiers plugins were asked about: one a listener added or changed
+            // meanwhile stays.
+            for (id, approval) in &approvals {
+                approval.commit(instance, id);
+            }
             // Health and absorption get clamped like after any other change.
             instance.mark_dirty();
         }
@@ -614,8 +618,11 @@ impl LivingEntity {
         // Already as asked (the vanilla callers' `hasModifier` check): no modifier to build,
         // no plugin event.
         let current = self.get_attribute_modifier(spec.attribute, spec.id);
+        // An equal temporary modifier still becomes permanent, through `add_modifier_as`
+        // without an event or resync.
         if current.map(|(amount, operation)| modifier_value(amount, operation))
             == amount.map(|amount| modifier_value(amount, spec.operation))
+            && !(spec.permanent && amount.is_some() && !self.is_permanent_modifier(spec))
         {
             return true;
         }
@@ -640,26 +647,27 @@ impl LivingEntity {
         id: &str,
         cause: AttributeCause,
     ) -> bool {
-        if self.get_attribute_modifier(attribute, id).is_none()
-            || !self.approves_modifier_removal(attribute, id, cause)
-        {
+        if self.get_attribute_modifier(attribute, id).is_none() {
             return false;
         }
-        self.remove_modifier_unchecked(attribute, id);
+        let Some(approval) = self.approve_modifier_removal(attribute, id, cause) else {
+            return false;
+        };
+        self.remove_approved_modifier(attribute, id, &approval);
         true
     }
 
-    /// Asks plugins whether the modifier `id` may go, without removing it yet: `true` when
-    /// approved or when the attribute does not have it. Lets a caller resolve every veto
-    /// before it commits a change that takes several modifiers with it, like an effect ending.
-    pub(crate) fn approves_modifier_removal(
+    /// Asks plugins whether the modifier `id` may go, without removing it yet: `None` when a
+    /// plugin cancels. Lets a caller resolve every veto before it commits a change that takes
+    /// several modifiers with it, like an effect ending.
+    pub(crate) fn approve_modifier_removal(
         &self,
         attribute: &Attributes,
         id: &str,
         cause: AttributeCause,
-    ) -> bool {
+    ) -> Option<ApprovedRemoval> {
         let Some((amount, operation)) = self.get_attribute_modifier(attribute, id) else {
-            return true;
+            return Some(ApprovedRemoval(None));
         };
         self.attribute_event(
             attribute,
@@ -668,20 +676,25 @@ impl LivingEntity {
             amount,
             Some((id, operation)),
             Some(amount),
-        )
-        .is_some()
+        )?;
+        Some(ApprovedRemoval(Some(modifier_value(amount, operation))))
     }
 
-    /// Removes the modifier `id` without asking plugins, after
-    /// [`Self::approves_modifier_removal`].
-    pub(crate) fn remove_modifier_unchecked(&self, attribute: &Attributes, id: &str) {
+    /// Removes the modifier `id` [`Self::approve_modifier_removal`] approved, without asking
+    /// again. One a listener replaced meanwhile stays.
+    pub(crate) fn remove_approved_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        approval: &ApprovedRemoval,
+    ) {
         if let Some(instance) = self
             .attributes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(&attribute.id)
         {
-            instance.remove_modifier(id);
+            approval.commit(instance, id);
         }
     }
 

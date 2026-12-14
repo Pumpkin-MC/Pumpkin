@@ -301,17 +301,17 @@ impl Mob for RavagerEntity {
             };
             current_speed + (goal_speed - current_speed) * 0.1
         };
-        if target_speed != current_speed {
-            // A cancelled step leaves the speed as it was, so the same step comes up again
-            // until the goal changes; it is asked for once.
-            self.cancelled_speed.attempt(target_speed.to_bits(), || {
-                living.set_attribute_base(
+        // A cancelled step leaves the speed as it was, so the same step comes up again until
+        // the goal changes; it is asked for once. A step that changes nothing still counts, so
+        // a later return to the cancelled step asks again.
+        self.cancelled_speed.attempt(target_speed.to_bits(), || {
+            target_speed == current_speed
+                || living.set_attribute_base(
                     &Attributes::MOVEMENT_SPEED,
                     target_speed,
                     AttributeCause::Mob(AttributeMobCause::Behavior),
                 )
-            });
-        }
+        });
 
         let entity = &living.entity;
         let world = entity.world.load();

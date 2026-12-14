@@ -53,6 +53,7 @@ define_bindings! {
         "pumpkin:plugin/player@0.2.0.[method]player.set-experience-progress": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-food-level": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-gamemode": async | store | trappable,
+        "pumpkin:plugin/player@0.2.0.[method]player.set-sprinting": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-max-health": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-permission-level": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-respawn-location-full": async | store | trappable,

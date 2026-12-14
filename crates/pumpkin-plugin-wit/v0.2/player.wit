@@ -1005,7 +1005,7 @@ interface player {
         /// Returns whether the player is currently sprinting.
         is-sprinting: func() -> bool;
         /// Sets whether the player is sprinting.
-        set-sprinting: func(sprinting: bool);
+        set-sprinting: async func(sprinting: bool);
 
         /// Returns whether the player is currently on the ground.
         is-on-ground: func() -> bool;
