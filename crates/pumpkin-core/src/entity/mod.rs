@@ -130,14 +130,6 @@ struct SavedLeashHolder {
 }
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
-/// Vanilla `SPEED_MODIFIER_POWDER_SNOW`; scaled by how frozen the entity is.
-const POWDER_SNOW_SLOW: crate::entity::attributes::ModifierSpec =
-    crate::entity::attributes::ModifierSpec::new(
-        &pumpkin_data::attributes::Attributes::MOVEMENT_SPEED,
-        "minecraft:powder_snow",
-        -0.05,
-        crate::entity::attributes::ModifierOperation::Add,
-    );
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
@@ -4358,14 +4350,7 @@ impl Entity {
         }
 
         if let Some(living) = caller.get_living_entity() {
-            // Vanilla `updateFrozenEffectMovementSpeedPenalty`.
-            let slow = (new_frozen_ticks > 0)
-                .then(|| POWDER_SNOW_SLOW.amount * f64::from(self.percent_frozen()));
-            living.toggle_modifier_amount(
-                &POWDER_SNOW_SLOW,
-                slow,
-                crate::plugin::api::events::entity::AttributeCause::Freeze,
-            );
+            living.update_frozen_effect_movement_speed_penalty();
         }
 
         // Vanilla parity: full-freeze damage is tick-phase based.

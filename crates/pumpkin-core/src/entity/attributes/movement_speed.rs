@@ -1,0 +1,35 @@
+use pumpkin_data::attributes::Attributes;
+
+use super::{ModifierOperation, ModifierSpec};
+use crate::entity::living::LivingEntity;
+use crate::plugin::api::events::entity::AttributeCause;
+
+/// Vanilla `SPEED_MODIFIER_SPRINTING`.
+pub const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:sprinting",
+    0.300_000_011_920_928_96,
+    ModifierOperation::MultiplyTotal,
+);
+
+/// Vanilla `SPEED_MODIFIER_POWDER_SNOW`, scaled by how frozen the entity is.
+const POWDER_SNOW_SLOW: ModifierSpec = ModifierSpec::new(
+    &Attributes::MOVEMENT_SPEED,
+    "minecraft:powder_snow",
+    -0.05,
+    ModifierOperation::Add,
+);
+
+impl LivingEntity {
+    pub fn set_sprinting(&self, is_sprinting: bool) {
+        self.entity.set_sprinting(is_sprinting);
+        self.toggle_modifier(&SPRINTING_SPEED, is_sprinting, AttributeCause::Sprint);
+    }
+
+    /// Vanilla `updateFrozenEffectMovementSpeedPenalty`: slower the more frozen.
+    pub fn update_frozen_effect_movement_speed_penalty(&self) {
+        let slow = (self.entity.get_frozen_ticks() > 0)
+            .then(|| POWDER_SNOW_SLOW.amount * f64::from(self.entity.percent_frozen()));
+        self.toggle_modifier_amount(&POWDER_SNOW_SLOW, slow, AttributeCause::Freeze);
+    }
+}

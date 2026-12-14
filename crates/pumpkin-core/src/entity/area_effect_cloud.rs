@@ -459,3 +459,18 @@ impl EntityBase for AreaEffectCloudEntity {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::in_cloud;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn cloud_reach_is_horizontal_without_falloff() {
+        let cloud = Vector3::new(0.0, 64.0, 0.0);
+        // Height does not count.
+        assert!(in_cloud(cloud, Vector3::new(2.9, 70.0, 0.0), 3.0));
+        assert!(in_cloud(cloud, Vector3::new(0.0, 64.0, 3.0), 3.0));
+        assert!(!in_cloud(cloud, Vector3::new(2.2, 64.0, 2.2), 3.0));
+    }
+}

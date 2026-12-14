@@ -1,5 +1,10 @@
-use crate::entity::living::{LivingEntity, attributes_by_id};
+//! Attributes and their modifiers, like `effect` for status effects.
+
+use crate::entity::EntityBase;
+use crate::entity::living::LivingEntity;
+use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -10,6 +15,66 @@ use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+pub mod armor;
+pub mod living;
+pub mod max_absorption;
+pub mod max_health;
+pub mod movement_speed;
+
+/// Behaviour an attribute has beyond its value, like `MobEffect` for effects.
+pub trait AttributeBehaviour: Send + Sync {
+    /// Vanilla `LivingEntity.onAttributeUpdated`, after the attribute's value changed.
+    fn on_updated(&self, living: &LivingEntity, caller: &dyn EntityBase);
+}
+
+/// Attributes with behaviour beyond their value.
+static ATTRIBUTE_BEHAVIOURS: &[(&Attributes, &dyn AttributeBehaviour)] = &[
+    (&Attributes::MAX_HEALTH, &max_health::MaxHealth),
+    (&Attributes::MAX_ABSORPTION, &max_absorption::MaxAbsorption),
+];
+
+#[must_use]
+pub fn get_attribute_behaviour(id: u8) -> Option<&'static dyn AttributeBehaviour> {
+    ATTRIBUTE_BEHAVIOURS
+        .iter()
+        .find(|(attribute, _)| attribute.id == id)
+        .map(|&(_, behaviour)| behaviour)
+}
+
+pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
+    Attributes::ALL.iter().find(|attr| attr.id == id)
+}
+
+pub const fn attribute_modifier_slot_matches(
+    modifier_slot: &AttributeModifierSlot,
+    equipment_slot: &EquipmentSlot,
+) -> bool {
+    match modifier_slot {
+        AttributeModifierSlot::Any => true,
+        AttributeModifierSlot::MainHand => matches!(equipment_slot, EquipmentSlot::MainHand(_)),
+        AttributeModifierSlot::OffHand => matches!(equipment_slot, EquipmentSlot::OffHand(_)),
+        AttributeModifierSlot::Hand => {
+            matches!(
+                equipment_slot,
+                EquipmentSlot::MainHand(_) | EquipmentSlot::OffHand(_)
+            )
+        }
+        AttributeModifierSlot::Feet => matches!(equipment_slot, EquipmentSlot::Feet(_)),
+        AttributeModifierSlot::Legs => matches!(equipment_slot, EquipmentSlot::Legs(_)),
+        AttributeModifierSlot::Chest => matches!(equipment_slot, EquipmentSlot::Chest(_)),
+        AttributeModifierSlot::Head => matches!(equipment_slot, EquipmentSlot::Head(_)),
+        AttributeModifierSlot::Armor => matches!(
+            equipment_slot,
+            EquipmentSlot::Feet(_)
+                | EquipmentSlot::Legs(_)
+                | EquipmentSlot::Chest(_)
+                | EquipmentSlot::Head(_)
+        ),
+        AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
+        AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
+    }
+}
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
 #[repr(i8)]
@@ -576,6 +641,42 @@ mod tests {
     use super::*;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
+
+    #[test]
+    fn bedrock_attribute_names() {
+        assert_eq!(
+            bedrock_attribute_name(&Attributes::MOVEMENT_SPEED),
+            Some("minecraft:movement")
+        );
+        assert_eq!(
+            bedrock_attribute_name(&Attributes::MAX_HEALTH),
+            Some("minecraft:health")
+        );
+        assert_eq!(
+            bedrock_attribute_name(&Attributes::JUMP_STRENGTH),
+            Some("minecraft:horse.jump_strength")
+        );
+        assert_eq!(
+            bedrock_attribute_name(&Attributes::SPAWN_REINFORCEMENTS),
+            Some("minecraft:zombie.spawn_reinforcements")
+        );
+        for java_only in [
+            &Attributes::ARMOR,
+            &Attributes::FLYING_SPEED,
+            &Attributes::GRAVITY,
+            &Attributes::SCALE,
+            &Attributes::WATER_MOVEMENT_EFFICIENCY,
+        ] {
+            assert_eq!(bedrock_attribute_name(java_only), None, "{}", java_only.name);
+        }
+        let mut names: Vec<&str> = BEDROCK_ATTRIBUTE_NAMES
+            .iter()
+            .map(|&(_, name)| name)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), BEDROCK_ATTRIBUTE_NAMES.len());
+    }
 
     #[test]
     fn player_base_attributes() {

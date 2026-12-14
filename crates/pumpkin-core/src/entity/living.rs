@@ -65,10 +65,8 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 use std::sync::RwLock;
 
-mod attributes;
 mod effects;
 
-pub(crate) use attributes::{attribute_modifier_slot_matches, attributes_by_id};
 pub use effects::{EffectSource, INFINITE_DURATION};
 pub(crate) use effects::{RefusesEffects, ends_within};
 
@@ -99,7 +97,7 @@ pub struct LivingEntity {
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
     /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
-    absorption_synced: AtomicBool,
+    pub(crate) absorption_synced: AtomicBool,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -168,7 +166,7 @@ pub struct LivingEntity {
     pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
-    equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
+    pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
 }
 
 pub(crate) fn is_allowed_by_team_rules(
@@ -3385,40 +3383,6 @@ impl LivingEntity {
         }
     }
 
-    /// Calculates damage after armor reduction, mirroring vanilla `LivingEntity.getDamageAfterArmorAbsorb`.
-    pub fn get_damage_after_armor_absorb(
-        &self,
-        caller: &dyn EntityBase,
-        damage: f32,
-        damage_type: &DamageType,
-        attacker: Option<&dyn EntityBase>,
-    ) -> f32 {
-        if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_ARMOR) {
-            return damage;
-        }
-
-        self.do_hurt_equipment(
-            *damage_type,
-            damage,
-            caller.hurt_gear_slots(GearDamage::Armor),
-        );
-        let armor = self.get_attribute_value(&Attributes::ARMOR).floor() as f32;
-        let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
-
-        let breach_level = attacker
-            .and_then(|att| {
-                let player = att.get_player()?;
-                let hand_stack = player
-                    .inventory()
-                    .get_stack_in_hand(pumpkin_util::Hand::Right);
-                let level = hand_stack.get_enchantment_level(&Enchantment::BREACH);
-                (level > 0).then_some(level as u32)
-            })
-            .unwrap_or(0);
-
-        CombatRules::get_damage_after_absorb(damage, armor, toughness, breach_level)
-    }
-
     /// Calculates damage after magic/resistance/enchantment reduction, mirroring vanilla `LivingEntity.getDamageAfterMagicAbsorb`.
     pub fn get_damage_after_magic_absorb(
         &self,
@@ -4366,19 +4330,7 @@ const JUMP_BOOST_PER_LEVEL: f32 = 0.1;
 const RESISTANCE_STEPS: i32 = 25;
 const RESISTANCE_STEPS_PER_LEVEL: i32 = 5;
 
-pub const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
-    &Attributes::MOVEMENT_SPEED,
-    "minecraft:sprinting",
-    0.300_000_011_920_928_96,
-    ModifierOperation::MultiplyTotal,
-);
-
 impl LivingEntity {
-    pub fn set_sprinting(&self, is_sprinting: bool) {
-        self.entity.set_sprinting(is_sprinting);
-        self.toggle_modifier(&SPRINTING_SPEED, is_sprinting, AttributeCause::Sprint);
-    }
-
     #[must_use]
     pub fn get_block_speed_factor(&self) -> f32 {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;

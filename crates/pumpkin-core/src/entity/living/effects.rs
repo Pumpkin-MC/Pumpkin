@@ -4,7 +4,6 @@ use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::particle::Particle;

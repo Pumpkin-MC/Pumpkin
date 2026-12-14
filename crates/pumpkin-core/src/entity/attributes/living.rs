@@ -1,19 +1,19 @@
-//! Attribute instances of a living entity, including the modifiers its equipment adds.
+//! The attributes of a living entity: changing them, equipment modifiers and syncing.
 
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 
-use super::LivingEntity;
+use crate::entity::living::LivingEntity;
 use crate::entity::EntityBase;
 use std::sync::atomic::Ordering;
 
 use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
-use crate::entity::attributes::{
-    AttributeInstance, Modifier, ModifierOperation, ModifierSpec, bedrock_attribute_update,
+use super::{
+    AttributeInstance, attribute_modifier_slot_matches, attributes_by_id, get_attribute_behaviour, Modifier, ModifierOperation, ModifierSpec, bedrock_attribute_update,
     bedrock_synced_attributes, java_attribute_update,
 };
 use pumpkin_protocol::bedrock::client::add_actor::SyncedAttribute;
@@ -188,7 +188,7 @@ impl LivingEntity {
     }
 
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
-    pub(super) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
+    pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
         let updated: Vec<u8> = self
             .attributes
             .write()
@@ -206,23 +206,10 @@ impl LivingEntity {
         }
     }
 
-    /// Vanilla `LivingEntity.onAttributeUpdated`: keeps health and absorption within their new
-    /// maximum. Scale is handled by `update_scale` every tick.
+    /// Vanilla `LivingEntity.onAttributeUpdated`. Scale is handled by `update_scale` every tick.
     fn on_attribute_updated(&self, caller: &dyn EntityBase, attribute: u8) {
-        if attribute == Attributes::MAX_HEALTH.id {
-            let max_health = self.get_max_health();
-            if self.health.load() > max_health {
-                if let Some(player) = caller.get_player() {
-                    player.set_health(max_health);
-                } else {
-                    self.set_health(max_health);
-                }
-            }
-        } else if attribute == Attributes::MAX_ABSORPTION.id {
-            let max_absorption = self.get_max_absorption();
-            if self.absorption.load() > max_absorption {
-                self.set_absorption(max_absorption);
-            }
+        if let Some(behaviour) = get_attribute_behaviour(attribute) {
+            behaviour.on_updated(self, caller);
         }
     }
 
@@ -595,40 +582,6 @@ fn send_to_self(
     }
 }
 
-pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
-    Attributes::ALL.iter().find(|attr| attr.id == id)
-}
-
-pub const fn attribute_modifier_slot_matches(
-    modifier_slot: &AttributeModifierSlot,
-    equipment_slot: &EquipmentSlot,
-) -> bool {
-    match modifier_slot {
-        AttributeModifierSlot::Any => true,
-        AttributeModifierSlot::MainHand => matches!(equipment_slot, EquipmentSlot::MainHand(_)),
-        AttributeModifierSlot::OffHand => matches!(equipment_slot, EquipmentSlot::OffHand(_)),
-        AttributeModifierSlot::Hand => {
-            matches!(
-                equipment_slot,
-                EquipmentSlot::MainHand(_) | EquipmentSlot::OffHand(_)
-            )
-        }
-        AttributeModifierSlot::Feet => matches!(equipment_slot, EquipmentSlot::Feet(_)),
-        AttributeModifierSlot::Legs => matches!(equipment_slot, EquipmentSlot::Legs(_)),
-        AttributeModifierSlot::Chest => matches!(equipment_slot, EquipmentSlot::Chest(_)),
-        AttributeModifierSlot::Head => matches!(equipment_slot, EquipmentSlot::Head(_)),
-        AttributeModifierSlot::Armor => matches!(
-            equipment_slot,
-            EquipmentSlot::Feet(_)
-                | EquipmentSlot::Legs(_)
-                | EquipmentSlot::Chest(_)
-                | EquipmentSlot::Head(_)
-        ),
-        AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
-        AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -652,6 +605,43 @@ mod tests {
         fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
             Box::pin(async move { (self.0)(event) })
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_attributes_carry_current_health_and_absorption() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIG,
+        ));
+        living.health.store(4.0);
+        living.set_absorption(2.0);
+        let attributes = [
+            &Attributes::MAX_HEALTH,
+            &Attributes::MAX_ABSORPTION,
+            &Attributes::ARMOR,
+        ];
+
+        let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
+        let health = &packet.attribute_list[0];
+        assert_eq!(health.name, "minecraft:health");
+        assert_eq!(health.current_value.to_bits(), 4.0f32.to_bits());
+        assert_eq!(health.max_value.to_bits(), 10.0f32.to_bits());
+        let absorption = &packet.attribute_list[1];
+        assert_eq!(absorption.name, "minecraft:absorption");
+        assert_eq!(absorption.current_value.to_bits(), 2.0f32.to_bits());
+        // Armor is Java-only.
+        assert_eq!(packet.attribute_list.len(), 2);
+
+        let synced = bedrock_synced_attributes(&living, &attributes);
+        assert_eq!(synced.len(), 2);
+        assert_eq!(synced[0].current_value.to_bits(), 4.0f32.to_bits());
+        assert!(living.absorption_synced.load(Ordering::Relaxed));
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
