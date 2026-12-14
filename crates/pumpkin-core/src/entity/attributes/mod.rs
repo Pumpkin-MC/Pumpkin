@@ -8,8 +8,8 @@ use pumpkin_data::data_component_impl::EquipmentSlot;
 
 pub mod armor;
 mod instance;
-mod map;
 pub mod living;
+mod map;
 pub mod max_absorption;
 pub mod max_health;
 mod modifier;

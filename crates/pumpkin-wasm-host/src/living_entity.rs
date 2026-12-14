@@ -1,6 +1,6 @@
 use super::{AccessorExt, run_blocking};
-use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use crate::LockIgnorePoison;
+use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use pumpkin_core::plugin::api::events::entity::AttributeCause;
 use pumpkin_core::plugin::api::events::entity::EffectCause;
 

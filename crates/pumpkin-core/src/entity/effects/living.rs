@@ -257,8 +257,7 @@ fn count_down_locked(
 fn counted_down(effect: &Effect) -> CountDown {
     let expired = !has_remaining_duration(effect);
     CountDown::Done {
-        resend: (!expired && effect.duration % EFFECT_RESEND_INTERVAL == 0)
-            .then(|| effect.clone()),
+        resend: (!expired && effect.duration % EFFECT_RESEND_INTERVAL == 0).then(|| effect.clone()),
         expired,
     }
 }
@@ -918,8 +917,8 @@ impl LivingEntity {
                 };
                 if !has_remaining_duration(effect) {
                     TickStep::Expired
-                } else if let Some(mob_effect) =
-                    crate::entity::effects::get_mob_effect(effect_type).filter(|mob_effect| {
+                } else if let Some(mob_effect) = crate::entity::effects::get_mob_effect(effect_type)
+                    .filter(|mob_effect| {
                         let tick_duration = if effect.duration == INFINITE_DURATION {
                             entity_age
                         } else {
@@ -1002,10 +1001,8 @@ impl LivingEntity {
                     self.refresh_effect(effect, false);
                     self.sync_effect_particles();
                 }
-                let changed = downgraded.is_some() | self.finish_count_down(
-                    effect_type,
-                    CountDown::Done { resend, expired },
-                );
+                let changed = downgraded.is_some()
+                    | self.finish_count_down(effect_type, CountDown::Done { resend, expired });
                 return changed;
             }
         };
@@ -1150,7 +1147,11 @@ mod tests {
     fn every_effect_has_its_own_pairing_generation() {
         let generations = PairingGenerations::new();
         for effect in StatusEffect::ALL {
-            assert!(generations.slot(effect).is_some(), "{}", effect.minecraft_name);
+            assert!(
+                generations.slot(effect).is_some(),
+                "{}",
+                effect.minecraft_name
+            );
         }
         generations.bump(&StatusEffect::SPEED);
         assert_eq!(generations.get(&StatusEffect::SPEED), 1);

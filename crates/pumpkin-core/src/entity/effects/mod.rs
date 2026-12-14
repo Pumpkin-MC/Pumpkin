@@ -175,7 +175,11 @@ mod tests {
     fn mob_effects_are_found_by_id() {
         for &(effect_type, mob_effect) in super::MOB_EFFECTS {
             let found = super::get_mob_effect(effect_type).expect(effect_type.minecraft_name);
-            assert!(std::ptr::addr_eq(found, mob_effect), "{}", effect_type.minecraft_name);
+            assert!(
+                std::ptr::addr_eq(found, mob_effect),
+                "{}",
+                effect_type.minecraft_name
+            );
         }
         assert!(super::get_mob_effect(&pumpkin_data::effect::StatusEffect::SPEED).is_none());
     }

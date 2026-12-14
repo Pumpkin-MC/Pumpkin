@@ -5922,16 +5922,17 @@ impl Player {
         }
 
         let max_health = self.living_entity.get_max_health();
-        let attribute = |name: &'static str, current_value, max_value, default_value| BedrockAttribute {
-            min_value: 0.0,
-            max_value,
-            current_value,
-            default_min_value: 0.0,
-            default_max_value: max_value,
-            default_value,
-            name: name.into(),
-            modifiers: Vec::new(),
-        };
+        let attribute =
+            |name: &'static str, current_value, max_value, default_value| BedrockAttribute {
+                min_value: 0.0,
+                max_value,
+                current_value,
+                default_min_value: 0.0,
+                default_max_value: max_value,
+                default_value,
+                name: name.into(),
+                modifiers: Vec::new(),
+            };
 
         self.try_enqueue_packet_editioned(
             &CSetHealth::new(
