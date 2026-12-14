@@ -13,8 +13,8 @@ use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as B
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
 
 use super::{
-    ATTRIBUTE_COUNT, AttributeInstance, Modifier, ModifierId, ModifierOperation, ModifierSpec,
-    attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
+    ATTRIBUTE_COUNT, ApprovedRemoval, AttributeInstance, Modifier, ModifierId, ModifierOperation,
+    ModifierSpec, attribute_modifier_slot_matches, attributes_by_id, bedrock_attribute_update,
     bedrock_synced_attributes, get_attribute_behaviour, java_attribute_update, modifier_value,
 };
 use crate::entity::player::Player;
@@ -638,6 +638,19 @@ impl LivingEntity {
                 self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
             },
         )
+    }
+
+    fn is_permanent_modifier(&self, spec: &ModifierSpec) -> bool {
+        self.attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&spec.attribute.id)
+            .is_some_and(|instance| {
+                instance
+                    .permanent_modifiers
+                    .iter()
+                    .any(|id| &**id == spec.id)
+            })
     }
 
     /// `false` when the attribute does not have it or a plugin cancels.

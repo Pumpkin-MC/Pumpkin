@@ -26,7 +26,7 @@ use super::{
     MobEffect, bedrock_remove_effect_packet, effect_update_packets, get_mob_effect,
     read_hidden_effects, strength, write_hidden_effects,
 };
-use crate::entity::attributes::Modifier;
+use crate::entity::attributes::{ApprovedRemoval, Modifier};
 use crate::entity::living::LivingEntity;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
@@ -489,11 +489,14 @@ impl LivingEntity {
         let Some(into) = self.approve_effect_add(into, cause) else {
             return false;
         };
-        if !self.approve_effect_removal(from, EffectAction::Removed, cause)
-            || !self
-                .get_effect(from)
-                .is_some_and(|current| same_effect(&current, &source))
-            || !self.remove_approved_effect(from)
+        let Some(approvals) = self.approve_effect_removal(from, EffectAction::Removed, cause)
+        else {
+            return false;
+        };
+        if !self
+            .get_effect(from)
+            .is_some_and(|current| same_effect(&current, &source))
+            || !self.remove_approved_effect(from, &approvals)
         {
             return false;
         }
@@ -780,37 +783,43 @@ impl LivingEntity {
         cause: EffectCause,
     ) -> bool {
         self.approve_effect_removal(effect_type, action, cause)
-            && self.remove_approved_effect(effect_type)
+            .is_some_and(|approvals| self.remove_approved_effect(effect_type, &approvals))
     }
 
     /// Asks plugins about removing `effect_type`, and its attribute modifiers, without
-    /// removing it yet: `false` when the entity does not have it or a plugin cancels.
+    /// removing it yet: `None` when the entity does not have it or a plugin cancels, else the
+    /// approval for each of its modifiers.
     fn approve_effect_removal(
         &self,
         effect_type: &'static StatusEffect,
         action: EffectAction,
         cause: EffectCause,
-    ) -> bool {
+    ) -> Option<Vec<ApprovedRemoval>> {
         // Removing an absent effect changes nothing.
-        let Some(current) = self.get_effect(effect_type) else {
-            return false;
-        };
-        if self
-            .effect_event(&current, Some(&current), action, cause)
-            .is_none()
-        {
-            return false;
-        }
+        let current = self.get_effect(effect_type)?;
+        self.effect_event(&current, Some(&current), action, cause)?;
         // Its modifiers go with it, so every veto is resolved first: a vetoed modifier keeps
         // the effect too, rather than outliving it.
-        effect_type.attribute_modifiers.iter().all(|modifier| {
-            self.approves_modifier_removal(modifier.attribute, modifier.id, AttributeCause::Effect)
-        })
+        effect_type
+            .attribute_modifiers
+            .iter()
+            .map(|modifier| {
+                self.approve_modifier_removal(
+                    modifier.attribute,
+                    modifier.id,
+                    AttributeCause::Effect,
+                )
+            })
+            .collect()
     }
 
     /// Removes an effect [`Self::approve_effect_removal`] approved, without asking again.
     /// `false` when it went away meanwhile.
-    fn remove_approved_effect(&self, effect_type: &'static StatusEffect) -> bool {
+    fn remove_approved_effect(
+        &self,
+        effect_type: &'static StatusEffect,
+        approvals: &[ApprovedRemoval],
+    ) -> bool {
         let succeeded = {
             let mut active = self
                 .active_effects
@@ -830,8 +839,8 @@ impl LivingEntity {
         }
         self.forget_expiration_veto(effect_type);
 
-        for m in effect_type.attribute_modifiers {
-            self.remove_modifier_unchecked(m.attribute, m.id);
+        for (m, approval) in effect_type.attribute_modifiers.iter().zip(approvals) {
+            self.remove_approved_modifier(m.attribute, m.id, approval);
         }
         if !effect_type.attribute_modifiers.is_empty() {
             self.refresh_dirty_attributes_now();

@@ -1,6 +1,8 @@
 use pumpkin_data::attributes::Attributes;
 use std::borrow::Cow;
 
+use super::AttributeInstance;
+
 /// How a modifier changes its attribute: the data component's own `Operation`, with its
 /// numeric ids and vanilla names.
 pub use pumpkin_data::data_component_impl::Operation as ModifierOperation;
@@ -12,6 +14,24 @@ pub(super) const fn modifier_value(
     operation: ModifierOperation,
 ) -> (u64, ModifierOperation) {
     (amount.to_bits(), operation)
+}
+
+/// A modifier removal plugins approved, with the modifier as they saw it (`None`: absent).
+#[must_use]
+pub struct ApprovedRemoval(pub(super) Option<(u64, ModifierOperation)>);
+
+impl ApprovedRemoval {
+    /// Removes the modifier `id` from `instance` if it is still the one approved.
+    pub(super) fn commit(&self, instance: &mut AttributeInstance, id: &str) {
+        let Some(approved) = self.0 else {
+            return;
+        };
+        if instance.modifiers.iter().any(|modifier| {
+            &*modifier.id == id && modifier_value(modifier.amount, modifier.operation) == approved
+        }) {
+            instance.remove_modifier(id);
+        }
+    }
 }
 
 /// A modifier id: borrowed for the fixed ids of code and data (no allocation), owned only

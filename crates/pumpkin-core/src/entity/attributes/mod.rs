@@ -22,7 +22,7 @@ mod sync;
 pub use instance::AttributeInstance;
 pub use map::AttributeMap;
 use modifier::modifier_value;
-pub use modifier::{Modifier, ModifierId, ModifierOperation, ModifierSpec};
+pub use modifier::{ApprovedRemoval, Modifier, ModifierId, ModifierOperation, ModifierSpec};
 pub use nbt::{apply_attributes, pack_attributes};
 use sync::{bedrock_attribute_update, bedrock_synced_attributes, java_attribute_update};
 
