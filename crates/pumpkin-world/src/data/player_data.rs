@@ -1,7 +1,7 @@
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag};
-use std::fs::{self, File, create_dir_all};
-use std::io;
+use std::fs::{self, create_dir_all};
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use tempfile::Builder;
 use time::OffsetDateTime;
@@ -88,7 +88,9 @@ impl PlayerDataStorage {
             Ok(None) => None,
             Err(e) => {
                 error!("Failed to read player data for {uuid}: {e}");
-                self.back_up_corrupted_player_data(uuid);
+                if matches!(e, PlayerDataError::Nbt(_)) {
+                    self.back_up_corrupted_player_data(uuid);
+                }
                 Some(e)
             }
         };
@@ -188,18 +190,21 @@ impl PlayerDataStorage {
             .persist(&path)
             .map_err(|e| PlayerDataError::Io(e.error))?;
         #[cfg(unix)]
-        File::open(self.get_data_path())?.sync_all()?;
+        fs::File::open(self.get_data_path())?.sync_all()?;
         Ok(())
     }
 }
 
 /// Reads a gzipped player data file. Returns `None` if there is no such file.
 fn read_player_data_file(path: &Path) -> Result<Option<NbtCompound>, PlayerDataError> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let file = File::open(path)?;
-    read_gzip_compound_tag(file)
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(PlayerDataError::Io(e)),
+    };
+    // Decode from memory so disk I/O errors stay `PlayerDataError::Io` and only corrupt data
+    // becomes `PlayerDataError::Nbt`.
+    read_gzip_compound_tag(Cursor::new(bytes))
         .map(Some)
         .map_err(|e| PlayerDataError::Nbt(e.to_string()))
 }

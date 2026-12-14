@@ -189,7 +189,7 @@ impl ServerPlayerData {
 mod test {
     use crate::data::player_server::ServerPlayerData;
     use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_world::data::player_data::PlayerDataStorage;
+    use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
     use std::time::Duration;
     use std::time::Instant;
     use tempfile::tempdir;
@@ -322,6 +322,37 @@ mod test {
         let (success, fallback_data) = storage.load_player_data(&uuid).unwrap();
         assert!(success);
         assert_eq!(fallback_data.get_int("level").unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn player_data_storage_does_not_quarantine_on_io_error() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_path_buf();
+        let storage = PlayerDataStorage::new(path.clone(), true);
+        let uuid = Uuid::new_v4();
+
+        // A directory at the data path triggers an OS I/O error on read across all platforms.
+        let data_path = storage.get_player_data_path(&uuid);
+        std::fs::create_dir(&data_path).unwrap();
+
+        assert!(matches!(
+            storage.load_player_data(&uuid),
+            Err(PlayerDataError::Io(_))
+        ));
+        assert!(data_path.exists());
+
+        let corrupted_copies = std::fs::read_dir(&path)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{uuid}_corrupted_"))
+            })
+            .count();
+        assert_eq!(corrupted_copies, 0);
     }
 
     #[tokio::test]
