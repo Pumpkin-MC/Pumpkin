@@ -752,12 +752,14 @@ impl Level {
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
                 ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
 
-                // Remove from set if it no longer has ticks
-                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
-                }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                // Enqueue releases the queue lock before registering the chunk.
+                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                });
+            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
+                self.loaded_chunks.entry(pos)
+            {
+                self.chunks_with_scheduled_ticks.remove(&pos);
             }
         }
 
@@ -1281,20 +1283,46 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
+        // SAFETY: Existing callers pass blocks from the static registry.
+        let block = unsafe { &*std::ptr::from_ref::<Block>(block) };
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, false);
+    }
+
+    /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
+    pub fn schedule_persistent_block_tick(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+    ) {
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
+    }
+
+    fn schedule_block_tick_inner(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+        persist: bool,
+    ) {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
             priority,
-            // SAFETY: `block` is a valid reference that outlives this function call for scheduling.
-            value: unsafe { &*std::ptr::from_ref::<Block>(block) },
+            value: block,
         };
 
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
+                if persist {
+                    chunk.mark_dirty(true);
+                }
             })
             .is_some()
         {

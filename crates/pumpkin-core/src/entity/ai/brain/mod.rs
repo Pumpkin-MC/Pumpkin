@@ -71,6 +71,7 @@ impl BrainTick<'_> {
         + Send
         + 'static,
     ) {
+        let revision = self.state.attack_target_revision();
         let previous_id = self
             .state
             .get(memory::types::ATTACK_TARGET)
@@ -78,7 +79,9 @@ impl BrainTick<'_> {
         self.defer_with_update(
             move |mob| crate::entity::mob::resolve_target_change(mob, previous_id, target, reason),
             move |tick, decision| {
-                if let Ok(target) = decision {
+                if let Ok(target) = decision
+                    && tick.state.attack_target_revision() == revision
+                {
                     apply(tick, target);
                 }
             },
@@ -202,6 +205,10 @@ impl DerefMut for Brain {
 }
 
 impl BrainState {
+    pub(crate) const fn attack_target_revision(&self) -> u64 {
+        self.memories.attack_target_revision
+    }
+
     pub fn register_memory(&mut self, id: MemoryModuleId) {
         self.memories.register(id);
     }
