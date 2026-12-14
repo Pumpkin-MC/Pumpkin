@@ -6,7 +6,7 @@ use pumpkin_world::{chunk_system::ChunkLoading, level::Level};
 use super::CreakingEntity;
 use crate::{
     block::entities::creaking_heart::CreakingHeartBlockEntity,
-    entity::EntityBase,
+    entity::{EntityBase, mob::Mob},
     world::{BlockEntityLookup, World},
 };
 
@@ -55,13 +55,6 @@ impl Drop for HeartChunkTicket {
 }
 
 impl CreakingEntity {
-    pub(crate) fn release_home_ticket(&self) {
-        self.home_chunk_ticket
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-    }
-
     fn request_home_chunk(&self, world: &World, home: BlockPos) {
         let chunk = home.chunk_position();
         let mut ticket = self
@@ -86,7 +79,7 @@ impl CreakingEntity {
         let home = link.pos();
         let living = &self.mob_entity.living_entity;
         if living.is_dead_or_dying() {
-            self.release_home_ticket();
+            self.release_chunk_tickets();
             return true;
         }
         let entity = self.get_entity();

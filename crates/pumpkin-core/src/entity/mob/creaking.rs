@@ -55,7 +55,6 @@ const INVULNERABILITY_ANIMATION_DURATION: i32 = 8;
 const BEDROCK_SWAY_TICKS: i32 = 6;
 const TWITCH_DEATH_DURATION: u8 = 45;
 const MAX_DISTANCE_TO_HOME_SQ: f64 = 1024.0;
-const BRIGHTNESS_FOR_FASTER_DESPAWN: f32 = 0.5;
 
 pub struct CreakingEntity {
     pub mob_entity: MobEntity,
@@ -274,18 +273,6 @@ impl Mob for CreakingEntity {
         if (sway_ended || current != pose) && !self.get_entity().is_removed() {
             self.send_bedrock_pose(current);
         }
-        let entity = self.get_entity();
-        if entity
-            .world
-            .load()
-            .get_light_level_dependent_magic_value(&entity.get_eye_pos().to_block_pos())
-            > BRIGHTNESS_FOR_FASTER_DESPAWN
-        {
-            self.mob_entity
-                .living_entity
-                .no_action_time
-                .fetch_add(2, Relaxed);
-        }
     }
 
     fn ticks_navigation(&self) -> bool {
@@ -322,11 +309,6 @@ impl Mob for CreakingEntity {
 
     fn can_be_leashed(&self) -> bool {
         false
-    }
-
-    fn requires_custom_persistence(&self) -> bool {
-        let entity = self.get_entity();
-        entity.has_vehicle() || entity.is_leashed()
     }
 
     fn mob_is_pushable(&self) -> bool {
@@ -402,9 +384,16 @@ impl Mob for CreakingEntity {
         self.check_home()
     }
 
+    fn release_chunk_tickets(&self) {
+        self.home_chunk_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     fn on_removed(&self) {
         self.pending_home_feedback.store(None);
-        self.release_home_ticket();
+        self.release_chunk_tickets();
     }
 
     fn mob_hurt_server(

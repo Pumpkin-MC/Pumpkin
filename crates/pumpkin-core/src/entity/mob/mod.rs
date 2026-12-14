@@ -1019,30 +1019,71 @@ impl MobEntity {
         }
     }
 
+    fn change_brain_target<M: Mob + ?Sized>(
+        &self,
+        caller: &M,
+        target: Option<Arc<dyn EntityBase>>,
+        reason: TargetReason,
+    ) -> BrainCallbackResult {
+        let (previous, owner, revision) = {
+            let mut slot = self
+                .brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(brain) = slot.as_mut() else {
+                return BrainCallbackResult::Interrupted;
+            };
+            (
+                brain.get(types::ATTACK_TARGET).cloned(),
+                brain.identity(),
+                brain.attack_target_revision(),
+            )
+        };
+        let previous_id = previous
+            .as_ref()
+            .map(|target| target.get_entity().entity_id);
+        let Ok(target) = resolve_target_change(caller, previous_id, target, reason) else {
+            return BrainCallbackResult::Interrupted;
+        };
+        // A synchronous listener can replace the Brain or set a newer target.
+        self.set_brain_target_if(target, |brain| {
+            brain.has_identity(&owner)
+                && brain.attack_target_revision() == revision
+                && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
+                    (None, None) => true,
+                    (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                    _ => false,
+                }
+        })
+    }
+
     fn set_brain_target_if(
         &self,
         target: Option<Arc<dyn EntityBase>>,
         owns_target: impl FnOnce(&Brain) -> bool,
-    ) -> bool {
+    ) -> BrainCallbackResult {
         if target
             .as_ref()
             .is_some_and(|target| !self.accepts_target(target.as_ref()))
         {
-            return false;
+            return BrainCallbackResult::Interrupted;
         }
         let mut slot = self
             .brain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.living_entity.entity.is_removed()
-            && let Some(brain) = slot.as_mut()
-            && owns_target(brain)
-        {
-            brain.attack_target_is_plugin_override = target.is_some();
-            brain.set_optional(types::ATTACK_TARGET, target);
-            return true;
+        let Some(brain) = slot.as_mut() else {
+            return BrainCallbackResult::Interrupted;
+        };
+        if self.living_entity.entity.is_removed() {
+            return BrainCallbackResult::Interrupted;
         }
-        false
+        if !owns_target(brain) {
+            return BrainCallbackResult::Superseded;
+        }
+        brain.attack_target_is_plugin_override = target.is_some();
+        brain.set_optional(types::ATTACK_TARGET, target);
+        BrainCallbackResult::Complete
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
@@ -2530,6 +2571,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn on_changed_block(&self, _pos: BlockPos) {}
 
+    /// Releases pending chunk requests while the mob is outside simulation distance.
+    fn release_chunk_tickets(&self) {}
+
     fn on_removed(&self) {}
 
     /// Runs when the mob dies, before the death effects, where vanilla subclasses override `die`.
@@ -3126,39 +3170,13 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Returns `false` if a listener vetoes, invalidates or supersedes the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        let (previous, owner) = if mob.brain_attack_target_filter.is_some() {
-            let mut slot = mob
-                .brain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(brain) = slot.as_mut() else {
-                return false;
-            };
-            (
-                brain.get(types::ATTACK_TARGET).cloned(),
-                Some((brain.identity(), brain.attack_target_revision())),
-            )
-        } else {
-            (mob.get_target(), None)
-        };
-        let previous_id = previous
-            .as_ref()
-            .map(|target| target.get_entity().entity_id);
+        if mob.brain_attack_target_filter.is_some() {
+            return mob.change_brain_target(self, target, reason) == BrainCallbackResult::Complete;
+        }
+        let previous_id = mob.get_target().map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };
-        if let Some((owner, revision)) = owner {
-            // A synchronous listener can replace the Brain or set a newer target.
-            return mob.set_brain_target_if(target, |brain| {
-                brain.has_identity(&owner)
-                    && brain.attack_target_revision() == revision
-                    && match (previous.as_ref(), brain.get(types::ATTACK_TARGET)) {
-                        (None, None) => true,
-                        (Some(old), Some(current)) => Arc::ptr_eq(old, current),
-                        _ => false,
-                    }
-            });
-        }
         self.apply_mob_target(target);
         true
     }

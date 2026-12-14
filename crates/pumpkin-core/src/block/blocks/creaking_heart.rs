@@ -60,6 +60,26 @@ impl CreakingHeartBlock {
         }
     }
 
+    pub(crate) fn restore_support_check(world: &World, pos: BlockPos) {
+        let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
+            return;
+        };
+        if state.to_block() != &Block::CREAKING_HEART {
+            return;
+        }
+        let props = CreakingHeartLikeProperties::from_state_id(state);
+        if props.creaking_heart_state == CreakingHeartState::Uprooted
+            && Self::has_required_logs(world, &pos, props.axis) != Some(false)
+        {
+            world.level.schedule_persistent_block_tick(
+                &Block::CREAKING_HEART,
+                pos,
+                1,
+                TickPriority::Normal,
+            );
+        }
+    }
+
     fn update_state(
         world: &World,
         pos: &BlockPos,

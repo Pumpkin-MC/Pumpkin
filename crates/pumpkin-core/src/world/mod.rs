@@ -721,12 +721,20 @@ impl World {
             self.index_test_instance_pois(pos);
         }
         for pos in &migrations[..activated] {
-            self.level.read_chunk_sync(pos, |chunk| {
-                // Restored ticks are in the chunk queue but may lack a level registration.
-                if crate::block::entities::creaking_heart::recover_generated_hearts(chunk) {
-                    self.level.chunks_with_scheduled_ticks.insert(*pos);
-                }
-            });
+            let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
+                crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
+            }) else {
+                continue;
+            };
+            if scheduled {
+                self.level.chunks_with_scheduled_ticks.insert(*pos);
+            }
+            // A chunk can unload after the scheduler drained its check but before dispatch.
+            for heart in unchecked {
+                crate::block::blocks::creaking_heart::CreakingHeartBlock::restore_support_check(
+                    self, heart,
+                );
+            }
         }
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
@@ -2156,8 +2164,6 @@ impl World {
         entities: &'a [Arc<dyn EntityBase>],
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<&'a Arc<dyn EntityBase>> {
-        use crate::entity::mob::creaking::CreakingEntity;
-
         entities
             .par_iter()
             .filter(|entity| {
@@ -2167,13 +2173,10 @@ impl World {
                     return true;
                 }
 
-                // View distance can keep a suspended protector loaded indefinitely. It can
-                // request its home again when simulation resumes.
-                if base.entity_type == &EntityType::CREAKING
-                    && let Some(creaking) = entity.cast_any().downcast_ref::<CreakingEntity>()
+                if let Some(mob) = entity.get_mob()
                     && Arc::ptr_eq(&base.world.load().level, &self.level)
                 {
-                    creaking.release_home_ticket();
+                    mob.release_chunk_tickets();
                 }
                 false
             })
@@ -6860,6 +6863,10 @@ impl World {
                 heart.on_block_replaced(self, position);
             }
             if self.get_block_state_id_if_loaded(position) != Some(block_state_id) {
+                // A teardown callback replaced the air. Comparators still lost the old input.
+                if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
+                    self.update_neighbour_for_output_signal(position, old_block);
+                }
                 return replaced_block_state_id;
             }
         }
@@ -10522,7 +10529,7 @@ mod tests {
         assert_eq!(world.tickable_entities(&entities, &active).len(), 1);
         assert!(!protector.prepare_mob_tick());
         assert!(world.level.is_chunk_retained(&home.chunk_position()));
-        protector.release_home_ticket();
+        protector.release_chunk_tickets();
         world.level.shutdown().await;
         Ok(())
     }
@@ -10541,7 +10548,7 @@ mod tests {
         let pos = BlockPos::new(15, 64, 8);
         let chunk_pos = pos.chunk_position();
         let log = PaleOakWoodLikeProperties { axis: Axis::X }.to_state_id(&Block::PALE_OAK_LOG);
-        let saved = {
+        let (drained, saved) = {
             let folder = tempfile::tempdir()?;
             let world = crate::entity::ai::test_support::world(&folder);
             let chunk = ChunkData::empty_sync(0, 0);
@@ -10593,35 +10600,41 @@ mod tests {
             );
             let saved = chunk.to_pump_bytes()?;
             world.level.shutdown().await;
-            saved
+            (snapshot, saved)
         };
 
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk = ChunkData::from_bytes(&saved, chunk_pos)?;
-        assert!(chunk.block_ticks.is_scheduled(pos, &Block::CREAKING_HEART));
-        world
-            .level
-            .loaded_chunks
-            .insert(chunk_pos, std::sync::Arc::new(chunk));
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk_pos);
-        world.update_active_chunks();
-        let neighbor = ChunkData::empty_sync(1, 0);
-        neighbor.set_block_absolute_y(0, 64, 8, log);
-        world
-            .level
-            .loaded_chunks
-            .insert(pos.east().chunk_position(), neighbor);
-        for _ in 0..20 {
-            world.tick_chunks();
+        let retried = ChunkData::from_bytes(&saved, chunk_pos)?;
+        assert!(
+            retried
+                .block_ticks
+                .is_scheduled(pos, &Block::CREAKING_HEART)
+        );
+        for chunk in [drained, retried] {
+            let folder = tempfile::tempdir()?;
+            let world = crate::entity::ai::test_support::world(&folder);
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk_pos, std::sync::Arc::new(chunk));
+            world
+                .forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(chunk_pos);
+            world.update_active_chunks();
+            let neighbor = ChunkData::empty_sync(1, 0);
+            neighbor.set_block_absolute_y(0, 64, 8, log);
+            world
+                .level
+                .loaded_chunks
+                .insert(pos.east().chunk_position(), neighbor);
+            for _ in 0..20 {
+                world.tick_chunks();
+            }
+            let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
+            assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+            world.level.shutdown().await;
         }
-        let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
-        assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
-        world.level.shutdown().await;
         Ok(())
     }
 

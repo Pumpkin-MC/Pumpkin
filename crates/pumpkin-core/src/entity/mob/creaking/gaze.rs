@@ -7,7 +7,11 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::{CreakingEntity, ai};
 use crate::{
-    entity::{EntityBase, mob::Mob, player::Player},
+    entity::{
+        EntityBase,
+        mob::{BrainCallbackResult, Mob},
+        player::Player,
+    },
     plugin::api::events::entity::entity_target::TargetReason,
     world::World,
 };
@@ -93,11 +97,17 @@ impl CreakingEntity {
             if position.squared_distance_to_vec(&player.get_entity().pos.load())
                 < ACTIVATION_DISTANCE_SQUARED
             {
-                let accepted = self.set_mob_target(Some(player), TargetReason::ClosestPlayer);
+                let result = self.mob_entity.change_brain_target(
+                    self,
+                    Some(player),
+                    TargetReason::ClosestPlayer,
+                );
                 if !self.is_live_in_world(world) {
                     return self.can_move();
                 }
-                if accepted && self.mob_entity.stored_target().is_some() {
+                if result != BrainCallbackResult::Interrupted
+                    && self.mob_entity.get_target().is_some()
+                {
                     self.update_active_state(world, true, Sound::EntityCreakingActivate);
                     return false;
                 }
@@ -105,8 +115,12 @@ impl CreakingEntity {
         }
 
         if !has_potential_target && active {
-            let accepted = self.set_mob_target(None, TargetReason::ForgotTarget);
-            if self.is_live_in_world(world) && accepted && self.mob_entity.stored_target().is_none()
+            let result =
+                self.mob_entity
+                    .change_brain_target(self, None, TargetReason::ForgotTarget);
+            if result != BrainCallbackResult::Interrupted
+                && self.is_live_in_world(world)
+                && self.mob_entity.stored_target().is_none()
             {
                 self.update_active_state(world, false, Sound::EntityCreakingDeactivate);
             }
@@ -194,6 +208,7 @@ mod tests {
     #[derive(Default)]
     struct GazeObserver {
         actions: AtomicUsize,
+        redirect: Option<(i32, Arc<dyn EntityBase>)>,
     }
 
     impl EventRwHandler<EntityTargetEvent> for GazeObserver {
@@ -205,7 +220,13 @@ mod tests {
             Box::pin(async move {
                 let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
                 if let Some(entity) = world.get_entity_by_id(event.entity_id) {
-                    if event.reason == TargetReason::ForgotTarget {
+                    if let Some((id, target)) = &self.redirect
+                        && *id == event.entity_id
+                        && event.reason == TargetReason::ClosestPlayer
+                        && let Some(mob) = entity.get_mob()
+                    {
+                        mob.get_mob_entity().set_target(Some(target.clone()));
+                    } else if event.reason == TargetReason::ForgotTarget {
                         world.remove_entity(entity.as_ref());
                     } else if let Some(living) = entity.get_living_entity() {
                         living.set_health(0.0);
@@ -227,6 +248,40 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[tokio::test]
+    async fn creaking_counts_bright_light_once_per_tick() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .block_light =
+            vec![pumpkin_world::chunk::format::LightContainer::Empty(15); chunk.section.count]
+                .into_boxed_slice();
+        world
+            .level
+            .loaded_chunks
+            .insert(position.to_block_pos().chunk_position(), chunk);
+        let creaking =
+            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+        creaking.tick(creaking.as_ref(), &server);
+        assert_eq!(
+            creaking
+                .mob_entity
+                .living_entity
+                .no_action_time
+                .load(Relaxed),
+            3
+        );
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -289,7 +344,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn gaze_stops_when_target_listener_invalidates_the_creaking()
+    async fn gaze_rechecks_the_creaking_and_target_after_listeners()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
@@ -310,17 +365,31 @@ mod tests {
             .await?;
         viewer.player().get_entity().head_yaw.store(0.0);
         viewer.player().get_entity().pitch.store(0.0);
-        let creaking =
-            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
-        world.add_entity_silent(creaking.clone());
-        creaking.mob_entity.with_brain(creaking.as_ref(), |brain| {
-            brain.set(types::NEAREST_PLAYERS, vec![viewer.player().clone()]);
-        });
+        let watching = || {
+            let creaking =
+                CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+            world.add_entity_silent(creaking.clone());
+            creaking.mob_entity.with_brain(creaking.as_ref(), |brain| {
+                brain.set(types::NEAREST_PLAYERS, vec![viewer.player().clone()]);
+            });
+            creaking
+        };
+        let creaking = watching();
         assert!(creaking.is_looking_at_me(viewer.player()));
         assert!(!creaking.is_active());
         assert!(creaking.can_move());
 
-        let observer = Arc::new(GazeObserver::default());
+        let redirected = watching();
+        let cow = crate::entity::passive::cow::CowEntity::new(Entity::new(
+            world.clone(),
+            position.add_raw(3.0, 0.0, 0.0),
+            &EntityType::COW,
+        ));
+        world.add_entity_silent(cow.clone());
+        let observer = Arc::new(GazeObserver {
+            redirect: Some((redirected.get_entity().entity_id, cow.clone())),
+            ..Default::default()
+        });
         server
             .plugin_manager
             .register_blocking::<EntityTargetEvent, _>(
@@ -347,8 +416,32 @@ mod tests {
             .mob_entity
             .set_target(Some(viewer.player().clone()));
         assert!(deactivating.mob_entity.stored_target().is_some());
-        deactivating.update_gaze();
+        deactivating.tick(deactivating.as_ref(), &server);
+        assert_eq!(
+            deactivating
+                .mob_entity
+                .living_entity
+                .no_action_time
+                .load(Relaxed),
+            0
+        );
         let deactivation_actions = observer.actions.load(Relaxed);
+
+        // Re-selecting even the same handle supersedes the pending player target.
+        redirected.mob_entity.set_target(Some(cow.clone()));
+        redirected.update_gaze();
+        assert!(redirected.is_active());
+        assert!(!redirected.can_move());
+        redirected.set_can_move(true);
+        ai::tick(&redirected);
+        ai::tick(&redirected);
+        assert_eq!(
+            redirected
+                .mob_entity
+                .get_target()
+                .map(|target| target.get_entity().entity_id),
+            Some(cow.get_entity().entity_id),
+        );
         server.shutdown().await;
 
         assert!(creaking.mob_entity.living_entity.is_dead_or_dying());

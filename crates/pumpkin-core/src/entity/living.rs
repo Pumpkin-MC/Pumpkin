@@ -2227,6 +2227,9 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            if self.entity.is_removed() {
+                return;
+            }
             if mob.as_raider().is_some()
                 || (mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5)
             {
@@ -5106,6 +5109,9 @@ impl EntityBase for LivingEntity {
         if (is_alive || in_death_animation) && !is_player {
             let before_travel_box = self.entity.bounding_box.load();
             self.tick_movement(caller);
+            if self.entity.is_removed() {
+                return;
+            }
             // Vanilla-like order: freeze logic runs after movement/collisions.
             self.entity.tick_frozen(caller);
             if self.auto_spin_attack_ticks.load(Relaxed) > 0 {

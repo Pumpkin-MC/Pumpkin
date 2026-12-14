@@ -94,8 +94,11 @@ pub struct CreakingHeartBlockEntity {
 
 /// Older pale oak decorators wrote the block without its ticking entity.
 /// Check palettes on activation, before pending entities are promoted.
-/// Returns whether a saved heart tick needs the chunk scheduler.
-pub(crate) fn recover_generated_hearts(chunk: &pumpkin_world::chunk::ChunkData) -> bool {
+/// Returns saved tick registration and uprooted hearts with no pending support check.
+pub(crate) fn recover_generated_hearts(
+    chunk: &pumpkin_world::chunk::ChunkData,
+) -> (bool, Vec<BlockPos>) {
+    let mut unchecked = Vec::new();
     let mut scheduled = false;
     chunk.section.with_blocks(|sections| {
         for (section, palette) in sections.iter().enumerate() {
@@ -115,7 +118,13 @@ pub(crate) fn recover_generated_hearts(chunk: &pumpkin_world::chunk::ChunkData) 
                     chunk.section.min_y + (section * 16 + (index >> 8)) as i32,
                     chunk.z * 16 + ((index >> 4) & 15) as i32,
                 );
-                scheduled |= chunk.block_ticks.is_scheduled(pos, &Block::CREAKING_HEART);
+                if chunk.block_ticks.is_scheduled(pos, &Block::CREAKING_HEART) {
+                    scheduled = true;
+                } else if CreakingHeartLikeProperties::from_state_id(id).creaking_heart_state
+                    == CreakingHeartState::Uprooted
+                {
+                    unchecked.push(pos);
+                }
                 pending.entry(pos).or_insert_with(|| {
                     let mut tag = NbtCompound::new();
                     CreakingHeartBlockEntity::new(pos).write_internal(&mut tag);
@@ -125,7 +134,7 @@ pub(crate) fn recover_generated_hearts(chunk: &pumpkin_world::chunk::ChunkData) 
             }
         }
     });
-    scheduled
+    (scheduled, unchecked)
 }
 
 impl BlockEntity for CreakingHeartBlockEntity {
@@ -461,7 +470,7 @@ impl CreakingHeartBlockEntity {
         {
             return false;
         }
-        if self.is_current_and_awake(world) {
+        if world.should_spawn_monsters() && self.is_current_and_awake(world) {
             return true;
         }
         creaking.tear_down();

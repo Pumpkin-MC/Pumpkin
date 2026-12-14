@@ -14,7 +14,7 @@ use crate::entity::ai::brain::{
         set_walk_target_from_look_target, start_attacking, stop_attacking_if_target_invalid,
     },
     memory::{MemoryStatus, PackedMemories, types},
-    sensing::SensorType,
+    sensing::{SensorType, is_entity_attackable},
 };
 use crate::entity::mob::Mob;
 use crate::entity::player::Player;
@@ -108,6 +108,9 @@ fn can_move(mob: &dyn Mob) -> bool {
 }
 
 fn is_target_unreachable(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) -> bool {
+    if tick.state.attack_target_is_plugin_override && target.get_player().is_none() {
+        return !is_entity_attackable(&tick.visibility(), target.as_ref());
+    }
     !tick
         .state
         .get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYERS)
@@ -326,7 +329,7 @@ mod tests {
         assert_eq!(unreachable_since(), Some(456));
         mob.tick_brain(creaking.as_ref());
         assert_eq!(visible_target(), Some(candidate_id));
-        assert_eq!(unreachable_since(), Some(456));
+        assert_eq!(unreachable_since(), None);
 
         assert!(world.get_entity_by_id(i32::MAX).is_none());
         mob.tick_brain(creaking.as_ref());
@@ -335,11 +338,11 @@ mod tests {
                 .map(|target| target.get_entity().entity_id),
             Some(candidate_id)
         );
-        assert_eq!(unreachable_since(), Some(456));
+        assert_eq!(unreachable_since(), None);
 
         mob.tick_brain(creaking.as_ref());
         assert!(mob.stored_target().is_none());
-        assert_eq!(unreachable_since(), Some(456));
+        assert_eq!(unreachable_since(), None);
         server.shutdown().await;
 
         assert!(review.read_completed.load(Relaxed));
