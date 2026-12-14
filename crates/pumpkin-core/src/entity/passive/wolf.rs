@@ -372,17 +372,17 @@ impl Mob for WolfEntity {
     fn finalize_spawn(
         &self,
         world: &Arc<World>,
-        _reason: EntitySpawnReason,
+        reason: EntitySpawnReason,
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
         let variant = if let Some(SpawnGroupData::WolfPack(variant)) = group_data {
             variant
         } else {
-            WolfVariant::select_for_biome(
-                world
-                    .get_biome(&self.get_entity().block_pos.load())
-                    .registry_id,
-            )
+            let biome = match reason {
+                EntitySpawnReason::ChunkGeneration(biome) => biome,
+                _ => world.get_biome(&self.get_entity().block_pos.load()),
+            };
+            WolfVariant::select_for_biome(biome.registry_id)
         };
         self.set_variant(variant);
         self.set_sound_variant(self.random_sound_variant());

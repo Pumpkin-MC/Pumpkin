@@ -3344,7 +3344,8 @@ impl LivingEntity {
                 .get_mob()
                 .and_then(|mob| mob.as_tamable())
                 .and_then(super::passive::tamable::TamableAnimal::get_owner)
-            && let Some(player) = world.get_player_by_uuid(owner)
+            && let Some(server) = world.server.upgrade()
+            && let Some(player) = server.get_player_by_uuid(owner)
         {
             player.send_system_message(&Self::get_death_message(
                 dyn_self,

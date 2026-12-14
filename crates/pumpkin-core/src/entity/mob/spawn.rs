@@ -232,7 +232,8 @@ impl MobEntity {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EntitySpawnReason {
     Natural,
-    ChunkGeneration,
+    /// The biome at the spawn position is only available in the generation region.
+    ChunkGeneration(&'static Biome),
     Spawner,
     Structure,
     Breeding,
