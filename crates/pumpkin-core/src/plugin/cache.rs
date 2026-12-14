@@ -80,6 +80,7 @@ impl PermissionCacheEntry {
                 .open(&temp_path)
                 .await?;
             file.write_all(&data).await?;
+            file.flush().await?;
             file.sync_all().await?;
             drop(file);
             fs::rename(&temp_path, path).await
