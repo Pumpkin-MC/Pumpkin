@@ -713,7 +713,7 @@ impl BedrockClient {
 
         let world = player.world();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        server.compute_pool.spawn(move || {
+        server.compute_executor.spawn(move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
             let mut new_blobs = Vec::new();
             for chunk in valid_chunks {

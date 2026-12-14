@@ -17,12 +17,14 @@ use pumpkin_data::tag::Fluid::{MINECRAFT_LAVA, MINECRAFT_WATER};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::tag::WorldgenBiome::MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS;
 use pumpkin_data::{Block, BlockDirection, BlockState, SpawnFloorPredicate};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::get_section_cord;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::{Difficulty, GameMode};
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
+use pumpkin_world::generation::entity::{GeneratedEntity, GenerationSpawn};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::IndexedRandom;
@@ -630,20 +632,21 @@ impl SpawnRuleLevel for SpawnRegion<'_> {
     }
 }
 
-/// Spawns the initial passive creatures for a newly generated chunk, like vanilla
-/// `NaturalSpawner::spawnMobsForChunkGeneration`.
-pub fn spawn_mobs_for_chunk_generation(
+/// Chooses the initial passive creature spawns from generated terrain.
+pub fn generate_mob_spawns(
     world: &Arc<World>,
     cache: &mut dyn GenerationCache,
     biome: &'static Biome,
     chunk_x: i32,
     chunk_z: i32,
-) {
+) -> Vec<GeneratedEntity> {
+    let mut entities = Vec::new();
+    let mut group = 0;
     let mob_settings = &biome.spawners;
     let creatures = &mob_settings.creature;
 
     if !creatures.iter().any(|s| s.weight > 0) || !world.level_info.load().game_rules.spawn_mobs {
-        return;
+        return entities;
     }
 
     let xo = chunk_x << 4;
@@ -677,7 +680,8 @@ pub fn spawn_mobs_for_chunk_generation(
         let start_x = x;
         let start_z = z;
 
-        let mut group_data = None;
+        let group_id = group;
+        group += 1;
         for _ in 0..count {
             let mut success = false;
 
@@ -720,14 +724,13 @@ pub fn spawn_mobs_for_chunk_generation(
                     if entity.get_mob().is_some_and(|mob| {
                         mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region)
                     }) {
-                        group_data = finalize_spawn(
-                            &entity,
-                            world,
-                            crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
-                            group_data,
-                        );
-                        entity.init_data_tracker();
-                        world.spawn_entity_non_save(entity);
+                        let mut nbt = NbtCompound::new();
+                        entity.write_nbt(&mut nbt);
+                        entities.push(GeneratedEntity {
+                            nbt,
+                            biome,
+                            spawn: GenerationSpawn::Mob { group: group_id },
+                        });
                         success = true;
                     }
                 }
@@ -741,6 +744,7 @@ pub fn spawn_mobs_for_chunk_generation(
             }
         }
     }
+    entities
 }
 
 pub fn get_top_non_colliding_pos(

@@ -3826,12 +3826,33 @@ impl Player {
                                 }
                                 // Settle ready chunks together before waiting on another handler.
                                 if pending.peek().is_none_or(|next| next.written.is_empty()) {
-                                    let _ = Self::settle_chunk_delivery(
-                                        &world,
-                                        uuid,
-                                        &deliveries,
-                                        &dropped,
-                                    );
+                                    let sent = std::mem::take(&mut deliveries);
+                                    let failed = std::mem::take(&mut dropped);
+                                    if let Some(player) = world.get_player_by_uuid(uuid) {
+                                        let positions = sent
+                                            .iter()
+                                            .map(|(pos, _)| *pos)
+                                            .chain(failed.iter().map(|(pos, _, _)| *pos))
+                                            .collect();
+                                        let result = world
+                                            .run_player_chunk_job(player, positions, move |world, _| {
+                                                Self::settle_chunk_delivery(
+                                                    &world, uuid, &sent, &failed,
+                                                );
+                                                (sent, failed)
+                                            })
+                                            .await;
+                                        match result {
+                                            Ok(Some((sent, failed))) => {
+                                                deliveries = sent;
+                                                dropped = failed;
+                                            }
+                                            Err(error) if !error.is_owner_unavailable() => {
+                                                warn!("Failed to apply chunk delivery for player {uuid}: {error}");
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     deliveries.clear();
                                     dropped.clear();
                                 }
@@ -3840,11 +3861,20 @@ impl Player {
                                 && let Some(sender_state) = end.wait_for_unsent().await
                                 && let Some(player) = world.get_player_by_uuid(uuid)
                             {
-                                player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch(&sender_state);
+                                let result = world
+                                    .run_player_chunk_job(player, Vec::new(), move |_, player| {
+                                        player
+                                            .chunk_sender
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .release_unsent_batch(&sender_state);
+                                    })
+                                    .await;
+                                if let Err(error) = result
+                                    && !error.is_owner_unavailable()
+                                {
+                                    warn!("Failed to finish chunk batch for player {uuid}: {error}");
+                                }
                             }
                         });
                     }
@@ -3872,10 +3902,35 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) =
-                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped)
-                            {
-                                player.try_bedrock_spawn();
+                            if let Some(player) = world.get_player_by_uuid(uuid) {
+                                let positions = deliveries
+                                    .iter()
+                                    .map(|(pos, _)| *pos)
+                                    .chain(dropped.iter().map(|(pos, _, _)| *pos))
+                                    .collect();
+                                let result = world
+                                    .run_player_chunk_job(
+                                        player,
+                                        positions,
+                                        move |world, _player| {
+                                            if let Some(player) = Self::settle_chunk_delivery(
+                                                &world,
+                                                uuid,
+                                                &deliveries,
+                                                &dropped,
+                                            ) {
+                                                player.try_bedrock_spawn();
+                                            }
+                                        },
+                                    )
+                                    .await;
+                                if let Err(error) = result
+                                    && !error.is_owner_unavailable()
+                                {
+                                    warn!(
+                                        "Failed to apply chunk delivery for player {uuid}: {error}"
+                                    );
+                                }
                             }
                         });
                     }
@@ -5479,8 +5534,17 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) {
-        self.teleport_world_with_vehicle(new_world, position, yaw, pitch, None)
-            .await;
+        self.teleport_world_with_vehicle(
+            crate::world::portal::TeleportTransition {
+                new_world,
+                position,
+                yaw,
+                pitch,
+            },
+            None,
+            None,
+        )
+        .await;
     }
 
     pub(crate) fn teleport_world_and_mount(
@@ -5491,17 +5555,149 @@ impl Player {
         pitch: Option<f32>,
         vehicle_id: i32,
     ) {
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+        let source = self.world();
+        if let Some(player_arc) = source.get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc
-                    .teleport_world_with_vehicle(new_world, position, yaw, pitch, Some(vehicle_id))
+                    .teleport_world_with_vehicle(
+                        crate::world::portal::TeleportTransition {
+                            new_world,
+                            position,
+                            yaw,
+                            pitch,
+                        },
+                        Some(vehicle_id),
+                        Some(source),
+                    )
                     .await;
             });
         }
     }
 
-    #[expect(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "world changes revalidate the source after a tick completes"
+    )]
     async fn teleport_world_with_vehicle(
+        self: &Arc<Self>,
+        transition: crate::world::portal::TeleportTransition,
+        mount_vehicle_id: Option<i32>,
+        expected_world: Option<Arc<World>>,
+    ) {
+        loop {
+            let source = self.world();
+            if self.client.closed()
+                || source
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_none_or(|player| !Arc::ptr_eq(&player, self))
+            {
+                return;
+            }
+            if expected_world
+                .as_ref()
+                .is_some_and(|expected| !Arc::ptr_eq(expected, &source))
+            {
+                return;
+            }
+            let regional = source
+                .server
+                .upgrade()
+                .is_some_and(|server| server.advanced_config.world.region_tick_scheduler);
+            if !regional {
+                self.change_world(
+                    transition.new_world,
+                    transition.position,
+                    transition.yaw,
+                    transition.pitch,
+                    mount_vehicle_id,
+                )
+                .await;
+                return;
+            }
+            let member = self.get_entity().region_member();
+            let route = source
+                .regions()
+                .published_region_for_member(member)
+                .or_else(|| source.regions().region_for_member(member));
+            let Some(route) = route else {
+                if source.regions().is_closed() {
+                    return;
+                }
+                if pumpkin_scheduler::RegionContext::current().is_none() {
+                    if let Err(error) = source
+                        .level
+                        .maintain_regions_for([self.get_entity().chunk_pos.load()])
+                        .await
+                    {
+                        warn!(
+                            "Failed to resolve world change for player {}: {error}",
+                            self.gameprofile.name
+                        );
+                        return;
+                    }
+                    continue;
+                }
+                warn!(
+                    "Player {} has no region owner for its world change",
+                    self.gameprofile.name
+                );
+                return;
+            };
+            let Ok(owner) = source.regions().owner(route) else {
+                return;
+            };
+            let invocation = owner.clone();
+            let target = transition.new_world.clone();
+            let source_check = source.clone();
+            let result = owner
+                .run(route, move |context| async move {
+                    let _invocation = invocation.enter(&context)?;
+                    if !Arc::ptr_eq(&self.world(), &source_check)
+                        || !source_check
+                            .regions()
+                            .published_region_for_member(member)
+                            .or_else(|| source_check.regions().region_for_member(member))
+                            .is_some_and(|route| context.contains_route(route))
+                    {
+                        return Ok(false);
+                    }
+                    self.change_world(
+                        target,
+                        transition.position,
+                        transition.yaw,
+                        transition.pitch,
+                        mount_vehicle_id,
+                    )
+                    .await;
+                    Ok(true)
+                })
+                .await;
+            match result {
+                Ok(false) => (),
+                Ok(true) => return,
+                Err(error) => {
+                    if source.regions().is_closed() {
+                        return;
+                    }
+                    if matches!(
+                        error,
+                        pumpkin_scheduler::SchedulerError::Stopped
+                            | pumpkin_scheduler::SchedulerError::StaleRegion { .. }
+                    ) {
+                        continue;
+                    }
+                    warn!(
+                        "Failed to change world for player {}: {error}",
+                        self.gameprofile.name
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines)]
+    async fn change_world(
         self: &Arc<Self>,
         new_world: Arc<World>,
         position: Vector3<f64>,
@@ -5536,16 +5732,17 @@ impl Player {
                 let pitch = event.pitch;
                 let new_world = event.new_world;
 
+                let source = current_world.clone();
+                let target = new_world.clone();
+                let block_pos = pumpkin_util::math::position::BlockPos::new(position.x.floor() as i32, position.y.floor() as i32, position.z.floor() as i32);
+                let regional = server.advanced_config.world.region_tick_scheduler;
+                let transfer = || async {
                 self.reset_mining();
                 self.set_client_loaded(false);
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return;
                 };
-               new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
+                new_world.insert_player(&player);
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
@@ -5647,6 +5844,15 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                };
+                if regional {
+                    let entity: Arc<dyn EntityBase> = self.clone();
+                    if let Err(error) = source.with_entity_transition(entity, target, block_pos, Vec::new(), transfer).await
+                        && !error.is_owner_unavailable() {
+                        warn!("Failed to apply world change for player {}: {error}", self.gameprofile.name);
+                    }
+                } else { transfer().await; }
+
             }
         }}
     }
@@ -8922,10 +9128,24 @@ impl EntityBase for Player {
                     entity.on_ground.load(Ordering::SeqCst),
                 ),
             );
-        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            self.spawn_task(async move {
-                player_arc.teleport_world(world, position, yaw, pitch).await;
-            });
+        } else {
+            let source = self.world();
+            if let Some(player_arc) = source.get_player_by_uuid(self.gameprofile.id) {
+                self.spawn_task(async move {
+                    player_arc
+                        .teleport_world_with_vehicle(
+                            crate::world::portal::TeleportTransition {
+                                new_world: world,
+                                position,
+                                yaw,
+                                pitch,
+                            },
+                            None,
+                            Some(source),
+                        )
+                        .await;
+                });
+            }
         }
     }
 

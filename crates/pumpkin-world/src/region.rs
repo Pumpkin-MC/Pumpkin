@@ -116,6 +116,7 @@ struct TopologyUpdate {
 /// Maps loaded chunks, entities, and players to the region owners controlling their state.
 ///
 /// A region owner lets one operation access its region at a time. Recording a change does
+///
 /// not wait for that operation; `maintain` applies pending changes between gameplay phases.
 /// Callers must still determine every region an interaction can affect. Connected cells
 /// share an owner, so a 32 by 32 chunk cell is not a fixed gameplay region.

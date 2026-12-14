@@ -473,7 +473,7 @@ impl JavaClient {
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
-        server.compute_pool.spawn(move || {
+        server.compute_executor.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);

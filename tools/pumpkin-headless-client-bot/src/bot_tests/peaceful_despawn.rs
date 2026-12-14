@@ -1,7 +1,13 @@
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 use pumpkin_core::{
-    entity::{EntityBase, RemovalReason, r#type::from_type, vehicle::minecart::AbstractMinecart},
+    entity::{
+        Entity, EntityBase, RemovalReason, boss::wither::WitherEntity, living::LivingEntity,
+        r#type::from_type, vehicle::minecart::AbstractMinecart,
+    },
     server::Server,
     world::{BlockFlags, World},
 };
@@ -15,7 +21,7 @@ use uuid::Uuid;
 
 use crate::bot::HeadlessBot;
 
-pub fn run_peaceful_despawn_test(
+pub async fn run_peaceful_despawn_test(
     server: &Arc<Server>,
     bot: &HeadlessBot,
     summary_lines: &mut Vec<String>,
@@ -56,9 +62,9 @@ pub fn run_peaceful_despawn_test(
     let original_difficulty = server.get_difficulty();
     let tick_rate = &server.tick_rate_manager;
     let originally_frozen = tick_rate.is_frozen();
-    let tick = || {
+    let tick = async || {
         tick_rate.tick();
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())
     };
     let verify = |expected_ticks, peaceful_tick| {
         for (mob, persistent, survives) in &mobs {
@@ -76,23 +82,24 @@ pub fn run_peaceful_despawn_test(
         }
         Ok(())
     };
-    let result = (|| {
+    let result = async {
         server.set_difficulty(Difficulty::Normal, true);
         tick_rate.set_frozen(server, false);
-        tick();
+        tick().await?;
         verify(1, false)?;
 
         tick_rate.set_frozen(server, true);
         server.set_difficulty(Difficulty::Peaceful, true);
-        tick();
+        tick().await?;
         verify(1, false)?;
 
         if !tick_rate.step_game_if_paused(server, 1) {
             return Err("Could not step the frozen Peaceful world".into());
         }
-        tick();
+        tick().await?;
         verify(2, true)
-    })();
+    }
+    .await;
     server.set_difficulty(original_difficulty, true);
     tick_rate.set_frozen(server, originally_frozen);
     tick_rate.tick();
@@ -104,7 +111,7 @@ pub fn run_peaceful_despawn_test(
     Ok(())
 }
 
-pub fn run_mid_tick_difficulty_test(
+pub async fn run_mid_tick_difficulty_test(
     server: &Arc<Server>,
     bot: &HeadlessBot,
     summary_lines: &mut Vec<String>,
@@ -135,7 +142,7 @@ pub fn run_mid_tick_difficulty_test(
         BlockFlags::NOTIFY_ALL,
     );
 
-    let result = (|| {
+    let result = async {
         // Two separated groups make island planning possible without affecting the cart or mob.
         for height in [-112.0, 112.0] {
             for _ in 0..8 {
@@ -153,8 +160,9 @@ pub fn run_mid_tick_difficulty_test(
         }
 
         tick_rate.set_frozen(server, false);
-        check_mid_tick_transitions(server, &world, rail, &mut fixtures)
-    })();
+        check_mid_tick_transitions(server, &world, rail, &mut fixtures).await
+    }
+    .await;
     for entity in fixtures {
         world.remove_entity(entity.as_ref());
     }
@@ -168,16 +176,16 @@ pub fn run_mid_tick_difficulty_test(
     Ok(())
 }
 
-fn check_mid_tick_transitions(
+async fn check_mid_tick_transitions(
     server: &Arc<Server>,
     world: &Arc<World>,
     rail: BlockPos,
     fixtures: &mut Vec<Arc<dyn EntityBase>>,
 ) -> Result<(), String> {
     let marker_count = fixtures.len();
-    let tick = || {
+    let tick = async || {
         server.tick_rate_manager.tick();
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())
     };
     let mut failures = Vec::new();
     for (before, after) in [
@@ -202,7 +210,7 @@ fn check_mid_tick_transitions(
         }
         fixtures.push(cart.clone());
         for _ in 0..3 {
-            tick();
+            tick().await?;
         }
         if world.level_info.load().difficulty != before
             || !fixtures[..marker_count]
@@ -229,7 +237,7 @@ fn check_mid_tick_transitions(
             return Err("Could not spawn difficulty test zombie".into());
         }
         fixtures.push(zombie.clone());
-        tick();
+        tick().await?;
         if world.level_info.load().difficulty != after {
             return Err(format!("Minecart did not set difficulty to {after:?}"));
         }
@@ -253,4 +261,113 @@ fn check_mid_tick_transitions(
     } else {
         Err(failures.join("\n"))
     }
+}
+
+enum TickMarkerAction {
+    SwitchDifficulty,
+    ObserveWither { id: i32, present: Arc<AtomicBool> },
+}
+
+struct TickMarker(Entity, TickMarkerAction);
+
+impl EntityBase for TickMarker {
+    fn get_entity(&self) -> &Entity {
+        &self.0
+    }
+
+    fn get_living_entity(&self) -> Option<&LivingEntity> {
+        None
+    }
+
+    fn cast_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+        let world = self.0.world.load();
+        match &self.1 {
+            // Publish the world-level update where a concurrent difficulty change would reach it.
+            TickMarkerAction::SwitchDifficulty => world.set_difficulty(Difficulty::Peaceful),
+            TickMarkerAction::ObserveWither { id, present } => {
+                present.store(world.get_entity_by_id(*id).is_some(), Relaxed);
+            }
+        }
+    }
+}
+
+pub async fn run_late_peaceful_wither_test(
+    server: &Arc<Server>,
+    bot: &HeadlessBot,
+    summary_lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let player = server
+        .get_player_by_name(&bot.name)
+        .ok_or("Missing Wither test player")?;
+    let world = player.world();
+    let position = player.position().add_raw(0.0, 8.0, 0.0);
+    let mut fixtures: Vec<Arc<dyn EntityBase>> = Vec::new();
+    let original_difficulty = world.level_info.load().difficulty;
+    let result = async {
+        world.set_difficulty(Difficulty::Normal);
+        for height in [-112.0, 112.0] {
+            for _ in 0..8 {
+                let marker = from_type(
+                    &EntityType::MARKER,
+                    position.add_raw(0.0, height, 0.0),
+                    &world,
+                    Uuid::new_v4(),
+                );
+                fixtures.push(marker);
+            }
+        }
+        // These three fixtures overlap in one island and tick in insertion order.
+        fixtures.push(Arc::new(TickMarker(
+            Entity::new(world.clone(), position, &EntityType::MARKER),
+            TickMarkerAction::SwitchDifficulty,
+        )));
+        let wither = WitherEntity::new(Entity::new(world.clone(), position, &EntityType::WITHER));
+        wither.set_invulnerable_ticks(1);
+        fixtures.push(wither.clone());
+        let present_during_tick = Arc::new(AtomicBool::new(false));
+        fixtures.push(Arc::new(TickMarker(
+            Entity::new(world.clone(), position, &EntityType::MARKER),
+            TickMarkerAction::ObserveWither {
+                id: wither.get_entity().entity_id,
+                present: present_during_tick.clone(),
+            },
+        )));
+        for entity in &fixtures {
+            if !world.spawn_entity(entity.clone()) {
+                return Err("Could not spawn late Peaceful fixtures".to_owned());
+            }
+        }
+
+        server.tick_rate_manager.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
+        if !present_during_tick.load(Relaxed) {
+            return Err(
+                "The observer did not see the Wither during the planned island tick".to_owned(),
+            );
+        }
+        let entity = wither.get_entity();
+        if world.level_info.load().difficulty != Difficulty::Peaceful
+            || wither.get_invulnerable_ticks() != 1
+            || entity.tick_count.load(Relaxed) != 1
+            || entity.removal_reason.load() != Some(RemovalReason::Discarded)
+            || world.get_entity_by_id(entity.entity_id).is_some()
+        {
+            return Err(
+                "Wither was not discarded before its final invulnerability tick".to_owned(),
+            );
+        }
+        Ok(())
+    }
+    .await;
+    world.set_difficulty(original_difficulty);
+    for entity in fixtures {
+        world.remove_entity(entity.as_ref());
+    }
+    result?;
+    summary_lines.push("[PASS] bot:late_peaceful_despawns_wither_before_explosion".into());
+    Ok(())
 }

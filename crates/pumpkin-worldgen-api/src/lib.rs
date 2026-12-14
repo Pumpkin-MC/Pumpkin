@@ -576,6 +576,7 @@ impl WorldgenChunkBuffer {
     }
 
     /// Queues an initial entity to spawn when this chunk finishes generation.
+    ///
     /// `entity_type` is a namespaced ID (e.g. `"minecraft:villager"` or `"sheep"`) and `nbt` is
     /// optional unnamed Java NBT merged into the entity compound.
     pub fn spawn_initial_entity(
@@ -767,6 +768,7 @@ impl tracing::Subscriber for HostSubscriber {
 /// need. Call `chunk.run_vanilla()` inside any stage to execute vanilla generation for that phase.
 ///
 /// A trap or running out of fuel disables the worker for the rest of the session. Phases with a
+///
 /// vanilla generator fall back to it; the others leave later chunks without that phase, and those
 /// chunks are saved that way.
 #[allow(unused_variables)]

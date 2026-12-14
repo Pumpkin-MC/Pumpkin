@@ -14,10 +14,12 @@ mod owner_access;
 /// Checks region access on plugin host calls.
 ///
 /// Resource arguments inherit ownership from their source. `owner_at`, `owner_chunk`, and
+///
 /// `owner_area` add positions to check. Async methods restore the caller's region context
 /// before checking access. The macro checks existing region locks; it does not acquire them.
 ///
 /// `owner_identity` preserves ownership when converting resource handles without accessing
+///
 /// live state. Use `owner_unchecked` for methods that acquire region access themselves and
 /// for identity or position queries. It does not grant access; methods that change game state
 /// still need ownership checks.

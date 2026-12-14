@@ -9,6 +9,7 @@ use futures::channel::oneshot;
 use crate::{RegionContext, SchedulerError};
 
 /// Selects a work queue and its limit on concurrent jobs.
+///
 /// Compute, generation, and compilation share the background pool. Generation leaves
 /// one worker available for other background work; compilation runs one job at a time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,6 +146,7 @@ static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new()
 /// Runs synchronous jobs on the CPU worker pools.
 ///
 /// Limits apply to running jobs; queued jobs still hold their input data in memory.
+///
 /// Callers must limit that memory use and keep any required region locks until the job
 /// finishes. Copying a region context to a worker does not acquire or keep those locks.
 #[derive(Clone)]
@@ -205,6 +207,20 @@ impl CpuExecutor {
             .jobs[self.class.index()]
         .push_back(Box::new(move || RegionContext::with_optional(region, job)));
         self.pools.dispatch();
+    }
+
+    /// Runs worker-local maintenance once on every thread in this executor's pool.
+    ///
+    /// A normal queued job may keep using the same worker. This reaches every worker's
+    /// local caches and runs without access to any gameplay region.
+    pub fn spawn_broadcast(&self, job: impl Fn() + Send + Sync + 'static) {
+        let pool = match self.class {
+            CpuWorkClass::Simulation => &self.pools.simulation,
+            CpuWorkClass::Compute | CpuWorkClass::Generation | CpuWorkClass::Compilation => {
+                &self.pools.background
+            }
+        };
+        pool.spawn_broadcast(move |_| RegionContext::with_optional(None, &job));
     }
 
     /// Waits for a queued CPU job without occupying the async caller's worker.

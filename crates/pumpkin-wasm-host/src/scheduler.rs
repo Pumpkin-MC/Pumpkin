@@ -319,10 +319,10 @@ async fn run_owned_task(
 ) -> wasmtime::Result<Result<(), String>> {
     let plugin = crate::active_plugin(accessor)?;
     let server = accessor.server()?;
-    let result = crate::in_active_context(
+    let result = Box::pin(crate::in_active_context(
         accessor,
         owner.run(Box::pin(call_task(server, plugin, handler_id))),
-    )
+    ))
     .await?;
     Ok(result.map_err(|error| error.to_string()))
 }

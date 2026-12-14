@@ -215,7 +215,7 @@ impl CommandExecutor for LocateStructureExecutor {
         // vanilla's `ChunkGenerator.findNearestMapStructure`.
         let world = context.source.world();
         let seed = world.level.seed.0;
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
         for key in wanted {
@@ -333,7 +333,7 @@ impl CommandExecutor for LocateBiomeExecutor {
 
         let origin = BlockPos::floored_v(context.source.position);
         let world = context.source.world().clone();
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let found = find_closest_biome_3d(
             &world_gen,

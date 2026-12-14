@@ -169,6 +169,7 @@ enum TickTask {
 }
 
 /// Builds random-tick samples and collects due block and fluid ticks from chunk queues.
+///
 /// Only one collection runs at a time. Shutdown waits for it to finish updating those
 /// queues before clearing the regions' scheduler state.
 pub struct RegionTickScheduler {

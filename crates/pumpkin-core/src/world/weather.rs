@@ -52,14 +52,14 @@ impl Weather {
         }
     }
 
+    /// Returns a rain transition packet to send after releasing the world locks.
     pub fn set_weather_parameters(
         &mut self,
-        world: &World,
         clear_time: i32,
         rain_time: i32,
         raining: bool,
         thundering: bool,
-    ) {
+    ) -> Option<CGameEvent> {
         let was_raining = self.raining;
 
         self.clear_weather_time = clear_time;
@@ -68,18 +68,22 @@ impl Weather {
         self.raining = raining;
         self.thundering = thundering;
 
-        if was_raining != raining {
-            if was_raining {
-                world.broadcast_packet_all(&CGameEvent::new(GameEvent::EndRaining, 0.0));
-            } else {
-                world.broadcast_packet_all(&CGameEvent::new(GameEvent::BeginRaining, 0.0));
-            }
-        }
+        (was_raining != raining).then(|| {
+            CGameEvent::new(
+                if raining {
+                    GameEvent::BeginRaining
+                } else {
+                    GameEvent::EndRaining
+                },
+                0.0,
+            )
+        })
     }
 
-    pub fn tick_weather(&mut self, world: &World) {
+    /// Returns rain and thunder level packets in broadcast order.
+    pub fn tick_weather(&mut self, world: &World) -> [Option<CGameEvent>; 2] {
         if !world.can_have_weather() {
-            return;
+            return [None, None];
         }
         if self.should_advance_cycle(world) {
             self.advance_weather_cycle();
@@ -101,20 +105,12 @@ impl Weather {
             self.thunder_level = (self.thunder_level - WEATHER_TRANSITION_SPEED).max(0.0);
         }
 
-        // Broadcast level changes if needed
-        if (self.old_rain_level - self.rain_level).abs() > f32::EPSILON {
-            world.broadcast_packet_all(&CGameEvent::new(
-                GameEvent::RainLevelChange,
-                self.rain_level,
-            ));
-        }
-
-        if (self.old_thunder_level - self.thunder_level).abs() > f32::EPSILON {
-            world.broadcast_packet_all(&CGameEvent::new(
-                GameEvent::ThunderLevelChange,
-                self.thunder_level,
-            ));
-        }
+        [
+            ((self.old_rain_level - self.rain_level).abs() > f32::EPSILON)
+                .then(|| CGameEvent::new(GameEvent::RainLevelChange, self.rain_level)),
+            ((self.old_thunder_level - self.thunder_level).abs() > f32::EPSILON)
+                .then(|| CGameEvent::new(GameEvent::ThunderLevelChange, self.thunder_level)),
+        ]
     }
 
     pub(super) fn should_advance_cycle(&self, world: &World) -> bool {
@@ -122,7 +118,6 @@ impl Weather {
     }
 
     fn advance_weather_cycle(&mut self) {
-        // Removed async since there are no await calls
         if self.clear_weather_time > 0 {
             self.clear_weather_time -= 1;
             self.thunder_time = i32::from(!self.thundering);
@@ -157,8 +152,8 @@ impl Weather {
         }
     }
 
-    pub fn reset_weather_cycle(&mut self, world: &World) {
-        self.set_weather_parameters(world, 0, 0, false, false);
+    pub fn reset_weather_cycle(&mut self) -> Option<CGameEvent> {
+        self.set_weather_parameters(0, 0, false, false)
     }
 }
 
@@ -184,14 +179,82 @@ mod tests {
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
     use super::Weather;
-    use crate::entity::ai::test_support::world;
+    use crate::{
+        entity::ai::test_support::{java_sound_recipient, server, world},
+        plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::{dimension::Dimension, packet::clientbound::play::GAME_EVENT};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct ChangeTimeOnWeatherPacket {
+        called: AtomicBool,
+        weather_locked: AtomicBool,
+        completed: tokio::sync::Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for ChangeTimeOnWeatherPacket {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id != GAME_EVENT.0 {
+                    return;
+                }
+                let world = event.player.world();
+                if world.weather.try_lock().is_err() {
+                    self.weather_locked.store(true, Ordering::Relaxed);
+                    return;
+                }
+                world.set_time_of_day(6000);
+                self.called.store(true, Ordering::Relaxed);
+                self.completed.notify_one();
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weather_packet_callbacks_can_change_world_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (_player, _peer) = java_sound_recipient(&server, &world, "WeatherTest")?;
+        world.set_raining(true);
+        let listener = Arc::new(ChangeTimeOnWeatherPacket {
+            called: AtomicBool::new(false),
+            weather_locked: AtomicBool::new(false),
+            completed: tokio::sync::Notify::new(),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        world.tick_environment();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            listener.completed.notified(),
+        )
+        .await?;
+        assert!(!listener.weather_locked.load(Ordering::Relaxed));
+        assert!(listener.called.load(Ordering::Relaxed));
+        assert_eq!(world.get_time_of_day(), 6000);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn countdowns_follow_advance_weather_rule() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         let mut weather = Weather::new();
-        weather.set_weather_parameters(&world, 0, 2, true, true);
+        weather.set_weather_parameters(0, 2, true, true);
 
         world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(false));
         weather.tick_weather(&world);

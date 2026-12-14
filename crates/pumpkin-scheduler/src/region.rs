@@ -177,6 +177,7 @@ impl Drop for RegionInvocationGuard {
 /// Identifies the active region operation when callbacks move between workers.
 ///
 /// It carries no state borrow. State access checks that the operation is still active.
+///
 /// Cloning the context does not keep the operation alive; work that outlives its caller
 /// must hold a `RegionInvocationGuard` until it finishes.
 #[derive(Clone, Debug)]
@@ -417,6 +418,7 @@ impl RegionContext {
     }
 
     /// Serializes a synchronous step with the other callbacks of this operation.
+    ///
     /// The operation's reservation remains held between steps.
     /// This prevents related callbacks on different workers from mutating live state
     /// concurrently even though they share the same ownership reservation.
@@ -438,6 +440,7 @@ impl RegionContext {
     }
 
     /// Lets a synchronous plugin callback reenter while its caller is suspended.
+    ///
     /// No live state borrow may cross this boundary.
     /// The execution gate is released during the callback, but region reservations stay
     /// held so unrelated operations cannot take over the state before the caller resumes.
@@ -553,6 +556,7 @@ impl Drop for BytePermit {
 /// Coordinates exclusive access to one region's state.
 ///
 /// A region owner allows one independent operation at a time. Plugin callbacks reuse
+///
 /// the calling operation's access, which stays active across awaits. Waiting for another
 /// operation to finish does not occupy a simulation worker.
 /// `step_in` locks `S` for a short state change. `invoke` and the `run*` helpers also make
@@ -651,6 +655,7 @@ impl<S: Send + 'static> RegionOwner<S> {
     }
 
     /// Counts completed root reservations, including their retained callbacks.
+    ///
     /// Unlike the state revision, this also changes when an operation mutates live objects
     /// outside `S`. Tick plans use it to detect work that ran while they waited for a region.
     #[must_use]
@@ -818,6 +823,7 @@ impl<S: Send + 'static> RegionOwner<S> {
     }
 
     /// Reserves a group for asynchronous work without occupying a CPU worker.
+    ///
     /// Owners are acquired in a consistent order, and nested dependencies are checked for
     /// cycles. The caller must include every owner its operation can access.
     pub async fn run_group<T, F, Fut>(mut owners: Vec<Self>, work: F) -> Result<T, SchedulerError>
@@ -1205,6 +1211,7 @@ impl<S: Send + 'static> RegionScheduler<S> {
     /// Queues an operation that keeps the region locked until it finishes, including across awaits.
     ///
     /// Unrelated operations wait. Plugin callbacks use the calling operation's context
+    ///
     /// for short state changes. Calls back into that operation reuse its region access;
     /// requests that would make two independent operations wait on each other return an error.
     pub fn submit_owned<T, F, Fut>(

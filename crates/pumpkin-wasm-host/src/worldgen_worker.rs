@@ -123,6 +123,7 @@ enum ErasedTarget {
 /// the worker's store, which only holds `'static + Send` values.
 ///
 /// They are built in `invoke_phase` / `invoke_features` on the chunk generation thread and only
+///
 /// read during that synchronous call. `ScopedChunkGuard` takes them out of the store before the
 /// call returns, so no pointer outlives the borrow it came from or leaves that thread.
 struct ErasedBorrows {

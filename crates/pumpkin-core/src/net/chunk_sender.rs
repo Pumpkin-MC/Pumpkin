@@ -505,7 +505,7 @@ impl ChunkSender {
             chunks: candidates,
             loaded_chunks: level.loaded_chunks.clone(),
             biome_zoom_seed: level.biome_zoom_seed(),
-            has_skylight: level.world_gen.load().dimension().has_skylight,
+            has_skylight: level.world_gen().dimension().has_skylight,
             epoch_snapshot: epoch,
             target_version: version,
         })

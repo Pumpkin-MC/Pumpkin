@@ -540,7 +540,7 @@ mod tests {
         linker.root().func_wrap_concurrent("host", move |_, ()| {
             let host_handle = Arc::clone(&host_handle);
             Box::pin(async move {
-                let store: &super::StoreHandle<TestHostState, LegacySyncReentry> =
+                let store: &super::StoreHandle<TestHostState, ReentryPolicy> =
                     host_handle.get().expect("installed host store handle");
                 store
                     .in_active_context(async {

@@ -23,6 +23,11 @@ pub type PluginUnloadFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), LoaderError>> + Send + 'a>>;
 
 pub trait PluginLoader: Send + Sync {
+    /// This loader checks region access for guest gameplay calls.
+    fn supports_region_ownership(&self) -> bool {
+        false
+    }
+
     /// Load a plugin from the specified path
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a>;
 

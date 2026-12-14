@@ -27,8 +27,9 @@ pub async fn run_bot_tests(
     let chunk = player.get_entity().chunk_pos.load();
     // The bot's movement can finish before the fixture chunk loads, and mobs only tick in loaded chunks.
     player.world().level.get_or_fetch_chunk(chunk, |_| ()).await;
-    peaceful_despawn::run_peaceful_despawn_test(server, &bot1, summary_lines)?;
-    peaceful_despawn::run_mid_tick_difficulty_test(server, &bot1, summary_lines)?;
+    peaceful_despawn::run_peaceful_despawn_test(server, &bot1, summary_lines).await?;
+    peaceful_despawn::run_mid_tick_difficulty_test(server, &bot1, summary_lines).await?;
+    peaceful_despawn::run_late_peaceful_wither_test(server, &bot1, summary_lines).await?;
 
     attack_event::run_attack_event_test(server, &mut bot1, summary_lines).await?;
     world_border::run_world_border_test(server, &mut bot1, summary_lines).await?;

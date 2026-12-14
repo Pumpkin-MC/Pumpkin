@@ -35,7 +35,7 @@ pub struct WorldGenerationCache {
 impl WorldGenerationCache {
     #[must_use]
     pub fn new(world: Arc<World>, pos: &BlockPos) -> Self {
-        let generator = world.level.world_gen.load();
+        let generator = world.level.world_gen();
         let center = ProtoChunk::new(pos.0.x >> 4, pos.0.z >> 4, &generator);
         Self {
             world,

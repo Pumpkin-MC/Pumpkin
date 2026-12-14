@@ -38,6 +38,7 @@ struct OriginState {
 }
 
 /// Wasmtime runs host imports outside the caller's future. Task groups preserve the
+///
 /// originating invocation when calls interleave. Without that context, a resumed import
 /// could inherit region access from a different invocation.
 #[derive(Clone, Default)]

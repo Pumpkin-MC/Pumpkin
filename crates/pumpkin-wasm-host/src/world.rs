@@ -1930,7 +1930,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let seed = world.level.seed.0;
         let vanilla = expected.generator.vanilla().cloned();
         let phases = convert_generator_phases(phases);
-        in_active_context(
+        Box::pin(in_active_context(
             accessor,
             world.level.prepare_world_gen_update(
                 Some(expected.revision),
@@ -1952,7 +1952,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                     Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), ()))
                 },
             ),
-        )
+        ))
         .await
     }
 
@@ -1977,7 +1977,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let phases = convert_overlay_phases(phases);
         let check_owner = owner.clone();
         let check_server = server.clone();
-        let id = in_active_context(
+        let id = Box::pin(in_active_context(
             accessor,
             world.level.prepare_world_gen_update(
                 None,
@@ -2005,7 +2005,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                     Ok((Arc::new(WorldGenerator::Hybrid(Box::new(next))), id))
                 },
             ),
-        )
+        ))
         .await?;
         // A plugin may be sealed between the registration check and publication.
         if let Ok(id) = id

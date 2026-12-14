@@ -1862,6 +1862,7 @@ impl EntityTracker {
     }
 
     pub fn update_all(&self, world: &World) {
+        let context = pumpkin_scheduler::RegionContext::current();
         let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
@@ -1880,10 +1881,8 @@ impl EntityTracker {
         let tracked_entities = self.tracking_snapshot(|_| true);
 
         let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
+        let update_position = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
+            pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
@@ -1900,7 +1899,21 @@ impl EntityTracker {
                     tracked.entity.get_player().map(|_| tracked.entity_id)
                 }
             })
-            .collect();
+        };
+        // Pairing can invoke plugins, so an admitted step stays on its calling worker.
+        let moved_player_ids: FxHashSet<i32> = if context.is_some() {
+            tracked_entities
+                .iter()
+                .zip(entity_moved.iter_mut())
+                .filter_map(update_position)
+                .collect()
+        } else {
+            tracked_entities
+                .par_iter()
+                .zip(entity_moved.par_iter_mut())
+                .filter_map(update_position)
+                .collect()
+        };
 
         if !moved_player_ids.is_empty() {
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
@@ -1908,23 +1921,40 @@ impl EntityTracker {
                 .copied()
                 .filter(|snap| moved_player_ids.contains(&snap.entity_id))
                 .collect();
-            tracked_entities
-                .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
+            let update_player = |(tracked, &moved): (&Arc<TrackedEntity>, &bool)| {
+                pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
                     if !moved {
                         tracked.update_players_from_snapshots(&moved_snapshots, false);
                     }
                 });
+            };
+            if context.is_some() {
+                tracked_entities
+                    .iter()
+                    .zip(entity_moved.iter())
+                    .for_each(update_player);
+            } else {
+                tracked_entities
+                    .par_iter()
+                    .zip(entity_moved.par_iter())
+                    .for_each(update_player);
+            }
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
-            if tracked.entity.get_player().is_none() {
-                tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
-            }
-        });
+        let send_changes = |tracked: &Arc<TrackedEntity>| {
+            pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
+                if tracked.entity.get_player().is_none() {
+                    tracked.send_changes(world);
+                } else if tracked.entity.get_entity().synched_data.is_dirty() {
+                    tracked.entity.get_entity().send_dirty_entity_data();
+                }
+            });
+        };
+        if context.is_some() {
+            tracked_entities.iter().for_each(send_changes);
+        } else {
+            tracked_entities.par_iter().for_each(send_changes);
+        }
     }
 }
 

@@ -33,7 +33,7 @@ impl CommandExecutor for WeatherExecutor {
         };
 
         let world = context.source.world();
-        let (message, return_val) = {
+        let result = world.level.coordinate_world_sync(|| {
             let mut weather = world
                 .weather
                 .lock()
@@ -44,8 +44,10 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=180_000));
 
-                    weather.set_weather_parameters(world, processed_duration, 0, false, false);
+                    let packet =
+                        weather.set_weather_parameters(processed_duration, 0, false, false);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_CLEAR,
                             translation::bedrock::COMMANDS_WEATHER_CLEAR,
@@ -58,8 +60,9 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=24_000));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, false);
+                    let packet = weather.set_weather_parameters(0, processed_duration, true, false);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_RAIN,
                             translation::bedrock::COMMANDS_WEATHER_RAIN,
@@ -72,8 +75,9 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(3600..=15_600));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, true);
+                    let packet = weather.set_weather_parameters(0, processed_duration, true, true);
                     (
+                        packet,
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_THUNDER,
                             translation::bedrock::COMMANDS_WEATHER_THUNDER,
@@ -83,8 +87,18 @@ impl CommandExecutor for WeatherExecutor {
                     )
                 }
             }
+        });
+        let (packet, message, return_val) = match result {
+            Ok(value) => value,
+            Err(err) => {
+                context.source.send_error(TextComponent::text(err));
+                return Ok(0);
+            }
         };
 
+        if let Some(packet) = packet {
+            world.broadcast_packet_all(&packet);
+        }
         context.source.send_feedback(message, true);
 
         Ok(return_val)

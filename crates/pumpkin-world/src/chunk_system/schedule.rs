@@ -1405,7 +1405,7 @@ impl GenerationSchedule {
                     self.queue.shrink_to_fit();
                     self.waiting_for_chunks.shrink_to_fit();
                     self.unload_chunks.shrink_to_fit();
-                    self.generation_pool.spawn_broadcast(|_| {
+                    self.generation_executor.spawn_broadcast(|| {
                         crate::generation::noise::router::density_volume::clear_density_buffers();
                     });
                 }

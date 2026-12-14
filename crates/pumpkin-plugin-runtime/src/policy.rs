@@ -12,6 +12,7 @@ pub trait StorePolicy: sealed::StorePolicy + Clone + Send + Sync + 'static {
 }
 
 /// Controls whether unrelated plugin calls can run while another call is waiting.
+///
 /// Calls back into the same operation keep the same call context, allowing synchronous reentry.
 /// When region scheduling is enabled, unrelated calls can progress while region locks protect game state.
 #[derive(Clone, Debug)]
@@ -32,6 +33,7 @@ impl ReentryPolicy {
     }
 
     /// Allows independent calls to continue while another is waiting. Callbacks keep the
+    ///
     /// call chain they started in. A single gate can deadlock if a call holding a region
     /// needs a plugin callback while another call waits for that region. Calls still access
     /// each mutable Store one at a time.

@@ -6,6 +6,7 @@ use crate::SchedulerError;
 
 impl<S: Send + 'static> RegionOwner<S> {
     /// Reserves both owners before a transfer starts. Opposing transfers acquire
+    ///
     /// reservations in the same order, without holding a worker or a state lock.
     /// Call this from outside an existing session; callbacks use its context instead.
     pub async fn begin_pair(
@@ -40,6 +41,7 @@ impl<S: Send + 'static> RegionOwner<S> {
 
 impl<S: Send + 'static> RegionSession<S> {
     /// Changes both states in one synchronous step after validating both revisions.
+    ///
     /// The closure must not await, call plugins, or acquire another owner. A panic
     /// invalidates both states because either one may have been partly modified.
     pub fn step_with<R>(

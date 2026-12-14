@@ -6,6 +6,7 @@ use crate::{
 /// A bounded task queue for shared world settings and generator updates.
 ///
 /// Each world polls its own queue. Only one task is polled at a time, but a task
+///
 /// awaiting a result lets other tasks run. CPU-heavy work runs on a separate pool.
 /// Gameplay operations use region locks and do not go through this queue.
 #[derive(Clone)]

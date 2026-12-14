@@ -676,6 +676,7 @@ fn active_plugin(
 /// before the work is spawned.
 ///
 /// Packet sends can synchronously invoke plugin handlers. Clone inputs through the accessor
+///
 /// first, then use this bridge so the Store is available to those callbacks. Any region
 /// locks stay held until the blocking operation finishes, even if its caller is cancelled.
 pub(crate) async fn run_blocking<R: Send + 'static>(
@@ -691,6 +692,7 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 /// Restores the calling plugin operation and its region access while awaiting host work.
 ///
 /// Use this when the operation can call plugins so callbacks keep the same operation identity.
+///
 /// The reentry depth is checked before the future is polled.
 /// Region context is restored for each poll, so a worker change cannot lose or inherit
 /// another invocation's ownership.

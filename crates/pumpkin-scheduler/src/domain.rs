@@ -28,6 +28,7 @@ domain_id!(ExternalDomainId);
 /// so completion order can differ from queue order.
 ///
 /// Pass owned inputs when sending work to another domain and return an owned result. Do not
+///
 /// carry borrowed game state or lock guards across the await. This scheduler routes Global,
 /// World, and Region tasks; callers must route Entity and External tasks.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -48,6 +49,7 @@ pub enum ExecutionDomain {
     Region(RegionDomainId),
 
     /// Identifies work for a player or entity that can move between regions. Callers must
+    ///
     /// route each operation through the entity's current region. Teleports, dimension changes,
     /// mounting, spawning, and despawning must update or clear the old region assignment before
     /// more work runs.

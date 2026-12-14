@@ -85,16 +85,19 @@ impl ArcWake for TaskSignal {
 /// A bounded queue of global tasks, polled by an executor supplied by the application.
 ///
 /// Tasks and wakeups are added to a FIFO queue. Each poll advances one task. If a task
+///
 /// returns `Pending`, the scheduler can poll another task until the first is woken. Duplicate
 /// wakeups are combined, including wakeups during a poll. Child tasks share the queue and its
 /// capacity with their parents, so a parent waiting for a child does not block it.
 ///
 /// Tasks can interleave, including unrelated call chains. Recheck state after each await and
+///
 /// do not hold domain locks or borrows across it. Run CPU-heavy work on the application's CPU
 /// executor. Turn budgets yield between polls and report slow polls, but cannot interrupt a poll
 /// that is already running.
 ///
 /// Capacity counts ready, running, and pending tasks. A full queue rejects new tasks immediately,
+///
 /// including child tasks, so callers must handle the error. The injected executor controls the
 /// driver's lifetime. Dropping it fails pending handles and stops new tasks; the queue does not
 /// drain gracefully.

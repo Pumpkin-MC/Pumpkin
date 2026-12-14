@@ -2213,7 +2213,22 @@ impl Entity {
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
-        self.world.store(world);
+        let previous = self.world.swap(world);
+        let current = self.world.load();
+        if previous.uuid != current.uuid {
+            previous.detach_region_member(self.region_member());
+        }
+        current
+            .regions()
+            .move_member(self.region_member(), || self.chunk_pos.load());
+    }
+
+    pub fn region_member(&self) -> pumpkin_world::region::RegionMember {
+        if self.entity_type == &EntityType::PLAYER {
+            pumpkin_world::region::RegionMember::Player(self.entity_id)
+        } else {
+            pumpkin_world::region::RegionMember::Entity(self.entity_id)
+        }
     }
 
     fn init_bedrock_flags(&self) {
@@ -2644,6 +2659,9 @@ impl Entity {
                         get_section_cord(new_block_pos.x),
                         get_section_cord(new_block_pos.z),
                     ));
+                    world
+                        .regions()
+                        .move_member(self.region_member(), || self.chunk_pos.load());
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -5403,11 +5421,7 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
+        source_world.unregister_entity(self);
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

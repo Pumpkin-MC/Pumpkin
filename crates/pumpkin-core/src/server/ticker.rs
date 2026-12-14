@@ -95,13 +95,19 @@ impl Ticker {
 
             if sprinting {
                 manager.start_sprint_tick_work();
-                server.tick();
+                if let Err(error) = server.runtime.block_on(server.tick()) {
+                    warn!("Server tick failed: {error}");
+                    server.stop_token.cancel();
+                    break 'ticker;
+                }
 
                 if manager.end_sprint_tick_work() {
                     manager.finish_tick_sprint(server);
                 }
-            } else {
-                server.tick();
+            } else if let Err(error) = server.runtime.block_on(server.tick()) {
+                warn!("Server tick failed: {error}");
+                server.stop_token.cancel();
+                break 'ticker;
             }
 
             if should_tick_game_tests {

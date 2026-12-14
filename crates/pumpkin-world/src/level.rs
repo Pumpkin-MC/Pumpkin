@@ -455,6 +455,7 @@ impl Level {
     }
 
     /// Limits queued compilation work, then applies the result on the world's scheduler.
+    ///
     /// Cancelling the caller does not free a compilation slot until the worker finishes.
     /// Unloading or a changed configuration can prevent the result from being applied.
     pub async fn prepare_world_gen_update<P: Send + 'static, T: Send + 'static>(

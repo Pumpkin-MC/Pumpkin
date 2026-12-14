@@ -192,6 +192,7 @@ where
 }
 
 /// Runs the callback while holding the entity's current region. Fails if the entity is removed.
+///
 /// If the entity changes regions while this call waits, it returns an error. Call it again
 /// to lock the entity's new region.
 pub async fn run_entity_task<F, Fut>(entity: &crate::Entity, handler: F) -> Result<(), String>
