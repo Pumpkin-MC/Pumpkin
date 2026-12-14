@@ -2,7 +2,7 @@
 
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
-use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EquipmentSlot};
+use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::item_stack::ItemStack;
 
 use super::LivingEntity;
@@ -30,18 +30,15 @@ impl LivingEntity {
         &self,
         equipment: &[(EquipmentSlot, ItemStack)],
     ) {
-        let mut touched = Vec::new();
         for (slot, stack) in equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
+            self.apply_equipment_slot_attribute_modifiers(slot, stack);
         }
     }
 
     /// Re-applies modifiers from every currently equipped stack without notifying clients.
     pub fn apply_current_equipment_attribute_modifiers(&self) {
-        let equipment = self.snapshot_equipped_stacks();
-        let mut touched = Vec::new();
-        for (slot, stack) in &equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
+        for (slot, stack) in &self.snapshot_equipped_stacks() {
+            self.apply_equipment_slot_attribute_modifiers(slot, stack);
         }
     }
 
@@ -62,12 +59,8 @@ impl LivingEntity {
             .collect()
     }
 
-    fn apply_equipment_slot_attribute_modifiers(
-        &self,
-        slot: &EquipmentSlot,
-        stack: &ItemStack,
-        touched: &mut Vec<Attributes>,
-    ) {
+    /// Vanilla `ItemStack.forEachModifier`: the item's own modifiers, then its enchantments'.
+    fn apply_equipment_slot_attribute_modifiers(&self, slot: &EquipmentSlot, stack: &ItemStack) {
         let previous = {
             let mut map = self
                 .equipment_attribute_modifier_ids
@@ -79,23 +72,23 @@ impl LivingEntity {
         let mut applied = Vec::new();
         for (attr_id, modifier_id) in previous {
             if let Some(attr) = attributes_by_id(attr_id) {
-                if self.remove_attribute_modifier(
+                if !self.remove_attribute_modifier(
                     attr,
                     &modifier_id,
                     AttributeCause::Item(AttributeItemCause::Equipment),
-                ) {
-                    push_unique_attribute(touched, attr);
-                } else if self.get_attribute_modifier(attr, &modifier_id).is_some() {
+                ) && self.get_attribute_modifier(attr, &modifier_id).is_some()
+                {
                     applied.push((attr_id, modifier_id));
                 }
             }
         }
 
-        let modifiers = if stack.is_empty() {
-            None
-        } else {
-            stack.get_data_component::<AttributeModifiersImpl>()
-        };
+        // A broken item gives nothing.
+        if stack.is_empty() || stack.is_broken() {
+            self.track_equipment_modifiers(slot, applied);
+            return;
+        }
+        let modifiers = stack.get_data_component::<AttributeModifiersImpl>();
         for item_mod in modifiers.iter().flat_map(|m| m.attribute_modifiers.iter()) {
             if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
                 continue;
@@ -112,16 +105,45 @@ impl LivingEntity {
                 AttributeCause::Item(AttributeItemCause::Equipment),
             ) {
                 applied.push((item_mod.r#type.id, item_mod.id.to_string()));
-                push_unique_attribute(touched, item_mod.r#type);
             }
         }
 
+        // Vanilla `EnchantmentAttributeEffect`: one modifier per slot, id suffixed with it.
+        let enchantments = stack.get_data_component::<EnchantmentsImpl>();
+        for (enchantment, level) in enchantments.iter().flat_map(|e| e.enchantment.iter()) {
+            if !enchantment
+                .slots
+                .iter()
+                .any(|enchantment_slot| attribute_modifier_slot_matches(enchantment_slot, slot))
+            {
+                continue;
+            }
+            for effect in enchantment.effects.attributes {
+                let id = format!("{}/{}", effect.id, slot.to_name());
+                let modifier = Modifier {
+                    id: id.clone(),
+                    amount: f64::from(effect.amount.calculate(*level)),
+                    operation: ModifierOperation::from(effect.operation),
+                };
+                if self.add_attribute_modifier(
+                    effect.attribute,
+                    modifier,
+                    AttributeCause::Item(AttributeItemCause::Enchantment),
+                ) {
+                    applied.push((effect.attribute.id, id));
+                }
+            }
+        }
+
+        self.track_equipment_modifiers(slot, applied);
+    }
+
+    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<(u8, String)>) {
         if !applied.is_empty() {
-            let mut map = self
-                .equipment_attribute_modifier_ids
+            self.equipment_attribute_modifier_ids
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(slot.clone(), applied);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(slot.clone(), applied);
         }
     }
 
@@ -172,9 +194,32 @@ impl LivingEntity {
             .iter_mut()
             .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
             .collect();
+        for &attribute in &updated {
+            self.on_attribute_updated(caller, attribute);
+        }
         if let Some(mob) = caller.get_mob() {
             for attribute in updated {
                 mob.get_mob_entity().on_attribute_updated(attribute);
+            }
+        }
+    }
+
+    /// Vanilla `LivingEntity.onAttributeUpdated`: keeps health and absorption within their new
+    /// maximum. Scale is handled by `update_scale` every tick.
+    fn on_attribute_updated(&self, caller: &dyn EntityBase, attribute: u8) {
+        if attribute == Attributes::MAX_HEALTH.id {
+            let max_health = self.get_max_health();
+            if self.health.load() > max_health {
+                if let Some(player) = caller.get_player() {
+                    player.set_health(max_health);
+                } else {
+                    self.set_health(max_health);
+                }
+            }
+        } else if attribute == Attributes::MAX_ABSORPTION.id {
+            let max_absorption = self.get_max_absorption();
+            if self.absorption.load() > max_absorption {
+                self.set_absorption(max_absorption);
             }
         }
     }
@@ -220,11 +265,7 @@ impl LivingEntity {
 
     /// Drops every modifier and restores the entity type's base value.
     pub fn reset_attribute(&self, attribute: &Attributes) {
-        self.attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&attribute.id);
-        let base = self.get_attribute_base(attribute);
+        let base = self.default_attribute_base(attribute);
         self.attributes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -278,8 +319,12 @@ impl LivingEntity {
         if let Some(instance) = map.get(&attribute.id) {
             return instance.base_value;
         }
+        drop(map);
+        self.default_attribute_base(attribute)
+    }
 
-        // Fall back to registry base value if no local instance exists
+    /// The entity type's base value for `attribute`, or the attribute's own default.
+    pub fn default_attribute_base(&self, attribute: &Attributes) -> f64 {
         self.entity
             .entity_type
             .attributes
@@ -524,11 +569,6 @@ pub fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
     Attributes::ALL.iter().find(|attr| attr.id == id)
 }
 
-fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
-    if !touched.iter().any(|existing| existing.id == attr.id) {
-        touched.push(attr.clone());
-    }
-}
 
 pub const fn attribute_modifier_slot_matches(
     modifier_slot: &AttributeModifierSlot,

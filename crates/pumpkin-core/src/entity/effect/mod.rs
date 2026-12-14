@@ -1,4 +1,5 @@
 pub mod absorption;
+pub mod bad_omen;
 pub mod freezing;
 pub mod heal_or_harm;
 pub mod hunger;
@@ -74,6 +75,7 @@ pub static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
 pub static FREEZING: freezing::FreezingMobEffect = freezing::FreezingMobEffect;
 pub static HUNGER: hunger::HungerMobEffect = hunger::HungerMobEffect;
 pub static SATURATION: saturation::SaturationMobEffect = saturation::SaturationMobEffect;
+pub static BAD_OMEN: bad_omen::BadOmenMobEffect = bad_omen::BadOmenMobEffect;
 pub static RAID_OMEN: raid_omen::RaidOmenMobEffect = raid_omen::RaidOmenMobEffect;
 pub static INFESTED: infested::InfestedMobEffect = infested::InfestedMobEffect;
 pub static OOZING: oozing::OozingMobEffect = oozing::OozingMobEffect;
@@ -91,6 +93,7 @@ static MOB_EFFECTS: &[(&StatusEffect, &dyn MobEffect)] = &[
     (&StatusEffect::FREEZING, &FREEZING),
     (&StatusEffect::HUNGER, &HUNGER),
     (&StatusEffect::SATURATION, &SATURATION),
+    (&StatusEffect::BAD_OMEN, &BAD_OMEN),
     (&StatusEffect::RAID_OMEN, &RAID_OMEN),
     (&StatusEffect::INFESTED, &INFESTED),
     (&StatusEffect::OOZING, &OOZING),

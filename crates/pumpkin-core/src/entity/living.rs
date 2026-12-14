@@ -4394,12 +4394,17 @@ impl LivingEntity {
             .is_some()
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            // A player drinker is both source and owner, so harming deals indirect magic.
+            let drinker = caller.get_player().map(|_| EffectSource {
+                direct: caller,
+                owner: Some(caller),
+            });
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
-                1.0,
+                crate::item::potion::PotionContents::duration_scale(item),
                 crate::item::potion::PotionApplicationSource::Drink,
-                None,
+                drinker,
                 None,
             );
         }

@@ -192,7 +192,8 @@ impl CommandExecutor for BaseResetExecutor {
             ));
         }
 
-        let default_val = attribute.default_value;
+        // Vanilla `AttributeMap.resetBaseValue`: the entity type's value, not the global one.
+        let default_val = living.default_attribute_base(&attribute);
         if !living.set_attribute_base(&attribute, default_val, AttributeCause::Command) {
             return Ok(0);
         }

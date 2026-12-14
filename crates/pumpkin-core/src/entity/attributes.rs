@@ -376,7 +376,7 @@ pub fn attribute_update_packets(
 
     let java = (!je_properties.is_empty())
         .then(|| JeUpdateAttributes::new(living.entity.entity_id.into(), je_properties));
-    let bedrock = (!be_attributes.is_empty()).then(|| BeUpdateAttributes {
+    let bedrock = (!be_attributes.is_empty()).then_some(BeUpdateAttributes {
         target_runtime_id: VarULong(living.entity.entity_id as u64),
         attribute_list: be_attributes,
         tick: VarULong(0),
