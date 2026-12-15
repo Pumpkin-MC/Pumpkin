@@ -234,10 +234,17 @@ where
 {
     async fn finish(
         context: ReentryContext,
+        reentry: Arc<ReentryState>,
         result: oneshot::Sender<wasmtime::Result<R>>,
         future: impl Future<Output = wasmtime::Result<R>>,
     ) -> wasmtime::Result<()> {
-        match scope(context, future).await {
+        // Registered like any guest call, so imports polled by the driver find this chain.
+        let output = scope(context, async move {
+            let _active_context = reentry.enter_active_context(context);
+            future.await
+        })
+        .await;
+        match output {
             Ok(value) => {
                 let _ = result.send(Ok(value));
                 Ok(())
@@ -269,9 +276,9 @@ where
             accessor,
             Arc::new(GuestCallFailure::default()),
             admission,
-            reentry,
+            Arc::clone(&reentry),
         ));
-        Box::pin(Self::finish(context, result, future))
+        Box::pin(Self::finish(context, reentry, result, future))
     }
 }
 

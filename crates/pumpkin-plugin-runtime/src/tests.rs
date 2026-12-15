@@ -778,20 +778,18 @@ fn nested_active_context_call(
     })
 }
 
-/// A synchronous host import that fires a blocking event into another
-/// plugin must join the active chain, not wait for a new root admission.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sync_host_import_into_another_store_joins_the_chain() {
+/// A guest whose synchronous `run` import fires a blocking event into `other` and fails
+/// if that event waits for a new root admission instead of joining the chain.
+async fn sync_import_into(
+    policy: &LegacySyncReentry,
+    other: &TestStore,
+    calls: &Arc<AtomicUsize>,
+) -> (TestStore, wasmtime::component::TypedFunc<(), ()>) {
     let engine = test_engine();
     let component = Component::new(&engine, host_call_component(false)).expect("test component");
-
-    let policy = LegacySyncReentry::new();
-    let other = legacy_store(test_store(), &policy).await;
-    let other_calls = Arc::new(AtomicUsize::new(0));
-
     let mut linker = Linker::<TestHostState>::new(&engine);
     let other_for_host = other.clone();
-    let calls_for_host = Arc::clone(&other_calls);
+    let calls_for_host = Arc::clone(calls);
     linker
         .root()
         .func_wrap("host", move |_store, ()| {
@@ -822,7 +820,17 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
     let run = instance
         .get_typed_func::<(), ()>(&mut store, "run")
         .expect("run export");
-    let driver = legacy_store(store, &policy).await;
+    (legacy_store(store, policy).await, run)
+}
+
+/// A synchronous host import that fires a blocking event into another
+/// plugin must join the active chain, not wait for a new root admission.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_host_import_into_another_store_joins_the_chain() {
+    let policy = LegacySyncReentry::new();
+    let other = legacy_store(test_store(), &policy).await;
+    let other_calls = Arc::new(AtomicUsize::new(0));
+    let (driver, run) = sync_import_into(&policy, &other, &other_calls).await;
 
     timeout(
         Duration::from_secs(2),
@@ -845,6 +853,29 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
             .await
             .expect("shut down test store");
     }
+}
+
+/// The unload call holds the admission like any root, so its imports join its chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_host_import_during_shutdown_joins_the_chain() {
+    let policy = LegacySyncReentry::new();
+    let other = legacy_store(test_store(), &policy).await;
+    let other_calls = Arc::new(AtomicUsize::new(0));
+    let (driver, run) = sync_import_into(&policy, &other, &other_calls).await;
+
+    timeout(
+        Duration::from_secs(2),
+        driver.shutdown(move |mut context| Box::pin(async move { context.call(run, ()).await })),
+    )
+    .await
+    .expect("sync host import during shutdown deadlocked")
+    .expect("sync host import during shutdown failed");
+    assert_eq!(other_calls.load(Ordering::SeqCst), 1);
+
+    other
+        .shutdown(|_| Box::pin(async move { Ok(()) }))
+        .await
+        .expect("shut down test store");
 }
 
 /// A native import from a native export runs one level below the export's guest call.
