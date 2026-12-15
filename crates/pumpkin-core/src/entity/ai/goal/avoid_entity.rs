@@ -293,7 +293,6 @@ mod tests {
     use crate::entity::mob::creeper::CreeperEntity;
     use crate::entity::mob::skeleton::SkeletonEntityBase;
     use crate::entity::mob::spider::SpiderEntity;
-    use crate::entity::passive::ocelot::OcelotEntity;
     use crate::entity::passive::wolf::WolfEntity;
     use crate::entity::{Entity, EntityBase};
     use pumpkin_data::Block;
@@ -349,6 +348,15 @@ mod tests {
 
     #[tokio::test]
     async fn creeper_retries_fleeing_a_spawned_ocelot_within_two_ticks() -> TestResult {
+        check_creeper_flee_retry(&EntityType::OCELOT).await
+    }
+
+    #[tokio::test]
+    async fn creeper_retries_fleeing_a_spawned_cat_within_two_ticks() -> TestResult {
+        check_creeper_flee_retry(&EntityType::CAT).await
+    }
+
+    async fn check_creeper_flee_retry(threat_type: &'static EntityType) -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         stone_floor(&world);
@@ -364,13 +372,14 @@ mod tests {
             .store(true, Ordering::Relaxed);
         world.spawn_entity(creeper.clone());
 
-        let ocelot = OcelotEntity::new(Entity::new(
-            world.clone(),
+        let threat = crate::entity::r#type::from_type(
+            threat_type,
             Vector3::new(2.5, 64.0, 0.5),
-            &EntityType::OCELOT,
-        ));
-        ocelot.get_entity().on_ground.store(true, Ordering::Relaxed);
-        world.spawn_entity(ocelot);
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        threat.get_entity().on_ground.store(true, Ordering::Relaxed);
+        world.spawn_entity(threat);
 
         let goals = &creeper.mob_entity.goals_selector;
         // Keep wandering from installing a route after the first failed flee attempt.
