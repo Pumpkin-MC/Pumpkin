@@ -307,6 +307,7 @@ pub struct World {
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     pub level_info: Arc<ArcSwap<LevelData>>,
+    pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
     /// A map of active entities within the world, keyed by their unique UUID.
@@ -528,6 +529,7 @@ impl World {
             uuid: Uuid::new_v4(),
             level,
             level_info,
+            metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
@@ -4574,7 +4576,9 @@ impl World {
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
         chunker::update_position(player);
-        self.send_center_chunk(player).await;
+        if !self.send_center_chunk(player).await {
+            return;
+        }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport(position, yaw, pitch);
@@ -5136,6 +5140,9 @@ impl World {
 
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
+                        if !destination.can_enter_chunk(player, position).await {
+                            return;
+                        }
                         debug!(
                             "Cross-dimension respawn: {} -> {}",
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
@@ -5176,6 +5183,10 @@ impl World {
             || (self.clone(), position, yaw, pitch),
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
+
+        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+            return;
+        }
 
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
@@ -5279,7 +5290,9 @@ impl World {
 
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
-        target_world.send_center_chunk(player).await;
+        if !target_world.send_center_chunk(player).await {
+            return;
+        }
 
         // Send teleport packet after at least the center chunk was delivered
         player.request_teleport(position, yaw, pitch);
@@ -5968,17 +5981,34 @@ impl World {
         );
     }
 
+    // A kick can be cancelled, so check the destination before detaching from the old world.
+    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            || self
+                .level
+                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
+                .await
+                .is_some()
+    }
+
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) {
+    pub async fn send_center_chunk(&self, player: &Player) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return;
+            return true;
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let chunk = self
+        let Some(chunk) = self
             .level
-            .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
-            .await;
+            .try_get_or_fetch_chunk(center_chunk, Arc::clone)
+            .await
+        else {
+            player.kick(
+                crate::net::DisconnectReason::Kicked,
+                &TextComponent::text("Could not load the destination chunk."),
+            );
+            return false;
+        };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         if java_client
@@ -5997,6 +6027,7 @@ impl World {
                 sender.mark_sent_out_of_band(center_chunk);
             }
         }
+        true
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
