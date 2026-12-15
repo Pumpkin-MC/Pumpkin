@@ -1,11 +1,13 @@
 use pumpkin_data::{BlockState, game_event::GameEvent};
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
     vector3::Vector3,
 };
+use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::generation::section_coords::section_to_block;
-use std::sync::Arc;
+use std::sync::{Arc, Weak, atomic::Ordering};
 
 pub use super::vibration::is_occluded as is_vibration_occluded;
 use super::{World, entity_islands};
@@ -105,6 +107,33 @@ pub fn notified_area(position: Vector3<f64>, radius: i32) -> BoundingBox {
 }
 
 impl World {
+    // Saved entries remain in the chunk after promotion. Cache only the latest snapshots
+    // in a small neighbourhood per thread. A collision simply repeats the lazy lookup.
+    fn prepare_event_listeners(&self, pos: Vector2<i32>) -> bool {
+        thread_local! {
+            static PROMOTED: std::cell::RefCell<[(Weak<ChunkData>, u64); 16]> =
+                const { std::cell::RefCell::new([const { (Weak::new(), 0) }; 16]) };
+        }
+        let slot = ((pos.x & 3) + 4 * (pos.y & 3)) as usize;
+        let Some(snapshot) = self.level.read_chunk_sync(&pos, |chunk| {
+            let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
+            let seen = PROMOTED.with_borrow(|entries| {
+                let (previous, version) = &entries[slot];
+                *version == revision && std::ptr::eq(previous.as_ptr(), Arc::as_ptr(chunk))
+            });
+            (!seen).then(|| (Arc::downgrade(chunk), revision))
+        }) else {
+            return false;
+        };
+        if let Some(snapshot) = snapshot {
+            // Callbacks can write new NBT or unload the chunk. Only remember the revision
+            // we actually inspected, and release all guards before promotion.
+            self.migrate_pending_block_entities(pos);
+            PROMOTED.with_borrow_mut(|entries| entries[slot] = snapshot);
+        }
+        true
+    }
+
     pub(super) fn post_game_event(
         &self,
         event: GameEvent,
@@ -117,11 +146,10 @@ impl World {
         let area = notified_area(position, radius);
         for x in section_min.x..=section_max.x {
             for z in section_min.z..=section_max.z {
-                let chunk = pumpkin_util::math::vector2::Vector2::new(x, z);
-                if !self.level.is_chunk_loaded(&chunk) {
+                let chunk = Vector2::new(x, z);
+                if !self.prepare_event_listeners(chunk) {
                     continue;
                 }
-                self.migrate_pending_block_entities(chunk);
                 let listeners: Vec<_> =
                     self.block_entities
                         .get(&chunk)

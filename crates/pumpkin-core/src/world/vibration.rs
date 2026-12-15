@@ -138,7 +138,9 @@ impl VibrationData {
             && self
                 .candidate
                 .as_ref()
-                .is_some_and(|(_, tick)| *tick < time)
+                // World age restarts at zero. A future selection belongs to the
+                // previous session, while this tick's window must remain open.
+                .is_some_and(|(_, tick)| *tick != time)
             && let Some((event, _)) = self.candidate.take()
         {
             self.delay = event.distance.floor() as i32;
@@ -151,8 +153,16 @@ impl VibrationData {
         };
         if self.reload_particle {
             let initial = event.distance.floor() as i32;
-            let alpha = 1.0 - f64::from(self.delay) / f64::from(initial);
-            if send_particle(event.pos.lerp(&destination, alpha), self.delay) {
+            // Zero-duration signals have no remaining particle path.
+            if initial == 0
+                || send_particle(
+                    event.pos.lerp(
+                        &destination,
+                        1.0 - f64::from(self.delay) / f64::from(initial),
+                    ),
+                    self.delay,
+                )
+            {
                 self.reload_particle = false;
             }
         }
@@ -395,6 +405,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sculk_sensor_restored_selector_observes_the_local_clock() {
+        let target = Vector3::new(0.5, 64.5, 0.5);
+        let offer = |distance| {
+            VibrationInfo::from_context(
+                GameEvent::Step,
+                target.add_raw(distance, 0.0, 0.0),
+                target,
+                &GameEventContext::new(None, None),
+            )
+        };
+        let mut data = VibrationData::default();
+        data.offer(offer(4.0), 72_000);
+        let saved = data.write_nbt();
+        let mut same_tick = VibrationData::read_nbt(&saved);
+        same_tick.offer(offer(2.0), 72_000);
+        assert!(!same_tick.tick(72_000, target, || true, |_, _| true));
+        assert!(same_tick.current.is_none());
+        assert!(!same_tick.tick(72_001, target, || true, |_, _| true));
+        assert_eq!(same_tick.delay, 1);
+
+        let mut restarted = VibrationData::read_nbt(&saved);
+        restarted.offer(offer(1.0), 0);
+        let mut sends = Vec::new();
+        assert!(!restarted.tick(
+            0,
+            target,
+            || true,
+            |_, delay| {
+                sends.push(delay);
+                true
+            }
+        ));
+        // Java sends the initial particle and then attempts the saved reload.
+        assert_eq!(sends, [4, 4]);
+        assert_eq!(restarted.delay, 3);
+        assert!(restarted.candidate.is_none());
+    }
+
+    #[test]
     fn sculk_sensor_zero_tick_reload_preserves_delivery() {
         let target = Vector3::new(0.5, 64.5, 0.5);
         let origin = Vector3::new(0.5, 64.75, 0.5);
@@ -413,6 +462,7 @@ mod tests {
         // Vanilla's zero-duration reload computes 0/0. No recipient is in range
         // of a non-finite position, but the original send still reaches them.
         let mut send = |pos: Vector3<f64>, delay| {
+            assert!(pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite());
             if pos.squared_distance_to_vec(&target)
                 < PARTICLE_SEND_DISTANCE * PARTICLE_SEND_DISTANCE
             {

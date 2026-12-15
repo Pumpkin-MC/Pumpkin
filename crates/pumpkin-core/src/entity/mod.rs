@@ -6396,6 +6396,10 @@ impl Entity {
         world
             .block_registry
             .on_landed_upon(block, &world, fall_distance, caller);
+        self.emit_hit_ground(caller, &world, state);
+    }
+
+    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
         let support = self
             .supporting_block_pos
             .load()

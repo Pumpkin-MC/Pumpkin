@@ -63,7 +63,12 @@ impl Goal for EmergeGoal {
         let entity = &mob.get_mob_entity().living_entity.entity;
         if entity.pose.load() == EntityPose::Emerging {
             entity.set_pose(EntityPose::Standing);
-            entity.data.store(0, Ordering::Relaxed);
+            if entity.pose.load() == EntityPose::Emerging {
+                // A plugin vetoed standing. Retry the exit on the next goal cycle.
+                self.emerge_ticks.store(1, Ordering::Relaxed);
+            } else {
+                entity.data.store(0, Ordering::Relaxed);
+            }
         }
     }
 
@@ -125,6 +130,9 @@ impl WardenEntity {
     pub fn emerge(&self) {
         let entity = &self.mob_entity.living_entity.entity;
         entity.set_pose(EntityPose::Emerging);
+        if entity.pose.load() != EntityPose::Emerging {
+            return;
+        }
         entity.data.store(1, Ordering::Relaxed);
         self.emerge_ticks.store(EMERGE_DURATION, Ordering::Relaxed);
         entity.world.load().play_sound_fine(
@@ -210,6 +218,81 @@ impl Mob for WardenEntity {
         );
         !level.contains_any_liquid(bounding_box)
             && level.world().is_unobstructed(entity)
-            && level.is_space_empty(bounding_box)
+            && level.is_space_empty(full_height_box)
+            && level
+                .world()
+                .no_entity_collision(Some(self), full_height_box)
+            && level.world().no_border_collision(self, full_height_box)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, entity::entity_pose_change::EntityPoseChangeEvent},
+        },
+        server::Server,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use std::sync::atomic::AtomicBool;
+
+    struct VetoOnce(AtomicBool);
+    impl EventRwHandler<EntityPoseChangeEvent> for VetoOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityPoseChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warden_emergence_data_follows_committed_pose() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let warden = WardenEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::WARDEN,
+        ));
+        let veto = Arc::new(VetoOnce(AtomicBool::new(true)));
+        server
+            .plugin_manager
+            .register_blocking(veto.clone(), EventPriority::Normal, None);
+        let entity = warden.get_entity();
+        let data = || entity.create_spawn_packet().data.0;
+        warden.emerge();
+        assert_eq!(entity.pose.load(), EntityPose::Standing);
+        assert_eq!(data(), 0);
+        assert_eq!(warden.emerge_ticks.load(Ordering::Relaxed), 0);
+        warden.emerge();
+        assert_eq!(entity.pose.load(), EntityPose::Emerging);
+        assert_eq!(data(), 1);
+        let mut goal = EmergeGoal {
+            emerge_ticks: warden.emerge_ticks.clone(),
+        };
+        warden.emerge_ticks.store(0, Ordering::Relaxed);
+        veto.0.store(true, Ordering::Relaxed);
+        goal.stop(warden.as_ref());
+        assert_eq!(entity.pose.load(), EntityPose::Emerging);
+        assert_eq!(data(), 1);
+        assert!(goal.can_start(warden.as_ref()));
+        goal.tick(warden.as_ref());
+        goal.stop(warden.as_ref());
+        assert_eq!(entity.pose.load(), EntityPose::Standing);
+        assert_eq!(data(), 0);
+        world.level.shutdown().await;
+        Ok(())
     }
 }

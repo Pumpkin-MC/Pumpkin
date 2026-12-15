@@ -298,7 +298,18 @@ mod tests {
         let props = || SculkSensorLikeProperties::from_state_id(world.get_block_state_id(&sensor));
         assert_eq!(props().sculk_sensor_phase, SculkSensorPhase::Inactive);
         assert!(!shrieking());
+        // A clean unload must let the very next event wake the saved listeners.
+        let chunk = world
+            .level
+            .read_chunk_sync(&sensor.chunk_position(), Arc::clone)
+            .ok_or("missing sensor chunk")?;
+        world.before_chunk_save(&chunk, false);
+        chunk.mark_dirty(false);
+        world.emit_game_event(GameEvent::Shriek.name(), source.to_centered_f64());
+        world.before_chunk_save(&chunk, true);
+        assert!(world.get_live_block_entity(&sensor).is_none());
         assert!(player.break_block(&world, &source));
+        assert!(world.get_live_block_entity(&sensor).is_some());
         let start = world.get_world_age();
         for elapsed in 1..=44 {
             world.tick(&server);
@@ -553,8 +564,65 @@ mod tests {
         );
         walk();
         assert_eq!(candidate().as_deref(), Some("minecraft:step"));
+        world.set_block_state(
+            &floor.add(1, 0, 0),
+            Block::LADDER.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
+        assert!(player.living_entity.should_prevent_fall_damage_in_area());
+        assert!(!player.living_entity.should_prevent_fall_damage());
         player.do_check_fall_damage(Vector3::new(0.0, -0.5, 0.0), true, false);
         assert_eq!(candidate().as_deref(), Some("minecraft:hit_ground"));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_checks_the_block_supporting_a_rail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::item::{ItemBehaviour, items::minecart::MinecartItem};
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "RailTester")?;
+        let sensor = BlockPos::new(4, 65, 4);
+        world.set_block_state(
+            &sensor,
+            Block::SCULK_SENSOR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for (z, support) in [(4, &Block::WHITE_WOOL), (6, &Block::STONE)] {
+            let rail = BlockPos::new(7, 65, z);
+            world.set_block_state(
+                &rail.down(),
+                support.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            world.set_block_state(&rail, Block::RAIL.default_state.id, BlockFlags::NOTIFY_ALL);
+            let mut cart = ItemStack::new(1, &Item::MINECART);
+            let result = MinecartItem.use_on_block(
+                &mut cart,
+                &player,
+                rail,
+                BlockDirection::Up,
+                Vector3::new(0.5, 0.0, 0.5),
+                &Block::RAIL,
+                &server,
+            );
+            assert!(matches!(
+                result,
+                crate::block::registry::BlockActionResult::Success
+            ));
+            let saved = world
+                .get_block_entity_nbt(&sensor)
+                .ok_or("missing sensor")?;
+            assert_eq!(
+                selected_event(&saved).and_then(|event| event.get_string("game_event")),
+                (support == &Block::STONE).then_some("minecraft:entity_place")
+            );
+        }
         world.level.shutdown().await;
         Ok(())
     }
@@ -711,6 +779,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sculk_sensor_self_damage_does_not_retain_the_victim()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let origin = Vector3::new(6.5, 64.5, 4.5);
+        let victim = Arc::new(PaintingEntity::new(Entity::new(
+            world.clone(),
+            origin,
+            &EntityType::PAINTING,
+        )));
+        world.spawn_entity(victim.clone());
+        assert!(victim.damage_with_context(
+            victim.as_ref(),
+            1.0,
+            DamageType::GENERIC,
+            None,
+            Some(victim.as_ref()),
+            Some(victim.as_ref())
+        ));
+        let removed = Arc::downgrade(&victim);
+        drop(victim);
+        assert!(
+            removed.upgrade().is_none(),
+            "self-damage retained its victim"
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_retains_direct_step_and_waits_for_neighbors()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -843,6 +943,7 @@ mod tests {
         pos: BlockPos,
         clicks: AtomicI32,
         replace: AtomicBool,
+        reload: AtomicBool,
     }
 
     impl EventRwHandler<BlockPhysicsEvent> for SensorObserver {
@@ -862,6 +963,12 @@ mod tests {
                 let mut props = SculkSensorLikeProperties::from_state_id(state);
                 let wet = props.sculk_sensor_phase == SculkSensorPhase::Active;
                 if wet != props.waterlogged {
+                    if self.reload.load(Ordering::Relaxed) {
+                        let nbt = event.world.get_block_entity_nbt(&self.pos).unwrap();
+                        event
+                            .world
+                            .add_block_entity(Arc::new(Sensor::<false>::from_nbt(&nbt, self.pos)));
+                    }
                     props.waterlogged = wet;
                     event.world.set_block_state(
                         &self.pos,
@@ -914,6 +1021,7 @@ mod tests {
             pos,
             clicks: AtomicI32::new(0),
             replace: AtomicBool::new(false),
+            reload: AtomicBool::new(false),
         });
         server
             .plugin_manager
@@ -965,6 +1073,22 @@ mod tests {
         world.tick(&server);
         assert!(!observer.replace.load(Ordering::Relaxed));
         assert_eq!(observer.clicks.load(Ordering::Relaxed), 1);
+        for _ in 0..40 {
+            world.tick(&server);
+        }
+        observer.reload.store(true, Ordering::Relaxed);
+        step();
+        world.tick(&server);
+        assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Active);
+        assert_eq!(observer.clicks.load(Ordering::Relaxed), 1);
+        for _ in 0..30 {
+            world.tick(&server);
+        }
+        assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Cooldown);
+        for _ in 0..10 {
+            world.tick(&server);
+        }
+        assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Inactive);
         world.level.shutdown().await;
         Ok(())
     }

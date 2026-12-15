@@ -743,6 +743,86 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shrieker_response_preserves_replacement_from_spawn_callback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+        };
+        struct Replace(BlockPos);
+        impl EventRwHandler<EntitySpawnEvent> for Replace {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    event.cancelled = true;
+                    event.world.set_block_state(
+                        &self.0,
+                        Block::SCULK_SENSOR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                    let mut data = NbtCompound::new();
+                    data.put_int("last_vibration_frequency", 11);
+                    event.world.add_block_entity(Arc::new(
+                        crate::block::entities::sculk_sensor::SculkSensorBlockEntity::from_nbt(
+                            &data, self.0,
+                        ),
+                    ));
+                })
+            }
+        }
+        let f = Fixture::new().await?;
+        f.player
+            .get_entity()
+            .set_pos(f.pos.to_centered_f64().add_raw(20.0, 0.0, 20.0));
+        for x in -5..=5 {
+            for z in -5..=5 {
+                f.world.set_block_state(
+                    &f.pos.add(x, -1, z),
+                    Block::STONE.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
+        }
+        let mut props = SculkShriekerLikeProperties::default(&Block::SCULK_SHRIEKER);
+        props.shrieking = true;
+        props.can_summon = true;
+        f.world.set_block_state(
+            &f.pos,
+            props.to_state_id(&Block::SCULK_SHRIEKER),
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut saved = NbtCompound::new();
+        saved.put_int("warning_level", 4);
+        f.world
+            .add_block_entity(Arc::new(SculkShriekerBlockEntity::from_nbt(&saved, f.pos)));
+        f.server.plugin_manager.register_blocking(
+            Arc::new(Replace(f.pos)),
+            EventPriority::Normal,
+            None,
+        );
+        f.world
+            .set_block_state(&f.pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        assert_eq!(f.world.get_block(&f.pos), &Block::SCULK_SENSOR);
+        let replacement = f
+            .world
+            .get_live_block_entity(&f.pos)
+            .ok_or("lost replacement")?;
+        assert_eq!(replacement.resource_location(), "minecraft:sculk_sensor");
+        assert_eq!(
+            f.world
+                .get_block_entity_nbt(&f.pos)
+                .unwrap()
+                .get_int("last_vibration_frequency"),
+            Some(11)
+        );
+        f.world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn removing_reloaded_active_shrieker_keeps_its_response()
     -> Result<(), Box<dyn std::error::Error>> {

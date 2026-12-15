@@ -46,6 +46,8 @@ fn kill_with_damage(
     let entity = source.get_entity();
     let world = entity.world.load_full();
     let context = GameEventContext::new(Some(source), None);
+    // The victim is already the event source. A strong self-reference would keep it alive.
+    let cause = cause.filter(|other| !std::ptr::eq(other.get_entity(), entity));
     let cause = GameEventContext::new(cause, None).captured_source;
     if entity.is_removed()
         || damage

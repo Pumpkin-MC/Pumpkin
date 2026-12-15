@@ -190,12 +190,12 @@ impl SculkSensorBlock {
                     .is_some_and(|current| std::ptr::eq(current, sensor))
             })
         };
-        let still_active = || {
+        let active_phase = || {
             let current = world.get_block_state_id(pos);
             current.to_block() == block
                 && sculk_sensor_phase(block, current) == SculkSensorPhase::Active
-                && installed()
         };
+        let still_active = || active_phase() && installed();
         if world
             .set_block_state_if(pos, active, BlockFlags::NOTIFY_ALL, |old| {
                 if old != state || !installed() {
@@ -207,16 +207,20 @@ impl SculkSensorBlock {
                 true
             })
             .is_none()
-            || !still_active()
+            || !active_phase()
         {
             return;
         }
+        // The timer belongs to the committed phase even if a callback reloaded its entity.
         let duration = if CALIBRATED {
             CALIBRATED_ACTIVE_TICKS
         } else {
             ACTIVE_TICKS
         };
         world.schedule_block_tick(block, *pos, duration, TickPriority::Normal);
+        if !installed() {
+            return;
+        }
         update_neighbors(world, pos, block);
         if !still_active() {
             return;
@@ -410,18 +414,20 @@ impl BlockBehaviour for SculkSensorBlock {
             return;
         }
         let current = world.get_block_state_id(pos);
-        if current.to_block() != args.block
-            || sculk_sensor_phase(args.block, current) != next
-            || original.is_some_and(|entity| {
-                !world
-                    .get_live_block_entity(pos)
-                    .is_some_and(|live| Arc::ptr_eq(&entity, &live))
-            })
-        {
+        if current.to_block() != args.block || sculk_sensor_phase(args.block, current) != next {
             return;
         }
         if next == SculkSensorPhase::Cooldown {
             world.schedule_block_tick(args.block, *pos, COOLDOWN_TICKS, TickPriority::Normal);
+        }
+        if original.is_some_and(|entity| {
+            !world
+                .get_live_block_entity(pos)
+                .is_some_and(|live| Arc::ptr_eq(&entity, &live))
+        }) {
+            return;
+        }
+        if next == SculkSensorPhase::Cooldown {
             update_neighbors(world, pos, args.block);
         } else if !world.get_block_state(pos).is_waterlogged() {
             click(world, pos, false);
