@@ -1,16 +1,9 @@
-use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
-    sync::{
-        Mutex,
-        atomic::{AtomicI64, Ordering},
-    },
-};
+use std::{cmp::Reverse, collections::BinaryHeap, sync::Mutex};
 
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::tick::{OrderedTick, ScheduledTick, saved_delay};
+use crate::tick::{OrderedTick, ScheduledTick};
 
 /// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`.
 ///
@@ -19,8 +12,6 @@ use crate::tick::{OrderedTick, ScheduledTick, saved_delay};
 /// until the chunk first ticks. Buffers keep their capacity when they drain.
 pub struct ChunkTickScheduler<T> {
     inner: Mutex<ChunkTickSchedulerInner<T>>,
-    /// Level tick of the last schedule or step, used to save delays.
-    now: AtomicI64,
 }
 
 struct ChunkTickSchedulerInner<T> {
@@ -28,6 +19,9 @@ struct ChunkTickSchedulerInner<T> {
     queued_ticks: FxHashSet<(BlockPos, T)>,
     /// Loaded ticks waiting for the level tick, vanilla `LevelChunkTicks.pendingTicks`.
     pending: Vec<ScheduledTick<T>>,
+    /// Level tick of the last schedule or step, used to save delays. Under the same lock
+    /// as the queue, so a save sees both from the same moment.
+    now: i64,
 }
 
 impl<T: Copy> ChunkTickSchedulerInner<T> {
@@ -59,8 +53,8 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     /// Moves the ticks due at `now` to `out`, in `(trigger, priority, sub_tick_order)` order.
     /// Returns whether ticks are left.
     pub fn step_tick(&self, now: i64, out: &mut Vec<OrderedTick<&'a T>>) -> bool {
-        self.now.store(now, Ordering::Relaxed);
         let mut inner = self.lock();
+        inner.now = now;
         // Vanilla `startTickingChunk` unpacks between ticks, before the clock advances.
         inner.unpack(now - 1);
         while inner
@@ -79,13 +73,14 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     /// Advances the save clock of a chunk that doesn't tick, without running anything.
     /// Returns whether ticks are left.
     pub fn advance_clock(&self, now: i64) -> bool {
-        self.now.store(now, Ordering::Relaxed);
-        !self.lock().queued_ticks.is_empty()
+        let mut inner = self.lock();
+        inner.now = now;
+        !inner.queued_ticks.is_empty()
     }
 
     pub fn schedule_tick(&self, tick: &ScheduledTick<&'a T>, now: i64, sub_tick_order: i64) {
-        self.now.fetch_max(now, Ordering::Relaxed);
         let mut inner = self.lock();
+        inner.now = inner.now.max(now);
         if inner.queued_ticks.insert((tick.position, tick.value)) {
             inner.queue.push(Reverse(OrderedTick {
                 trigger_tick: now + i64::from(tick.delay),
@@ -129,15 +124,15 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     /// ticks first, then the rest in schedule order.
     #[must_use]
     pub fn to_vec(&self) -> Vec<ScheduledTick<&'a T>> {
-        let now = self.now.load(Ordering::Relaxed);
         let inner = self.lock();
+        let now = inner.now;
         let mut ticks: Vec<_> = inner.queue.iter().map(|Reverse(tick)| tick).collect();
         ticks.sort_unstable_by_key(|tick| tick.sub_tick_order);
 
         let mut res = inner.pending.clone();
         res.extend(ticks.into_iter().map(|tick| ScheduledTick {
-            // Overdue ticks save as 0 and run right after loading.
-            delay: saved_delay((tick.trigger_tick - now).clamp(0, i64::from(u8::MAX)) as i32),
+            // Like vanilla `SavedTick`: negative when overdue, so the trigger order survives.
+            delay: (tick.trigger_tick - now).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
             priority: tick.priority,
             position: tick.position,
             value: tick.value,
@@ -171,8 +166,8 @@ impl<T> Default for ChunkTickScheduler<T> {
                 queue: BinaryHeap::new(),
                 queued_ticks: FxHashSet::default(),
                 pending: Vec::new(),
+                now: 0,
             }),
-            now: AtomicI64::new(0),
         }
     }
 }
@@ -189,7 +184,7 @@ mod tests {
         clippy::trivially_copy_pass_by_ref,
         reason = "the scheduler keys on static refs"
     )]
-    fn tick(x: i32, delay: u8, value: &'static u8) -> ScheduledTick<&'static u8> {
+    fn tick(x: i32, delay: i32, value: &'static u8) -> ScheduledTick<&'static u8> {
         ScheduledTick {
             delay,
             priority: TickPriority::Normal,

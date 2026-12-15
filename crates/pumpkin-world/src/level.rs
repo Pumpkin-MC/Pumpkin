@@ -12,7 +12,7 @@ use crate::{
         palette::has_random_ticking_fluid,
     },
     generation::get_world_gen_with_all_settings,
-    tick::{OrderedTick, ScheduledTick, TickPriority, order},
+    tick::{ChunkTickMerge, OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
 use arc_swap::ArcSwap;
@@ -137,6 +137,8 @@ pub struct TickData {
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
     scheduled_chunks: Vec<Vector2<i32>>,
+    block_merge: ChunkTickMerge<&'static Block>,
+    fluid_merge: ChunkTickMerge<&'static Fluid>,
 }
 
 impl TickData {
@@ -146,11 +148,6 @@ impl TickData {
         self.random_ticks.clear();
         self.scheduled_chunks.clear();
     }
-}
-
-/// Tie-break for ticks from different chunks, matching the sorted chunk visit order.
-const fn chunk_order(pos: BlockPos) -> (i32, i32) {
-    (pos.0.x >> 4, pos.0.z >> 4)
 }
 
 #[derive(Clone, Copy)]
@@ -773,9 +770,18 @@ impl Level {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
                 let ticks_left = if active_chunks.contains(&pos) {
+                    let (block_start, fluid_start) =
+                        (ticks.block_ticks.len(), ticks.fluid_ticks.len());
                     // Both run: `|` doesn't short-circuit.
-                    chunk.block_ticks.step_tick(now, &mut ticks.block_ticks)
-                        | chunk.fluid_ticks.step_tick(now, &mut ticks.fluid_ticks)
+                    let left = chunk.block_ticks.step_tick(now, &mut ticks.block_ticks)
+                        | chunk.fluid_ticks.step_tick(now, &mut ticks.fluid_ticks);
+                    ticks
+                        .block_merge
+                        .push_run(block_start, ticks.block_ticks.len());
+                    ticks
+                        .fluid_merge
+                        .push_run(fluid_start, ticks.fluid_ticks.len());
+                    left
                 } else {
                     chunk.block_ticks.advance_clock(now) | chunk.fluid_ticks.advance_clock(now)
                 };
@@ -795,15 +801,8 @@ impl Level {
             }
         }
 
-        // Vanilla `DRAIN_ORDER` across chunks: trigger tick, priority, schedule order. Only
-        // loaded ticks can tie across chunks; those keep chunk order, like a stable sort
-        // would, without its scratch buffer.
-        ticks
-            .block_ticks
-            .sort_unstable_by_key(|tick| (tick.key(), chunk_order(tick.position)));
-        ticks
-            .fluid_ticks
-            .sort_unstable_by_key(|tick| (tick.key(), chunk_order(tick.position)));
+        ticks.block_merge.merge(&mut ticks.block_ticks);
+        ticks.fluid_merge.merge(&mut ticks.fluid_ticks);
     }
 
     fn lock_scheduled_chunks(&self) -> std::sync::MutexGuard<'_, FxHashSet<Vector2<i32>>> {
@@ -1390,7 +1389,7 @@ impl Level {
         let tick_order = self.next_tick_order();
         let now = self.tick_clock.load(Ordering::Relaxed);
         let scheduled_tick = ScheduledTick {
-            delay,
+            delay: i32::from(delay),
             position: block_pos,
             priority,
             value: block,
@@ -1422,7 +1421,7 @@ impl Level {
         let tick_order = self.next_tick_order();
         let now = self.tick_clock.load(Ordering::Relaxed);
         let scheduled_tick = ScheduledTick {
-            delay,
+            delay: i32::from(delay),
             position: block_pos,
             priority,
             value: fluid,

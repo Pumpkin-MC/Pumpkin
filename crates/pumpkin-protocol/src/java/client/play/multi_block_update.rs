@@ -218,3 +218,51 @@ impl<'a> ServerPacket<'a> for CMultiBlockUpdate<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServerPacket;
+
+    fn updates() -> Vec<(BlockPos, BlockStateId)> {
+        vec![
+            (BlockPos::new(16, 64, -32), BlockStateId::new_or_air(1)),
+            (BlockPos::new(31, 79, -17), BlockStateId::new_or_air(2)),
+        ]
+    }
+
+    #[test]
+    fn borrowed_updates_roundtrip_in_every_layout() {
+        let updates = updates();
+        for version in [
+            JavaMinecraftVersion::V_26_4,
+            JavaMinecraftVersion::V_1_12_2,
+            JavaMinecraftVersion::V_1_7_6,
+        ] {
+            let packet = CMultiBlockUpdate::new(&updates);
+            assert!(matches!(packet.updates, Cow::Borrowed(_)));
+            let mut buf = Vec::new();
+            packet.write_packet_data(&mut buf, &version).unwrap();
+
+            let read = CMultiBlockUpdate::read(&mut buf.as_slice(), &version).unwrap();
+            assert!(matches!(read.updates, Cow::Owned(_)));
+            assert_eq!(read.updates.as_ref(), updates.as_slice(), "{version}");
+            assert_eq!(read.chunk_section, Vector3::new(1, 4, -2), "{version}");
+        }
+    }
+
+    #[test]
+    fn borrowed_and_owned_write_the_same_bytes() {
+        let updates = updates();
+        let version = JavaMinecraftVersion::V_26_4;
+        let mut borrowed = Vec::new();
+        CMultiBlockUpdate::new(&updates)
+            .write_packet_data(&mut borrowed, &version)
+            .unwrap();
+        let mut owned = Vec::new();
+        CMultiBlockUpdate::new_with_section(Vector3::new(1, 4, -2), false, updates.clone())
+            .write_packet_data(&mut owned, &version)
+            .unwrap();
+        assert_eq!(borrowed, owned);
+    }
+}

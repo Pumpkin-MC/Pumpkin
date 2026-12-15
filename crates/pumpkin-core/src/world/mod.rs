@@ -2960,6 +2960,11 @@ impl World {
         for scheduled_tick in &tick_data.fluid_ticks {
             let pos = scheduled_tick.position;
             let fluid = self.get_fluid(&pos);
+            // Vanilla `tickFluid`: a stale tick must not run on a replacement fluid.
+            // TODO: Pumpkin has no flowing fluid types, so flowing and source still match.
+            if fluid.id != scheduled_tick.value.id {
+                continue;
+            }
             if let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id) {
                 pumpkin_fluid.on_scheduled_tick(self, fluid, &pos);
             }

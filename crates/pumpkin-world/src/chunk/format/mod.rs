@@ -231,7 +231,7 @@ where
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-    let delay = crate::tick::saved_delay(nbt.get_int("t")?);
+    let delay = nbt.get_int("t")?;
     let priority = TickPriority::by_value(nbt.get_int("p")?);
     let res_loc_str = nbt.get_string("i")?;
     let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
@@ -832,7 +832,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             block_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -845,7 +845,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             fluid_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -880,7 +880,8 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 2;
+        // v3: tick delays are i32, like vanilla's `t`.
+        const PUMP_CHUNK_VERSION: u8 = 3;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
@@ -1018,7 +1019,7 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_i32(tick.delay);
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id.as_u16());
         }
@@ -1029,7 +1030,7 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_i32(tick.delay);
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id);
         }
@@ -1075,7 +1076,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1 | 2) {
+        if !matches!(version, 1..=3) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -1202,8 +1203,10 @@ impl ChunkData {
                 "Unexpected EOF reading block tick count".into(),
             ));
         }
+        // Position, delay, priority and id.
+        let tick_size = if version >= 3 { 19 } else { 16 };
         let block_tick_count = buf.get_u32() as usize;
-        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * 16 {
+        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * tick_size {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid block tick count".into(),
             ));
@@ -1213,7 +1216,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if version >= 3 {
+                buf.get_i32()
+            } else {
+                i32::from(buf.get_u8())
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
@@ -1234,7 +1241,7 @@ impl ChunkData {
             ));
         }
         let fluid_tick_count = buf.get_u32() as usize;
-        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * 16 {
+        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * tick_size {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid fluid tick count".into(),
             ));
@@ -1244,7 +1251,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if version >= 3 {
+                buf.get_i32()
+            } else {
+                i32::from(buf.get_u8())
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
@@ -2023,18 +2034,52 @@ mod tests {
             _ => LightContainer::Empty(15),
         });
         let before = sky_levels(&chunk);
-        let v2_bytes = chunk.internal_to_pump_bytes();
-        assert_eq!(v2_bytes[4], 2);
+        let bytes = chunk.internal_to_pump_bytes();
+        assert_eq!(bytes[4], 3);
 
-        let mut v1_bytes = v2_bytes.to_vec();
-        v1_bytes[4] = 1;
+        // Without ticks, v1 and v2 have the same layout as v3.
+        for old in [1, 2] {
+            let mut old_bytes = bytes.to_vec();
+            old_bytes[4] = old;
+            let reloaded = ChunkData::internal_from_pump_bytes(&old_bytes, Vector2::new(0, 0))
+                .expect("reads old version");
+            assert_eq!(sky_levels(&reloaded), before);
+        }
+
+        let mut future = bytes.to_vec();
+        future[4] = 4;
+        assert!(ChunkData::internal_from_pump_bytes(&future, Vector2::new(0, 0)).is_err());
+    }
+
+    #[test]
+    fn pump_format_keeps_overdue_and_long_tick_delays() {
+        use crate::tick::{ScheduledTick, TickPriority};
+        let chunk = ChunkData::empty_sync(0, 0);
+        for (x, delay) in [(1, 2), (2, 300)] {
+            chunk.block_ticks.schedule_tick(
+                &ScheduledTick {
+                    delay,
+                    priority: TickPriority::Normal,
+                    position: BlockPos::new(x, 64, 1),
+                    value: &pumpkin_data::Block::OBSERVER,
+                },
+                0,
+                i64::from(x),
+            );
+        }
+        // Eight ticks later the first one is overdue.
+        chunk.block_ticks.advance_clock(10);
+
+        let bytes = chunk.internal_to_pump_bytes();
         let reloaded =
-            ChunkData::internal_from_pump_bytes(&v1_bytes, Vector2::new(0, 0)).expect("reads v1");
-        assert_eq!(sky_levels(&reloaded), before);
-
-        let mut v3_bytes = v2_bytes.to_vec();
-        v3_bytes[4] = 3;
-        assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("reads v3");
+        let delays: Vec<_> = reloaded
+            .block_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| tick.delay)
+            .collect();
+        assert_eq!(delays, [-8, 290]);
     }
 
     #[test]

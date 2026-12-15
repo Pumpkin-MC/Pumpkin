@@ -15,11 +15,17 @@ use pumpkin_util::{
 
 type Trace = Arc<Mutex<Vec<bool>>>;
 
-fn observer(facing: Facing) -> BlockStateId {
+/// An unpowered observer, rotated with the test placement.
+async fn observer(test: &GameTestContext, facing: Facing) -> GameTestResult<BlockStateId> {
     let mut props = ObserverLikeProperties::default(&Block::OBSERVER);
     props.facing = facing;
     props.powered = false;
-    props.to_state_id(&Block::OBSERVER)
+    test.world()
+        .rotate_block_state(
+            props.to_state_id(&Block::OBSERVER),
+            test.placement().rotation(),
+        )
+        .await
 }
 
 /// Records each tick whether the observer at `pos` is powered.
@@ -83,7 +89,7 @@ pub(super) async fn test_redstone_observer_pulse_length(
     let target = BlockPos::new(2, 1, 1);
     let observer_pos = BlockPos::new(2, 1, 2);
     test.set_block_default(&target, &Block::STONE).await?;
-    test.set_block(&observer_pos, observer(Facing::North))
+    test.set_block(&observer_pos, observer(&test, Facing::North).await?)
         .await?;
     let trace = record_powered(&test, observer_pos);
 
@@ -117,7 +123,8 @@ pub(super) async fn test_redstone_observer_chain(test: GameTestContext) -> GameT
         let mut traces = Vec::new();
         for link in 0..LINKS {
             let pos = BlockPos::new(2 + link, 1, 1);
-            test.set_block(&pos, observer(Facing::West)).await?;
+            test.set_block(&pos, observer(&test, Facing::West).await?)
+                .await?;
             traces.push(record_powered(&test, pos));
         }
         traces
@@ -163,13 +170,19 @@ pub(super) async fn test_redstone_observer_clock(test: GameTestContext) -> GameT
         .then_idle(2)
         .then_execute(|test| async move {
             for z in [1, 3] {
-                test.set_block(&BlockPos::new(1, 1, z), observer(Facing::East))
-                    .await?;
+                test.set_block(
+                    &BlockPos::new(1, 1, z),
+                    observer(&test, Facing::East).await?,
+                )
+                .await?;
             }
             // Placing B starts A.
             for z in [1, 3] {
-                test.set_block(&BlockPos::new(2, 1, z), observer(Facing::West))
-                    .await?;
+                test.set_block(
+                    &BlockPos::new(2, 1, z),
+                    observer(&test, Facing::West).await?,
+                )
+                .await?;
             }
             Ok(())
         })
@@ -219,7 +232,8 @@ pub(super) async fn test_redstone_observer_indirect_changes(
     let mut traces = Vec::new();
     for target in [wall, note, wire] {
         let pos = BlockPos::new(target.0.x, 1, 2);
-        test.set_block(&pos, observer(Facing::North)).await?;
+        test.set_block(&pos, observer(&test, Facing::North).await?)
+            .await?;
         traces.push(record_powered(&test, pos));
     }
 
@@ -289,7 +303,7 @@ pub(super) async fn test_redstone_observer_chunk_border(
     let observer_pos = BlockPos::new(border, 1, 1);
     let target = BlockPos::new(border + 1, 1, 1);
     test.set_block_default(&target, &Block::STONE).await?;
-    test.set_block(&observer_pos, observer(Facing::East))
+    test.set_block(&observer_pos, observer(&test, Facing::East).await?)
         .await?;
     let trace = record_powered(&test, observer_pos);
 
@@ -331,10 +345,16 @@ pub(super) async fn test_redstone_observer_clock_bench(
             async move {
                 for x in 0..SIDE {
                     for z in 0..SIDE {
-                        test.set_block(&BlockPos::new(x * 3, 1, z * 2), observer(Facing::East))
-                            .await?;
-                        test.set_block(&BlockPos::new(x * 3 + 1, 1, z * 2), observer(Facing::West))
-                            .await?;
+                        test.set_block(
+                            &BlockPos::new(x * 3, 1, z * 2),
+                            observer(&test, Facing::East).await?,
+                        )
+                        .await?;
+                        test.set_block(
+                            &BlockPos::new(x * 3 + 1, 1, z * 2),
+                            observer(&test, Facing::West).await?,
+                        )
+                        .await?;
                     }
                 }
                 *start.lock().unwrap_or_else(PoisonError::into_inner) =
