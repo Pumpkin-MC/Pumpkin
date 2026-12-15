@@ -538,16 +538,16 @@ impl World {
         let mut routes = FxHashMap::default();
         let items: Vec<_> = items
             .into_iter()
-            .filter_map(|item| chunk(&item).map(|chunk| (chunk, item)))
+            .filter_map(|item| {
+                let pos = chunk(&item)?;
+                routes.entry(pos).or_insert(None);
+                Some((pos, item))
+            })
             .collect();
         if items.is_empty() {
             return Ok(());
         }
-        for (chunk, _) in &items {
-            routes
-                .entry(*chunk)
-                .or_insert_with(|| self.regions().region_at(*chunk));
-        }
+        self.regions().resolve_routes(&mut routes);
         if routes.values().any(Option::is_none) {
             self.level
                 .maintain_regions_for(
@@ -556,9 +556,7 @@ impl World {
                         .filter_map(|(chunk, route)| route.is_none().then_some(*chunk)),
                 )
                 .await?;
-            for (chunk, route) in &mut routes {
-                *route = self.regions().region_at(*chunk);
-            }
+            self.regions().resolve_routes(&mut routes);
         }
         let mut batches = FxHashMap::default();
         for (chunk, item) in items {

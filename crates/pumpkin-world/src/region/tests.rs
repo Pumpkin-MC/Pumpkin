@@ -54,6 +54,35 @@ fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
 }
 
 #[test]
+fn batch_routes_follow_merges_splits_and_unloads() {
+    let mut world = WorldRegions::default();
+    let left = Vector2::new(0, 0);
+    let right = Vector2::new(64, 0);
+    let mut routes = FxHashMap::default();
+    routes.insert(left, None);
+    routes.insert(right, None);
+    world.load(0, 0);
+    world.load(64, 0);
+    world.maintain();
+    world.directory.resolve_routes(&mut routes);
+    assert_ne!(routes[&left], routes[&right]);
+    world.load(32, 0);
+    world.maintain();
+    world.directory.resolve_routes(&mut routes);
+    assert_eq!(routes[&left], Some(world.route(0, 0)));
+    assert_eq!(routes[&left], routes[&right]);
+    world.unload(32, 0);
+    world.maintain();
+    world.directory.resolve_routes(&mut routes);
+    assert_ne!(routes[&left], routes[&right]);
+    world.unload(64, 0);
+    world.maintain();
+    world.directory.resolve_routes(&mut routes);
+    assert_eq!(routes[&right], None);
+    assert_eq!(routes[&left], Some(world.route(0, 0)));
+}
+
+#[test]
 fn adjacent_and_diagonal_cells_merge_across_negative_boundaries() {
     let mut world = WorldRegions::default();
     world.load(-33, -33);

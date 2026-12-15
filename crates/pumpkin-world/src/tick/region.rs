@@ -33,7 +33,7 @@ use tokio::sync::Semaphore;
 use crate::{
     chunk::{ChunkData, palette::has_random_ticking_fluid},
     level::{RandomTickSample, SyncChunk, TickData},
-    region::{REGION_CHUNKS, next_region_route},
+    region::{cell_at, next_region_route},
 };
 
 // Cell boundaries apply to tick scheduler; gameplay keeps its existing dependencies.
@@ -73,16 +73,12 @@ impl TickWorkerPool {
     }
 }
 
-struct ChunkTickInput {
+struct ChunkTickBatch {
     position: Vector2<i32>,
     chunk: SyncChunk,
     random_rank: Option<usize>,
     scheduled: bool,
     seed: u64,
-}
-
-struct ChunkTickBatch {
-    input: ChunkTickInput,
     samples: std::ops::Range<usize>,
 }
 
@@ -97,7 +93,7 @@ struct RegionTickBatch {
 #[derive(Clone, Copy)]
 struct TickBatchCost {
     bytes: usize,
-    samples: usize,
+    estimated_samples: usize,
 }
 
 /// Tracks memory held by sampling jobs and their results for one cell.
@@ -154,7 +150,7 @@ impl Drop for TickBytePermit {
 /// Chunk inputs waiting to be sampled, with their memory already counted against the limits.
 type PendingTickBatch = (
     TickOwner,
-    Vec<ChunkTickInput>,
+    Vec<ChunkTickBatch>,
     TickBatchCost,
     TickBytePermit,
 );
@@ -168,13 +164,81 @@ enum TickTask {
     ),
 }
 
+struct TickCell {
+    position: Vector2<i32>,
+    owner: TickOwner,
+    chunks: Vec<ChunkTickBatch>,
+}
+
+/// Caches each chunk position and its cell index in iteration order. When the
+/// order stays the same, the next tick can skip the hash lookup. The cache
+/// drops chunk references between ticks so unloaded chunks can be freed.
+#[derive(Default)]
+struct TickRegions {
+    cells: Vec<TickCell>,
+    indices: FxHashMap<Vector2<i32>, usize>,
+    membership: Vec<(Vector2<i32>, usize)>,
+}
+
+impl TickRegions {
+    fn add(&mut self, rank: usize, input: ChunkTickBatch) -> Result<(), SchedulerError> {
+        if let Some(&(pos, index)) = self.membership.get(rank)
+            && pos == input.position
+        {
+            self.cells[index].chunks.push(input);
+            return Ok(());
+        }
+        let cell = cell_at(input.position);
+        let index = match self.indices.entry(cell) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let index = self.cells.len();
+                self.cells.push(TickCell {
+                    position: cell,
+                    owner: RegionOwner::new(next_region_route()?, TickMemoryUsage::default()),
+                    chunks: Vec::new(),
+                });
+                entry.insert(index);
+                index
+            }
+        };
+        if let Some(slot) = self.membership.get_mut(rank) {
+            *slot = (input.position, index);
+        } else {
+            self.membership.push((input.position, index));
+        }
+        self.cells[index].chunks.push(input);
+        Ok(())
+    }
+
+    fn retire_empty_cells(&mut self) {
+        if self.cells.iter().all(|cell| !cell.chunks.is_empty()) {
+            return;
+        }
+        self.cells.retain(|cell| {
+            if cell.chunks.is_empty() {
+                cell.owner.stop();
+                return false;
+            }
+            true
+        });
+        self.indices.clear();
+        for (index, cell) in self.cells.iter().enumerate() {
+            self.indices.insert(cell.position, index);
+        }
+        for (pos, index) in &mut self.membership {
+            *index = self.indices[&cell_at(*pos)];
+        }
+    }
+}
+
 /// Builds random-tick samples and collects due block and fluid ticks from chunk queues.
 ///
 /// Only one collection runs at a time. Shutdown waits for it to finish updating those
 /// queues before clearing the regions' scheduler state.
 pub struct RegionTickScheduler {
     tick_lock: Arc<Semaphore>,
-    owners: Mutex<FxHashMap<Vector2<i32>, TickOwner>>,
+    regions: Mutex<TickRegions>,
     buffered_bytes: Arc<AtomicUsize>,
 }
 
@@ -189,7 +253,7 @@ impl RegionTickScheduler {
     pub fn new() -> Self {
         Self {
             tick_lock: Arc::new(Semaphore::new(1)),
-            owners: Mutex::new(FxHashMap::default()),
+            regions: Mutex::default(),
             buffered_bytes: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -250,13 +314,7 @@ impl RegionTickScheduler {
         if let Some(err) = failure {
             return Err(err);
         }
-        Ok(Self::finish_tick(
-            batches,
-            &loaded,
-            &scheduled,
-            active.len(),
-            speed,
-        ))
+        Ok(self.finish_tick(batches, &loaded, &scheduled, active.len(), speed))
     }
 
     fn collect_batches(
@@ -267,11 +325,25 @@ impl RegionTickScheduler {
         speed: i64,
         seed: u64,
     ) -> Result<Vec<PendingTickBatch>, SchedulerError> {
-        let groups = collect_tick_inputs(loaded, scheduled, active, seed);
-        let batches = self.batches(groups)?;
+        let mut regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_tick_inputs(&mut regions, loaded, scheduled, active, seed)?;
+        if regions.cells.len() > MAXIMUM_REGIONS {
+            return Err(SchedulerError::Backend(
+                "too many active tick scheduler regions".into(),
+            ));
+        }
         let mut retained = 0usize;
-        let mut pending_batches = Vec::with_capacity(batches.len());
-        for (owner, inputs) in batches {
+        let mut pending_batches = Vec::with_capacity(regions.cells.len());
+        for cell in &mut regions.cells {
+            // Release excess space when fewer chunks are active in this cell.
+            if cell.chunks.capacity() > cell.chunks.len().max(4) * 2 {
+                cell.chunks.shrink_to_fit();
+            }
+            let owner = cell.owner.clone();
+            let inputs = std::mem::take(&mut cell.chunks);
             let cost = tick_batch_cost(&inputs, speed).ok_or_else(|| {
                 SchedulerError::Backend("world tick batch byte capacity is full".into())
             })?;
@@ -307,10 +379,10 @@ impl RegionTickScheduler {
             .map_err(|_| SchedulerError::Stopped)?;
         let result = (|| {
             let pending_batches = self.collect_batches(loaded, scheduled, active, speed, seed)?;
-            let samples = pending_batches
+            let estimated_samples = pending_batches
                 .iter()
                 .fold(0usize, |total, (_, _, cost, _)| {
-                    total.saturating_add(cost.samples)
+                    total.saturating_add(cost.estimated_samples)
                 });
             let sample = |(owner, inputs, _, memory_permit): PendingTickBatch| {
                 let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -321,19 +393,21 @@ impl RegionTickScheduler {
                 .map_err(|_| SchedulerError::Backend("region tick task panicked".into()))??;
                 Ok((owner, batch))
             };
-            let batches: Result<Vec<_>, SchedulerError> = if samples <= INLINE_SAMPLES {
+            // A cell with only a few chunks can take less time to sample than
+            // it takes to wake a worker. Group small cells into larger tasks.
+            let tasks = (estimated_samples / INLINE_SAMPLES).min(pending_batches.len());
+            let batches: Result<Vec<_>, SchedulerError> = if tasks < 2 {
                 pending_batches.into_iter().map(sample).collect()
             } else {
                 use rayon::prelude::*;
-                pending_batches.into_par_iter().map(sample).collect()
+                let cells_per_task = pending_batches.len() / tasks;
+                pending_batches
+                    .into_par_iter()
+                    .with_min_len(cells_per_task)
+                    .map(sample)
+                    .collect()
             };
-            Ok(Self::finish_tick(
-                batches?,
-                loaded,
-                scheduled,
-                active.len(),
-                speed,
-            ))
+            Ok(self.finish_tick(batches?, loaded, scheduled, active.len(), speed))
         })();
         if result.is_err() {
             self.clear_owners();
@@ -342,6 +416,7 @@ impl RegionTickScheduler {
     }
 
     fn finish_tick(
+        &self,
         mut batches: Vec<(TickOwner, RegionTickBatch)>,
         loaded: &LoadedChunks,
         scheduled: &DashSet<Vector2<i32>>,
@@ -387,66 +462,44 @@ impl RegionTickScheduler {
                 .random_ticks
                 .extend_from_slice(&batch.samples[batch.chunks[chunk].samples.clone()]);
         }
+        // The tick lock keeps cells in batch order. Clear the chunk references
+        // before returning each buffer to its cell.
+        {
+            let mut regions = self
+                .regions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (cell, (_, mut batch)) in regions.cells.iter_mut().zip(batches) {
+                batch.chunks.clear();
+                cell.chunks = batch.chunks;
+            }
+        }
         ticks.block_ticks.sort_unstable();
         ticks.fluid_ticks.sort_unstable();
         ticks
     }
 
-    fn batches(
-        &self,
-        groups: FxHashMap<Vector2<i32>, Vec<ChunkTickInput>>,
-    ) -> Result<Vec<(TickOwner, Vec<ChunkTickInput>)>, SchedulerError> {
-        if groups.len() > MAXIMUM_REGIONS {
-            return Err(SchedulerError::Backend(
-                "too many active tick scheduler regions".into(),
-            ));
-        }
-        let batches = {
-            let mut owners = self
-                .owners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            owners.retain(|cell, owner| {
-                let keep = groups.contains_key(cell);
-                if !keep {
-                    owner.stop();
-                }
-                keep
-            });
-            let mut batches = Vec::with_capacity(groups.len());
-            for (cell, inputs) in groups {
-                if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(cell) {
-                    // IDs are never reused when a cell leaves and later re-enters the active set.
-                    entry.insert(RegionOwner::new(
-                        next_region_route()?,
-                        TickMemoryUsage::default(),
-                    ));
-                }
-                let owner = owners[&cell].clone();
-                batches.push((owner, inputs));
-            }
-            batches
-        };
-        Ok(batches)
+    #[cfg(test)]
+    pub fn region_count(&self) -> usize {
+        self.regions.lock().unwrap().cells.len()
     }
 
     #[cfg(test)]
-    pub fn region_count(&self) -> usize {
-        self.owners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+    fn owner_at(&self, cell: Vector2<i32>) -> TickOwner {
+        let regions = self.regions.lock().unwrap();
+        regions.cells[regions.indices[&cell]].owner.clone()
     }
 
     fn clear_owners(&self) {
-        for (_, owner) in self
-            .owners
+        let mut regions = self
+            .regions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain()
-        {
-            owner.stop();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for cell in regions.cells.drain(..) {
+            cell.owner.stop();
         }
+        regions.indices.clear();
+        regions.membership.clear();
     }
 
     pub fn run_serial<T>(&self, tick: impl FnOnce() -> T) -> Option<T> {
@@ -464,42 +517,46 @@ impl RegionTickScheduler {
 }
 
 fn collect_tick_inputs(
+    regions: &mut TickRegions,
     loaded: &LoadedChunks,
     scheduled: &DashSet<Vector2<i32>>,
     active: &FxHashSet<Vector2<i32>>,
     seed: u64,
-) -> FxHashMap<Vector2<i32>, Vec<ChunkTickInput>> {
-    let mut groups: FxHashMap<_, Vec<ChunkTickInput>> = FxHashMap::default();
+) -> Result<(), SchedulerError> {
     let mut scheduled_positions: FxHashSet<_> = scheduled.iter().map(|pos| *pos).collect();
-    let mut add = |input: ChunkTickInput| {
-        let cell = Vector2::new(
-            input.position.x.div_euclid(REGION_CHUNKS),
-            input.position.y.div_euclid(REGION_CHUNKS),
-        );
-        groups.entry(cell).or_default().push(input);
-    };
+    let mut count = 0;
     let mut random = Xoroshiro::from_seed(seed);
     for (rank, position) in active.iter().enumerate() {
         if let Some(chunk) = loaded.get(position) {
-            add(ChunkTickInput {
-                position: *position,
-                chunk: chunk.value().clone(),
-                random_rank: Some(rank),
-                scheduled: scheduled_positions.remove(position),
-                seed: u64::from_ne_bytes(random.next_i64().to_ne_bytes()),
-            });
+            regions.add(
+                count,
+                ChunkTickBatch {
+                    samples: 0..0,
+                    position: *position,
+                    chunk: chunk.value().clone(),
+                    random_rank: Some(rank),
+                    scheduled: scheduled_positions.remove(position),
+                    seed: u64::from_ne_bytes(random.next_i64().to_ne_bytes()),
+                },
+            )?;
+            count += 1;
         }
     }
     // Scheduled clocks also advance outside the current random-ticking area.
     for position in scheduled_positions {
         if let Some(chunk) = loaded.get(&position) {
-            add(ChunkTickInput {
-                position,
-                chunk: chunk.value().clone(),
-                random_rank: None,
-                scheduled: true,
-                seed: 0,
-            });
+            regions.add(
+                count,
+                ChunkTickBatch {
+                    samples: 0..0,
+                    position,
+                    chunk: chunk.value().clone(),
+                    random_rank: None,
+                    scheduled: true,
+                    seed: 0,
+                },
+            )?;
+            count += 1;
         } else {
             // Remove the old marker before checking again, preserving a concurrent producer.
             scheduled.remove(&position);
@@ -510,19 +567,21 @@ fn collect_tick_inputs(
             }
         }
     }
-    groups
+    regions.membership.truncate(count);
+    regions.retire_empty_cells();
+    Ok(())
 }
 
 fn schedule_tick(
     owner: &TickOwner,
-    inputs: Vec<ChunkTickInput>,
+    inputs: Vec<ChunkTickBatch>,
     cost: TickBatchCost,
     memory_permit: TickBytePermit,
     speed: i64,
 ) -> Result<TickTask, SchedulerError> {
     // Tiny plugin-free calculations can finish in the owner's current turn.
     // Suspending through Tokio and Rayon costs more than sampling these batches.
-    if cost.samples <= INLINE_SAMPLES {
+    if cost.estimated_samples <= INLINE_SAMPLES {
         let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             owner.step(owner.route(), None, |_, _| {
                 sample_with_permit(inputs, speed, memory_permit)
@@ -541,16 +600,25 @@ fn schedule_tick(
     }
 }
 
-fn tick_batch_cost(inputs: &Vec<ChunkTickInput>, speed: i64) -> Option<TickBatchCost> {
+fn tick_batch_cost(inputs: &Vec<ChunkTickBatch>, speed: i64) -> Option<TickBatchCost> {
     let speed = usize::try_from(speed).ok()?;
-    let samples = inputs.iter().try_fold(0usize, |samples, input| {
-        let sections = if input.random_rank.is_some() {
-            input.chunk.section.count
-        } else {
-            0
-        };
-        samples.checked_add(sections.checked_mul(speed)?)
-    })?;
+    // The mask can change before sampling starts. Use it to estimate CPU work,
+    // but reserve enough memory for every section to become tickable.
+    let mut sections = 0usize;
+    let mut tickable = 0usize;
+    for input in inputs {
+        if input.random_rank.is_some() {
+            sections = sections.checked_add(input.chunk.section.count)?;
+            let mask = input
+                .chunk
+                .section
+                .randomly_ticking_mask
+                .load(Ordering::Relaxed);
+            tickable += mask.count_ones() as usize;
+        }
+    }
+    let samples = sections.checked_mul(speed)?;
+    let estimated_samples = tickable.saturating_mul(speed);
     let sample_capacity = if samples == 0 {
         0
     } else {
@@ -558,27 +626,23 @@ fn tick_batch_cost(inputs: &Vec<ChunkTickInput>, speed: i64) -> Option<TickBatch
     };
     let bytes = inputs
         .capacity()
-        .checked_mul(size_of::<ChunkTickInput>())?
-        .checked_add(inputs.len().checked_mul(size_of::<ChunkTickBatch>())?)?
+        .checked_mul(size_of::<ChunkTickBatch>())?
         .checked_add(sample_capacity.checked_mul(size_of::<RandomTickSample>())?)?;
-    Some(TickBatchCost { bytes, samples })
+    Some(TickBatchCost {
+        bytes,
+        estimated_samples,
+    })
 }
 
-fn sample_chunks(inputs: Vec<ChunkTickInput>, speed: i64) -> RegionTickBatch {
+fn sample_chunks(mut chunks: Vec<ChunkTickBatch>, speed: i64) -> RegionTickBatch {
     let mut samples = Vec::new();
-    let chunks = inputs
-        .into_iter()
-        .map(|input| {
-            let start = samples.len();
-            if input.random_rank.is_some() {
-                sample_seeded(&input.chunk, speed, input.seed, &mut samples);
-            }
-            ChunkTickBatch {
-                input,
-                samples: start..samples.len(),
-            }
-        })
-        .collect();
+    for input in &mut chunks {
+        let start = samples.len();
+        if input.random_rank.is_some() {
+            sample_seeded(&input.chunk, speed, input.seed, &mut samples);
+        }
+        input.samples = start..samples.len();
+    }
     RegionTickBatch {
         chunks,
         samples,
@@ -587,7 +651,7 @@ fn sample_chunks(inputs: Vec<ChunkTickInput>, speed: i64) -> RegionTickBatch {
 }
 
 fn sample_with_permit(
-    inputs: Vec<ChunkTickInput>,
+    inputs: Vec<ChunkTickBatch>,
     speed: i64,
     memory_permit: TickBytePermit,
 ) -> RegionTickBatch {
@@ -598,7 +662,7 @@ fn sample_with_permit(
 
 async fn submit_tick(
     owner: TickOwner,
-    inputs: Vec<ChunkTickInput>,
+    inputs: Vec<ChunkTickBatch>,
     memory_permit: TickBytePermit,
     cpu: &'static TickWorkerPool,
     speed: i64,
@@ -613,7 +677,7 @@ async fn submit_tick(
         .map_err(|_| SchedulerError::Stopped)?;
     let batch = cpu
         .executor
-        .run(move || {
+        .run_single_threaded(move || {
             let _permit = permit;
             sample_with_permit(inputs, speed, memory_permit)
         })
@@ -630,8 +694,7 @@ fn commit_ticks(
     locations: &mut [Option<(usize, usize)>],
     region: usize,
 ) {
-    for (index, chunk) in batch.chunks.iter_mut().enumerate() {
-        let input = &chunk.input;
+    for (index, input) in batch.chunks.iter_mut().enumerate() {
         if input.scheduled {
             scheduled.remove(&input.position);
         }
@@ -641,7 +704,7 @@ fn commit_ticks(
                     // A replaced chunk cannot use samples from the former instance.
                     let start = batch.samples.len();
                     sample_seeded(current.value(), speed, input.seed, &mut batch.samples);
-                    chunk.samples = start..batch.samples.len();
+                    input.samples = start..batch.samples.len();
                 }
                 locations[rank] = Some((region, index));
             }
@@ -668,7 +731,7 @@ pub fn sample_chunk(
     mut random: impl FnMut() -> u32,
     output: &mut Vec<RandomTickSample>,
 ) {
-    let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
+    let mut mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
     if mask == 0 {
         return;
     }
@@ -677,10 +740,12 @@ pub fn sample_chunk(
         .block_sections
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for (i, section) in sections.iter().enumerate() {
-        if mask & (1 << i) == 0 {
-            continue;
-        }
+    while mask != 0 {
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let Some(section) = sections.get(i) else {
+            break;
+        };
         let y_base = chunk.section.min_y + i as i32 * 16;
         for _ in 0..speed {
             let r = random();
@@ -909,6 +974,74 @@ mod tests {
     }
 
     #[test]
+    fn cells_reuse_storage_without_retaining_unloaded_chunks() {
+        let (loaded, _, mut active) = fixture();
+        let scheduled = DashSet::new();
+        let scheduler = RegionTickScheduler::new();
+        let position = Vector2::new(0, 0);
+        let buffer = || {
+            let regions = scheduler.regions.lock().unwrap();
+            let chunks = &regions.cells[regions.indices[&position]].chunks;
+            assert!(chunks.is_empty());
+            assert!(chunks.capacity() >= 2);
+            chunks.as_ptr()
+        };
+        let first = scheduler
+            .tick_sync(&loaded, &scheduled, &active, 3, 42)
+            .unwrap();
+        let storage = buffer();
+        let route = scheduler.owner_at(position).route();
+        let second = scheduler
+            .tick_sync(&loaded, &scheduled, &active, 3, 42)
+            .unwrap();
+        assert_eq!(first.random_ticks, second.random_ticks);
+        assert_eq!(storage, buffer());
+
+        let old = Arc::downgrade(loaded.get(&position).unwrap().value());
+        loaded.remove(&position);
+        assert!(old.upgrade().is_none());
+        active.remove(&Vector2::new(-65, 0));
+        active.insert(Vector2::new(1000, -1000));
+        for _ in 0..2 {
+            let ticks = scheduler
+                .tick_sync(&loaded, &scheduled, &active, 3, 42)
+                .unwrap();
+            assert_eq!(ticks.random_ticks.len(), (active.len() - 1) * 6);
+            let regions = scheduler.regions.lock().unwrap();
+            for &(pos, index) in &regions.membership {
+                assert_eq!(regions.cells[index].position, cell_at(pos));
+                assert_ne!(pos, position);
+            }
+        }
+        loaded.insert(position, ChunkData::empty_sync(0, 0));
+        scheduler
+            .tick_sync(&loaded, &scheduled, &active, 3, 42)
+            .unwrap();
+        assert_eq!(scheduler.owner_at(position).route(), route);
+        assert_eq!(storage, buffer());
+    }
+
+    #[test]
+    fn tickable_sections_affect_sampling_work_but_not_reserved_bytes() {
+        let (loaded, scheduled, active) = fixture();
+        let mut regions = TickRegions::default();
+        collect_tick_inputs(&mut regions, &loaded, &scheduled, &active, 0).unwrap();
+        let inputs = &regions.cells[regions.indices[&Vector2::new(0, 0)]].chunks;
+        let before = tick_batch_cost(inputs, 3).unwrap();
+        assert_eq!(before.estimated_samples, 12);
+        for input in inputs {
+            input
+                .chunk
+                .section
+                .randomly_ticking_mask
+                .store(0, Ordering::Relaxed);
+        }
+        let after = tick_batch_cost(inputs, 3).unwrap();
+        assert_eq!(after.estimated_samples, 0);
+        assert_eq!(before.bytes, after.bytes);
+    }
+
+    #[test]
     fn replay_preserves_random_order_and_due_ticks_across_worker_counts() {
         for speed in [7, 2048] {
             let expected = replay(1, speed, false);
@@ -946,13 +1079,11 @@ mod tests {
         sample_seeded(&old, 1, 0, &mut samples);
         let mut batch = RegionTickBatch {
             chunks: vec![ChunkTickBatch {
-                input: ChunkTickInput {
-                    position,
-                    chunk: old.clone(),
-                    random_rank: Some(0),
-                    scheduled: true,
-                    seed: 0,
-                },
+                position,
+                chunk: old.clone(),
+                random_rank: Some(0),
+                scheduled: true,
+                seed: 0,
                 samples: 0..samples.len(),
             }],
             samples,
@@ -986,7 +1117,7 @@ mod tests {
             .await
             .unwrap();
         let cell = Vector2::new(0, 0);
-        let former = scheduler.owners.lock().unwrap()[&cell].clone();
+        let former = scheduler.owner_at(cell);
         scheduler
             .tick(
                 Arc::new(LoadedChunks::default()),
@@ -1001,7 +1132,7 @@ mod tests {
             .tick(loaded, scheduled, &active, 0, 1)
             .await
             .unwrap();
-        let current = scheduler.owners.lock().unwrap()[&cell].clone();
+        let current = scheduler.owner_at(cell);
         assert_ne!(former.route(), current.route());
         assert!(matches!(
             former.step(former.route(), None, |_, _| ()),

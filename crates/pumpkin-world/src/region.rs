@@ -29,7 +29,7 @@ pub(crate) fn next_region_route() -> Result<RegionRoute, SchedulerError> {
     })
 }
 
-const fn cell_at(chunk: ChunkPos) -> CellPos {
+pub(crate) const fn cell_at(chunk: ChunkPos) -> CellPos {
     Vector2::new(
         chunk.x.div_euclid(REGION_CHUNKS),
         chunk.y.div_euclid(REGION_CHUNKS),
@@ -267,6 +267,18 @@ impl RegionDirectory {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         directory.route_at(cell_at(chunk))
+    }
+
+    /// Looks up all chunks in a batch under one read lock. If a chunk has no
+    /// route yet, update the region map and look up the whole batch again.
+    pub fn resolve_routes(&self, routes: &mut FxHashMap<ChunkPos, Option<RegionRoute>>) {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (chunk, route) in routes {
+            *route = directory.route_at(cell_at(*chunk));
+        }
     }
 
     /// Returns the live registration's owner once its cell has a published region.
