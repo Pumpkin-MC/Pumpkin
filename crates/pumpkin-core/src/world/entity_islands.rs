@@ -526,6 +526,68 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     links
 }
 
+/// One worker can use the same grids to resolve movement, check block changes
+/// and form islands. Only the resulting reaches and islands leave the worker.
+#[derive(Default)]
+struct PlanningBuffers {
+    primary: Grid,
+    secondary: Grid,
+    query: Query,
+    sets: DisjointSets,
+    slots: FxHashMap<i32, usize>,
+    indices: Vec<usize>,
+    writers: Vec<usize>,
+    active: Vec<bool>,
+    pending: VecDeque<usize>,
+    sections: FxHashMap<(i32, i32, i32), bool>,
+}
+
+// A large farm can briefly fill the planning budget. Don't retain that much
+// storage on every worker once the farm is unloaded.
+const MAX_RETAINED_ENTRIES: usize = 4096;
+
+impl PlanningBuffers {
+    fn with<T>(plan: impl FnOnce(&mut Self) -> T) -> T {
+        thread_local! {
+            static BUFFERS: std::cell::Cell<Option<Box<PlanningBuffers>>> = const { std::cell::Cell::new(None) };
+        }
+
+        // A nested plan on the same worker gets its own buffers.
+        let mut buffers = BUFFERS.take().unwrap_or_default();
+        let result = plan(&mut buffers);
+        if buffers.clear() {
+            BUFFERS.set(Some(buffers));
+        }
+        result
+    }
+
+    fn clear(&mut self) -> bool {
+        if self.sets.parent.capacity() > MAX_RETAINED_ENTRIES
+            || self.slots.capacity() > MAX_RETAINED_ENTRIES
+            || self.indices.capacity() > MAX_RETAINED_ENTRIES
+            || self.writers.capacity() > MAX_RETAINED_ENTRIES
+            || self.active.capacity() > MAX_RETAINED_ENTRIES
+            || self.pending.capacity() > MAX_RETAINED_ENTRIES
+            || self.sections.capacity() > MAX_RETAINED_ENTRIES
+            || self.query.stamps.capacity() > MAX_RETAINED_ENTRIES
+            || !self.primary.clear()
+            || !self.secondary.clear()
+        {
+            return false;
+        }
+        self.sets.parent.clear();
+        self.slots.clear();
+        self.indices.clear();
+        self.writers.clear();
+        self.active.clear();
+        self.pending.clear();
+        self.sections.clear();
+        self.query.stamps.clear();
+        self.query.current = 0;
+        true
+    }
+}
+
 /// Computes the area each entity can reach during its turn.
 ///
 /// Supply reports in tick order. An earlier entity can push one that has
@@ -542,32 +604,38 @@ pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Optio
     }
     let mut budget = PlanningBudget::default();
     budget.spend(reports.len())?;
-    let mut pushers = Grid::default();
-    let mut threats = Grid::default();
+    PlanningBuffers::with(|buffers| resolve_motion(reports, config, buffers, budget))
+}
+
+fn resolve_motion(
+    reports: Vec<EntityReach>,
+    config: &EntityIslandsConfig,
+    buffers: &mut PlanningBuffers,
+    mut budget: PlanningBudget,
+) -> Option<Vec<TickReach>> {
+    let pushers = &mut buffers.primary;
+    let threats = &mut buffers.secondary;
+    let query = &mut buffers.query;
     for report in &reports {
         if let EntityReach::Conservative(reach) = report {
             pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
             threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
         }
     }
-    let mut query = Query::new(reports.len());
+    query.stamps.resize(reports.len(), 0);
     let mut reaches = Vec::with_capacity(reports.len());
     for report in reports {
         match report {
             EntityReach::Conservative(reach) => reaches.push(reach),
             EntityReach::Audited(audited) => {
                 let mut count = 0;
-                pushers.for_each_overlapping(
-                    &mut query,
-                    &audited.bounding_box,
-                    &mut budget,
-                    |_| count += 1,
-                )?;
+                pushers.for_each_overlapping(query, &audited.bounding_box, &mut budget, |_| {
+                    count += 1;
+                })?;
                 let pushes = PUSH_SPEED * count as f64;
                 let probe = grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK));
                 let mut threatened = false;
-                threats
-                    .for_each_overlapping(&mut query, &probe, &mut budget, |_| threatened = true)?;
+                threats.for_each_overlapping(query, &probe, &mut budget, |_| threatened = true)?;
                 let extra = pushes
                     + if threatened {
                         config.knockback_reach
@@ -600,13 +668,24 @@ pub(crate) fn prune_block_writes(
     }
     let mut budget = PlanningBudget::default();
     budget.spend(reaches.len())?;
-    let mut candidates = Vec::new();
-    let mut contacts = Grid::default();
-    let mut sections = FxHashMap::default();
-    let mut active: Vec<bool> = reaches
-        .iter()
-        .map(|reach| reach.block_writes.is_some())
-        .collect();
+    PlanningBuffers::with(|buffers| {
+        prune_contacts(world, reaches, checks, passive_writes, buffers, budget)
+    })
+}
+
+fn prune_contacts(
+    world: &World,
+    reaches: &mut [TickReach],
+    checks: &[BlockWriteCheck],
+    passive_writes: &[(i32, PassiveBlockWrites)],
+    buffers: &mut PlanningBuffers,
+    mut budget: PlanningBudget,
+) -> Option<()> {
+    let candidates = &mut buffers.indices;
+    let contacts = &mut buffers.primary;
+    let query = &mut buffers.query;
+    let active = &mut buffers.active;
+    active.extend(reaches.iter().map(|reach| reach.block_writes.is_some()));
     for (slot, reach) in reaches.iter().enumerate() {
         if !active[slot] {
             continue;
@@ -620,7 +699,7 @@ pub(crate) fn prune_block_writes(
             area.min_block_pos().0.to_f64(),
             area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
         );
-        if contact_may_change_blocks(world, &contact, &mut sections) {
+        if contact_may_change_blocks(world, &contact, &mut buffers.sections) {
             continue;
         }
         active[slot] = false;
@@ -630,14 +709,16 @@ pub(crate) fn prune_block_writes(
     if candidates.is_empty() {
         return Some(());
     }
-    let mut pending: VecDeque<_> = active
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, active)| active.then_some(slot))
-        .collect();
-    let mut query = Query::new(candidates.len());
+    let pending = &mut buffers.pending;
+    pending.extend(
+        active
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, active)| active.then_some(slot)),
+    );
+    query.stamps.resize(candidates.len(), 0);
     for (_, writes) in passive_writes {
-        contacts.for_each_overlapping(&mut query, &writes.blocks, &mut budget, |candidate| {
+        contacts.for_each_overlapping(query, &writes.blocks, &mut budget, |candidate| {
             let slot = candidates[candidate];
             if !active[slot] {
                 active[slot] = true;
@@ -649,7 +730,7 @@ pub(crate) fn prune_block_writes(
         let Some(writes) = reaches[slot].block_writes else {
             continue;
         };
-        contacts.for_each_overlapping(&mut query, &writes, &mut budget, |candidate| {
+        contacts.for_each_overlapping(query, &writes, &mut budget, |candidate| {
             let slot = candidates[candidate];
             if !active[slot] {
                 active[slot] = true;
@@ -657,7 +738,7 @@ pub(crate) fn prune_block_writes(
             }
         })?;
     }
-    for slot in candidates {
+    for &slot in candidates.iter() {
         if !active[slot] {
             reaches[slot].block_writes = None;
         }
@@ -825,10 +906,6 @@ pub fn partition(
     partition_with_passive_writes(nodes, idle_entities, players, &[])
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the partition shares one budget across its spatial passes"
-)]
 pub(crate) fn partition_with_passive_writes(
     nodes: &[(i32, TickReach)],
     idle_entities: &[(i32, BoundingBox)],
@@ -843,25 +920,62 @@ pub(crate) fn partition_with_passive_writes(
     budget.spend(idle_entities.len())?;
     budget.spend(players.len())?;
 
-    let mut sets = DisjointSets::new(nodes.len() + idle_entities.len() + players.len());
-    let mut slots: FxHashMap<i32, usize> = FxHashMap::default();
-    let bodies = nodes
-        .iter()
-        .map(|(id, reach)| (*id, reach.body))
-        .chain(idle_entities.iter().copied());
-    let mut entity_grid = Grid::default();
-    for (slot, (id, body)) in bodies.enumerate() {
-        slots.insert(id, slot);
-        entity_grid.insert(slot, body, &mut budget)?;
-    }
+    PlanningBuffers::with(|buffers| {
+        join_entities(
+            nodes,
+            idle_entities,
+            players,
+            passive_writes,
+            buffers,
+            &mut budget,
+        )?;
+        if !buffers.writers.is_empty() || !passive_writes.is_empty() {
+            join_block_writes(nodes, passive_writes, buffers, &mut budget)?;
+        }
+        Some(buffers.islands(nodes.len()))
+    })
+}
+
+fn join_entities(
+    nodes: &[(i32, TickReach)],
+    idle_entities: &[(i32, BoundingBox)],
+    players: &[(i32, BoundingBox)],
+    passive_writes: &[(i32, PassiveBlockWrites)],
+    buffers: &mut PlanningBuffers,
+    budget: &mut PlanningBudget,
+) -> Option<()> {
+    let sets = &mut buffers.sets;
+    let slots = &mut buffers.slots;
+    let entity_grid = &mut buffers.primary;
+    let query = &mut buffers.query;
     let first_player = nodes.len() + idle_entities.len();
-    for (offset, (id, _)) in players.iter().enumerate() {
-        slots.insert(*id, first_player + offset);
+    sets.parent.extend(0..first_player + players.len());
+
+    // Spatial queries use slots directly. Only explicit links, passive writes
+    // and the debug checks need a lookup by entity ID.
+    let mut needs_ids = cfg!(debug_assertions) || !passive_writes.is_empty();
+    for (slot, (_, reach)) in nodes.iter().enumerate() {
+        entity_grid.insert(slot, reach.body, budget)?;
+        needs_ids |= !reach.links.is_empty();
+        if reach.block_writes.is_some() {
+            buffers.writers.push(slot);
+        }
+    }
+    for (offset, (_, body)) in idle_entities.iter().enumerate() {
+        entity_grid.insert(nodes.len() + offset, *body, budget)?;
+    }
+    if needs_ids {
+        slots.reserve(sets.len());
+        let ids = nodes
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(idle_entities.iter().chain(players).map(|(id, _)| *id));
+        slots.extend(ids.enumerate().map(|(slot, id)| (id, slot)));
     }
 
-    let mut query = Query::new(sets.len());
+    query.stamps.resize(first_player, 0);
     for (slot, (_, reach)) in nodes.iter().enumerate() {
-        entity_grid.union_overlapping(&mut sets, &mut query, slot, &reach.entities, &mut budget)?;
+        entity_grid.union_overlapping(sets, query, slot, &reach.entities, budget)?;
         budget.spend(players.len())?;
         for (offset, (_, body)) in players.iter().enumerate() {
             if overlaps(&reach.players, body) {
@@ -874,89 +988,83 @@ pub(crate) fn partition_with_passive_writes(
             sets.union(slot, other);
         }
     }
+    Some(())
+}
 
-    let writers: Vec<_> = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, (_, reach))| reach.block_writes.map(|writes| (slot, writes)))
-        .collect();
-    if !writers.is_empty() || !passive_writes.is_empty() {
-        let mut block_grid = Grid::default();
-        for (slot, (_, reach)) in nodes.iter().enumerate() {
-            block_grid.insert(slot, reach.block_reads, &mut budget)?;
-        }
-        let mut query = Query::new(sets.len());
-        for (slot, writes) in writers {
-            block_grid.union_overlapping(&mut sets, &mut query, slot, &writes, &mut budget)?;
-        }
-        // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
-        let mut passive_grid = Grid::default();
-        let mut owners = Vec::with_capacity(passive_writes.len());
-        let mut passive_query = Query::new(passive_writes.len());
-        for (id, writes) in passive_writes {
-            let slot = *slots.get(id)?;
-            block_grid.union_overlapping(
-                &mut sets,
-                &mut query,
-                slot,
-                &writes.blocks,
-                &mut budget,
-            )?;
-            entity_grid.union_overlapping(
-                &mut sets,
-                &mut query,
-                slot,
-                &writes.blocks,
-                &mut budget,
-            )?;
-            let notifications = entity_grid
-                .boxes
-                .get(slot)?
-                .expand_all(writes.notification_radius);
-            entity_grid.union_overlapping(
-                &mut sets,
-                &mut query,
-                slot,
-                &notifications,
-                &mut budget,
-            )?;
-            passive_grid.for_each_overlapping(
-                &mut passive_query,
-                &writes.blocks,
-                &mut budget,
-                |other| {
-                    sets.union(slot, owners[other]);
-                },
-            )?;
-            passive_grid.insert(owners.len(), writes.blocks, &mut budget)?;
-            owners.push(slot);
-        }
+fn join_block_writes(
+    nodes: &[(i32, TickReach)],
+    passive_writes: &[(i32, PassiveBlockWrites)],
+    buffers: &mut PlanningBuffers,
+    budget: &mut PlanningBudget,
+) -> Option<()> {
+    let entity_grid = &mut buffers.primary;
+    let block_grid = &mut buffers.secondary;
+    let query = &mut buffers.query;
+    let sets = &mut buffers.sets;
+    for (slot, (_, reach)) in nodes.iter().enumerate() {
+        block_grid.insert(slot, reach.block_reads, budget)?;
+    }
+    for &slot in &buffers.writers {
+        let writes = nodes[slot].1.block_writes.as_ref()?;
+        block_grid.union_overlapping(sets, query, slot, writes, budget)?;
     }
 
-    let mut island_of_root: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut islands: Vec<Vec<usize>> = Vec::new();
-    for slot in 0..nodes.len() {
-        let root = sets.find(slot);
-        let island = *island_of_root.entry(root).or_insert_with(|| {
-            islands.push(Vec::new());
-            islands.len() - 1
-        });
-        islands[island].push(slot);
+    // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
+    let mut passive_grid = Grid::default();
+    let mut owners = Vec::with_capacity(passive_writes.len());
+    let mut passive_query = Query::new(passive_writes.len());
+    for (id, writes) in passive_writes {
+        let slot = *buffers.slots.get(id)?;
+        block_grid.union_overlapping(sets, query, slot, &writes.blocks, budget)?;
+        entity_grid.union_overlapping(sets, query, slot, &writes.blocks, budget)?;
+        let notifications = entity_grid
+            .boxes
+            .get(slot)?
+            .expand_all(writes.notification_radius);
+        entity_grid.union_overlapping(sets, query, slot, &notifications, budget)?;
+        passive_grid.for_each_overlapping(&mut passive_query, &writes.blocks, budget, |other| {
+            sets.union(slot, owners[other]);
+        })?;
+        passive_grid.insert(owners.len(), writes.blocks, budget)?;
+        owners.push(slot);
     }
-    #[cfg(debug_assertions)]
-    let island_of = slots
-        .into_iter()
-        .filter_map(|(id, slot)| {
-            island_of_root
-                .get(&sets.find(slot))
-                .map(|island| (id, *island))
-        })
-        .collect();
-    Some(Islands {
-        islands,
+    Some(())
+}
+
+impl PlanningBuffers {
+    fn islands(&mut self, count: usize) -> Islands {
+        // Union keeps the lowest slot as root. Every ticking member either
+        // starts an island or follows a root we already visited in list order.
+        let mut islands: Vec<Vec<usize>> = Vec::new();
+        self.indices.reserve(count);
+        for slot in 0..count {
+            let root = self.sets.find(slot);
+            let island = if root == slot {
+                islands.push(vec![slot]);
+                islands.len() - 1
+            } else {
+                let island = self.indices[root];
+                islands[island].push(slot);
+                island
+            };
+            self.indices.push(island);
+        }
         #[cfg(debug_assertions)]
-        island_of: Arc::new(island_of),
-    })
+        let island_of = self
+            .slots
+            .iter()
+            .filter_map(|(&id, &slot)| {
+                self.indices
+                    .get(self.sets.find(slot))
+                    .map(|&island| (id, island))
+            })
+            .collect();
+        Islands {
+            islands,
+            #[cfg(debug_assertions)]
+            island_of: Arc::new(island_of),
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -1030,8 +1138,31 @@ fn cell_count(range: &std::ops::RangeInclusive<i32>) -> Option<usize> {
     usize::try_from(i64::from(*range.end()) - i64::from(*range.start()) + 1).ok()
 }
 
+// A lone entity can cover several columns. Store its slot in the cell
+// until a second entity needs the same column.
+enum CellMembers {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl CellMembers {
+    fn push(&mut self, slot: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, slot]),
+            Self::Many(members) => members.push(slot),
+        }
+    }
+
+    const fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(slot) => std::slice::from_ref(slot),
+            Self::Many(members) => members.as_slice(),
+        }
+    }
+}
+
 struct Cell {
-    members: Vec<usize>,
+    members: CellMembers,
     lowest_top: f64,
     highest_bottom: f64,
     /// Every member is already in one set.
@@ -1048,6 +1179,20 @@ struct Grid {
 }
 
 impl Grid {
+    fn clear(&mut self) -> bool {
+        if self.cells.capacity() > MAX_RETAINED_ENTRIES
+            || self.small_cells.capacity() > MAX_RETAINED_ENTRIES
+            || self.boxes.capacity() > MAX_RETAINED_ENTRIES
+        {
+            return false;
+        }
+        self.refined = false;
+        self.cells.clear();
+        self.small_cells.clear();
+        self.boxes.clear();
+        true
+    }
+
     fn insert(
         &mut self,
         slot: usize,
@@ -1088,15 +1233,19 @@ impl Grid {
         let [xs, zs] = budget.cells(&area, size)?;
         for x in xs {
             for z in zs.clone() {
-                let cell = cells.entry((x, z)).or_insert_with(|| Cell {
-                    members: Vec::new(),
-                    lowest_top: f64::INFINITY,
-                    highest_bottom: f64::NEG_INFINITY,
-                    merged: false,
-                });
-                cell.members.push(slot);
-                cell.lowest_top = cell.lowest_top.min(area.max.y);
-                cell.highest_bottom = cell.highest_bottom.max(area.min.y);
+                cells
+                    .entry((x, z))
+                    .and_modify(|cell| {
+                        cell.members.push(slot);
+                        cell.lowest_top = cell.lowest_top.min(area.max.y);
+                        cell.highest_bottom = cell.highest_bottom.max(area.min.y);
+                    })
+                    .or_insert(Cell {
+                        members: CellMembers::One(slot),
+                        lowest_top: area.max.y,
+                        highest_bottom: area.min.y,
+                        merged: false,
+                    });
             }
         }
         Some(())
@@ -1121,8 +1270,9 @@ impl Grid {
             for x in xs {
                 for z in zs.clone() {
                     if let Some(cell) = cells.get(&(x, z)) {
-                        budget.spend(cell.members.len())?;
-                        for &member in &cell.members {
+                        let members = cell.members.as_slice();
+                        budget.spend(members.len())?;
+                        for &member in members {
                             if query.visit(member) && overlaps(area, &self.boxes[member]) {
                                 visit(member);
                             }
@@ -1156,6 +1306,7 @@ impl Grid {
                     let Some(cell) = cells.get_mut(&(x, z)) else {
                         continue;
                     };
+                    let members = cell.members.as_slice();
                     let (min_x, min_z) = (f64::from(x) * size, f64::from(z) * size);
                     // `area` spans the column and every member's height, so all members overlap it.
                     let covered = area.min.x <= min_x
@@ -1167,18 +1318,18 @@ impl Grid {
                     if covered {
                         if cell.merged {
                             budget.spend(1)?;
-                            sets.union(slot, cell.members[0]);
+                            sets.union(slot, members[0]);
                         } else {
-                            budget.spend(cell.members.len())?;
-                            for &member in &cell.members {
+                            budget.spend(members.len())?;
+                            for &member in members {
                                 sets.union(slot, member);
                             }
                             cell.merged = true;
                         }
                         continue;
                     }
-                    budget.spend(cell.members.len())?;
-                    for &member in &cell.members {
+                    budget.spend(members.len())?;
+                    for &member in members {
                         if query.visit(member) && overlaps(area, &self.boxes[member]) {
                             sets.union(slot, member);
                         }
@@ -1191,6 +1342,7 @@ impl Grid {
 }
 
 /// Visits each member once per query.
+#[derive(Default)]
 struct Query {
     stamps: Vec<u32>,
     current: u32,
@@ -1216,6 +1368,7 @@ impl Query {
     }
 }
 
+#[derive(Default)]
 pub(super) struct DisjointSets {
     parent: Vec<usize>,
 }
@@ -1674,6 +1827,42 @@ mod tests {
             }
             assert_eq!(islands(&nodes, &idle, &players), expected);
         }
+    }
+
+    #[test]
+    fn a_failed_partition_leaves_no_links_or_writers_for_the_next_tick() {
+        let mut nodes = [
+            node(i32::MAX, 0.0, 0.0),
+            node(-1, 96.0, 0.0),
+            node(7, 48.0, 0.0),
+        ];
+        nodes[0].1.links.push(42);
+        nodes[1].1.links.push(42);
+        nodes[2].1.block_writes = Some(cube(0.0, f64::INFINITY));
+        assert!(partition(&nodes, &[], &[]).is_none());
+
+        nodes[2].1.block_writes = None;
+        nodes[0].1.links.clear();
+        nodes[1].1.links.clear();
+        assert_eq!(islands(&nodes, &[], &[]), [vec![0], vec![1], vec![2]]);
+        nodes[2].1.links.push(i32::MAX);
+        assert_eq!(islands(&nodes, &[], &[]), [vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn nested_plans_keep_separate_buffers_and_release_oversized_storage() {
+        PlanningBuffers::with(|buffers| {
+            buffers.indices.push(17);
+            let nodes = [node(1, 0.0, 0.0), node(2, 0.0, 0.0)];
+            assert_eq!(islands(&nodes, &[], &[]), [vec![0, 1]]);
+            assert_eq!(buffers.indices, [17]);
+        });
+        PlanningBuffers::with(|buffers| {
+            assert!(buffers.indices.is_empty());
+            assert!(buffers.indices.capacity() > 0);
+            buffers.indices.reserve(MAX_RETAINED_ENTRIES + 1);
+        });
+        PlanningBuffers::with(|buffers| assert_eq!(buffers.indices.capacity(), 0));
     }
 
     #[test]

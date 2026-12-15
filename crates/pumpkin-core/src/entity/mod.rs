@@ -1807,8 +1807,8 @@ pub struct Entity {
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
-    /// The chunk coordinates of the entity's current position
-    pub chunk_pos: AtomicCell<Vector2<i32>>,
+    /// The chunk containing the entity's current position.
+    pub chunk_pos: EntityChunkPos,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -1991,6 +1991,30 @@ pub(crate) trait EntityBehavior: Send + Sync {
 
     fn affected_by_blocks_without_physics(&self) -> bool {
         false
+    }
+}
+
+// Crossbeam needs eight-byte alignment to load both coordinates in one
+// atomic operation. A pair of i32 coordinates normally has four-byte alignment.
+#[derive(Clone, Copy)]
+#[repr(align(8))]
+struct AlignedChunkPos(Vector2<i32>);
+
+/// Keeps the entity's chunk coordinates together when it crosses a region boundary.
+pub struct EntityChunkPos(AtomicCell<AlignedChunkPos>);
+
+impl EntityChunkPos {
+    const fn new(pos: Vector2<i32>) -> Self {
+        Self(AtomicCell::new(AlignedChunkPos(pos)))
+    }
+
+    #[must_use]
+    pub fn load(&self) -> Vector2<i32> {
+        self.0.load().0
+    }
+
+    pub fn store(&self, pos: Vector2<i32>) {
+        self.0.store(AlignedChunkPos(pos));
     }
 }
 
@@ -2199,7 +2223,7 @@ impl Entity {
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: AtomicCell::new(Vector2::new(
+            chunk_pos: EntityChunkPos::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
             )),
@@ -7621,6 +7645,18 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_coordinates_fit_in_one_atomic_word() {
+        assert_eq!(size_of::<EntityChunkPos>(), size_of::<u64>());
+        #[cfg(target_has_atomic = "64")]
+        assert!(AtomicCell::<AlignedChunkPos>::is_lock_free());
+
+        let pos = EntityChunkPos::new(Vector2::new(i32::MIN, i32::MAX));
+        assert_eq!(pos.load(), Vector2::new(i32::MIN, i32::MAX));
+        pos.store(Vector2::new(-1, 0));
+        assert_eq!(pos.load(), Vector2::new(-1, 0));
+    }
 
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
