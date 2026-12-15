@@ -163,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # released.py builds a guest from the original release commit.
+          # released.py builds a guest from the pre-compiler v0.3 SDK.
           fetch-depth: 0
       - run: rustup target add wasm32-wasip3
       - run: python3 tools/pumpkin-api-compiler/tests/${{ matrix.scenario }}.py

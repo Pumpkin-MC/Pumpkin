@@ -1,4 +1,4 @@
-"""Run with python3, a Git checkout including the release, and wasm32-wasip3."""
+"""Run with python3, a Git checkout including the pre-compiler v0.3 SDK, and wasm32-wasip3."""
 
 import re
 import shutil
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from scenario import ROOT, TARGET, copy_workspace, run_server
 
-RELEASE = "6f6321a824462476d958f854b29c11bf005e6993"
+BASELINE = "afacc5ebe130416dd36ad896a11103d1c296b512"
 FIXTURES = Path(__file__).with_name("released")
 
 
@@ -45,7 +45,7 @@ def run(work):
     old.mkdir()
     with tempfile.TemporaryFile() as archive:
         subprocess.run(
-            ["git", "archive", RELEASE, "crates", "tools", "Cargo.toml",
+            ["git", "archive", BASELINE, "crates", "tools", "Cargo.toml",
              "Cargo.lock", "rust-toolchain.toml"],
             cwd=ROOT, stdout=archive, check=True,
         )
@@ -55,10 +55,10 @@ def run(work):
     server = work / "run"
     plugins = server / "plugins"
     plugins.mkdir(parents=True)
-    build_guest(old, work / "target", "0.2", "releasedprobe", plugins / "releasedprobe.wasm")
+    build_guest(old, work / "target", "0.3", "releasedprobe", plugins / "releasedprobe.wasm")
     current = work / "current"
     copy_workspace(current)
-    build_guest(current, work / "current-target", "0.2", "currentprobe", plugins / "currentprobe.wasm")
+    build_guest(current, work / "current-target", "0.3", "currentprobe", plugins / "currentprobe.wasm")
     subprocess.run(["cargo", "build", "--locked", "-p", "pumpkin", "--target-dir",
                     ROOT / "target"], cwd=ROOT, check=True)
     check(server, ROOT / "target/debug/pumpkin")

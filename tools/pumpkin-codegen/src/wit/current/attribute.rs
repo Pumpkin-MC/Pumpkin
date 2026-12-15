@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, Record, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
 struct AttributeEntry {
@@ -30,12 +30,29 @@ pub fn build() -> String {
 
     interface.type_def(TypeDef::new("attribute", TypeDefKind::Enum(attribute_enum)));
 
-    // The registry owns the attribute IDs. The compiler fills the value types.
-    let mut output = super::render_interface(interface);
-    output.truncate(output.rfind('}').unwrap());
-    for name in ["modifier-operation", "attribute-modifier"] {
-        output.push_str(&format!("    // Generated type {name}\n"));
-    }
-    output.push_str("}\n");
-    output
+    let mut modifier_op_enum = Enum::empty();
+    modifier_op_enum.case("add");
+    modifier_op_enum.case("multiply-base");
+    modifier_op_enum.case("multiply-total");
+
+    interface.type_def(TypeDef::new(
+        "modifier-operation",
+        TypeDefKind::Enum(modifier_op_enum),
+    ));
+
+    let modifier_record = Record::new([
+        wit_encoder::Field::new("id", wit_encoder::Type::String),
+        wit_encoder::Field::new("amount", wit_encoder::Type::F64),
+        wit_encoder::Field::new(
+            "operation",
+            wit_encoder::Type::Named(wit_encoder::Ident::new("modifier-operation")),
+        ),
+    ]);
+
+    interface.type_def(TypeDef::new(
+        "attribute-modifier",
+        TypeDefKind::Record(modifier_record),
+    ));
+
+    super::render_interface(interface)
 }
