@@ -1346,7 +1346,9 @@ impl Level {
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.block_ticks.schedule_tick(&scheduled_tick, now, tick_order);
+                chunk
+                    .block_ticks
+                    .schedule_tick(&scheduled_tick, now, tick_order);
                 if persist {
                     chunk.mark_dirty(true);
                 }
@@ -1376,7 +1378,9 @@ impl Level {
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.fluid_ticks.schedule_tick(&scheduled_tick, now, tick_order);
+                chunk
+                    .fluid_ticks
+                    .schedule_tick(&scheduled_tick, now, tick_order);
             })
             .is_some()
         {

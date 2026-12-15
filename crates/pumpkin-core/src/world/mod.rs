@@ -30,6 +30,7 @@ pub mod brightness;
 pub mod chunker;
 mod entity_index;
 pub(crate) use entity_index::EntityIndex;
+mod block_update;
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -37,7 +38,6 @@ pub mod game_event;
 pub mod generation_cache;
 pub mod loot;
 pub mod map;
-mod block_update;
 pub mod patrol_spawner;
 pub mod phantom_spawner;
 pub mod poi_scan;
@@ -54,10 +54,7 @@ use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
-    block::{
-        registry::BlockRegistry,
-        OnScheduledTickArgs,
-    },
+    block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
@@ -10581,11 +10578,9 @@ mod tests {
             assert!(chunk.is_dirty());
             world.tick_chunks();
             let mut due = pumpkin_world::level::TickData::default();
-            world.level.get_tick_data(
-                &mut due,
-                &std::iter::once(chunk_pos).collect(),
-                0,
-            );
+            world
+                .level
+                .get_tick_data(&mut due, &std::iter::once(chunk_pos).collect(), 0);
             let [check] = due.block_ticks.as_slice() else {
                 return Err("expected exactly one heart check".into());
             };

@@ -88,9 +88,9 @@ pub(super) async fn test_redstone_observer_pulse_length(
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(move |test| async move {
-            test.set_block_default(&target, &Block::DIRT).await
-        })
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
         .then_idle(10)
         .then_execute(move |test| {
             let trace = snapshot(&trace);
@@ -124,9 +124,9 @@ pub(super) async fn test_redstone_observer_chain(test: GameTestContext) -> GameT
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(move |test| async move {
-            test.set_block_default(&target, &Block::DIRT).await
-        })
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
         .then_idle(2 * LINKS as u32 + 6)
         .then_execute(move |test| {
             let traces: Vec<_> = traces.iter().map(snapshot).collect();
@@ -192,7 +192,9 @@ pub(super) async fn test_redstone_observer_clock(test: GameTestContext) -> GameT
                     })?;
                 }
                 // Same build, same tick: identical traces.
-                expect(&test, traces[0] == traces[1], || "the two clocks differ".into())
+                expect(&test, traces[0] == traces[1], || {
+                    "the two clocks differ".into()
+                })
             }
         })
         .then_succeed();
@@ -243,15 +245,18 @@ pub(super) async fn test_redstone_observer_indirect_changes(
                 let names = ["wall", "note block", "wire"];
                 for ((trace, name), expected) in traces.iter().zip(names).zip([2, 1, 1]) {
                     let pulses = pulses(trace);
-                    expect(&test, 
+                    expect(
+                        &test,
                         pulses.len() == expected && pulses.iter().all(|p| p.1 == 2),
                         || format!("{name}: expected {expected} pulses, got {pulses:?}"),
                     )?;
                 }
                 let wall_state = test.block_state_id(&wall).await;
-                expect(&test, wall_state != Block::COBBLESTONE_WALL.default_state.id, || {
-                    "the observed wall never changed".into()
-                })
+                expect(
+                    &test,
+                    wall_state != Block::COBBLESTONE_WALL.default_state.id,
+                    || "the observed wall never changed".into(),
+                )
             }
         })
         .then_succeed();
@@ -267,20 +272,23 @@ pub(super) async fn test_redstone_observer_chunk_border(
     let border = (0..17)
         .find(|&x| {
             test.absolute_pos(&BlockPos::new(x, 1, 1)).chunk_position()
-                != test.absolute_pos(&BlockPos::new(x + 1, 1, 1)).chunk_position()
+                != test
+                    .absolute_pos(&BlockPos::new(x + 1, 1, 1))
+                    .chunk_position()
         })
         .ok_or_else(|| GameTestError::World("no chunk border in the test area".into()))?;
     let observer_pos = BlockPos::new(border, 1, 1);
     let target = BlockPos::new(border + 1, 1, 1);
     test.set_block_default(&target, &Block::STONE).await?;
-    test.set_block(&observer_pos, observer(Facing::East)).await?;
+    test.set_block(&observer_pos, observer(Facing::East))
+        .await?;
     let trace = record_powered(&test, observer_pos);
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(move |test| async move {
-            test.set_block_default(&target, &Block::DIRT).await
-        })
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
         .then_idle(8)
         .then_execute(move |test| {
             let trace = snapshot(&trace);

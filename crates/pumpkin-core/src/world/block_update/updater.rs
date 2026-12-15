@@ -237,8 +237,13 @@ fn run_cascade(root: &Arc<World>) {
             execute(root, update.kind);
         } else {
             // Another dimension; rare, so clone its handle for the call.
-            let world = PENDING_UPDATES
-                .with(|pending| pending.borrow().worlds.get(usize::from(update.world)).cloned());
+            let world = PENDING_UPDATES.with(|pending| {
+                pending
+                    .borrow()
+                    .worlds
+                    .get(usize::from(update.world))
+                    .cloned()
+            });
             if let Some(world) = world {
                 execute(&world, update.kind);
             }

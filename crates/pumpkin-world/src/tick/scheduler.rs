@@ -35,8 +35,8 @@ impl<T: Copy> ChunkTickSchedulerInner<T> {
         if self.pending.is_empty() {
             return;
         }
-        let mut sub_tick_order = -(self.pending.len() as i64);
-        for tick in self.pending.drain(..) {
+        let first = -(self.pending.len() as i64);
+        for (sub_tick_order, tick) in (first..).zip(self.pending.drain(..)) {
             self.queue.push(Reverse(OrderedTick {
                 trigger_tick: now + i64::from(tick.delay),
                 priority: tick.priority,
@@ -44,7 +44,6 @@ impl<T: Copy> ChunkTickSchedulerInner<T> {
                 position: tick.position,
                 value: tick.value,
             }));
-            sub_tick_order += 1;
         }
     }
 }
@@ -109,7 +108,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         };
 
         let mut inner = self.lock();
-        inner.queue.retain(|Reverse(tick)| !contains(&tick.position));
+        inner
+            .queue
+            .retain(|Reverse(tick)| !contains(&tick.position));
         inner.pending.retain(|tick| !contains(&tick.position));
         inner
             .queued_ticks
@@ -179,6 +180,10 @@ mod tests {
     static A: u8 = 0;
     static B: u8 = 1;
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the scheduler keys on static refs"
+    )]
     fn tick(x: i32, delay: u8, value: &'static u8) -> ScheduledTick<&'static u8> {
         ScheduledTick {
             delay,
