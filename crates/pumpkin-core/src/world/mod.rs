@@ -6771,6 +6771,40 @@ impl World {
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
     }
 
+    /// Defers block entity removal and shape updates until every summon cell is cleared.
+    pub(crate) fn clear_summon_blocks(
+        self: &Arc<Self>,
+        cells: &[(BlockPos, BlockStateId)],
+    ) -> bool {
+        // Competing summons must claim the same solid cell first, regardless of orientation.
+        let mut ordered = cells.to_vec();
+        ordered.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
+        let air = BlockStateId::AIR;
+        let mut changes: Vec<(BlockPos, BlockChange)> = Vec::with_capacity(ordered.len());
+        for (pos, expected) in ordered {
+            let Some(change) = self.write_block_state_if(&pos, air, |state| state == expected)
+            else {
+                // No callbacks have run. Leave any intervening placement alone.
+                for (pos, change) in changes {
+                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                }
+                return false;
+            };
+            changes.push((pos, change));
+        }
+        // A shape update can run plugins that place a new block entity in a cleared cell.
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        for (pos, change) in changes {
+            self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE);
+        }
+        for &(pos, previous) in cells {
+            if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
+                self.update_block_neighbors(&pos, previous, air, flags);
+            }
+        }
+        true
+    }
+
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
     /// the write are atomic, so a block another task placed in between is never overwritten.
     /// Returns the replaced state, or `None` when nothing was written.
@@ -10665,6 +10699,35 @@ mod tests {
                 .get_live_block_entity(&pos)
                 .is_some_and(|live| std::sync::Arc::ptr_eq(&live, &nested))
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn summon_updates_support_only_after_the_last_write_succeeds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let arm = BlockPos::new(7, 65, 8);
+        let other = BlockPos::new(9, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(arm.chunk_position(), ChunkData::empty_sync(0, 0));
+        let iron = Block::IRON_BLOCK.default_state.id;
+        let torch = Block::TORCH.default_state.id;
+        world.set_block_state(&arm, iron, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&arm.up(), torch, BlockFlags::NOTIFY_ALL);
+        let cells = [(arm, iron), (other, iron)];
+        assert!(!world.clear_summon_blocks(&cells));
+        assert_eq!(world.get_block_state_id(&arm), iron);
+        assert_eq!(world.get_block_state_id(&arm.up()), torch);
+
+        world.set_block_state(&other, iron, BlockFlags::NOTIFY_ALL);
+        assert!(world.clear_summon_blocks(&cells));
+        assert!(world.get_block_state(&arm.up()).is_air());
         world.level.shutdown().await;
         Ok(())
     }

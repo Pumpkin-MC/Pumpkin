@@ -9,7 +9,6 @@ use pumpkin_data::{
     world::WorldEvent,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use pumpkin_world::world::BlockFlags;
 
 use crate::{
     block::{
@@ -103,46 +102,20 @@ impl SummonPattern {
         })
     }
 
-    /// Clears every cell to air, each only if it still matches. All or nothing: on a
-    /// mismatch the cells cleared so far are restored and `None` is returned.
     fn consume(
         &self,
         world: &Arc<World>,
         cell_matches: &impl Fn(u8, BlockStateId) -> bool,
     ) -> Option<Vec<(BlockPos, BlockStateId)>> {
-        let cells: Vec<_> = self.cells().collect();
-        // A shared order lets the first cell decide between summons racing for one structure.
-        let mut order: Vec<_> = (0..cells.len()).collect();
-        order.sort_unstable_by_key(|&i| {
-            let pos = cells[i].0.0;
-            (pos.x, pos.y, pos.z)
-        });
-        let air = Block::AIR.default_state.id;
-        let mut previous = vec![None; cells.len()];
-        for &i in &order {
-            let (pos, cell) = cells[i];
-            previous[i] =
-                world.set_block_state_if(&pos, air, BlockFlags::NOTIFY_LISTENERS, |state| {
-                    cell == b' ' || cell_matches(cell, state)
-                });
-            if previous[i].is_none() {
-                for (&(pos, _), state) in cells.iter().zip(&previous) {
-                    if let Some(state) = *state {
-                        world.set_block_state_if(&pos, state, BlockFlags::NOTIFY_LISTENERS, |s| {
-                            s == air
-                        });
-                    }
-                }
+        let mut cells = Vec::with_capacity(self.rows.len() * self.rows[0].len());
+        for (pos, cell) in self.cells() {
+            let state = world.get_block_state_id_if_loaded(&pos)?;
+            if !cell_matches(cell, state) {
                 return None;
             }
+            cells.push((pos, state));
         }
-        Some(
-            cells
-                .into_iter()
-                .zip(previous.into_iter().flatten())
-                .map(|((pos, _), state)| (pos, state))
-                .collect(),
-        )
+        world.clear_summon_blocks(&cells).then_some(cells)
     }
 
     pub(super) fn spawn(
@@ -151,7 +124,7 @@ impl SummonPattern {
         entity: Arc<dyn EntityBase>,
         range: f64,
         cell_matches: impl Fn(u8, BlockStateId) -> bool,
-    ) -> bool {
+    ) -> Option<Vec<(BlockPos, BlockStateId)>> {
         let bounds = entity.get_entity().bounding_box.load().expand_all(range);
         let kind = entity.get_entity().entity_type;
         let mut cleared = None;
@@ -160,9 +133,9 @@ impl SummonPattern {
             cleared = self.consume(world, &cell_matches);
             cleared.is_some()
         }) {
-            return false;
+            return None;
         }
-        let cleared = cleared.unwrap_or_default();
+        let cleared = cleared?;
         for (pos, state) in &cleared {
             world.sync_world_event(
                 WorldEvent::ParticlesAndSoundDestroyBlock,
@@ -182,7 +155,7 @@ impl SummonPattern {
         for (pos, _) in &cleared {
             world.update_neighbors(pos, None);
         }
-        true
+        Some(cleared)
     }
 }
 
@@ -258,32 +231,30 @@ fn try_spawn_golem(world: &Arc<World>, top_pos: &BlockPos) {
         &COPPER_GOLEM_FULL,
     ) {
         let pumpkin_pos = pattern.block_pos(0, 0);
-        let copper_pos = pattern.block_pos(0, 1);
-        let pumpkin_state_id = world.get_block_state_id(&pumpkin_pos);
-        let copper_block = world.get_block(&copper_pos);
-        let facing = WallTorchLikeProperties::from_state_id(pumpkin_state_id).facing;
-        let weather_state = weather_state_from_copper_block(copper_block);
-
         let golem = CopperGolemEntity::new(Entity::new(
             world.clone(),
             Vector3::default(),
             &EntityType::COPPER_GOLEM,
         ));
         let golem_entity: Arc<dyn EntityBase> = golem.clone();
-        if spawn_golem_in_world(world, &pattern, &golem_entity, pumpkin_pos) {
-            CopperChestBlock::place_from_copper_block(world, &copper_pos, copper_block, facing);
-            golem.spawn(weather_state);
+        if let Some(cells) = spawn_golem_in_world(world, &pattern, &golem_entity, pumpkin_pos)
+            && let [(_, pumpkin), (copper_pos, copper)] = cells.as_slice()
+        {
+            let facing = WallTorchLikeProperties::from_state_id(*pumpkin).facing;
+            let copper_block = copper.to_block();
+            CopperChestBlock::place_from_copper_block(world, copper_pos, copper_block, facing);
+            golem.spawn(weather_state_from_copper_block(copper_block));
         }
     }
 }
 
-/// Clears the pattern and spawns `golem`, `false` when a plugin cancels the spawn.
+/// Returns the blocks consumed by a successful summon in pattern order.
 fn spawn_golem_in_world(
     world: &Arc<World>,
     pattern: &SummonPattern,
     golem: &Arc<dyn EntityBase>,
     spawn_pos: BlockPos,
-) -> bool {
+) -> Option<Vec<(BlockPos, BlockStateId)>> {
     let entity = golem.get_entity();
     entity.set_pos(Vector3::new(
         f64::from(spawn_pos.0.x) + 0.5,
@@ -335,7 +306,7 @@ mod tests {
     use futures::future::BoxFuture;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::Difficulty;
-    use pumpkin_world::chunk::ChunkData;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CancelSummon(AtomicUsize);
@@ -413,6 +384,119 @@ mod tests {
             }
         }
         assert!(world.entities.load().is_empty());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ReplaceOnSpawn(BlockPos, BlockStateId);
+
+    impl EventRwHandler<EntitySpawnEvent> for ReplaceOnSpawn {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event
+                    .world
+                    .set_block_state(&self.0, self.1, BlockFlags::empty());
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn changed_summon_patterns_preserve_skulls_and_supports()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.set_difficulty(Difficulty::Normal);
+        let head = BlockPos::new(8, 66, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(head.chunk_position(), ChunkData::empty_sync(0, 0));
+        let east = BlockPos::new(9, 65, 8);
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(ReplaceOnSpawn(east, BlockStateId::AIR)),
+                EventPriority::Normal,
+                None,
+            );
+
+        let west = BlockPos::new(7, 65, 8);
+        let torch = BlockPos::new(6, 65, 8);
+        let mut props = WallTorchLikeProperties::default(&Block::WALL_TORCH);
+        props.facing = pumpkin_data::block_properties::HorizontalFacing::West;
+        let torch_state = props.to_state_id(&Block::WALL_TORCH);
+        let place = |pos, state| world.set_block_state(&pos, state, BlockFlags::empty());
+        for base in [&Block::IRON_BLOCK, &Block::SOUL_SAND] {
+            for pos in [west, east, head.down(), head.down().down()] {
+                place(pos, base.default_state.id);
+            }
+            if base == &Block::IRON_BLOCK {
+                place(torch, torch_state);
+                place(head, Block::CARVED_PUMPKIN.default_state.id);
+                assert_eq!(world.get_block_state_id(&torch), torch_state);
+            } else {
+                for pos in [west.up(), head, east.up()] {
+                    place(pos, Block::WITHER_SKELETON_SKULL.default_state.id);
+                }
+                let skull = world.get_block_entity(&west.up()).ok_or("missing skull")?;
+                crate::block::blocks::wither_skull::check_spawn(&world, &head);
+                assert!(
+                    world
+                        .get_block_entity(&west.up())
+                        .is_some_and(|current| Arc::ptr_eq(&current, &skull))
+                );
+            }
+            assert_eq!(world.get_block_state_id(&east), BlockStateId::AIR);
+            assert_eq!(world.get_block_state_id(&west), base.default_state.id);
+            assert!(world.entities.load().is_empty());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copper_summon_uses_replacement_copper() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let base = BlockPos::new(8, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(base.chunk_position(), ChunkData::empty_sync(0, 0));
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(ReplaceOnSpawn(
+                    base,
+                    Block::OXIDIZED_COPPER.default_state.id,
+                )),
+                EventPriority::Normal,
+                None,
+            );
+        world.set_block_state(
+            &base,
+            Block::COPPER_BLOCK.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &base.up(),
+            Block::CARVED_PUMPKIN.default_state.id,
+            BlockFlags::empty(),
+        );
+        assert_eq!(world.get_block(&base), &Block::OXIDIZED_COPPER_CHEST);
+        let entities = world.entities.load();
+        let golem = entities
+            .iter()
+            .find_map(|entity| entity.cast_any().downcast_ref::<CopperGolemEntity>())
+            .ok_or("missing copper golem")?;
+        assert_eq!(golem.get_weather_state(), WeatherState::Oxidized);
+        drop(entities);
         server.shutdown().await;
         Ok(())
     }
