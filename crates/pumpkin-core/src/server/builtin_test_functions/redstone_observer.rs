@@ -1,0 +1,338 @@
+//! Observer timing against vanilla 26.4 `ObserverBlock`: 2 tick delay, 2 tick pulse, shape
+//! updates from the facing side only, and the scheduled tick order that clocks depend on.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use pumpkin_data::{
+    Block, BlockStateId,
+    block_properties::{BlockProperties, Facing, ObserverLikeProperties},
+};
+use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
+use pumpkin_util::math::position::BlockPos;
+
+use super::super::server_test_manager::server_world;
+
+type Trace = Arc<Mutex<Vec<bool>>>;
+
+fn observer(facing: Facing) -> BlockStateId {
+    let mut props = ObserverLikeProperties::default(&Block::OBSERVER);
+    props.facing = facing;
+    props.powered = false;
+    props.to_state_id(&Block::OBSERVER)
+}
+
+/// Records each tick whether the observer at `pos` is powered.
+fn record_powered(test: &GameTestContext, pos: BlockPos) -> Trace {
+    let trace = Trace::default();
+    let recorded = trace.clone();
+    test.on_each_tick(move |test| {
+        let recorded = recorded.clone();
+        async move {
+            let state = test.block_state_id(&pos).await;
+            let powered = Block::from_state_id(state) == &Block::OBSERVER
+                && ObserverLikeProperties::from_state_id(state).powered;
+            recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(powered);
+            Ok(())
+        }
+    });
+    trace
+}
+
+fn snapshot(trace: &Trace) -> Vec<bool> {
+    trace.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// `(rising tick, ticks powered)` for every finished pulse.
+fn pulses(trace: &[bool]) -> Vec<(usize, usize)> {
+    let mut pulses = Vec::new();
+    let mut start = None;
+    for (tick, &powered) in trace.iter().enumerate() {
+        match (powered, start) {
+            (true, None) if tick > 0 => start = Some(tick),
+            (false, Some(rise)) => {
+                pulses.push((rise, tick - rise));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    pulses
+}
+
+fn expect(
+    test: &GameTestContext,
+    condition: bool,
+    message: impl FnOnce() -> String,
+) -> GameTestResult<()> {
+    if condition {
+        Ok(())
+    } else {
+        test.assert_true(false, message())
+    }
+}
+
+pub(super) async fn test_redstone_observer_pulse_length(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 3, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let target = BlockPos::new(2, 1, 1);
+    let observer_pos = BlockPos::new(2, 1, 2);
+    test.set_block_default(&target, &Block::STONE).await?;
+    test.set_block(&observer_pos, observer(Facing::North))
+        .await?;
+    let trace = record_powered(&test, observer_pos);
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            test.set_block_default(&target, &Block::DIRT).await
+        })
+        .then_idle(10)
+        .then_execute(move |test| {
+            let trace = snapshot(&trace);
+            async move {
+                let pulses = pulses(&trace);
+                expect(&test, pulses.len() == 1 && pulses[0].1 == 2, || {
+                    format!("expected one 2 tick pulse, got {pulses:?}")
+                })
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_redstone_observer_chain(test: GameTestContext) -> GameTestResult<()> {
+    const LINKS: i32 = 4;
+    test.set_dimensions(LINKS + 3, 3, 3).await?;
+    test.build_floor(LINKS + 3, 3, &Block::STONE).await?;
+    let target = BlockPos::new(1, 1, 1);
+    test.set_block_default(&target, &Block::STONE).await?;
+    // Each link watches the one west of it and pulses 2 ticks after it.
+    let traces: Vec<Trace> = {
+        let mut traces = Vec::new();
+        for link in 0..LINKS {
+            let pos = BlockPos::new(2 + link, 1, 1);
+            test.set_block(&pos, observer(Facing::West)).await?;
+            traces.push(record_powered(&test, pos));
+        }
+        traces
+    };
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            test.set_block_default(&target, &Block::DIRT).await
+        })
+        .then_idle(2 * LINKS as u32 + 6)
+        .then_execute(move |test| {
+            let traces: Vec<_> = traces.iter().map(snapshot).collect();
+            async move {
+                let pulses: Vec<_> = traces.iter().map(|trace| pulses(trace)).collect();
+                for (link, pair) in pulses.windows(2).enumerate() {
+                    let ok = matches!(pair, [[(a, 2)], [(b, 2)]] if b - a == 2);
+                    expect(&test, ok, || {
+                        format!("link {link} -> {} not 2 ticks apart: {pair:?}", link + 1)
+                    })?;
+                }
+                Ok(())
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Two observers facing each other. Vanilla: A pulses, B sees it 2 ticks later. B's tick was
+/// scheduled before A's off tick, so B turns on first and A's off goes unseen; B's off starts A
+/// again. A pulse every 6 ticks, B 2 ticks behind A.
+pub(super) async fn test_redstone_observer_clock(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(4, 3, 5).await?;
+    test.build_floor(4, 5, &Block::STONE).await?;
+    let mut traces = Vec::new();
+    for z in [1, 3] {
+        let a = BlockPos::new(1, 1, z);
+        let b = BlockPos::new(2, 1, z);
+        traces.push((record_powered(&test, a), record_powered(&test, b)));
+    }
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(|test| async move {
+            for z in [1, 3] {
+                test.set_block(&BlockPos::new(1, 1, z), observer(Facing::East))
+                    .await?;
+            }
+            // Placing B starts A.
+            for z in [1, 3] {
+                test.set_block(&BlockPos::new(2, 1, z), observer(Facing::West))
+                    .await?;
+            }
+            Ok(())
+        })
+        .then_idle(40)
+        .then_execute(move |test| {
+            let traces: Vec<_> = traces
+                .iter()
+                .map(|(a, b)| (snapshot(a), snapshot(b)))
+                .collect();
+            async move {
+                for (a, b) in &traces {
+                    let (a, b) = (pulses(a), pulses(b));
+                    expect(&test, a.len() >= 5 && a.iter().all(|p| p.1 == 2), || {
+                        format!("A pulses {a:?}")
+                    })?;
+                    expect(&test, a.windows(2).all(|w| w[1].0 - w[0].0 == 6), || {
+                        format!("A period is not 6: {a:?}")
+                    })?;
+                    expect(&test, a.iter().zip(&b).all(|(a, b)| b.0 - a.0 == 2), || {
+                        format!("B is not 2 ticks behind A: {a:?} {b:?}")
+                    })?;
+                }
+                // Same build, same tick: identical traces.
+                expect(&test, traces[0] == traces[1], || "the two clocks differ".into())
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Changes the observed block gets from its own neighbors: a wall's sides and centre post, a
+/// note block's note, a wire's power.
+pub(super) async fn test_redstone_observer_indirect_changes(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(10, 3, 4).await?;
+    test.build_floor(10, 4, &Block::STONE).await?;
+    let wall = BlockPos::new(1, 1, 1);
+    let note = BlockPos::new(4, 1, 1);
+    let wire = BlockPos::new(7, 1, 1);
+    test.set_block_default(&wall, &Block::COBBLESTONE_WALL)
+        .await?;
+    test.set_block_default(&note, &Block::NOTE_BLOCK).await?;
+    test.set_block_default(&wire, &Block::REDSTONE_WIRE).await?;
+    let mut traces = Vec::new();
+    for target in [wall, note, wire] {
+        let pos = BlockPos::new(target.0.x, 1, 2);
+        test.set_block(&pos, observer(Facing::North)).await?;
+        traces.push(record_powered(&test, pos));
+    }
+
+    test.start_sequence()
+        .then_idle(4)
+        .then_execute(move |test| async move {
+            // East side only: the wall gets a low east side.
+            test.set_block_default(&BlockPos::new(2, 1, 1), &Block::COBBLESTONE_WALL)
+                .await?;
+            test.use_block(&note).await?;
+            test.set_block_default(&BlockPos::new(8, 1, 1), &Block::REDSTONE_BLOCK)
+                .await
+        })
+        .then_idle(8)
+        .then_execute(move |test| async move {
+            // Both sides: a straight wall loses its centre post.
+            test.set_block_default(&BlockPos::new(0, 1, 1), &Block::COBBLESTONE_WALL)
+                .await
+        })
+        .then_idle(8)
+        .then_execute(move |test| {
+            let traces: Vec<_> = traces.iter().map(snapshot).collect();
+            async move {
+                let names = ["wall", "note block", "wire"];
+                for ((trace, name), expected) in traces.iter().zip(names).zip([2, 1, 1]) {
+                    let pulses = pulses(trace);
+                    expect(&test, 
+                        pulses.len() == expected && pulses.iter().all(|p| p.1 == 2),
+                        || format!("{name}: expected {expected} pulses, got {pulses:?}"),
+                    )?;
+                }
+                let wall_state = test.block_state_id(&wall).await;
+                expect(&test, wall_state != Block::COBBLESTONE_WALL.default_state.id, || {
+                    "the observed wall never changed".into()
+                })
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// An observer whose watched block is in the next chunk.
+pub(super) async fn test_redstone_observer_chunk_border(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(18, 3, 3).await?;
+    test.build_floor(18, 3, &Block::STONE).await?;
+    let border = (0..17)
+        .find(|&x| {
+            test.absolute_pos(&BlockPos::new(x, 1, 1)).chunk_position()
+                != test.absolute_pos(&BlockPos::new(x + 1, 1, 1)).chunk_position()
+        })
+        .ok_or_else(|| GameTestError::World("no chunk border in the test area".into()))?;
+    let observer_pos = BlockPos::new(border, 1, 1);
+    let target = BlockPos::new(border + 1, 1, 1);
+    test.set_block_default(&target, &Block::STONE).await?;
+    test.set_block(&observer_pos, observer(Facing::East)).await?;
+    let trace = record_powered(&test, observer_pos);
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            test.set_block_default(&target, &Block::DIRT).await
+        })
+        .then_idle(8)
+        .then_execute(move |test| {
+            let trace = snapshot(&trace);
+            async move {
+                let pulses = pulses(&trace);
+                expect(&test, pulses.len() == 1 && pulses[0].1 == 2, || {
+                    format!("expected one 2 tick pulse across the border, got {pulses:?}")
+                })
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Manual benchmark: 256 observer clocks, logs the server's mean tick time.
+pub(super) async fn test_redstone_observer_clock_bench(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    const SIDE: i32 = 16;
+    test.set_dimensions(SIDE * 3, 3, SIDE * 2).await?;
+    test.build_floor(SIDE * 3, SIDE * 2, &Block::STONE).await?;
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(|test| async move {
+            for x in 0..SIDE {
+                for z in 0..SIDE {
+                    let a = BlockPos::new(x * 3, 1, z * 2);
+                    test.set_block(&a, observer(Facing::East)).await?;
+                    test.set_block(&BlockPos::new(x * 3 + 1, 1, z * 2), observer(Facing::West))
+                        .await?;
+                }
+            }
+            Ok(())
+        })
+        .then_idle(200)
+        .then_execute(|test| async move {
+            let world = server_world(&test)?;
+            if let Some(server) = world.server.upgrade() {
+                // The server keeps the last 100 tick durations.
+                let mean_nanos = server
+                    .aggregated_tick_times_nanos
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    / 100;
+                tracing::info!(
+                    "observer clock bench: {} clocks, mean tick {:.3} ms",
+                    SIDE * SIDE,
+                    mean_nanos as f64 / 1_000_000.0
+                );
+            }
+            Ok(())
+        })
+        .then_succeed();
+    Ok(())
+}

@@ -507,8 +507,26 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:redstone_nor_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_nor_gate.json"
         )),
+        "pumpkin:redstone_observer_chain" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chain.json"
+        )),
+        "pumpkin:redstone_observer_chunk_border" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_chunk_border.json"
+        )),
+        "pumpkin:redstone_observer_clock" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock.json"
+        )),
+        "pumpkin:redstone_observer_clock_bench" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_clock_bench.json"
+        )),
+        "pumpkin:redstone_observer_indirect_changes" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_indirect_changes.json"
+        )),
         "pumpkin:redstone_observer_pulse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse.json"
+        )),
+        "pumpkin:redstone_observer_pulse_length" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_observer_pulse_length.json"
         )),
         "pumpkin:redstone_or_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_or_gate.json"
@@ -978,7 +996,13 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_lamp_stays_lit_while_powered",
         "pumpkin:redstone_nand_gate_two_torches",
         "pumpkin:redstone_nor_gate",
+        "pumpkin:redstone_observer_chain",
+        "pumpkin:redstone_observer_chunk_border",
+        "pumpkin:redstone_observer_clock",
+        "pumpkin:redstone_observer_clock_bench",
+        "pumpkin:redstone_observer_indirect_changes",
         "pumpkin:redstone_observer_pulse",
+        "pumpkin:redstone_observer_pulse_length",
         "pumpkin:redstone_or_gate",
         "pumpkin:redstone_repeater_delay",
         "pumpkin:redstone_repeater_delay_2_ticks",
