@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    Block, BlockDirection, BlockId, BlockStateId,
+    Block, BlockDirection, BlockId, BlockState, BlockStateId,
     block_properties::WallTorchLikeProperties,
     block_transformer::get_unwaxed,
     entity::EntityType,
@@ -45,9 +45,10 @@ pub(super) struct SummonPattern {
 
 impl SummonPattern {
     pub(super) fn find(
+        world: &World,
         origin: &BlockPos,
         rows: &'static [&'static str],
-        cell_matches: impl Fn(u8, &BlockPos) -> bool,
+        cell_matches: impl Fn(u8, BlockStateId) -> bool,
     ) -> Option<Self> {
         let dist = rows.len().max(rows[0].len()) as i32;
         for z in 0..dist {
@@ -65,13 +66,11 @@ impl SummonPattern {
                                 forwards,
                                 up,
                             };
-                            let matched = rows.iter().enumerate().all(|(down, row)| {
-                                row.bytes().enumerate().all(|(right, cell)| {
-                                    cell_matches(
-                                        cell,
-                                        &pattern.block_pos(right as i32, down as i32),
-                                    )
-                                })
+                            let matched = pattern.cells().all(|(pos, cell)| {
+                                cell == b' '
+                                    || world
+                                        .get_block_state_id_if_loaded(&pos)
+                                        .is_some_and(|state| cell_matches(cell, state))
                             });
                             if matched {
                                 return Some(pattern);
@@ -91,9 +90,59 @@ impl SummonPattern {
         self.origin.offset(up * -down + right_vector * right)
     }
 
-    fn cells(&self) -> impl Iterator<Item = BlockPos> + '_ {
-        let width = self.rows[0].len() as i32;
-        (0..width).flat_map(move |x| (0..self.rows.len() as i32).map(move |y| self.block_pos(x, y)))
+    /// Cells in vanilla `clearPatternBlocks` order: columns, then rows.
+    fn cells(&self) -> impl Iterator<Item = (BlockPos, u8)> + '_ {
+        let width = self.rows[0].len();
+        (0..width).flat_map(move |right| {
+            self.rows.iter().enumerate().map(move |(down, row)| {
+                (
+                    self.block_pos(right as i32, down as i32),
+                    row.as_bytes()[right],
+                )
+            })
+        })
+    }
+
+    /// Clears every cell to air, each only if it still matches. All or nothing: on a
+    /// mismatch the cells cleared so far are restored and `None` is returned.
+    fn consume(
+        &self,
+        world: &Arc<World>,
+        cell_matches: &impl Fn(u8, BlockStateId) -> bool,
+    ) -> Option<Vec<(BlockPos, BlockStateId)>> {
+        let cells: Vec<_> = self.cells().collect();
+        // A shared order lets the first cell decide between summons racing for one structure.
+        let mut order: Vec<_> = (0..cells.len()).collect();
+        order.sort_unstable_by_key(|&i| {
+            let pos = cells[i].0.0;
+            (pos.x, pos.y, pos.z)
+        });
+        let air = Block::AIR.default_state.id;
+        let mut previous = vec![None; cells.len()];
+        for &i in &order {
+            let (pos, cell) = cells[i];
+            previous[i] =
+                world.set_block_state_if(&pos, air, BlockFlags::NOTIFY_LISTENERS, |state| {
+                    cell == b' ' || cell_matches(cell, state)
+                });
+            if previous[i].is_none() {
+                for (&(pos, _), state) in cells.iter().zip(&previous) {
+                    if let Some(state) = *state {
+                        world.set_block_state_if(&pos, state, BlockFlags::NOTIFY_LISTENERS, |s| {
+                            s == air
+                        });
+                    }
+                }
+                return None;
+            }
+        }
+        Some(
+            cells
+                .into_iter()
+                .zip(previous.into_iter().flatten())
+                .map(|((pos, _), state)| (pos, state))
+                .collect(),
+        )
     }
 
     pub(super) fn spawn(
@@ -101,36 +150,25 @@ impl SummonPattern {
         world: &Arc<World>,
         entity: Arc<dyn EntityBase>,
         range: f64,
+        cell_matches: impl Fn(u8, BlockStateId) -> bool,
     ) -> bool {
         let bounds = entity.get_entity().bounding_box.load().expand_all(range);
         let kind = entity.get_entity().entity_type;
-        let cells: Vec<_> = self
-            .cells()
-            .map(|pos| (pos, world.get_block_state_id(&pos)))
-            .collect();
+        let mut cleared = None;
+        // Consuming after the spawn event also catches listeners that changed the structure.
         if !world.spawn_entity_with(entity, || {
-            // A spawn listener may have replaced part of the structure.
-            if cells
-                .iter()
-                .any(|(pos, state)| world.get_block_state_id_if_loaded(pos) != Some(*state))
-            {
-                return false;
-            }
-            for (pos, state) in &cells {
-                world.set_block_state(
-                    pos,
-                    Block::AIR.default_state.id,
-                    BlockFlags::NOTIFY_LISTENERS,
-                );
-                world.sync_world_event(
-                    WorldEvent::ParticlesAndSoundDestroyBlock,
-                    *pos,
-                    i32::from(state.as_u16()),
-                );
-            }
-            true
+            cleared = self.consume(world, &cell_matches);
+            cleared.is_some()
         }) {
             return false;
+        }
+        let cleared = cleared.unwrap_or_default();
+        for (pos, state) in &cleared {
+            world.sync_world_event(
+                WorldEvent::ParticlesAndSoundDestroyBlock,
+                *pos,
+                i32::from(state.as_u16()),
+            );
         }
 
         let entity_type = format!("minecraft:{}", kind.resource_name);
@@ -141,27 +179,23 @@ impl SummonPattern {
                 },
             );
         }
-        for (pos, _) in &cells {
+        for (pos, _) in &cleared {
             world.update_neighbors(pos, None);
         }
         true
     }
 }
 
-fn cell_matches(cell: u8, world: &World, pos: &BlockPos, entity_type: &EntityType) -> bool {
+fn cell_matches(cell: u8, state: BlockStateId, entity_type: &EntityType) -> bool {
+    let block = Block::from_state_id(state);
     match cell {
-        b'^' => {
-            let block = world.get_block(pos);
-            block == &Block::CARVED_PUMPKIN || block == &Block::JACK_O_LANTERN
-        }
-        b'#' if entity_type == &EntityType::SNOW_GOLEM => {
-            world.get_block(pos) == &Block::SNOW_BLOCK
-        }
+        b'^' => block == &Block::CARVED_PUMPKIN || block == &Block::JACK_O_LANTERN,
+        b'#' if entity_type == &EntityType::SNOW_GOLEM => block == &Block::SNOW_BLOCK,
         b'#' if entity_type == &EntityType::COPPER_GOLEM => {
-            world.get_block(pos).has_tag(&tag::Block::MINECRAFT_COPPER)
+            block.has_tag(&tag::Block::MINECRAFT_COPPER)
         }
-        b'#' => world.get_block(pos) == &Block::IRON_BLOCK,
-        b'~' => world.get_block_state(pos).is_air(),
+        b'#' => block == &Block::IRON_BLOCK,
+        b'~' => BlockState::from_id(state).is_air(),
         _ => true,
     }
 }
@@ -172,8 +206,8 @@ fn find_pattern(
     entity_type: &'static EntityType,
     rows: &'static [&'static str],
 ) -> Option<SummonPattern> {
-    SummonPattern::find(origin, rows, |cell, pos| {
-        cell_matches(cell, world, pos, entity_type)
+    SummonPattern::find(world, origin, rows, |cell, state| {
+        cell_matches(cell, state, entity_type)
     })
 }
 
@@ -256,7 +290,10 @@ fn spawn_golem_in_world(
         f64::from(spawn_pos.0.y) + 0.05,
         f64::from(spawn_pos.0.z) + 0.5,
     ));
-    pattern.spawn(world, golem.clone(), 5.0)
+    let entity_type = entity.entity_type;
+    pattern.spawn(world, golem.clone(), 5.0, |cell, state| {
+        cell_matches(cell, state, entity_type)
+    })
 }
 
 pub struct CarvedPumpkinBlock;

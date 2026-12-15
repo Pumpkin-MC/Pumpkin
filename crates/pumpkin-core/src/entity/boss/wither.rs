@@ -254,25 +254,10 @@ impl WitherEntity {
     }
 
     fn make_bossbar(&self) -> Bossbar {
-        let title = self
-            .mob_entity
-            .living_entity
-            .entity
-            .custom_name
-            .load()
-            .as_ref()
-            .clone()
-            .unwrap_or_else(|| {
-                TextComponent::translate_cross(
-                    "entity.minecraft.wither",
-                    "entity.minecraft.wither",
-                    [],
-                )
-            });
-
         Bossbar {
             uuid: self.bossbar_uuid,
-            title,
+            // Vanilla names the boss event after `getDisplayName()`.
+            title: self.get_display_name(),
             health: 1.0,
             color: BossbarColor::Purple,
             division: BossbarDivisions::NoDivision,
@@ -477,10 +462,12 @@ impl WitherEntity {
             let difficulty = world.level_info.load().difficulty;
             let wither_pos = entity.pos.load();
 
+            // TODO: draws from the shared `ThreadRng`; switch to the per-entity
+            // `LegacyRand` once `Mob::get_random` provides it (see the TODO there).
             for i in 1..=2 {
                 let next_update = self.next_head_update[i - 1].load(Ordering::Relaxed);
                 if tick_count >= next_update {
-                    let rand_delay = rand::random_range(0..10);
+                    let rand_delay = self.get_random().random_range(0..10);
                     self.next_head_update[i - 1]
                         .store(tick_count + 10 + rand_delay, Ordering::Relaxed);
 
@@ -488,9 +475,9 @@ impl WitherEntity {
                         && self.idle_head_updates[i - 1].fetch_add(1, Ordering::Relaxed) > 15
                     {
                         let (xt, yt, zt) = (
-                            wither_pos.x + rand::random_range(-10.0..10.0),
-                            wither_pos.y + rand::random_range(-5.0..5.0),
-                            wither_pos.z + rand::random_range(-10.0..10.0),
+                            wither_pos.x + self.get_random().random_range(-10.0..10.0),
+                            wither_pos.y + self.get_random().random_range(-5.0..5.0),
+                            wither_pos.z + self.get_random().random_range(-10.0..10.0),
                         );
                         self.shoot_skull(i + 1, Vector3::new(xt, yt, zt), true);
                         self.idle_head_updates[i - 1].store(0, Ordering::Relaxed);
@@ -507,7 +494,7 @@ impl WitherEntity {
                             {
                                 // Vanilla numbers side target slots 1/2 but fires from heads 2/3.
                                 self.shoot_at(i + 1, target.get_entity());
-                                let next_delay = 40 + rand::random_range(0..20);
+                                let next_delay = 40 + self.get_random().random_range(0..20);
                                 self.next_head_update[i - 1]
                                     .store(tick_count + next_delay, Ordering::Relaxed);
                                 self.idle_head_updates[i - 1].store(0, Ordering::Relaxed);
@@ -539,7 +526,7 @@ impl WitherEntity {
                         });
 
                         if !candidates.is_empty() {
-                            let idx = rand::random_range(0..candidates.len());
+                            let idx = self.get_random().random_range(0..candidates.len());
                             self.set_alternative_target(i, candidates[idx].get_entity().entity_id);
                         }
                     }
@@ -617,13 +604,13 @@ impl Mob for WitherEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        if self.mob_entity.living_entity.is_alive() {
-            self.mob_entity
-                .living_entity
-                .no_action_time
-                .store(0, Ordering::Relaxed);
-            self.tick_wither_movement();
-        }
+        // Vanilla `checkDespawn` keeps the Wither active.
+        self.mob_entity
+            .living_entity
+            .no_action_time
+            .store(0, Ordering::Relaxed);
+        // Vanilla `aiStep` keeps steering toward the last target during the death animation.
+        self.tick_wither_movement();
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
@@ -807,7 +794,9 @@ mod tests {
                 .iter()
                 .all(|idle| idle.load(Ordering::Relaxed) == 3)
         );
-        // Vanilla increments the counters before checking the hurt cooldown.
+        // Vanilla increments the counters before checking the hurt cooldown. The hit above
+        // left the Wither powered, which would reject the arrow before the counters.
+        living.set_health(half + 1.0);
         assert!(!hit(None));
         assert!(
             wither

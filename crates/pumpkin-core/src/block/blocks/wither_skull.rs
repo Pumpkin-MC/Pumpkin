@@ -21,29 +21,24 @@ use crate::{
 const WITHER_BASE: [&str; 3] = ["   ", "###", "~#~"];
 const WITHER_FULL: [&str; 3] = ["^^^", "###", "~#~"];
 
+fn cell_matches(cell: u8, state: BlockStateId) -> bool {
+    let block = Block::from_state_id(state);
+    match cell {
+        b'^' => {
+            block == &Block::WITHER_SKELETON_SKULL || block == &Block::WITHER_SKELETON_WALL_SKULL
+        }
+        b'#' => block.has_tag(&tag::Block::MINECRAFT_WITHER_SUMMON_BASE_BLOCKS),
+        b'~' => BlockState::from_id(state).is_air(),
+        _ => false,
+    }
+}
+
 fn find_pattern(
     world: &World,
     pos: &BlockPos,
     rows: &'static [&'static str],
 ) -> Option<SummonPattern> {
-    SummonPattern::find(pos, rows, |cell, pos| {
-        if cell == b' ' {
-            return true;
-        }
-        let Some(state) = world.get_block_state_if_loaded(pos) else {
-            return false;
-        };
-        let block = Block::from_state_id(state.id);
-        match cell {
-            b'^' => {
-                block == &Block::WITHER_SKELETON_SKULL
-                    || block == &Block::WITHER_SKELETON_WALL_SKULL
-            }
-            b'#' => block.has_tag(&tag::Block::MINECRAFT_WITHER_SUMMON_BASE_BLOCKS),
-            b'~' => state.is_air(),
-            _ => false,
-        }
-    })
+    SummonPattern::find(world, pos, rows, cell_matches)
 }
 
 pub(super) fn can_spawn_wither(world: &World, pos: &BlockPos) -> bool {
@@ -75,7 +70,7 @@ pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
     entity.body_yaw.store(yaw);
     let wither = WitherEntity::new(entity);
     wither.make_invulnerable();
-    pattern.spawn(world, wither, 50.0);
+    pattern.spawn(world, wither, 50.0, cell_matches);
 }
 
 pub struct WitherSkeletonSkullBlock;
