@@ -782,12 +782,15 @@ fn sculk_patch_deep_dark_keeps_spread_when_catalyst_fails() {
         random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
     };
     let mut grid = sculk_floor();
+    let center = grid.get_center_chunk();
+    let min_y = center.generation_bottom_y();
+    let height = center.generation_height();
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
     let result = CONFIGURED_FEATURES[&ConfiguredFeature::SculkPatchDeepDark].generate(
         &mut grid,
         &TestBlockRegistry,
-        -64,
-        384,
+        min_y,
+        height,
         PlacedFeature::SculkPatchDeepDark,
         &mut random,
         BlockPos::new(0, 0, 0),
@@ -928,6 +931,7 @@ fn sculk_patch_preserves_compatible_nbt_until_replaced() {
 #[test]
 fn sculk_patch_rejection_skips_overlay_and_random_draws() {
     use crate::generation::feature::placed_features::PLACED_FEATURES;
+    use crate::generation::proto_chunk::GenerationCache;
     use pumpkin_data::{Block, placed_feature::PlacedFeature};
     use pumpkin_util::{
         math::position::BlockPos,
@@ -939,13 +943,16 @@ fn sculk_patch_rejection_skips_overlay_and_random_draws() {
         .get_mut(&(0, 0))
         .unwrap()
         .set_block_state(0, 0, 0, Block::STONE.default_state);
+    let center = grid.get_center_chunk();
+    let min_y = center.generation_bottom_y();
+    let height = center.generation_height();
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(2));
     let city = PlacedFeature::SculkPatchAncientCity;
     assert!(!PLACED_FEATURES[&city].generate(
         &mut grid,
         &TestBlockRegistry,
-        -64,
-        384,
+        min_y,
+        height,
         city,
         &mut random,
         pos
