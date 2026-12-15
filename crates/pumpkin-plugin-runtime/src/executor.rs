@@ -224,6 +224,7 @@ struct ShutdownStoreCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
     context: ReentryContext,
+    reentry: Arc<ReentryState>,
     admission: RootAdmissionGuard,
 }
 
@@ -261,12 +262,14 @@ where
             call,
             result,
             context,
+            reentry,
             admission,
         } = *self;
         let future = call(LegacyGuestScope::concurrent(
             accessor,
             Arc::new(GuestCallFailure::default()),
             admission,
+            reentry,
         ));
         Box::pin(Self::finish(context, result, future))
     }
@@ -303,7 +306,11 @@ where
 {
     async fn execute<'a, T>(
         self,
-        make_scope: impl FnOnce(Arc<GuestCallFailure>, RootAdmissionGuard) -> LegacyGuestScope<'a, T>,
+        make_scope: impl FnOnce(
+            Arc<GuestCallFailure>,
+            RootAdmissionGuard,
+            Arc<ReentryState>,
+        ) -> LegacyGuestScope<'a, T>,
     ) -> wasmtime::Result<()>
     where
         T: Send + 'static,
@@ -323,7 +330,13 @@ where
         let scope_admission = root_admission.clone();
         let output = scope(context, async move {
             let _active_context = reentry.enter_active_context(context);
-            call(make_scope(failure_for_scope, scope_admission)).await
+            let scope_reentry = Arc::clone(&reentry);
+            call(make_scope(
+                failure_for_scope,
+                scope_admission,
+                scope_reentry,
+            ))
+            .await
         })
         .await;
         let guest_call_failure = guest_call_failure.message();
@@ -349,8 +362,8 @@ where
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        Box::pin((*self).execute(move |failure, admission| {
-            LegacyGuestScope::concurrent(accessor, failure, admission)
+        Box::pin((*self).execute(move |failure, admission, reentry| {
+            LegacyGuestScope::concurrent(accessor, failure, admission, reentry)
         }))
     }
 }
@@ -363,6 +376,7 @@ pub struct LegacyGuestScope<'a, T: 'static> {
     accessor: &'a Accessor<T>,
     guest_call_failure: Arc<GuestCallFailure>,
     admission: RootAdmissionGuard,
+    reentry: Arc<ReentryState>,
 }
 
 impl<'a, T> LegacyGuestScope<'a, T>
@@ -373,11 +387,13 @@ where
         accessor: &'a Accessor<T>,
         guest_call_failure: Arc<GuestCallFailure>,
         admission: RootAdmissionGuard,
+        reentry: Arc<ReentryState>,
     ) -> Self {
         Self {
             accessor,
             guest_call_failure,
             admission,
+            reentry,
         }
     }
     #[cfg(test)]
@@ -445,11 +461,12 @@ where
         }
         let result = {
             let context = ReentryContext::current();
-            // The export keeps running if this call is dropped, so it keeps the admission too.
+            // The export keeps running if this call is dropped, so it stays an active call of
+            // its chain and keeps the admission until it returns.
+            let active_context = context.map(|context| self.reentry.enter_active_context(context));
             let lease = self.admission.clone();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
-                let _lease = lease;
                 let outcome = catch_unwind(AssertUnwindSafe(move || match context {
                     Some(ctx) => sync_scope(ctx, call),
                     None => call(),
@@ -460,6 +477,8 @@ where
                         panic_message(&*payload)
                     )))
                 });
+                drop(active_context);
+                drop(lease);
                 let _ = tx.send(outcome);
             });
             match NativeExportPool::global().submit(job) {
@@ -973,6 +992,7 @@ where
                 call,
                 result,
                 context,
+                reentry: Arc::clone(&self.handle.shared.reentry),
                 admission: root_admission.clone(),
             }),
             root_admission,

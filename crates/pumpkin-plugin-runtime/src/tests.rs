@@ -847,6 +847,68 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
     }
 }
 
+/// A native export abandoned by its guest call keeps its chain: blocking host work it
+/// starts can still call into other plugins while the export holds the admission.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abandoned_native_export_keeps_its_chain() {
+    let policy = LegacySyncReentry::new();
+    let exporting = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+    let (gate, gate_open) = std::sync::mpsc::channel::<()>();
+    let (done, finished) = tokio::sync::oneshot::channel();
+
+    let handle = exporting.handle();
+    let callee = other.clone();
+    exporting
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let export = guest.call_native_concurrent(move || {
+                    let _ = gate_open.recv();
+                    let blocking = handle.clone();
+                    let result = handle.run_with_accessor_blocking(move |_| {
+                        Box::pin(async move {
+                            let runtime = tokio::runtime::Handle::current();
+                            blocking
+                                .spawn_blocking_in_active_context(move || {
+                                    runtime.block_on(timeout(
+                                        Duration::from_secs(1),
+                                        callee.call_guest(|_| Box::pin(async { Ok(()) })),
+                                    ))
+                                })
+                                .await
+                        })
+                    });
+                    let _ = done.send(result);
+                    Ok(())
+                });
+                // The guest gives up on the export, which keeps running.
+                assert!(
+                    timeout(Duration::from_millis(10), export).await.is_err(),
+                    "the export is still waiting for its gate"
+                );
+                Ok(())
+            })
+        })
+        .await
+        .expect("root call");
+
+    gate.send(()).expect("open the export's gate");
+    timeout(Duration::from_secs(5), finished)
+        .await
+        .expect("abandoned export did not finish")
+        .expect("export result")
+        .expect("blocking host work")
+        .expect("callback into another plugin waited for a new root admission")
+        .expect("callback into another plugin failed");
+
+    for store in [exporting, other] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_of_a_finished_root_waits_for_admission() {
     let policy = LegacySyncReentry::new();
