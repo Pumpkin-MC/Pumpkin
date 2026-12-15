@@ -12,21 +12,25 @@ impl JavaClient {
             return;
         };
 
-        let Some((last_word_start, _)) = cmd.char_indices().rfind(|(_, c)| c.is_whitespace())
-        else {
-            return;
-        };
-
         let suggestions = server
             .command_dispatcher
             .load()
-            .suggest(cmd, &player.get_command_source(server));
+            .suggest_with_range(cmd, &player.get_command_source(server));
+        let range = suggestions.range;
+        let matches = suggestions
+            .suggestions
+            .into_iter()
+            .map(|suggestion| {
+                CommandSuggestion::new(suggestion.text.cached_text().clone(), suggestion.tooltip)
+            })
+            .collect();
 
         let response = CCommandSuggestions::new(
             packet.id,
-            ((last_word_start + 2) as i32).into(),
-            ((cmd.len() - last_word_start - 1) as i32).into(),
-            suggestions.into(),
+            // The client counts the leading slash, which the dispatcher never sees.
+            (range.start as i32 + 1).into(),
+            ((range.end - range.start) as i32).into(),
+            matches,
         );
 
         player.try_send_client_packet(&response);

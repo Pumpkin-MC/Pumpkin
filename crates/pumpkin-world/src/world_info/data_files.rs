@@ -892,20 +892,6 @@ pub fn write_random_sequences_stub(
     replace_compound(&path, root, None)
 }
 
-pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scoreboard.dat");
-    if path.exists() {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    replace_compound(&path, root, None)
-}
-
 pub fn write_stopwatches_stub(
     level_folder: &Path,
     data_version: i32,

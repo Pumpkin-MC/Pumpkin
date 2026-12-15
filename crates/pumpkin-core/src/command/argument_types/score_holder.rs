@@ -14,8 +14,8 @@ use crate::command::{
 };
 use crate::entity::EntityBase;
 use pumpkin_data::translation;
-use pumpkin_util::text::TextComponent;
-use rustc_hash::FxHashSet;
+use pumpkin_protocol::java::client::play::SuggestionProviders;
+use pumpkin_util::text::{TextComponent, hover::HoverEvent};
 use uuid::Uuid;
 
 const NO_WILDCARD_RESULTS: CommandErrorType<0> = CommandErrorType::new(
@@ -35,6 +35,7 @@ pub enum ScoreHolder {
 pub struct ResolvedScoreHolder {
     pub name: String,
     pub display_name: TextComponent,
+    pub is_entity: bool,
 }
 
 impl ResolvedScoreHolder {
@@ -42,13 +43,46 @@ impl ResolvedScoreHolder {
         Self {
             display_name: TextComponent::text(name.clone()),
             name,
+            is_entity: false,
         }
     }
 
-    fn entity(entity: &dyn EntityBase) -> Self {
+    pub(crate) fn entity(entity: &dyn EntityBase) -> Self {
         Self {
             name: entity.get_scoreboard_name(),
             display_name: entity.get_display_name(),
+            is_entity: true,
+        }
+    }
+
+    pub(crate) fn set_score_value(
+        &self,
+        scoreboard: &mut crate::world::scoreboard::Scoreboard,
+        target: &impl crate::world::scoreboard::ScoreboardTarget,
+        objective: &str,
+        value: i32,
+        force_sync: bool,
+    ) {
+        scoreboard.set_score_value_with_display(
+            target,
+            &self.name,
+            objective,
+            value,
+            self.is_entity.then_some(&self.display_name),
+            force_sync,
+        );
+    }
+
+    /// Command feedback shows an entity's scoreboard name on hover.
+    pub(crate) fn feedback_display_name(&self) -> TextComponent {
+        if self.is_entity {
+            self.display_name
+                .clone()
+                .hover_event(HoverEvent::show_text(TextComponent::text(
+                    self.name.clone(),
+                )))
+        } else {
+            self.display_name.clone()
         }
     }
 
@@ -114,6 +148,11 @@ impl ArgumentType<CommandSource> for ScoreHolderArgumentType {
                 0
             },
         }
+    }
+
+    // The client has no suggestions of its own for score holders.
+    fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+        Some(SuggestionProviders::AskServer)
     }
 
     fn list_suggestions(
@@ -188,19 +227,14 @@ impl ScoreHolderArgumentType {
                     .scoreboard
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut names: Vec<String> = Vec::new();
-                let mut seen = FxHashSet::default();
-                for objective_scores in scoreboard.get_scores().values() {
-                    for holder in objective_scores.keys() {
-                        if seen.insert(holder) {
-                            names.push(holder.clone());
-                        }
-                    }
-                }
+                let names = scoreboard.tracked_holders();
                 if names.is_empty() {
                     return Err(NO_WILDCARD_RESULTS.create_without_context());
                 }
-                names.into_iter().map(ResolvedScoreHolder::named).collect()
+                names
+                    .iter()
+                    .map(|name| ResolvedScoreHolder::named(name.clone()))
+                    .collect()
             }
         };
         if holders.is_empty() {
@@ -291,6 +325,10 @@ mod tests {
         assert!(matches!(
             ScoreHolderArgumentType::Single.client_side_parser(),
             JavaClientArgumentType::ScoreHolder { flags: 0 }
+        ));
+        assert!(matches!(
+            ScoreHolderArgumentType::Single.override_suggestion_providers(),
+            Some(SuggestionProviders::AskServer)
         ));
     }
 
