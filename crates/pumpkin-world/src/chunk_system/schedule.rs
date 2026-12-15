@@ -1,3 +1,35 @@
+//! This module decides which chunks to load or generate and when each
+//! generation stage can run.
+//!
+//! When a player walks toward the edge of the loaded world, the chunks ahead
+//! of them need terrain. Some of that work reaches beyond the player's view.
+//! For example, building the surface of a chunk requires biome data from its
+//! eight neighbors. The scheduler can request just the missing stages in
+//! those neighbors without generating eight more full chunks.
+//!
+//! # Scheduling a stage
+//!
+//! A generation task represents a chunk at a particular stage. The
+//! dependency graph determines which tasks can run and the priority queue
+//! chooses among them. A change in player position can change the order of
+//! the queue without changing the dependencies between stages.
+//!
+//! A task can have all its dependencies satisfied while another worker still
+//! holds a chunk it needs. The scheduler sets that task aside until the chunk
+//! returns. The scheduler can then dispatch work elsewhere in the world.
+//!
+//! # Sharing chunks between workers
+//!
+//! The scheduler moves the chunks a stage may write into a [`Cache`] for
+//! the worker. For the surface stage it copies the neighboring biomes and
+//! moves only the center chunk. Two surface tasks can then read the same
+//! neighbor's biomes while each writes its own terrain.
+//!
+//! A worker returns the cache after advancing the stage. The scheduler
+//! updates every affected [`ChunkHolder`] because work on a neighboring chunk
+//! can also have advanced its stage. Once a full chunk becomes available to
+//! gameplay, the level can include its position in the [region map](crate::region).
+
 use super::channel::LevelChange;
 use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
@@ -61,6 +93,12 @@ impl Ord for TaskHeapNode {
     }
 }
 
+/// Tracks the generation tasks and chunk data for one level.
+///
+/// [`Self::create`] starts a dedicated thread that owns the dependency graph,
+/// queue, and chunk holders. I/O tasks and generation workers send results
+/// back to that thread. Only the scheduling thread updates the graph when a
+/// task finishes or a loading ticket changes.
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
@@ -75,9 +113,8 @@ pub struct GenerationSchedule {
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
-    /// Tasks that are graph-ready (`in_degree` == 0) but cannot yet run because
-    /// one or more of their required neighbor chunks haven't been delivered yet.
-    /// Parked here and re-queued by `check_waiting_tasks()` as chunk data arrives.
+    /// Tasks whose dependencies are complete but whose chunks are still
+    /// on disk or in another worker's cache.
     waiting_for_chunks: HashSetType<NodeKey>,
 
     io_lock: IOLock,
@@ -100,6 +137,8 @@ pub struct GenerationSchedule {
 }
 
 impl GenerationSchedule {
+    // Replacing the chunk at an occupied position leaves the region map
+    // unchanged, but the world still needs to activate the new instance.
     fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk.clone());
         if previous.is_none() {
@@ -319,7 +358,8 @@ impl GenerationSchedule {
         self.queue = BinaryHeap::from(tasks);
     }
 
-    /// TODO: will remove at some point
+    /// Recovers runnable tasks when the queue is empty and no worker
+    /// can return a result that would put them back in the queue.
     pub(crate) fn restore_ready_tasks(
         graph: &mut DAG,
         queue: &mut BinaryHeap<TaskHeapNode>,
@@ -407,13 +447,11 @@ impl GenerationSchedule {
         queue.len()
     }
 
-    /// Ensure that the dependency chain for `req_stage` exists on `holder` (for chunk at
-    /// `chunk_pos`) and wire it to depend on `dependency_task`.
+    /// Makes `dependency_task` wait for `chunk_pos` to reach `req_stage`.
     ///
-    /// Bumps `holder.dependency_stage` (NOT `target_stage`) to at least `req_stage` so
-    /// that neighbor chunks pulled in as generation dependencies are not discarded before
-    /// their dependency is satisfied. `target_stage` is left alone so the level-change
-    /// bookkeeping invariant (`old_stage == holder.target_stage`) is never violated.
+    /// The holder records this requirement separately from its ticket level.
+    /// The returned flags identify newly created stages whose own neighbors
+    /// still need to be added to the graph.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_dependency_chain(
         graph: &mut DAG,
@@ -435,10 +473,8 @@ impl GenerationSchedule {
             graph.add_edge(holder.occupied, dependency_task);
         }
 
-        // Bump dependency_stage so this chunk's IO/generation tasks are scheduled and
-        // kept alive even if target_stage is None (outside player view radius).
-        // We deliberately do NOT touch target_stage — that field is owned by resort_work
-        // and must match the level-change bookkeeping or the debug_assert will fire.
+        // Only a ticket change can change target_stage. The next level
+        // update checks it against the previous ticket level.
         if holder.dependency_stage < req_stage {
             holder.dependency_stage = req_stage;
         }
@@ -509,18 +545,12 @@ impl GenerationSchedule {
             }
         }
 
-        // If req_stage is already satisfied, dependency_task doesn't need to wait —
-        // it was only blocked on `occupied` (handled above) and the stage itself is done.
-        // Do NOT add an edge here: tasks[req_stage] is null (completed and dropped).
+        // Completed stages have no node left to wait on. A worker holding
+        // this chunk is already accounted for by the occupied edge above.
         if holder.current_stage >= req_stage {
             return newly_created;
         }
 
-        // Wire req_stage task → dependency_task so dependency_task can't run until
-        // this chunk reaches req_stage. tasks[req_stage] is guaranteed non-null here:
-        // effective_target >= req_stage (we just set dependency_stage = req_stage) and
-        // current_stage < req_stage, so the task was created in the loop above (or
-        // already existed).
         let req_end = req_stage as u8 as usize;
         let ano_task = holder.tasks[req_end];
         debug_assert!(

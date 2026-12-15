@@ -1,3 +1,14 @@
+//! Workers load, generate, and save chunks for the [generation scheduler](super::schedule).
+//!
+//! A disk read can return a complete chunk, a partially generated chunk, or
+//! no chunk at all. The reader captures the level's generator when it handles
+//! the result. If generation still has work to do, the scheduler keeps that
+//! snapshot with the proto chunk so later stages use the same configuration.
+//!
+//! Saving is asynchronous. A player can return to an area while its chunks
+//! are still being written, so readers wait for pending writes at the same
+//! positions before asking the storage backend for the chunks.
+
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::generation_cache::Cache;
 use super::{ChunkPos, IOLock};
@@ -15,6 +26,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
+/// The result of a disk read or a generation stage.
+///
+/// A read supplies one chunk and its generator. A generation task returns
+/// all the chunks it could modify, including neighbors. A failure identifies
+/// the position and stage so the scheduler can rebuild the pending work.
 pub enum RecvChunk {
     IO {
         chunk: Chunk,
@@ -128,7 +144,6 @@ pub async fn io_read_work(
 ) {
     debug!("io read thread start");
 
-    // Cleaner loop and async recv
     loop {
         let batch = {
             let mut lock_rx = recv.lock().await;
@@ -138,7 +153,6 @@ pub async fn io_read_work(
             break;
         };
         for pos in &batch {
-            // Lock handling
             loop {
                 let notified = lock.1.notified();
                 if !lock
@@ -221,7 +235,7 @@ pub async fn io_write_work(
 ) {
     let mut last_flush = Instant::now();
     loop {
-        // Don't check cancel_token here (keep saving chunks)
+        // Shutdown still has to save chunks queued before the sender closes.
         let received = tokio::time::timeout(REGION_FLUSH_INTERVAL, recv.recv()).await;
         if last_flush.elapsed() >= REGION_FLUSH_INTERVAL {
             level.flush_due_regions().await;
@@ -301,6 +315,11 @@ pub async fn io_write_work(
     }
 }
 
+/// Advances one stage using the center chunk's generator snapshot.
+///
+/// The caller must supply the entire area the stage can write. On success
+/// the result returns that area to the scheduler. A panic during generation
+/// produces [`RecvChunk::GenerationFailure`] so the scheduler can retry.
 pub fn run_generation(
     pos: ChunkPos,
     mut cache: Cache,
@@ -317,7 +336,6 @@ pub fn run_generation(
             error: "World portal is not initialized".to_string(),
         };
     };
-    // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cache.advance(
             stage,

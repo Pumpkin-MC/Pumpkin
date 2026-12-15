@@ -1,9 +1,25 @@
-//! Publishes generator changes through one world coordinator.
+//! This module coordinates changes to a level's generator while chunks are
+//! still being generated.
 //!
-//! Workers compile new generators before queuing the configuration update, so compilation
-//! does not block other world changes. Before applying it, the coordinator checks that the
-//! world is still loaded and the source configuration is unchanged. Chunks keep the generator
-//! they started with, so a replacement cannot change their remaining generation phases.
+//! Generating a chunk takes several stages. A plugin can replace the generator
+//! after a chunk has its biomes but before the same chunk gets its terrain.
+//! To keep those stages consistent, the chunk scheduler holds on to the
+//! [`GeneratorSnapshot`] it used to create or load the proto chunk. Subsequent
+//! stages for that chunk use the same snapshot. New loads can pick up the
+//! replacement as soon as the world scheduler publishes it.
+//!
+//! # Updating a generator
+//!
+//! Compiling a generator can take much longer than installing it. The level
+//! limits the number of updates in progress, and a separate limit bounds
+//! compilations across all worlds. Background workers do the compilation so
+//! the world scheduler only has to apply the result.
+//!
+//! An update built from a particular snapshot can supply its revision. The
+//! scheduler checks that revision just before applying the update. If a
+//! second plugin has changed the generator in the meantime, the first plugin
+//! gets an error instead of overwriting the newer configuration. Unloading
+//! the world also prevents queued updates from taking effect.
 
 use std::{
     num::NonZeroUsize,
@@ -32,15 +48,23 @@ const TURNS_PER_POLL: usize = 32;
 static COMPILATION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static NEXT_WORLD_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
-/// The generator configuration captured when a chunk starts generation.
-/// The revision is a version number used to reject updates built from an older configuration.
+/// A world generator and the revision at which the level installed it.
+///
+/// Read both from [`Level::world_gen_snapshot`](crate::level::Level::world_gen_snapshot)
+/// when preparing a change to an existing generator. Pass the revision to
+/// [`Level::prepare_world_gen_update`](crate::level::Level::prepare_world_gen_update)
+/// so a concurrent replacement invalidates the change.
 pub struct GeneratorSnapshot {
     pub revision: u64,
     pub generator: Arc<WorldGenerator>,
 }
 
-/// Applies generator updates and short changes to shared world settings, such as time.
-/// It also prevents those changes once unloading starts. Gameplay regions are locked separately.
+/// Serializes generator updates and short changes to shared settings for one level.
+///
+/// [`Self::coordinate`] takes the same lock as generator replacement and
+/// unloading. Use it for a synchronous change such as setting the world time.
+/// Code that also changes blocks or entities must acquire the relevant
+/// gameplay regions separately.
 pub(crate) struct WorldCoordinator {
     generator_snapshot: Arc<ArcSwap<GeneratorSnapshot>>,
     // Holding this lock prevents unloading while a world setting or generator update is applied.
@@ -92,7 +116,10 @@ impl WorldCoordinator {
         Ok(operation())
     }
 
-    /// Queues a generator change, optionally rejecting a stale source revision.
+    /// Applies a short change to the generator currently installed in the level.
+    ///
+    /// Pass `None` when the change can apply to any current configuration.
+    /// Returning the same generator leaves its revision unchanged.
     // ASYNC: Waits for space in the update queue, then for the configuration change to finish.
     pub async fn update<T: Send + 'static>(
         &self,
@@ -112,8 +139,11 @@ impl WorldCoordinator {
             .await
     }
 
-    /// Compiles on background workers, then queues the result as a generator update.
-    /// Cancelling the caller does not free a compilation slot until that job finishes.
+    /// Prepares a generator on a background worker and queues the result for installation.
+    ///
+    /// Only `update` runs under the world lock. A caller can stop waiting while
+    /// `prepare` is still running, so the worker keeps its compilation slot
+    /// until the job finishes.
     // ASYNC: Waits for a compilation slot, its result, and the configuration update.
     pub async fn prepare_update<P: Send + 'static, T: Send + 'static>(
         &self,
