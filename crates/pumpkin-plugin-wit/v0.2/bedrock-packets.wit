@@ -922,7 +922,7 @@ interface bedrock-packets {
     message: string,
     /// Localization substitution arguments for translation or popup texts.
     parameters: list<string>,
-    /// Queues jukebox popups behind the current one when true (written for Translation, Popup, and JukeboxPopup).
+    /// Queues jukebox popups behind the current one when true (written for `Translation`, `Popup`, and `JukeboxPopup`).
     queue: bool,
     /// Sender Xbox Live User ID (XUID).
     xuid: string,

@@ -80,6 +80,8 @@ pub enum JavaMinecraftVersion {
     V_26_2,
     /// 26.3: Wilderness Bound
     V_26_3,
+    /// 26.4: Deep Freeze
+    V_26_4,
     /// Fallback for unrecognized protocol versions.
     Unknown,
 }
@@ -143,6 +145,7 @@ impl JavaMinecraftVersion {
             Self::V_26_1 => 775,
             Self::V_26_2 => 776,
             Self::V_26_3 => 777,
+            Self::V_26_4 => 778,
             Self::Unknown => -1,
         }
     }
@@ -205,6 +208,7 @@ impl JavaMinecraftVersion {
             775 => Self::V_26_1,
             776 => Self::V_26_2,
             777 => Self::V_26_3,
+            778 => Self::V_26_4,
             _ => Self::Unknown,
         }
     }
@@ -283,6 +287,7 @@ impl std::fmt::Display for JavaMinecraftVersion {
             Self::V_26_1 => write!(f, "26.1"),
             Self::V_26_2 => write!(f, "26.2"),
             Self::V_26_3 => write!(f, "26.3"),
+            Self::V_26_4 => write!(f, "26.4"),
             Self::Unknown => write!(f, "unknown"),
         }
     }

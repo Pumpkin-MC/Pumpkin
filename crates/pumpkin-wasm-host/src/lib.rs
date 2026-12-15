@@ -18,7 +18,9 @@ use crate::{
 use pumpkin_core::{
     plugin::{
         Context, Plugin as CorePlugin, PluginFuture, PluginMetadata,
-        loader::{LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture},
+        loader::{
+            HashedPluginData, LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture,
+        },
     },
     server::Server,
 };
@@ -247,8 +249,13 @@ impl PluginLoader for WasmPluginLoader {
                 spawner,
             )
             .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
+            let bytes = tokio::fs::read(&path).await.map_err(|error| {
+                LoaderError::WasmInitializationError(Box::new(PluginInitError::FileReadFailed(
+                    error,
+                )))
+            })?;
             let (plugin, metadata) = runtime
-                .init_plugin(&path, self.verify_signatures)
+                .init_plugin(&path, &bytes, self.verify_signatures)
                 .await
                 .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
 
@@ -260,7 +267,8 @@ impl PluginLoader for WasmPluginLoader {
             Ok((
                 Arc::new(WasmPluginHandle(plugin)) as Arc<dyn CorePlugin>,
                 metadata,
-                Box::new(language) as Box<dyn Any + Send + Sync>,
+                Box::new(HashedPluginData::new(&bytes, Box::new(language)))
+                    as Box<dyn Any + Send + Sync>,
             ))
         })
     }
@@ -674,7 +682,13 @@ pub(crate) async fn in_active_context<R>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .in_active_context(future)
+        .in_active_context(async {
+            if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
+                pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
+            } else {
+                future.await
+            }
+        })
         .await
 }
 
@@ -1179,7 +1193,7 @@ mod tests {
                 destroy_stage,
             });
 
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_3);
+            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4);
             assert_eq!(
                 bytes.as_ref().and_then(|bytes| bytes.last()),
                 Some(&(destroy_stage as u8))

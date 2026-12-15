@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:function",
+  "environment": {
+    "type": "minecraft:game_rules",
+    "rules": {
+      "minecraft:mob_griefing": false
+    }
+  },
+  "structure": "minecraft:empty",
+  "function": "pumpkin:silverfish_wakes_friends_without_griefing",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}
