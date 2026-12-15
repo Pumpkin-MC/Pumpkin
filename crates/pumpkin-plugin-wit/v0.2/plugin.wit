@@ -2,8 +2,9 @@
 ///
 /// This world defines the callbacks the plugin exports and the host functions
 /// it imports. The host selects this ABI by the package version.
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 world plugin {
     use context.{context};
     use event.{event};
