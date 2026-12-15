@@ -1,15 +1,14 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::entity::{EntityStatus, EntityType};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::ai::brain::activity::ActivityData;
@@ -44,7 +43,7 @@ const BRAIN_PROVIDER: BrainProvider = BrainProvider {
 pub struct ZoglinEntity {
     pub mob_entity: MobEntity,
     pub is_baby: AtomicBool,
-    attack_animation_remaining_ticks: AtomicI32,
+    attack_animation: hoglin_base::AttackAnimation,
 }
 
 impl ZoglinEntity {
@@ -70,7 +69,7 @@ impl ZoglinEntity {
         let zoglin = Arc::new(Self {
             mob_entity,
             is_baby: AtomicBool::new(false),
-            attack_animation_remaining_ticks: AtomicI32::new(0),
+            attack_animation: hoglin_base::AttackAnimation::default(),
         });
         zoglin.mob_entity.with_brain(zoglin.as_ref(), |_| {});
         zoglin
@@ -99,8 +98,7 @@ impl ZoglinEntity {
 
     #[must_use]
     pub fn get_attack_animation_remaining_ticks(&self) -> i32 {
-        self.attack_animation_remaining_ticks
-            .load(Ordering::Relaxed)
+        self.attack_animation.remaining_ticks()
     }
 
     fn update_activity(&self) {
@@ -276,27 +274,15 @@ impl Mob for ZoglinEntity {
         self.update_activity();
     }
 
-    // Decrement before `server_ai_step` so an attack this tick keeps `ATTACK_ANIMATION_DURATION`.
     fn before_mob_ai_step(&self) {
-        let _ = self.attack_animation_remaining_ticks.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |ticks| (ticks > 0).then_some(ticks - 1),
-        );
+        self.attack_animation.tick();
     }
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
         if target.get_living_entity().is_none() {
             return false;
         }
-        let entity = self.get_entity();
-        self.attack_animation_remaining_ticks
-            .store(hoglin_base::ATTACK_ANIMATION_DURATION, Ordering::Relaxed);
-        entity.world.load().send_entity_status(
-            entity,
-            EntityStatus::StartAttacking,
-            ActorEventID::StartAttacking,
-        );
+        self.attack_animation.start(self);
         self.make_sound(Sound::EntityZoglinAttack);
         hoglin_base::hurt_and_throw_target(self, target)
     }

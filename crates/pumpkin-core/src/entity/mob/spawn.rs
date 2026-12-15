@@ -6,7 +6,7 @@ use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity_variant::{AxolotlVariant, FoxVariant, HorseVariant, RabbitVariant};
-use rand::RngExt;
+use pumpkin_util::random::RandomImpl;
 
 use crate::entity::EntityBase;
 use crate::entity::attributes::{Modifier, ModifierOperation};
@@ -194,12 +194,16 @@ pub enum SpawnGroupData {
 impl MobEntity {
     /// Vanilla `Mob.finalizeSpawn`: random follow range bonus and left-handedness.
     pub fn finalize_spawn_base(&self) {
-        let mut rng = rand::rng();
-        {
+        let world = self.living_entity.entity.world.load();
+        let left_handed = {
             let mut attributes = self
                 .living_entity
                 .attributes
                 .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut rng = world
+                .random
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(follow_range) = attributes.get_mut(&Attributes::FOLLOW_RANGE.id)
                 && !follow_range
@@ -209,13 +213,13 @@ impl MobEntity {
             {
                 follow_range.add_or_replace_permanent_modifier(Modifier {
                     id: RANDOM_SPAWN_BONUS_ID.to_string(),
-                    // Triangle distribution around 0.
-                    amount: 0.114_85 * f64::from(rng.random::<f32>() - rng.random::<f32>()),
+                    amount: rng.next_triangular(0.0, 0.114_850_000_000_000_01),
                     operation: ModifierOperation::MultiplyBase,
                 });
             }
-        }
-        self.set_left_handed(rng.random::<f32>() < 0.05);
+            rng.next_f32() < 0.05
+        };
+        self.set_left_handed(left_handed);
     }
 
     /// Queues a mob to be added and mounted onto this one when it enters the world.
