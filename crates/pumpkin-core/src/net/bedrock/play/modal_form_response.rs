@@ -6,7 +6,9 @@ impl BedrockClient {
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
-        packet: pumpkin_protocol::bedrock::server::modal_form_response::SModalFormResponse<'_>,
+        packet: pumpkin_protocol::bedrock::packets::server::modal_form_response::SModalFormResponse<
+            '_,
+        >,
     ) {
         let event =
             crate::plugin::api::events::player::bedrock_form_response::BedrockFormResponseEvent::new(

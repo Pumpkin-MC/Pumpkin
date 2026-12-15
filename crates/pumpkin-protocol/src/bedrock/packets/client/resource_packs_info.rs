@@ -1,0 +1,22 @@
+// Last verified for v2169
+
+use crate::serial::PacketWrite;
+use pumpkin_macros::packet;
+
+/// Sent by the server to list all resource and behavior packs required or available to download.
+#[derive(PacketWrite)]
+#[packet(6)]
+pub struct CResourcePacksInfo {
+    /// If true, the client must accept and download all packs to join.
+    pub resource_pack_required: bool,
+    /// Whether any packs in the list are add-on packs.
+    pub has_addon_packs: bool,
+    /// Whether any packs contain client-side scripting.
+    pub has_scripts: bool,
+    /// Whether vibrant visual shader enhancements should be disabled.
+    pub force_disable_vibrant_visuals: bool,
+    /// World template UUID and version, if joining a world template.
+    pub world_template_id_and_version: PackIdVersion,
+    /// Array of resource packs available on the server.
+    pub resource_packs: Vec<PackInfoData>,
+}

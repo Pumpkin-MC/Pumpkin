@@ -3,7 +3,7 @@ use crate::LockIgnorePoison;
 use crate::RequireServer;
 
 use crate::forms::FormsHostStateExt;
-use pumpkin_protocol::bedrock::client::PackIdVersion;
+use pumpkin_protocol::bedrock::packets::client::PackIdVersion;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -41,13 +41,13 @@ use pumpkin_core::{
 };
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_protocol::Property;
-use pumpkin_protocol::bedrock::client::modal_form_request::CModalFormRequest;
+use pumpkin_protocol::bedrock::packets::client::modal_form_request::CModalFormRequest;
 use pumpkin_protocol::java::client::dialog::DialogNBT;
 use pumpkin_util::permission::PermissionLvl;
 use pumpkin_util::translation::Locale;
 use std::str::FromStr;
 
-use pumpkin_protocol::bedrock::client::set_actor_data::{
+use pumpkin_protocol::bedrock::packets::client::set_actor_data::{
     CSetActorData, MetadataValue, PropertySyncData, SyncedActorDataList, entity_data_key,
 };
 use pumpkin_protocol::codec::var_ulong::VarULong;
@@ -363,74 +363,74 @@ const fn to_wasm_bedrock_graphics_mode(mode: i32) -> pumpkin::plugin::player::Be
 
 const fn from_wasm_bedrock_ability(
     ability: pumpkin::plugin::player::BedrockAbility,
-) -> pumpkin_protocol::bedrock::client::update_abilities::Ability {
+) -> pumpkin_protocol::bedrock::packets::client::update_abilities::Ability {
     match ability {
         pumpkin::plugin::player::BedrockAbility::Build => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Build
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Build
         }
         pumpkin::plugin::player::BedrockAbility::Mine => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Mine
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Mine
         }
         pumpkin::plugin::player::BedrockAbility::DoorsAndSwitches => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::DoorsAndSwitches
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::DoorsAndSwitches
         }
         pumpkin::plugin::player::BedrockAbility::OpenContainers => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::OpenContainers
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::OpenContainers
         }
         pumpkin::plugin::player::BedrockAbility::AttackPlayers => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::AttackPlayers
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::AttackPlayers
         }
         pumpkin::plugin::player::BedrockAbility::AttackMobs => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::AttackMobs
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::AttackMobs
         }
         pumpkin::plugin::player::BedrockAbility::OperatorCommands => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::OperatorCommands
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::OperatorCommands
         }
         pumpkin::plugin::player::BedrockAbility::Teleport => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Teleport
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Teleport
         }
         pumpkin::plugin::player::BedrockAbility::Invulnerable => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Invulnerable
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Invulnerable
         }
         pumpkin::plugin::player::BedrockAbility::Flying => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Flying
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Flying
         }
         pumpkin::plugin::player::BedrockAbility::MayFly => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::MayFly
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::MayFly
         }
         pumpkin::plugin::player::BedrockAbility::Instabuild => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Instabuild
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Instabuild
         }
         pumpkin::plugin::player::BedrockAbility::Lightning => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Lightning
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Lightning
         }
         pumpkin::plugin::player::BedrockAbility::FlySpeed => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::FlySpeed
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::FlySpeed
         }
         pumpkin::plugin::player::BedrockAbility::WalkSpeed => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::WalkSpeed
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::WalkSpeed
         }
         pumpkin::plugin::player::BedrockAbility::Muted => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Muted
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Muted
         }
         pumpkin::plugin::player::BedrockAbility::WorldBuilder => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::WorldBuilder
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::WorldBuilder
         }
         pumpkin::plugin::player::BedrockAbility::NoClip => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::NoClip
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::NoClip
         }
         pumpkin::plugin::player::BedrockAbility::PrivilegedBuilder => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::PrivilegedBuilder
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::PrivilegedBuilder
         }
         pumpkin::plugin::player::BedrockAbility::VerticalFlySpeed => {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::VerticalFlySpeed
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::VerticalFlySpeed
         }
     }
 }
 
 #[allow(clippy::too_many_lines)]
 const fn from_wasm_bedrock_status_flag(flag: pumpkin::plugin::player::BedrockStatusFlag) -> u32 {
-    use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag;
+    use pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_flag;
     match flag {
         pumpkin::plugin::player::BedrockStatusFlag::OnFire => entity_data_flag::ON_FIRE,
         pumpkin::plugin::player::BedrockStatusFlag::Sneaking => entity_data_flag::SNEAKING,
@@ -2932,8 +2932,8 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let player = self.get(&player)?;
         player.try_enqueue_packet_editioned(
             &pumpkin_protocol::java::client::play::CClearTitle::new(true),
-            &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
-                pumpkin_protocol::bedrock::client::TitleType::Reset,
+            &pumpkin_protocol::bedrock::packets::client::set_title::CSetTitle::new(
+                pumpkin_protocol::bedrock::packets::client::TitleType::Reset,
                 String::new(),
                 0,
                 0,
@@ -4478,20 +4478,20 @@ impl pumpkin::plugin::player::HostBedrockPlayer for PluginHostState {
         let abilities = player.abilities.lock_ignore_poison();
 
         match ability {
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Build
-            | pumpkin_protocol::bedrock::client::update_abilities::Ability::Mine => {
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Build
+            | pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Mine => {
                 Ok(abilities.allow_modify_world)
             }
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Invulnerable => {
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Invulnerable => {
                 Ok(abilities.invulnerable)
             }
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Flying => {
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Flying => {
                 Ok(abilities.flying)
             }
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::MayFly => {
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::MayFly => {
                 Ok(abilities.allow_flying)
             }
-            pumpkin_protocol::bedrock::client::update_abilities::Ability::Instabuild => {
+            pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Instabuild => {
                 Ok(abilities.creative)
             }
             _ => Ok(false), // Most Bedrock-specific abilities aren't tracked in generic Abilities struct yet
@@ -4510,20 +4510,20 @@ impl pumpkin::plugin::player::HostBedrockPlayer for PluginHostState {
         {
             let mut abilities = player.abilities.lock_ignore_poison();
             match ability {
-                pumpkin_protocol::bedrock::client::update_abilities::Ability::Build
-                | pumpkin_protocol::bedrock::client::update_abilities::Ability::Mine => {
+                pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Build
+                | pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Mine => {
                     abilities.allow_modify_world = value;
                 }
-                pumpkin_protocol::bedrock::client::update_abilities::Ability::Invulnerable => {
+                pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Invulnerable => {
                     abilities.invulnerable = value;
                 }
-                pumpkin_protocol::bedrock::client::update_abilities::Ability::Flying => {
+                pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Flying => {
                     abilities.flying = value;
                 }
-                pumpkin_protocol::bedrock::client::update_abilities::Ability::MayFly => {
+                pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::MayFly => {
                     abilities.allow_flying = value;
                 }
-                pumpkin_protocol::bedrock::client::update_abilities::Ability::Instabuild => {
+                pumpkin_protocol::bedrock::packets::client::update_abilities::Ability::Instabuild => {
                     abilities.creative = value;
                 }
                 _ => {} // Not supported yet
@@ -4771,8 +4771,8 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
             let entries = info
                 .packs
                 .into_iter()
-                .map(
-                    |p| pumpkin_protocol::bedrock::client::resource_packs_info::PackInfoData {
+                .map(|p| {
+                    pumpkin_protocol::bedrock::packets::client::resource_packs_info::PackInfoData {
                         pack_id_version: PackIdVersion::new(Uuid::from_wit(&p.id), p.version),
                         pack_size: p.size,
                         cdn_url: p.download_url,
@@ -4782,8 +4782,8 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                         has_scripts: p.has_scripts,
                         is_addon_pack: p.addon_pack,
                         is_ray_tracing_capable: p.rtx_enabled,
-                    },
-                )
+                    }
+                })
                 .collect();
 
             let world_template_id = info
@@ -4791,7 +4791,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 .map_or_else(uuid::Uuid::nil, |id| Uuid::from_wit(&id));
 
             let packs_info =
-                pumpkin_protocol::bedrock::client::resource_packs_info::CResourcePacksInfo {
+                pumpkin_protocol::bedrock::packets::client::resource_packs_info::CResourcePacksInfo {
                     resource_pack_required: info.required,
                     has_addon_packs: info.has_addon_packs,
                     has_scripts: info.has_scripts,

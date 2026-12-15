@@ -144,7 +144,7 @@ impl PortalType {
                                 }
                                 crate::net::ClientPlatform::Bedrock(client) => {
                                     if let Ok(data) = client.serialize_packet(
-                                        &pumpkin_protocol::bedrock::client::CShowCredits {
+                                        &pumpkin_protocol::bedrock::packets::client::CShowCredits {
                                             player_runtime_id: (caller.get_entity().entity_id
                                                 as u64)
                                                 .into(),

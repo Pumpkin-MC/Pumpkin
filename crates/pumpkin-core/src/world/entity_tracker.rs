@@ -10,14 +10,14 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::bedrock::client::CSetActorMotion;
-use pumpkin_protocol::bedrock::client::move_actor_delta::{
+use pumpkin_protocol::bedrock::packets::client::CSetActorMotion;
+use pumpkin_protocol::bedrock::packets::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
     MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
     MOVE_ACTOR_DELTA_FLAG_HAS_Z, MOVE_ACTOR_DELTA_FLAG_ON_GROUND,
 };
-use pumpkin_protocol::bedrock::client::player_list::CPlayerList;
-use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
+use pumpkin_protocol::bedrock::packets::client::player_list::CPlayerList;
+use pumpkin_protocol::bedrock::packets::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -93,7 +93,7 @@ enum BedrockUpdate {
 
 impl BedrockUpdate {
     fn overlaps(self, entity_id: i32, mut payload: &[u8]) -> bool {
-        use pumpkin_protocol::bedrock::client::{
+        use pumpkin_protocol::bedrock::packets::client::{
             CMobEffect, mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
         };
         let Ok(packet) = VarUInt::read(&mut payload) else {
@@ -111,7 +111,7 @@ impl BedrockUpdate {
                 rider,
                 replacement_role,
             } => {
-                id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID
+                id == pumpkin_protocol::bedrock::packets::client::CSetActorLink::PACKET_ID
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == vehicle)
                     && VarLong::read(&mut payload).is_ok_and(|id| id.0 == rider)
                     && u8::read(&mut payload)
@@ -894,7 +894,7 @@ impl TrackedEntity {
                 }
                 ClientPlatform::Bedrock(client) => {
                     let motion =
-                        pumpkin_protocol::bedrock::client::set_actor_motion::CSetActorMotion {
+                        pumpkin_protocol::bedrock::packets::client::set_actor_motion::CSetActorMotion {
                             target_runtime_id: (self.entity_id as u64).into(),
                             motion: vel.to_f32_lossy(),
                             tick: 0u64.into(),
@@ -957,7 +957,7 @@ impl TrackedEntity {
                                 self.entity_id,
                                 effect,
                                 false,
-                                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                                pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD,
                             );
                             if let Ok(data) = client.serialize_packet(&packet) {
                                 self.enqueue_java_pairing(client, viewer, data, None);
@@ -1001,7 +1001,7 @@ impl TrackedEntity {
     }
 
     fn send_pairing_passengers(&self, viewer: &Arc<TrackingViewer>, vehicle: &Entity) {
-        use pumpkin_protocol::bedrock::client::CSetActorLink;
+        use pumpkin_protocol::bedrock::packets::client::CSetActorLink;
         let rider_side = vehicle.entity_id != self.entity_id;
         match viewer.player.client.as_ref() {
             ClientPlatform::Java(client) => {
@@ -1257,7 +1257,7 @@ impl TrackedEntity {
         client: &crate::net::bedrock::BedrockClient,
         living: &crate::entity::living::LivingEntity,
     ) {
-        use pumpkin_protocol::bedrock::client::CMobEffect;
+        use pumpkin_protocol::bedrock::packets::client::CMobEffect;
         for (effect, identity) in living.bedrock_pairing_effects() {
             let (_, packet) = crate::entity::effect::effect_update_packets(
                 self.entity_id,
@@ -1389,7 +1389,7 @@ impl TrackedEntity {
     }
 
     fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
-        use pumpkin_protocol::bedrock::client::{
+        use pumpkin_protocol::bedrock::packets::client::{
             CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
             mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
             set_actor_data::CSetActorData,
@@ -1398,7 +1398,7 @@ impl TrackedEntity {
             return false;
         };
         let id = id.0 as i32;
-        if id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID {
+        if id == pumpkin_protocol::bedrock::packets::client::CSetActorLink::PACKET_ID {
             let actor = i64::from(self.entity_id);
             return (0..2).any(|_| VarLong::read(&mut payload).is_ok_and(|id| id.0 == actor));
         }
@@ -2007,7 +2007,7 @@ mod tests {
             rider: 2,
             replacement_role: role(&[2]),
         };
-        let id = pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID as u8;
+        let id = pumpkin_protocol::bedrock::packets::client::CSetActorLink::PACKET_ID as u8;
         assert!(update.overlaps(3, &[id, 6, 4, 2]));
         assert!(!update.overlaps(3, &[id, 6, 4, 1]));
         assert!(!update.overlaps(3, &[id, 6, 4, 0]));

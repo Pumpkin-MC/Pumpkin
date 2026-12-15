@@ -187,13 +187,14 @@ impl EntityBase for TNTEntity {
 
     fn entity_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+    ) -> Option<pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList>
+    {
         let mut meta =
-            pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList::new();
         let fuse = self.fuse.load(Ordering::Relaxed) as i32;
         meta.set(
-            pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::FUSE_TIME,
-            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int(fuse),
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::FUSE_TIME,
+            pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int(fuse),
         );
         Some(meta)
     }

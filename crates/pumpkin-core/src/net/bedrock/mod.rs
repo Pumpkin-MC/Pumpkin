@@ -21,14 +21,14 @@ use pumpkin_protocol::{
     BClientPacket, PacketDecodeError, RawPacket,
     bedrock::{
         BEDROCK_GAME_PACKET, SubClient,
-        client::{
-            client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
-            disconnect::CDisconnect,
-        },
         network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
         packet_encoder::BedrockBatchEncoder,
-        server::{
+        packets::client::{
+            client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
+            disconnect::CDisconnect,
+        },
+        packets::server::{
             actor_event::SActorEvent, animate::SAnimate, block_actor_data::SBlockActorData,
             block_pick_request::SBlockPickRequest,
             client_cache_blob_status::SClientCacheBlobStatus,
@@ -90,7 +90,7 @@ use crate::{
     server::Server,
 };
 use arc_swap::ArcSwap;
-use pumpkin_protocol::{bedrock::server::login::ClientData, codec::var_uint::VarUInt};
+use pumpkin_protocol::{bedrock::packets::server::login::ClientData, codec::var_uint::VarUInt};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
@@ -2018,7 +2018,7 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+    use pumpkin_protocol::bedrock::packets::client::biome_definition_list::CBiomeDefinitionList;
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {

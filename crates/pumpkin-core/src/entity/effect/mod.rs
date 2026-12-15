@@ -17,7 +17,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::bedrock::client::CMobEffect;
+use pumpkin_protocol::bedrock::packets::client::CMobEffect;
 use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;

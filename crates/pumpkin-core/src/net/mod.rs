@@ -365,7 +365,7 @@ impl ClientPlatform {
         match self {
             Self::Java(java) => java.try_enqueue_transfer(host, port),
             Self::Bedrock(bedrock) => {
-                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                let packet = pumpkin_protocol::bedrock::packets::client::transfer::CTransfer::new(
                     host.to_owned(),
                     port,
                     false,

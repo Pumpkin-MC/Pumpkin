@@ -684,7 +684,9 @@ mod tests {
     use pumpkin_data::data_component_impl::EquipmentSlot;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::effect::StatusEffect;
-    use pumpkin_protocol::bedrock::client::set_actor_data::{entity_data_flag, entity_data_key};
+    use pumpkin_protocol::bedrock::packets::client::set_actor_data::{
+        entity_data_flag, entity_data_key,
+    };
     use pumpkin_protocol::java::client::play::Metadata;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_util::version::JavaMinecraftVersion;
@@ -729,7 +731,7 @@ mod tests {
         let bedrock = meta.to_bedrock_actor_data();
         assert!(matches!(
             bedrock.0.get(&entity_data_key::FLAGS),
-            Some(pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int64(flags))
+            Some(pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int64(flags))
                 if (*flags & (1i64 << entity_data_flag::BABY)) != 0
         ));
 

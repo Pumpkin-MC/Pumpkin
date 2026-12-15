@@ -1,0 +1,16 @@
+use pumpkin_util::math::vector3::Vector3;
+
+use crate::{
+    VarInt,
+    bedrock::{network_item::NetworkItemDescriptor, types::HandSlot},
+    serial::PacketRead,
+};
+
+#[derive(Debug, PacketRead)]
+pub struct ReleaseItemTransactionData {
+    pub action_type: VarInt,
+    pub hot_bar_slot: VarInt,
+    pub item_in_hand: NetworkItemDescriptor,
+    pub head_position: Vector3<f32>,
+    pub hand: HandSlot,
+}

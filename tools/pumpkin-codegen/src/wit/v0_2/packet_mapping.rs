@@ -133,7 +133,7 @@ pub fn build_bedrock_mapping() -> String {
         &mut output,
         "packet",
         "BClientboundPacket",
-        "pumpkin_protocol::bedrock::client",
+        "pumpkin_protocol::bedrock::packets::client",
         MappingMode::Serialize,
     );
 
@@ -151,7 +151,7 @@ pub fn build_bedrock_mapping() -> String {
         &mut output,
         "packet",
         "BServerboundPacket",
-        "pumpkin_protocol::bedrock::server",
+        "pumpkin_protocol::bedrock::packets::server",
         MappingMode::Deserialize,
     );
 
@@ -169,7 +169,7 @@ pub fn build_bedrock_mapping() -> String {
         &mut output,
         "packet",
         "BClientboundPacket",
-        "pumpkin_protocol::bedrock::client",
+        "pumpkin_protocol::bedrock::packets::client",
         MappingMode::ToWit,
     );
 
@@ -183,7 +183,7 @@ pub fn build_bedrock_mapping() -> String {
         &mut output,
         "packet",
         "BClientboundPacket",
-        "pumpkin_protocol::bedrock::client",
+        "pumpkin_protocol::bedrock::packets::client",
         MappingMode::Downcast,
     );
     output.push_str("    None\n");

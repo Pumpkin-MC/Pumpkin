@@ -4,13 +4,13 @@
 //! (prefixed with packet ID `0xfe`), compressed (typically using Deflate or Snappy),
 //! and transmitted over the `NetherNet` transport layer.
 
-pub mod client;
 pub mod enum_as_str;
 pub mod network_item;
 pub mod network_stack_latency;
 pub mod packet_decoder;
 pub mod packet_encoder;
-pub mod server;
+pub mod packets;
+pub mod types;
 
 /// Magic packet identifier (`0xfe`) indicating a Bedrock game packet batch envelope.
 pub const BEDROCK_GAME_PACKET: u8 = 0xfe;

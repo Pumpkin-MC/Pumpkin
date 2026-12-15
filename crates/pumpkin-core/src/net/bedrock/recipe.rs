@@ -1,11 +1,11 @@
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_protocol::{
     bedrock::{
-        client::{
+        network_item::NetworkItemDescriptor,
+        packets::client::{
             BedrockRecipe, BedrockShapedRecipe, BedrockShapelessRecipe, ItemDescriptorCount,
             RecipeUnlockRequirement,
         },
-        network_item::NetworkItemDescriptor,
     },
     codec::{
         recipe::{
@@ -353,7 +353,7 @@ fn append_dynamic_cooking_recipe(
 #[cfg(test)]
 mod tests {
     use pumpkin_protocol::{
-        bedrock::client::{ItemDescriptorCount, RecipeItemDescriptor},
+        bedrock::packets::client::{ItemDescriptorCount, RecipeItemDescriptor},
         codec::recipe::OwnedRecipeIngredient,
     };
 

@@ -319,7 +319,8 @@ impl Mob for TraderLlamaEntity {
 
     fn mob_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+    ) -> Option<pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList>
+    {
         self.llama.mob_bedrock_spawn_metadata()
     }
 

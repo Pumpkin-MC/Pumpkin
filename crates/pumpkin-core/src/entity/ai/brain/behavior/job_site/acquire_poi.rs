@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::poi_type::PoiType;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::poi::Occupancy;
 use rand::{Rng, RngExt};

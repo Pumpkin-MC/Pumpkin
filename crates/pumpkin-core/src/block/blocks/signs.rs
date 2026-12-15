@@ -362,7 +362,10 @@ impl BlockBehaviour for SignBlock {
         }
         args.player.try_enqueue_packet_editioned(
             &COpenSignEditor::new(*args.position, true),
-            &pumpkin_protocol::bedrock::client::open_sign::COpenSign::new(*args.position, true),
+            &pumpkin_protocol::bedrock::packets::client::open_sign::COpenSign::new(
+                *args.position,
+                true,
+            ),
         );
     }
 
@@ -671,7 +674,10 @@ fn open_text_edit(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(player.gameprofile.id);
     player.try_enqueue_packet_editioned(
         &COpenSignEditor::new(*position, is_front_text),
-        &pumpkin_protocol::bedrock::client::open_sign::COpenSign::new(*position, is_front_text),
+        &pumpkin_protocol::bedrock::packets::client::open_sign::COpenSign::new(
+            *position,
+            is_front_text,
+        ),
     );
 }
 

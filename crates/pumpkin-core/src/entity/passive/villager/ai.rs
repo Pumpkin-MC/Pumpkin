@@ -3,7 +3,7 @@ use pumpkin_data::entity::{EntityStatus, EntityType, MobCategory};
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 
 use super::{VillagerEntity, VillagerProfession};

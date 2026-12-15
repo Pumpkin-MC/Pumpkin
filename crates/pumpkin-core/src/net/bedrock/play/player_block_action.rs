@@ -6,7 +6,7 @@ impl BedrockClient {
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
-        packet: &pumpkin_protocol::bedrock::server::player_auth_input::PlayerBlockAction,
+        packet: &pumpkin_protocol::bedrock::packets::server::player_auth_input::PlayerBlockAction,
     ) {
         self.handle_player_action(
             player,

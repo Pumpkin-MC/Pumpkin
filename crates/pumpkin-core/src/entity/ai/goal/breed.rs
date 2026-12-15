@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
 use rand::RngExt;
 
 use crate::entity::ai::target_match::{SearchArea, TargetMatch};

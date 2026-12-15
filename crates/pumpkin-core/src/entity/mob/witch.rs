@@ -14,7 +14,7 @@ use pumpkin_data::potion::Potion;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
-use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::ActorEventID;
 use rand::RngExt;
 
 use crate::entity::ai::target_match::TargetMatch;

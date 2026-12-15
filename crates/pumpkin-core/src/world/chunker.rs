@@ -2,7 +2,7 @@ use pumpkin_util::math::vector2::Vector2;
 use std::{num::NonZero, sync::Arc};
 
 use pumpkin_protocol::{
-    bedrock::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
+    bedrock::packets::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
     java::client::play::CCenterChunk,
 };
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;

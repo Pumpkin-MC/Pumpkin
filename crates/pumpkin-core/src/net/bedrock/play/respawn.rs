@@ -1,4 +1,4 @@
-use pumpkin_protocol::bedrock::server::RespawnState;
+use pumpkin_protocol::bedrock::packets::server::RespawnState;
 
 #[allow(clippy::wildcard_imports)]
 use super::*;

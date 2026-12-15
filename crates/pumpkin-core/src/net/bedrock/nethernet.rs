@@ -20,11 +20,11 @@ mod scoreboard_tests {
     use std::time::Duration;
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_protocol::bedrock::client::disconnect::CDisconnect;
-    use pumpkin_protocol::bedrock::client::remove_objective::CRemoveObjective;
-    use pumpkin_protocol::bedrock::client::set_display_objective::CSetDisplayObjective;
-    use pumpkin_protocol::bedrock::client::set_score::CSetScore;
-    use pumpkin_protocol::bedrock::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
+    use pumpkin_protocol::bedrock::packets::client::disconnect::CDisconnect;
+    use pumpkin_protocol::bedrock::packets::client::remove_objective::CRemoveObjective;
+    use pumpkin_protocol::bedrock::packets::client::set_display_objective::CSetDisplayObjective;
+    use pumpkin_protocol::bedrock::packets::client::set_score::CSetScore;
+    use pumpkin_protocol::bedrock::packets::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
     use pumpkin_protocol::codec::{
         var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong,
     };

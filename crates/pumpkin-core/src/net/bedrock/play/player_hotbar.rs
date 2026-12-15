@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::server::player_hotbar::SPlayerHotbar;
+use pumpkin_protocol::bedrock::packets::server::player_hotbar::SPlayerHotbar;
 
 impl BedrockClient {
     pub fn handle_player_hotbar(

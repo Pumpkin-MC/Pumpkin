@@ -6,12 +6,12 @@ use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
-use pumpkin_protocol::bedrock::client::item_registry::{CItemRegistry, ItemData};
-use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
-use pumpkin_protocol::bedrock::client::{
+use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
+use pumpkin_protocol::bedrock::packets::client::item_registry::{CItemRegistry, ItemData};
+use pumpkin_protocol::bedrock::packets::client::level_event::{CLevelEvent, LevelEvent};
+use pumpkin_protocol::bedrock::packets::client::{
     CBiomeDefinitionList, CJigsawStructureData, CVoxelShapes, block_actor_data::CBlockActorData,
 };
-use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
@@ -102,8 +102,8 @@ use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::set_actor_data::{CSetActorData, PropertySyncData};
-use pumpkin_protocol::bedrock::client::start_game::{
+use pumpkin_protocol::bedrock::packets::client::set_actor_data::{CSetActorData, PropertySyncData};
+use pumpkin_protocol::bedrock::packets::client::start_game::{
     BlockProperty, CStartGame, ServerTelemetryData,
 };
 use pumpkin_protocol::java::client::play::{
@@ -117,7 +117,7 @@ use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, IdOr, SoundEvent,
     bedrock::{
-        client::{
+        packets::client::{
             block_event::CBlockEvent as CBedrockBlockEvent,
             common::BuildPlatform,
             creative_content::{
@@ -130,7 +130,7 @@ use pumpkin_protocol::{
             start_game::{Experiments, GamePublishSetting, LevelSettings},
             update_attributes::{AttributeData, CUpdateAttributes},
         },
-        server::{
+        packets::server::{
             actor_event::{ActorEventID, SActorEvent},
             text::SText,
         },
@@ -1169,9 +1169,9 @@ impl World {
         let je_packet =
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
 
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
+        let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
             target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_REMOVE,
+            event_id: pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_REMOVE,
             effect_id: VarInt(effect_type.to_bedrock_id()),
             effect_amplifier: VarInt(0),
             show_particles: false,
@@ -1203,9 +1203,9 @@ impl World {
             flags,
         );
 
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
+        let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
             target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            event_id: pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD,
             effect_id: VarInt(effect.effect_type.to_bedrock_id()),
             effect_amplifier: VarInt(i32::from(effect.amplifier)),
             show_particles: effect.show_particles,
@@ -2497,7 +2497,10 @@ impl World {
                 self.broadcast_to_chunk_editioned(
                     chunk_pos,
                     &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
+                    &pumpkin_protocol::bedrock::packets::client::CUpdateBlock::new(
+                        block_pos,
+                        be_block_id,
+                    ),
                 );
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.chunk_data_nbt()
@@ -2531,10 +2534,11 @@ impl World {
                 let mut bedrock_packets = Vec::new();
                 for (block_pos, block_state_id) in &updates {
                     let be_block_id = BlockState::to_be_network_id(*block_state_id);
-                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        be_block_id,
-                    );
+                    let update_packet =
+                        pumpkin_protocol::bedrock::packets::client::CUpdateBlock::new(
+                            *block_pos,
+                            be_block_id,
+                        );
                     let actor_packet = self
                         .bedrock_block_entity_data(*block_state_id, *block_pos)
                         .map(|data| CBlockActorData::new(*block_pos, data));
@@ -2590,7 +2594,7 @@ impl World {
             let mut bedrock_water_packets = Vec::new();
             for (block_pos, block_state_id) in &updates {
                 let water_state = bedrock_water_state(*block_state_id);
-                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
+                let packet = pumpkin_protocol::bedrock::packets::client::CUpdateBlock::with_layer(
                     *block_pos,
                     BlockState::to_be_network_id(water_state),
                     1,
@@ -4138,7 +4142,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let crafting_data = pumpkin_protocol::bedrock::client::CCraftingData {
+        let crafting_data = pumpkin_protocol::bedrock::packets::client::CCraftingData {
             recipes: crate::net::bedrock::recipe::crafting_data(&server.recipe_manager),
             clean_recipes: true,
         };
@@ -4745,7 +4749,7 @@ impl World {
 
                 let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
 
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+                let be_mob_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
                     target_runtime_id: (existing_player.entity_id() as u64).into(),
                     item: (&held_item).into(),
                     slot: 0,
@@ -4897,14 +4901,14 @@ impl World {
             .collect();
         let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
 
-        let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let be_mob_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&held_item).into(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
-        let be_offhand_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
+        let be_offhand_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
@@ -5305,9 +5309,9 @@ impl World {
                     pitch,
                     target_world.dimension.minecraft_name.to_string(),
                 ),
-                &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
+                &pumpkin_protocol::bedrock::packets::client::CSetSpawnPosition {
                     spawn_position_type:
-                        pumpkin_protocol::bedrock::client::SpawnPositionType::WorldRespawn,
+                        pumpkin_protocol::bedrock::packets::client::SpawnPositionType::WorldRespawn,
                     block_position: spawn_block_pos,
                     dimension_type: bedrock_dimension.into(),
                     spawn_block_pos,

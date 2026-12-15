@@ -15,15 +15,15 @@ use pumpkin_inventory::{
 };
 use pumpkin_protocol::{
     bedrock::{
-        client::{
+        network_item::{
+            ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
+        },
+        packets::client::{
             chunk_radius_updated::CChunkRadiusUpdated, container_open::CContainerOpen,
             inventory_content::CInventoryContent, player_hotbar::CPlayerHotbar,
             update_block::CUpdateBlock,
         },
-        network_item::{
-            ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
-        },
-        server::{
+        packets::server::{
             actor_event::{ActorEventID, SActorEvent},
             animate::{AnimateAction, SAnimate},
             block_pick_request::SBlockPickRequest,
@@ -192,7 +192,7 @@ pub(crate) fn send_bedrock_inventory_slot(
     (container_id, container_name, slot): (u32, ContainerName, u32),
     stack: &ItemStack,
 ) {
-    use pumpkin_protocol::bedrock::client::{
+    use pumpkin_protocol::bedrock::packets::client::{
         inventory_content::CInventoryContent, inventory_slot::CInventorySlot,
     };
 

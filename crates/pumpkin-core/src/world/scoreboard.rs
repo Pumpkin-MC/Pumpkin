@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
-    bedrock::client::{
+    bedrock::packets::client::{
         remove_objective::CRemoveObjective as BRemoveObjective,
         set_display_objective::CSetDisplayObjective as BSetDisplayObjective,
         set_score::{CSetScore as BSetScore, ScoreEntry as BScoreEntry},

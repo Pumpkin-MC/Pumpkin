@@ -40,11 +40,11 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::{CAddActor, CSetActorMotion};
+use pumpkin_protocol::bedrock::packets::client::{CAddActor, CSetActorMotion};
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::{
     PositionFlag,
-    bedrock::client::set_actor_data::{
+    bedrock::packets::client::set_actor_data::{
         CSetActorData, MetadataValue, PropertySyncData, SyncedActorDataList, entity_data_flag,
         entity_data_key,
     },
@@ -2307,7 +2307,9 @@ impl Entity {
     }
 
     #[must_use]
-    pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
+    pub fn bedrock_actor_links(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::packets::client::common::ActorLink> {
         let Ok(passengers) = self.passengers.try_lock() else {
             return Vec::new();
         };
@@ -2315,7 +2317,7 @@ impl Entity {
             .iter()
             .enumerate()
             .map(
-                |(idx, p)| pumpkin_protocol::bedrock::client::common::ActorLink {
+                |(idx, p)| pumpkin_protocol::bedrock::packets::client::common::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
                     rider_unique_id: VarLong(i64::from(p.get_entity().entity_id)),
                     link_type: if idx == 0 { 1 } else { 2 },
@@ -6633,8 +6635,8 @@ impl Entity {
             ));
         }
 
-        let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+        let be_link = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
                 ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_entity_id)),
                 link_type,
@@ -6740,8 +6742,8 @@ impl Entity {
             .collect();
         drop(passengers);
 
-        let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+        let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
                 ridden_unique_id: VarLong(i64::from(self.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_id)),
                 link_type: 0,
@@ -6872,8 +6874,8 @@ impl Entity {
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
             let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
-            let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
-                link: pumpkin_protocol::bedrock::client::common::ActorLink {
+            let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
+                link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
                     rider_unique_id: VarLong(i64::from(passenger_id)),
                     link_type: 0,

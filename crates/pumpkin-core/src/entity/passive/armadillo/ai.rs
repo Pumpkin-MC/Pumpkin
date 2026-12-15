@@ -4,7 +4,7 @@ use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::environment_attribute::Activity;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag;
-use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::ActorEventID;
 use rand::RngExt;
 
 use super::{ArmadilloEntity, ArmadilloState};

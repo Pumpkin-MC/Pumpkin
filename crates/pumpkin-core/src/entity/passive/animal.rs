@@ -13,7 +13,7 @@ use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{EntityBase, mob::Mob, player::Player, r#type::from_type};
 use crate::world::World;
-use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 

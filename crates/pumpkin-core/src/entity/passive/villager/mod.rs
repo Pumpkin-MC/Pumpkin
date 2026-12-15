@@ -18,8 +18,8 @@ use pumpkin_inventory::screen_handler::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::bedrock::{
-    client::set_actor_data::{MetadataValue, SyncedActorDataList, entity_data_key},
-    server::actor_event::ActorEventID,
+    packets::client::set_actor_data::{MetadataValue, SyncedActorDataList, entity_data_key},
+    packets::server::actor_event::ActorEventID,
 };
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CMerchantOffers;
@@ -1218,7 +1218,7 @@ impl VillagerEntity {
         offers: &[pumpkin_protocol::java::client::play::MerchantOffer],
         villager_data: VillagerData,
     ) {
-        use pumpkin_protocol::{bedrock::client::CUpdateTrade, codec::var_long::VarLong};
+        use pumpkin_protocol::{bedrock::packets::client::CUpdateTrade, codec::var_long::VarLong};
 
         let java = CMerchantOffers::new(
             VarInt(i32::from(sync_id)),

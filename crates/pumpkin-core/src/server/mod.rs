@@ -1317,7 +1317,7 @@ impl Server {
             world.set_difficulty(new_difficulty);
             world.broadcast_editioned(
                 &CChangeDifficulty::new(new_difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
+                &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
                     difficulty: (new_difficulty as u32).into(),
                 },
             );
@@ -1335,7 +1335,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(
                 &CChangeDifficulty::new(difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
+                &pumpkin_protocol::bedrock::packets::client::CSetDifficulty {
                     difficulty: (difficulty as u32).into(),
                 },
             );

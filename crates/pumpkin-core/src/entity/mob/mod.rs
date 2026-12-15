@@ -2082,7 +2082,8 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Metadata which must accompany this mob whenever it is spawned for a Bedrock client.
     fn mob_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+    ) -> Option<pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList>
+    {
         self.mob_metadata().map(|m| m.to_bedrock_actor_data())
     }
 

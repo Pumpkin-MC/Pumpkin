@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::server::block_actor_data::SBlockActorData;
+use pumpkin_protocol::bedrock::packets::server::block_actor_data::SBlockActorData;
 use tracing::warn;
 
 fn parse_bedrock_sign_lines(text: &str) -> [Box<str>; 4] {
