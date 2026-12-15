@@ -292,6 +292,12 @@ impl ToFromWasmEvent for BlockPlaceEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let world = self.world.clone();
+        *self = Self::from_wasm_event(data, state);
+        self.world = world;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             world: consume_world(state, &data.target_world),
@@ -344,6 +350,12 @@ impl ToFromWasmEvent for BlockIgniteEvent {
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.cancelled = data.cancelled;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
@@ -693,6 +705,13 @@ impl ToFromWasmEvent for TNTPrimeEvent {
             prime_reason: self.prime_reason.clone(),
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.prime_reason = data.prime_reason;
+        self.cancelled = data.cancelled;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
