@@ -384,22 +384,24 @@ impl EntityIndex {
         query(&index)
     }
 
-    pub fn query(
+    /// Each slot belongs to the registry used for this lookup. Keep that
+    /// snapshot until the caller has collected the matching entities.
+    pub fn query<'a>(
         &self,
-        registry: Arc<Registry>,
+        registry: &'a Arc<Registry>,
         area: BoundingBox,
-    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
+    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<'a> {
         self.query_types(registry, area, |_| true)
     }
 
     /// Like [`Self::query`], limited to entity types that pass `matches`.
-    pub fn query_types<F: Fn(&'static EntityType) -> bool>(
+    pub fn query_types<'a, F: Fn(&'static EntityType) -> bool>(
         &self,
-        registry: Arc<Registry>,
+        registry: &'a Arc<Registry>,
         area: BoundingBox,
         matches: F,
-    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
-        let slots = self.with_index(&registry, |index| {
+    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<'a, F> {
+        let slots = self.with_index(registry, |index| {
             let mut slots = index.candidates(&area, matches);
             slots.retain(|&slot| index.intersects(slot, &area));
             slots
@@ -407,16 +409,20 @@ impl EntityIndex {
         slots.into_iter().map(move |slot| registry[slot].clone())
     }
 
-    pub fn query_players(
+    pub fn query_players<'a>(
         &self,
-        registry: Arc<PlayerRegistry>,
+        registry: &'a Arc<PlayerRegistry>,
         area: BoundingBox,
-    ) -> impl Iterator<Item = Arc<Player>> + use<> {
-        let slots = self.with_players(&registry, |index| {
-            let mut slots = index.candidates(&area);
-            slots.retain(|&slot| index.intersects(slot, &area));
-            slots
-        });
+    ) -> impl Iterator<Item = Arc<Player>> + use<'a> {
+        let slots = if registry.is_empty() {
+            Vec::new()
+        } else {
+            self.with_players(registry, |index| {
+                let mut slots = index.candidates(&area);
+                slots.retain(|&slot| index.intersects(slot, &area));
+                slots
+            })
+        };
         slots.into_iter().map(move |slot| registry[slot].clone())
     }
 
@@ -541,6 +547,30 @@ mod tests {
             .iter()
             .map(|entity| entity.get_entity().entity_id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn player_queries_keep_their_snapshot_when_the_last_player_leaves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let area = BoundingBox::new(Vector3::new(0.0, 63.0, 0.0), Vector3::new(2.0, 66.0, 2.0));
+        assert!(world.get_players_at_box(&area).is_empty());
+
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Alex")?;
+        player.get_entity().set_pos(Vector3::new(1.0, 64.0, 1.0));
+        let players = world.players.load();
+        let mut matches = world.entity_index.query_players(&players, area);
+        assert!(world.remove_player(&player, false).await.is_some());
+        assert!(world.get_all_at_box(&area).is_empty());
+        assert!(Arc::ptr_eq(&matches.next().unwrap(), &player));
+        assert!(matches.next().is_none());
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

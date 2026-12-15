@@ -4099,15 +4099,18 @@ impl LivingEntity {
     /// Vanilla `getLastDamageSource`: the last damage type and the entity id of its causing
     /// entity (0 when none), forgotten after 40 ticks.
     pub fn get_last_damage_source(&self) -> Option<(DamageType, i32)> {
-        let stamp = self.last_damage_stamp.load(Ordering::Relaxed);
         let mut last = self
             .last_damage_type
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Most mobs have no recent damage. Only lock the world clock to check an expiry.
+        let damage_type = (*last)?;
+        let stamp = self.last_damage_stamp.load(Relaxed);
         if self.entity.world.load().get_world_age() - stamp > 40 {
             *last = None;
+            return None;
         }
-        last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
+        Some((damage_type, self.last_damage_attacker.load(Relaxed)))
     }
 
     #[must_use]
@@ -6291,6 +6294,34 @@ mod ai_step_tests {
         fn is_mob_immobile(&self) -> bool {
             self.immobile || self.mob.living_entity.is_dead_or_dying()
         }
+    }
+
+    #[tokio::test]
+    async fn last_damage_source_expires_after_forty_ticks() -> TestResult {
+        use pumpkin_data::damage::DamageType;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mob = MobEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let living = &mob.living_entity;
+        assert!(living.get_last_damage_source().is_none());
+        *living.last_damage_type.lock().unwrap() = Some(DamageType::DROWN);
+        living.last_damage_attacker.store(7, Ordering::Relaxed);
+        let now = world.get_world_age();
+        living.last_damage_stamp.store(now - 40, Ordering::Relaxed);
+        assert_eq!(
+            living.get_last_damage_source(),
+            Some((DamageType::DROWN, 7))
+        );
+        living.last_damage_stamp.store(now - 41, Ordering::Relaxed);
+        assert!(living.get_last_damage_source().is_none());
+        assert!(living.last_damage_type.lock().unwrap().is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

@@ -4082,10 +4082,7 @@ impl World {
             Vector3::new(bb.max.x, support_top, bb.max.z),
         );
         let subject_id = subject.get_entity().entity_id;
-        for other in self
-            .entity_index
-            .query(self.entities.load_full(), support_box)
-        {
+        for other in self.entity_index.query(&self.entities.load(), support_box) {
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
@@ -6101,10 +6098,10 @@ impl World {
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
+            .query(&self.entities.load(), *aabb)
             .chain(
                 self.entity_index
-                    .query_players(self.players.load_full(), *aabb)
+                    .query_players(&self.players.load(), *aabb)
                     .map(|p| p as Arc<dyn EntityBase>),
             )
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
@@ -6114,7 +6111,7 @@ impl World {
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
+            .query(&self.entities.load(), *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -6126,7 +6123,7 @@ impl World {
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
         self.entity_index
-            .query_types(self.entities.load_full(), *aabb, matches)
+            .query_types(&self.entities.load(), *aabb, matches)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -6134,7 +6131,7 @@ impl World {
     // Gets all Player entities at a Box
     pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
         self.entity_index
-            .query_players(self.players.load_full(), *aabb)
+            .query_players(&self.players.load(), *aabb)
             .inspect(|player| entity_islands::check_reached(player.entity_id()))
             .collect()
     }
@@ -6336,7 +6333,7 @@ impl World {
         }
         for player in self
             .entity_index
-            .query_players(self.players.load_full(), bounding_box)
+            .query_players(&self.players.load(), bounding_box)
         {
             if predicate(player.as_ref()) {
                 entity_islands::check_reached(player.entity_id());
@@ -6346,10 +6343,7 @@ impl World {
                 }
             }
         }
-        for entity in self
-            .entity_index
-            .query(self.entities.load_full(), bounding_box)
-        {
+        for entity in self.entity_index.query(&self.entities.load(), bounding_box) {
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);
@@ -9547,7 +9541,7 @@ impl World {
 
         let mut hits = Vec::new();
 
-        for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
+        for entity in self.entity_index.query(&self.entities.load(), ray_box) {
             let bb = entity.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
@@ -9559,7 +9553,7 @@ impl World {
 
         for player in self
             .entity_index
-            .query_players(self.players.load_full(), ray_box)
+            .query_players(&self.players.load(), ray_box)
         {
             let bb = player.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
