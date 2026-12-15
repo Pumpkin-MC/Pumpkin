@@ -1174,7 +1174,7 @@ mod test {
         let temp_dir = TempDir::new().unwrap();
 
         let mut data_comp = NbtCompound::new();
-        data_comp.put_int("DataVersion", 5023);
+        data_comp.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         data_comp.put_int("version", 19133);
         data_comp.put_string("LevelName", "26.2 Test".to_string());
         data_comp.put_long("LastPlayed", 123456789);

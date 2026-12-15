@@ -131,7 +131,7 @@ impl RavagerEntity {
         let dx = target_pos.x - self_pos.x;
         let dz = target_pos.z - self_pos.z;
         let dist_sq = (dx * dx + dz * dz).max(0.001);
-        target_entity.push_by(Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0));
+        target.push_by(Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0));
     }
 
     fn roar(&self) {

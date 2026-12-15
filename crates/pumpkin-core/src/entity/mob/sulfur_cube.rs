@@ -1395,6 +1395,10 @@ impl SulfurCubeLookControl {
 impl Control for SulfurCubeLookControl {}
 
 impl LookControlTrait for SulfurCubeLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.inner.is_looking_at_target()
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         self.inner.wanted_position()
     }
