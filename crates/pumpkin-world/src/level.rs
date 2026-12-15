@@ -1,3 +1,18 @@
+//! A [`Level`] manages the chunks in one dimension, from the first request
+//! for a chunk through its last save.
+//!
+//! When a player moves, loading tickets change which chunks the level needs.
+//! The [generation scheduler](crate::chunk_system::schedule) loads those chunks
+//! and runs any missing generation stages. The level makes finished chunks
+//! available to gameplay through its loaded chunk map.
+//!
+//! The loaded chunk map and the [gameplay region map](crate::region) answer
+//! different questions. The first tells the caller whether the chunk data is
+//! available now. The second tells it which region to acquire before changing
+//! the world at that position. A chunk can finish loading in the middle of a
+//! tick, so the two maps can briefly disagree. [`Level::maintain_regions`]
+//! applies pending changes between gameplay phases.
+
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
 use crate::coordination::{GeneratorSnapshot, WorldCoordinator};
 use crate::generation::generator::WorldGenerator;
@@ -66,15 +81,14 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
-/// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
+/// Holds the loaded chunks, generator, and scheduling state for one dimension.
 ///
-/// Key features include:
+/// Use [`Self::read_chunk_sync`] when the operation only applies to a loaded
+/// chunk. [`Self::get_or_fetch_chunk`] can load or generate a missing chunk.
+/// Neither method acquires a gameplay region for the caller.
 ///
-/// - **Chunk Loading:** Efficiently loads chunks from disk.
-/// - **Chunk Caching:** Stores accessed chunks in memory for faster access.
-/// - **Chunk Generation:** Generates new chunks on-demand using a specified `WorldGenerator`.
-///
-/// For more details on world generation, refer to the `WorldGenerator` module.
+/// Call [`Self::shutdown`] before discarding the level so its workers can
+/// finish saving chunks.
 pub struct Level {
     pub seed: Seed,
     biome_zoom_seed: i64,
@@ -83,11 +97,11 @@ pub struct Level {
     pub level_folder: Arc<LevelFolder>,
     pub lighting_config: LightingEngineConfig,
 
-    /// Counts the number of ticks that have been scheduled for this world
+    /// Supplies ordering values for scheduled updates and parallel entity ticks.
     schedule_tick_counts: AtomicU64,
 
-    // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
-    // from the loaded chunks map and sent to the underlying ChunkIO
+    /// Chunks available to gameplay. A loading ticket can keep a chunk
+    /// here after the last player has stopped watching it.
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) regions: Arc<crate::region::RegionDirectory>,
@@ -129,6 +143,10 @@ pub struct Level {
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+/// The block, fluid, and random ticks collected for the world to run.
+///
+/// Collection has already advanced the scheduled queues. Keep these lists
+/// until the callbacks finish, even when a region misses its deadline.
 #[derive(Default)]
 pub struct TickData {
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
@@ -136,6 +154,9 @@ pub struct TickData {
     pub random_ticks: Vec<RandomTickSample>,
 }
 
+/// A sampled position and the kinds of random tick it needs.
+///
+/// Both flags can be set when a block and its fluid tick at the same position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RandomTickSample {
     pub position: BlockPos,
@@ -408,8 +429,10 @@ impl Level {
             .and_then(Weak::upgrade)
     }
 
-    /// Commits a generator change from a synchronous caller.
-    /// Async callers should use `update_world_gen` to avoid blocking a runtime worker.
+    /// Replaces the generator and waits for the world scheduler to apply the change.
+    ///
+    /// This requires a multithreaded runtime when called from within Tokio.
+    /// Asynchronous callers should use [`Self::update_world_gen`] instead.
     pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) -> Result<(), String> {
         let runtime = self.world_runtime()?;
         let update = self.update_world_gen(None, move |_| Ok((generator, ())));
@@ -432,10 +455,12 @@ impl Level {
             .ok_or_else(|| "world coordination requires an active runtime".to_string())
     }
 
-    /// Queues a generator configuration update on this world's scheduler.
+    /// Applies a short change to the current generator on the world scheduler.
     ///
-    /// Compile the generator before calling this method. An expected revision rejects
-    /// the update if its source configuration has changed in the meantime.
+    /// Supply the revision from [`Self::world_gen_snapshot`] if the change
+    /// depends on that configuration. The update fails if another generator
+    /// has replaced it. Use [`Self::prepare_world_gen_update`] for changes
+    /// that require compilation or other expensive work.
     pub async fn update_world_gen<T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
@@ -454,10 +479,12 @@ impl Level {
         self.coordinator.coordinate(operation)
     }
 
-    /// Limits queued compilation work, then applies the result on the world's scheduler.
+    /// Prepares a generator on a background worker and applies it on the world scheduler.
     ///
-    /// Cancelling the caller does not free a compilation slot until the worker finishes.
-    /// Unloading or a changed configuration can prevent the result from being applied.
+    /// Put expensive work in `prepare`. The scheduler runs `update` with the
+    /// current generator and the prepared result only if the level is still
+    /// open and any supplied revision still matches. Cancelling the caller
+    /// cannot free a compilation slot while the worker is still using it.
     pub async fn prepare_world_gen_update<P: Send + 'static, T: Send + 'static>(
         &self,
         expected_revision: Option<u64>,
@@ -476,6 +503,10 @@ impl Level {
         self.coordinator.snapshot().generator.clone()
     }
 
+    /// Returns the current generator and revision together.
+    ///
+    /// Hold on to the snapshot across generation stages. A later call can
+    /// return a different generator if a plugin has replaced it.
     #[must_use]
     pub fn world_gen_snapshot(&self) -> Arc<GeneratorSnapshot> {
         self.coordinator.snapshot()
@@ -503,8 +534,10 @@ impl Level {
         }
     }
 
-    /// Spawns a task associated with this world. All tasks spawned with this method are awaited
-    /// when the client. This means tasks should complete in a reasonable (no looping) amount of time.
+    /// Starts a task that the level waits for during shutdown.
+    ///
+    /// Long-running tasks should watch [`Self::cancel_token`] so the level can
+    /// finish unloading. Returns `None` if no runtime is available.
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -520,6 +553,10 @@ impl Level {
         }
     }
 
+    /// Stops regional work and generator updates, then drains level tasks and flushes saves.
+    ///
+    /// Release any regions held by the caller first. Shutdown waits for their
+    /// running operations to finish before it stops the chunk system.
     pub async fn shutdown(&self) {
         self.regions.close_and_wait().await;
         let world_id = self.level_folder.root_folder.display();
@@ -734,39 +771,67 @@ impl Level {
         });
     }
 
+    /// Collects random ticks and advances scheduled queues for one world tick.
+    ///
+    /// Use [`Self::get_tick_data_except`] when some regions are still finishing
+    /// an earlier tick.
     pub fn get_tick_data(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
     ) -> TickData {
+        self.get_tick_data_except(
+            active_chunks,
+            random_tick_speed,
+            &crate::region::DeferredRegions::default(),
+        )
+    }
+
+    /// Collects ticks for the chunks allowed by `deferred`.
+    ///
+    /// The active set only controls random ticks. Scheduled updates can
+    /// also run outside that set, so removing a chunk from `active_chunks`
+    /// alone would still advance its block and fluid queues.
+    pub fn get_tick_data_except(
+        &self,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
         if let Some(scheduler) = &self.region_tick_scheduler {
-            match scheduler.tick_sync(
+            match scheduler.tick_sync_except(
                 &self.loaded_chunks,
                 &self.chunks_with_scheduled_ticks,
                 active_chunks,
                 random_tick_speed.max(0),
                 rand::random(),
+                deferred,
             ) {
                 Ok(ticks) => return ticks,
                 Err(err) => warn!("Failed to collect region ticks before commit: {err}"),
             }
-            return scheduler
-                .run_serial(|| self.get_tick_data_serial(active_chunks, random_tick_speed))
-                .unwrap_or_default();
         }
-        self.get_tick_data_serial(active_chunks, random_tick_speed)
+        let collect = || self.get_tick_data_serial(active_chunks, random_tick_speed, deferred);
+        if let Some(scheduler) = &self.region_tick_scheduler {
+            return scheduler.run_serial(collect).unwrap_or_default();
+        }
+        collect()
     }
 
     fn get_tick_data_serial(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
     ) -> TickData {
         let mut ticks = TickData {
             random_ticks: Vec::with_capacity(active_chunks.len() * 3),
             ..TickData::default()
         };
         for pos in active_chunks {
+            if deferred.contains_chunk(*pos) {
+                continue;
+            }
             if let Some(chunk) = self.loaded_chunks.get(pos) {
                 sample_chunk(
                     chunk.value(),
@@ -782,6 +847,9 @@ impl Level {
             .map(|pos| *pos)
             .collect();
         for pos in scheduled {
+            if deferred.contains_chunk(pos) {
+                continue;
+            }
             step_scheduled(
                 &self.loaded_chunks,
                 &self.chunks_with_scheduled_ticks,
@@ -891,14 +959,22 @@ impl Level {
         &self.regions
     }
 
-    /// Publishes region membership between synchronous gameplay phases.
+    /// Applies pending chunk and member changes to the gameplay region map.
+    ///
+    /// Call this between gameplay phases, after releasing the level's regions.
+    /// A merge or split may have to wait for operations in the old regions
+    /// to finish. Calling from inside one of the level's regions returns
+    /// [`RegionBusy`](pumpkin_scheduler::SchedulerError::RegionBusy).
     pub async fn maintain_regions(&self) -> Result<(), pumpkin_scheduler::SchedulerError> {
         self.regions
             .maintain(|position| self.is_chunk_loaded(&position))
             .await
     }
 
-    /// Updates the region map for these loaded chunks before gameplay locks their regions.
+    /// Rechecks the supplied chunk positions while applying pending region changes.
+    ///
+    /// Use this after loading chunks whose routes are still missing. The level
+    /// checks its cache again in case any of them have already unloaded.
     pub async fn maintain_regions_for(
         &self,
         chunks: impl IntoIterator<Item = Vector2<i32>>,
@@ -1290,8 +1366,11 @@ impl Level {
         self.loaded_entity_chunks.try_get(&coordinates).try_unwrap()
     }
 
-    /// Reserves tick orders for `entities` entities; entity `i` starts at
-    /// `first + i * ORDERS_PER_ENTITY`.
+    /// Reserves a range of ordering values for each entity before parallel ticking.
+    ///
+    /// Entity `i` starts at `first + i * ORDERS_PER_ENTITY`. This preserves
+    /// entity list order for scheduled updates even when workers finish in
+    /// a different order.
     pub fn reserve_entity_tick_orders(&self, entities: usize) -> u64 {
         self.schedule_tick_counts.fetch_add(
             entities as u64 * order::ORDERS_PER_ENTITY,

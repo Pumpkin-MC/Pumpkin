@@ -63,7 +63,8 @@ impl DynamicLightEngine {
         }
     }
 
-    fn queues_empty(&self) -> bool {
+    #[must_use]
+    pub fn queues_empty(&self) -> bool {
         self.nodes_to_check.is_empty()
             && self.block_decrease.is_empty()
             && self.block_increase.is_empty()

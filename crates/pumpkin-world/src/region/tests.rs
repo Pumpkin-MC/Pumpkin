@@ -29,9 +29,7 @@ impl WorldRegions {
     }
 
     fn owner(&self, route: RegionRoute) -> RegionOwner<()> {
-        self.directory.directory.read().unwrap().regions[&route.id]
-            .owner
-            .clone()
+        self.directory.owner(route).unwrap()
     }
 }
 
@@ -51,6 +49,88 @@ fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
     assert_eq!(world.route(31, 31), route);
     assert_eq!(world.route(160, 0), unrelated);
     assert_eq!(world.directory.snapshots().len(), 2);
+}
+
+#[test]
+fn local_reach_requires_the_published_owner_and_no_pending_transfer() {
+    let mut world = WorldRegions::default();
+    world.load(-1, -1);
+    world.load(32, 0);
+    let member = RegionMember::Entity(42);
+    let source = Vector2::new(-1, -1);
+    let target = Vector2::new(32, 0);
+    world.directory.add_member(member, || source);
+    world.maintain();
+    let near = world.route(-1, -1);
+    let far = world.route(32, 0);
+    let local = |route, min, max| world.directory.covers_member_area(route, member, min, max);
+    assert!(local(near, Vector2::new(-64, -64), Vector2::new(31, 31)));
+    assert!(!local(near, source, target));
+    assert!(!local(far, source, source));
+    world.directory.move_member(member, || target);
+    assert!(!local(near, source, source));
+    assert!(!local(far, target, target));
+    world.maintain();
+    assert!(local(far, target, target));
+}
+
+#[tokio::test]
+async fn a_late_turn_keeps_its_cells_and_the_other_regions_deadline() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(256, 0);
+    world.maintain();
+    let slow = world.route(0, 0);
+    let fast = world.route(256, 0);
+    let start = std::time::Instant::now();
+    let time = |offset| {
+        let now = start + Duration::from_millis(offset);
+        RegionTickTime {
+            now,
+            scheduled: now,
+            interval: Duration::from_millis(50),
+        }
+    };
+    assert!(world.directory.begin_tick(time(0)).await.is_empty());
+    let mut skipped = world.directory.begin_tick(time(50)).await;
+    let remaining = world
+        .directory
+        .defer_regions(&mut skipped, &std::iter::once(slow).collect());
+    assert!(skipped.contains(slow) && !remaining.contains(slow));
+    assert!(!skipped.contains(fast) && remaining.contains(fast));
+    assert!(!remaining.contains_chunk(Vector2::new(0, 0)));
+    assert!(remaining.contains_chunk(Vector2::new(256, 0)));
+    let early = world.directory.begin_tick(time(75)).await;
+    assert!(early.contains(slow) && early.contains(fast));
+    assert!(world.directory.begin_tick(time(100)).await.is_empty());
+}
+
+#[test]
+fn chunk_routes_keep_the_source_region_until_a_move_is_published() {
+    let mut world = WorldRegions::default();
+    let source = Vector2::new(0, 0);
+    let target = Vector2::new(256, 0);
+    let member = RegionMember::Entity(42);
+    world.load(0, 0);
+    world.load(256, 0);
+    world.directory.add_member(member, || source);
+    world.maintain();
+    world.directory.move_member(member, || target);
+    let routes = world.directory.routes_for_chunks([target, target]).unwrap();
+    assert_eq!(routes.len(), 2);
+    assert!(routes.contains(&world.route(0, 0)));
+    assert!(routes.contains(&world.route(256, 0)));
+    assert!(
+        world
+            .directory
+            .routes_for_chunks([Vector2::new(-512, 0)])
+            .is_none()
+    );
+    world.maintain();
+    assert_eq!(
+        world.directory.routes_for_chunks([target, target]),
+        Some(vec![world.route(256, 0)])
+    );
 }
 
 #[test]
@@ -506,4 +586,99 @@ async fn closing_owner_cannot_wait_on_its_own_maintenance() {
     assert!(matches!(result, Ok(Err(SchedulerError::RegionBusy { .. }))));
     drop(maintenance);
     drop(session);
+}
+
+#[tokio::test]
+async fn external_requests_wait_for_gameplay_and_observe_shutdown() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.directory.maintain(|_| true).await.unwrap();
+    let route = world.route(0, 0);
+    let scheduler = world.directory.scheduler(route).unwrap();
+    let owner = world.owner(route);
+    let turn = owner.begin(route).await.unwrap();
+    let mut request = std::pin::pin!(scheduler.run(64, |_| async { Ok(()) }));
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(scheduler.retained_bytes() >= 64);
+    drop(turn);
+    request.await.unwrap();
+    assert_eq!(scheduler.retained_bytes(), 0);
+    assert_eq!(owner.completed_operations(), 2);
+
+    let turn = owner.begin(route).await.unwrap();
+    let mut request = std::pin::pin!(scheduler.run(64, |_| async { Ok(()) }));
+    assert!(futures::poll!(&mut request).is_pending());
+    world.directory.close();
+    assert!(matches!(request.await, Err(SchedulerError::Stopped)));
+    assert_eq!(scheduler.retained_bytes(), 0);
+    drop(turn);
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_request_returns_its_queue_slot() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.directory.maintain(|_| true).await.unwrap();
+    let route = world.route(0, 0);
+    let scheduler = world.directory.scheduler(route).unwrap();
+    let _turn = world.owner(route).begin(route).await.unwrap();
+    let mut requests = Vec::new();
+    for _ in 0..128 {
+        let mut request = Box::pin(scheduler.run(1, |_| async { Ok(()) }));
+        assert!(futures::poll!(&mut request).is_pending());
+        requests.push(request);
+    }
+    assert!(matches!(
+        scheduler.run(1, |_| async { Ok(()) }).await,
+        Err(SchedulerError::QueueFull { .. })
+    ));
+    drop(requests);
+    assert_eq!(scheduler.retained_bytes(), 0);
+    assert!(matches!(
+        scheduler.run(usize::MAX, |_| async { Ok(()) }).await,
+        Err(SchedulerError::QueueBytesFull { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_delayed_region_resumes_without_replaying_other_regions_ticks() {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.load(256, 0);
+    world.directory.maintain(|_| true).await.unwrap();
+    let near = world.route(0, 0);
+    let far = world.route(256, 0);
+    let base = std::time::Instant::now();
+    let pulse = |scheduled, now, interval| {
+        world.directory.begin_tick(RegionTickTime {
+            scheduled: base + Duration::from_millis(scheduled),
+            now: base + Duration::from_millis(now),
+            interval: Duration::from_millis(interval),
+        })
+    };
+    let held = world.owner(near).begin(near).await.unwrap();
+    let deferred = pulse(0, 0, 50).await;
+    assert!(deferred.contains(near));
+    assert!(!deferred.contains(far));
+    drop(held);
+    assert!(pulse(50, 150, 50).await.is_empty());
+    let catch_up = pulse(100, 150, 50).await;
+    assert!(catch_up.contains(near));
+    assert!(!catch_up.contains(far));
+    assert!(pulse(150, 150, 50).await.contains(near));
+    assert!(pulse(200, 200, 50).await.is_empty());
+    assert!(pulse(225, 225, 25).await.is_empty());
+    let held = world.owner(near).begin(near).await.unwrap();
+    assert!(pulse(250, 250, 25).await.contains(near));
+    drop(held);
+    assert!(pulse(275, 276, 25).await.is_empty());
+    assert!(pulse(300, 300, 25).await.is_empty());
+
+    let held = world.owner(near).begin(near).await.unwrap();
+    let mut tick = std::pin::pin!(pulse(325, 325, 25));
+    assert!(futures::poll!(&mut tick).is_pending());
+    drop(held);
+    let next = world.owner(near).begin(near).await.unwrap();
+    assert!(tick.await.is_empty());
+    drop(next);
 }

@@ -1,3 +1,13 @@
+//! Chunks keep separate queues of scheduled block and fluid ticks.
+//!
+//! A delay counts down each time the chunk's queue advances. Once an update
+//! is due, its priority and order within the tick determine when it runs
+//! relative to other updates of the same kind.
+//!
+//! [`scheduler::ChunkTickScheduler`] stores one queue. The [`region`] module
+//! collects due updates across chunks and samples positions for random ticks.
+//! The world runs the resulting callbacks after collection finishes.
+
 use std::str::FromStr;
 
 use pumpkin_nbt::compound::NbtCompound;
@@ -58,6 +68,7 @@ impl TryFrom<i32> for TickPriority {
     }
 }
 
+/// A block or fluid update with a delay relative to the chunk's next tick.
 #[derive(Clone)]
 pub struct ScheduledTick<T> {
     pub delay: u8,
@@ -66,6 +77,10 @@ pub struct ScheduledTick<T> {
     pub value: T,
 }
 
+/// A queued update with its ordering information for the tick in which it runs.
+///
+/// Updates with equal priority compare by `sub_tick_order` so that merging
+/// queues from different chunks preserves the order assigned by the level.
 #[derive(Clone)]
 pub struct OrderedTick<T> {
     pub priority: TickPriority,

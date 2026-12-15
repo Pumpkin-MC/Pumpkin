@@ -1,16 +1,33 @@
-//! Collects random ticks and scheduled block and fluid ticks when `region_tick_scheduler` is enabled.
+//! This module collects scheduled block and fluid updates and samples
+//! positions for random ticks.
 //!
-//! Each 32 by 32 chunk cell has a `RegionOwner` that prevents two operations from changing
-//! its scheduler state at the same time. Small sample batches run on the calling worker;
-//! larger batches use the CPU worker pool. Scheduled queues advance after all samples are
-//! ready. The world tick waits for the results before running gameplay callbacks.
+//! A chunk can have a scheduled fluid update even when it is too far from
+//! a player to receive random ticks. The collector therefore looks at both
+//! the active chunks and the chunks with scheduled updates. When a gameplay
+//! region falls behind, it skips that region in both sets. Otherwise the
+//! fluid update could come due before the region can run it.
 //!
-//! Per-chunk random streams follow active-chunk iteration order, regardless of completion
-//! order. Enabling this path changes the random stream but preserves uniform sampling,
-//! section filtering, scheduled delays, and tick priority. Byte limits cover pending batches
-//! and results; chunk data remains in the shared chunk cache.
-//! These cell owners protect scheduler data. Gameplay uses separate owners for connected
-//! groups of cells so interactions between chunks can run together.
+//! # Sampling by cell
+//!
+//! Each cell covers 32 by 32 chunks. The collector keeps the same cells and
+//! reuses their buffers across ticks. These cells can be sampled separately
+//! even when they belong to one [gameplay region](crate::region). The cell
+//! owners protect the collector's state. The world acquires the gameplay
+//! regions later, when it runs the callbacks.
+//!
+//! Each active, loaded chunk gets a seed in iteration order. Workers can
+//! finish in any order because the collector puts the samples back in the
+//! original chunk order. This gives each chunk its own random sequence,
+//! which differs from the single stream used by serial collection.
+//!
+//! # Advancing scheduled ticks
+//!
+//! Sampling only reads the chunks. Advancing a scheduled tick queue removes
+//! the entries that are due, so the collector waits for all batches to
+//! succeed before advancing any queue. This lets the level retry a failed
+//! collection serially without losing updates or counting a delay twice.
+//! If a chunk was replaced during sampling, the collector samples the new
+//! chunk with the original seed and uses its queues.
 
 use std::{
     num::NonZeroUsize,
@@ -33,10 +50,9 @@ use tokio::sync::Semaphore;
 use crate::{
     chunk::{ChunkData, palette::has_random_ticking_fluid},
     level::{RandomTickSample, SyncChunk, TickData},
-    region::{cell_at, next_region_route},
+    region::{DeferredRegions, cell_at, next_region_route},
 };
 
-// Cell boundaries apply to tick scheduler; gameplay keeps its existing dependencies.
 const MAXIMUM_REGIONS: usize = 4096;
 const REGION_BYTES: usize = 64 * 1024 * 1024;
 const WORLD_BYTES: usize = 256 * 1024 * 1024;
@@ -104,7 +120,10 @@ struct TickMemoryUsage {
 
 type TickOwner = RegionOwner<TickMemoryUsage>;
 
-/// Reserves space in the world and cell memory limits; dropping it releases that space.
+/// Accounts for a batch's buffers until the last worker or result releases them.
+///
+/// A worker can outlive its cell. Keeping the counters here prevents cell
+/// retirement from freeing the batch's space in the world budget too early.
 struct TickBytePermit {
     world: Arc<AtomicUsize>,
     region: Arc<AtomicUsize>,
@@ -232,10 +251,15 @@ impl TickRegions {
     }
 }
 
-/// Builds random-tick samples and collects due block and fluid ticks from chunk queues.
+/// Collects one level's chunk ticks and retains the cell layout between ticks.
 ///
-/// Only one collection runs at a time. Shutdown waits for it to finish updating those
-/// queues before clearing the regions' scheduler state.
+/// Use [`Self::tick_sync`] on a simulation worker or [`Self::tick`] from an
+/// asynchronous task. Both return the work to run in [`TickData`]. The
+/// caller is responsible for running the callbacks under the appropriate
+/// gameplay regions.
+///
+/// Only one collection can advance the level's queues at a time. The same
+/// lock covers the serial fallback and shutdown.
 pub struct RegionTickScheduler {
     tick_lock: Arc<Semaphore>,
     regions: Mutex<TickRegions>,
@@ -258,6 +282,11 @@ impl RegionTickScheduler {
         }
     }
 
+    /// Waits for the previous collection and offloads large batches to simulation workers.
+    ///
+    /// `active` determines which loaded chunks receive random ticks. Include
+    /// every chunk with pending block or fluid updates in `scheduled`, even
+    /// when it lies outside `active`.
     pub async fn tick(
         &self,
         loaded: Arc<LoadedChunks>,
@@ -287,7 +316,14 @@ impl RegionTickScheduler {
         speed: i64,
         seed: u64,
     ) -> Result<TickData, SchedulerError> {
-        let pending_batches = self.collect_batches(&loaded, &scheduled, active, speed, seed)?;
+        let pending_batches = self.collect_batches(
+            &loaded,
+            &scheduled,
+            active,
+            speed,
+            seed,
+            &DeferredRegions::default(),
+        )?;
         let mut pending = Vec::with_capacity(pending_batches.len());
         for (owner, inputs, cost, memory_permit) in pending_batches {
             let task = schedule_tick(&owner, inputs, cost, memory_permit, speed)?;
@@ -324,12 +360,30 @@ impl RegionTickScheduler {
         active: &FxHashSet<Vector2<i32>>,
         speed: i64,
         seed: u64,
+        deferred: &DeferredRegions,
     ) -> Result<Vec<PendingTickBatch>, SchedulerError> {
         let mut regions = self
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_tick_inputs(&mut regions, loaded, scheduled, active, seed)?;
+        // Keep the cell owners and their buffers when the same loaded chunks
+        // have no work. A changed position or unload still needs a membership update.
+        if regions.membership.len() == active.len()
+            && scheduled.is_empty()
+            && active
+                .iter()
+                .zip(&regions.membership)
+                .all(|(pos, (previous, _))| {
+                    pos == previous
+                        && loaded.get(pos).is_some_and(|chunk| {
+                            speed == 0
+                                || chunk.section.randomly_ticking_mask.load(Ordering::Relaxed) == 0
+                        })
+                })
+        {
+            return Ok(Vec::new());
+        }
+        collect_tick_inputs(&mut regions, loaded, scheduled, active, seed, deferred)?;
         if regions.cells.len() > MAXIMUM_REGIONS {
             return Err(SchedulerError::Backend(
                 "too many active tick scheduler regions".into(),
@@ -364,7 +418,11 @@ impl RegionTickScheduler {
         Ok(pending_batches)
     }
 
-    /// Collects tick data without waiting for an asynchronous driver on a CPU worker.
+    /// Collects ticks on the calling worker and splits large batches across Rayon.
+    ///
+    /// Returns [`SchedulerError::Stopped`] if another collection is in progress
+    /// or the level has shut down. The caller never waits for the collection
+    /// lock while occupying a simulation worker.
     pub fn tick_sync(
         &self,
         loaded: &LoadedChunks,
@@ -373,12 +431,32 @@ impl RegionTickScheduler {
         speed: i64,
         seed: u64,
     ) -> Result<TickData, SchedulerError> {
+        self.tick_sync_except(
+            loaded,
+            scheduled,
+            active,
+            speed,
+            seed,
+            &DeferredRegions::default(),
+        )
+    }
+
+    pub(crate) fn tick_sync_except(
+        &self,
+        loaded: &LoadedChunks,
+        scheduled: &DashSet<Vector2<i32>>,
+        active: &FxHashSet<Vector2<i32>>,
+        speed: i64,
+        seed: u64,
+        deferred: &DeferredRegions,
+    ) -> Result<TickData, SchedulerError> {
         let _tick_guard = self
             .tick_lock
             .try_acquire()
             .map_err(|_| SchedulerError::Stopped)?;
         let result = (|| {
-            let pending_batches = self.collect_batches(loaded, scheduled, active, speed, seed)?;
+            let pending_batches =
+                self.collect_batches(loaded, scheduled, active, speed, seed, deferred)?;
             let estimated_samples = pending_batches
                 .iter()
                 .fold(0usize, |total, (_, _, cost, _)| {
@@ -423,6 +501,9 @@ impl RegionTickScheduler {
         active_count: usize,
         speed: i64,
     ) -> TickData {
+        if batches.is_empty() {
+            return TickData::default();
+        }
         let mut ticks = TickData::default();
         let mut locations = vec![None; active_count];
         for (region, (owner, batch)) in batches.iter_mut().enumerate() {
@@ -502,12 +583,17 @@ impl RegionTickScheduler {
         regions.membership.clear();
     }
 
+    /// Runs the serial fallback if the collection lock is available.
+    ///
+    /// Returns `None` without invoking `tick` if collection or shutdown has
+    /// already taken the lock.
     pub fn run_serial<T>(&self, tick: impl FnOnce() -> T) -> Option<T> {
         let _permit = self.tick_lock.try_acquire().ok()?;
         self.clear_owners();
         Some(tick())
     }
 
+    /// Waits for the current collection to finish, then retires the cell owners.
     pub async fn shutdown(&self) {
         if let Ok(_permit) = self.tick_lock.acquire().await {
             self.tick_lock.close();
@@ -522,11 +608,19 @@ fn collect_tick_inputs(
     scheduled: &DashSet<Vector2<i32>>,
     active: &FxHashSet<Vector2<i32>>,
     seed: u64,
+    deferred: &DeferredRegions,
 ) -> Result<(), SchedulerError> {
-    let mut scheduled_positions: FxHashSet<_> = scheduled.iter().map(|pos| *pos).collect();
+    let mut scheduled_positions: FxHashSet<_> = scheduled
+        .iter()
+        .map(|pos| *pos)
+        .filter(|pos| !deferred.contains_chunk(*pos))
+        .collect();
     let mut count = 0;
     let mut random = Xoroshiro::from_seed(seed);
     for (rank, position) in active.iter().enumerate() {
+        if deferred.contains_chunk(*position) {
+            continue;
+        }
         if let Some(chunk) = loaded.get(position) {
             regions.add(
                 count,
@@ -725,6 +819,10 @@ fn sample_seeded(chunk: &ChunkData, speed: i64, seed: u64, output: &mut Vec<Rand
     );
 }
 
+/// Appends random tick candidates from sections that contain ticking blocks or fluids.
+///
+/// Each eligible section gets `speed` attempts. A position can contribute
+/// both a block tick and a fluid tick to the same sample.
 pub fn sample_chunk(
     chunk: &ChunkData,
     speed: i64,
@@ -770,6 +868,9 @@ pub fn sample_chunk(
     }
 }
 
+/// Advances a loaded chunk's block and fluid queues by one tick.
+///
+/// The chunk stays in `scheduled` while either queue has pending updates.
 pub fn step_scheduled(
     loaded: &LoadedChunks,
     scheduled: &DashSet<Vector2<i32>>,
@@ -974,6 +1075,59 @@ mod tests {
     }
 
     #[test]
+    fn idle_cells_resume_sampling_and_advance_new_scheduled_ticks() {
+        let (loaded, _, active) = fixture();
+        let scheduled = DashSet::new();
+        let scheduler = RegionTickScheduler::new();
+        let position = Vector2::new(0, 0);
+        let original = loaded
+            .insert(position, Arc::new(ChunkData::empty(0, 0)))
+            .unwrap();
+        let active: FxHashSet<_> = active.into_iter().filter(|&pos| pos == position).collect();
+        scheduler
+            .tick_sync(&loaded, &scheduled, &active, 3, 42)
+            .unwrap();
+        let route = scheduler.owner_at(position).route();
+        assert!(
+            scheduler
+                .collect_batches(
+                    &loaded,
+                    &scheduled,
+                    &active,
+                    3,
+                    42,
+                    &crate::region::DeferredRegions::default()
+                )
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(scheduler.owner_at(position).route(), route);
+
+        loaded.insert(position, original);
+        let ticks = scheduler
+            .tick_sync(&loaded, &scheduled, &active, 3, 42)
+            .unwrap();
+        assert_eq!(ticks.random_ticks.len(), 6);
+        scheduled.insert(position);
+        for _ in 0..2 {
+            let ticks = scheduler
+                .tick_sync(&loaded, &scheduled, &active, 0, 42)
+                .unwrap();
+            assert!(ticks.block_ticks.is_empty());
+        }
+        let ticks = scheduler
+            .tick_sync(&loaded, &scheduled, &active, 0, 42)
+            .unwrap();
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert!(!scheduled.contains(&position));
+        loaded.remove(&position);
+        scheduler
+            .tick_sync(&loaded, &scheduled, &active, 0, 42)
+            .unwrap();
+        assert_eq!(scheduler.region_count(), 0);
+    }
+
+    #[test]
     fn cells_reuse_storage_without_retaining_unloaded_chunks() {
         let (loaded, _, mut active) = fixture();
         let scheduled = DashSet::new();
@@ -1025,7 +1179,15 @@ mod tests {
     fn tickable_sections_affect_sampling_work_but_not_reserved_bytes() {
         let (loaded, scheduled, active) = fixture();
         let mut regions = TickRegions::default();
-        collect_tick_inputs(&mut regions, &loaded, &scheduled, &active, 0).unwrap();
+        collect_tick_inputs(
+            &mut regions,
+            &loaded,
+            &scheduled,
+            &active,
+            0,
+            &crate::region::DeferredRegions::default(),
+        )
+        .unwrap();
         let inputs = &regions.cells[regions.indices[&Vector2::new(0, 0)]].chunks;
         let before = tick_batch_cost(inputs, 3).unwrap();
         assert_eq!(before.estimated_samples, 12);

@@ -1,3 +1,13 @@
+//! Stores scheduled updates for one kind of tick in a single chunk.
+//!
+//! A block update and a fluid update can be due at the same position,
+//! so each chunk keeps a separate [`ChunkTickScheduler`] for each kind.
+//!
+//! The queues form a ring. The current slot holds updates due on the next
+//! step. Scheduling an update with a delay of two puts it two slots ahead.
+//! Advancing the queue moves the current slot forward, leaving the remaining
+//! updates in place. A chunk that skips a tick keeps its remaining delays.
+
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -8,6 +18,11 @@ use rustc_hash::FxHashSet;
 
 use crate::tick::{MAX_TICK_DELAY, OrderedTick, ScheduledTick};
 
+/// Stores pending updates for one chunk, keyed by position and value.
+///
+/// Use [`Self::schedule_tick`] to add an update. Scheduling the same value
+/// at the same position again leaves the original delay and priority intact.
+/// Once an update has been collected, its callback can schedule it again.
 pub struct ChunkTickScheduler<T> {
     inner: Mutex<Option<Box<ChunkTickSchedulerInner<T>>>>,
     offset: AtomicUsize,
@@ -79,6 +94,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .is_some_and(|inner| inner.queued_ticks.contains(&(pos, value)))
     }
 
+    /// Removes updates at positions from `min` inclusive to `max` exclusive.
     pub fn clear_area(&self, min: &BlockPos, max: &BlockPos) {
         let mut inner_guard = self
             .inner
@@ -118,6 +134,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .is_some_and(|inner| !inner.queued_ticks.is_empty())
     }
 
+    /// Copies pending updates with their remaining delays for saving the chunk.
     #[must_use]
     pub fn to_vec(&self) -> Vec<ScheduledTick<&'a T>> {
         let inner_guard = self
