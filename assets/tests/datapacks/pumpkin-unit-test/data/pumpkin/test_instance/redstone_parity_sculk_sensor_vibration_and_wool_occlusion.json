@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion",
+  "max_ticks": 80,
+  "setup_ticks": 0,
+  "required": false
+}

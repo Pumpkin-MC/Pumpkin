@@ -513,6 +513,51 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:redstone_or_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_or_gate.json"
         )),
+        "pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_calibrated_sculk_sensor_frequency_filter.json"
+        )),
+        "pumpkin:redstone_parity_comparator_reads_through_solid_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_comparator_reads_through_solid_block.json"
+        )),
+        "pumpkin:redstone_parity_double_piston_extender" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_double_piston_extender.json"
+        )),
+        "pumpkin:redstone_parity_dust_dot_and_cross_toggle" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_dust_dot_and_cross_toggle.json"
+        )),
+        "pumpkin:redstone_parity_non_conductor_blocks_do_not_transmit_power" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_non_conductor_blocks_do_not_transmit_power.json"
+        )),
+        "pumpkin:redstone_parity_observer_pulses_when_moved_by_piston" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_observer_pulses_when_moved_by_piston.json"
+        )),
+        "pumpkin:redstone_parity_piston_12_block_push_limit" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_12_block_push_limit.json"
+        )),
+        "pumpkin:redstone_parity_piston_glazed_terracotta_push_only" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_glazed_terracotta_push_only.json"
+        )),
+        "pumpkin:redstone_parity_piston_slime_and_honey_separation" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_slime_and_honey_separation.json"
+        )),
+        "pumpkin:redstone_parity_qc_dropper_and_dispenser_bud" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_qc_dropper_and_dispenser_bud.json"
+        )),
+        "pumpkin:redstone_parity_qc_piston_bud_extend_and_retract" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_qc_piston_bud_extend_and_retract.json"
+        )),
+        "pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_sculk_sensor_vibration_and_wool_occlusion.json"
+        )),
+        "pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_sticky_piston_1_tick_pulse_spits_block.json"
+        )),
+        "pumpkin:redstone_parity_torch_burnout" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_torch_burnout.json"
+        )),
+        "pumpkin:redstone_parity_transparent_block_one_way_dust_diode" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_transparent_block_one_way_dust_diode.json"
+        )),
         "pumpkin:redstone_repeater_delay" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_repeater_delay.json"
         )),
@@ -980,6 +1025,21 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_nor_gate",
         "pumpkin:redstone_observer_pulse",
         "pumpkin:redstone_or_gate",
+        "pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter",
+        "pumpkin:redstone_parity_comparator_reads_through_solid_block",
+        "pumpkin:redstone_parity_double_piston_extender",
+        "pumpkin:redstone_parity_dust_dot_and_cross_toggle",
+        "pumpkin:redstone_parity_non_conductor_blocks_do_not_transmit_power",
+        "pumpkin:redstone_parity_observer_pulses_when_moved_by_piston",
+        "pumpkin:redstone_parity_piston_12_block_push_limit",
+        "pumpkin:redstone_parity_piston_glazed_terracotta_push_only",
+        "pumpkin:redstone_parity_piston_slime_and_honey_separation",
+        "pumpkin:redstone_parity_qc_dropper_and_dispenser_bud",
+        "pumpkin:redstone_parity_qc_piston_bud_extend_and_retract",
+        "pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion",
+        "pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block",
+        "pumpkin:redstone_parity_torch_burnout",
+        "pumpkin:redstone_parity_transparent_block_one_way_dust_diode",
         "pumpkin:redstone_repeater_delay",
         "pumpkin:redstone_repeater_delay_2_ticks",
         "pumpkin:redstone_repeater_delay_3_ticks",
