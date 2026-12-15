@@ -1098,15 +1098,16 @@ async fn cancelled_blocking_import_keeps_its_chain() {
     let handle = importing.handle();
     let callee = other.clone();
     let signal = Arc::clone(&work_done);
-    importing
+    let root = importing
         .call_guest(move |_| {
             Box::pin(async move {
+                let root = ReentryContext::current().expect("a guest call runs in a chain");
                 let runtime = tokio::runtime::Handle::current();
                 let import = handle.spawn_blocking_in_active_context(move || {
                     let _ = gate_open.recv();
                     let result = runtime.block_on(timeout(
                         Duration::from_secs(1),
-                        callee.call_guest(|_| Box::pin(async { Ok(()) })),
+                        callee.call_guest(|_| Box::pin(async { Ok(ReentryContext::current()) })),
                     ));
                     signal.notify_one();
                     let _ = done.send(result);
@@ -1116,7 +1117,7 @@ async fn cancelled_blocking_import_keeps_its_chain() {
                     timeout(Duration::from_millis(10), import).await.is_err(),
                     "the blocking work is still waiting for its gate"
                 );
-                Ok(())
+                Ok(root)
             })
         })
         .await
@@ -1138,12 +1139,18 @@ async fn cancelled_blocking_import_keeps_its_chain() {
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     gate.send(()).expect("open the blocking work's gate");
-    timeout(Duration::from_secs(5), finished)
+    let callee_context = timeout(Duration::from_secs(5), finished)
         .await
         .expect("blocking work did not finish")
         .expect("blocking work result")
         .expect("callback into another plugin waited for a new root admission")
-        .expect("callback into another plugin failed");
+        .expect("callback into another plugin failed")
+        .expect("the callback runs in a chain");
+    // Without the lease the callback would have taken a fresh root admission.
+    assert_eq!(
+        callee_context.chain_id, root.chain_id,
+        "the callback left the importing root's chain"
+    );
     later_call
         .await
         .expect("later root task")
