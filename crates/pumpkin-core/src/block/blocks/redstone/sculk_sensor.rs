@@ -218,9 +218,7 @@ impl SculkSensorBlock {
             ACTIVE_TICKS
         };
         world.schedule_block_tick(block, *pos, duration, TickPriority::Normal);
-        if !installed() {
-            return;
-        }
+        // Redstone follows the committed phase even if physics reloaded the sensor NBT.
         update_neighbors(world, pos, block);
         if !still_active() {
             return;
@@ -419,6 +417,8 @@ impl BlockBehaviour for SculkSensorBlock {
         }
         if next == SculkSensorPhase::Cooldown {
             world.schedule_block_tick(args.block, *pos, COOLDOWN_TICKS, TickPriority::Normal);
+            update_neighbors(world, pos, args.block);
+            return;
         }
         if original.is_some_and(|entity| {
             !world
@@ -427,9 +427,7 @@ impl BlockBehaviour for SculkSensorBlock {
         }) {
             return;
         }
-        if next == SculkSensorPhase::Cooldown {
-            update_neighbors(world, pos, args.block);
-        } else if !world.get_block_state(pos).is_waterlogged() {
+        if !world.get_block_state(pos).is_waterlogged() {
             click(world, pos, false);
         }
     }

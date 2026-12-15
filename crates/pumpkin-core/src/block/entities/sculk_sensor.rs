@@ -961,14 +961,17 @@ mod tests {
                     return;
                 }
                 let mut props = SculkSensorLikeProperties::from_state_id(state);
-                let wet = props.sculk_sensor_phase == SculkSensorPhase::Active;
-                if wet != props.waterlogged {
-                    if self.reload.load(Ordering::Relaxed) {
+                if self.reload.load(Ordering::Relaxed) {
+                    if event.block_pos == self.pos.down() {
                         let nbt = event.world.get_block_entity_nbt(&self.pos).unwrap();
                         event
                             .world
                             .add_block_entity(Arc::new(Sensor::<false>::from_nbt(&nbt, self.pos)));
                     }
+                    return;
+                }
+                let wet = props.sculk_sensor_phase == SculkSensorPhase::Active;
+                if wet != props.waterlogged {
                     props.waterlogged = wet;
                     event.world.set_block_state(
                         &self.pos,
@@ -1037,21 +1040,6 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-        let point = pos.to_centered_f64();
-        let data = VibrationData {
-            current: Some(VibrationInfo::from_context(
-                GameEvent::Shriek,
-                point,
-                point,
-                &GameEventContext::new(None, None),
-            )),
-            ..VibrationData::default()
-        };
-        let mut nbt = NbtCompound::new();
-        nbt.put_compound("listener", data.write_nbt());
-        let sensor = Arc::new(Sensor::<false>::from_nbt(&nbt, pos));
-        world.add_block_entity(sensor.clone());
-        sensor.tick(&world);
         let state = || SculkSensorLikeProperties::from_state_id(world.get_block_state_id(&pos));
         assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Inactive);
         let step = || world.emit_game_event(GameEvent::Step.name(), Vector3::new(5.5, 64.5, 4.5));
@@ -1076,17 +1064,42 @@ mod tests {
         for _ in 0..40 {
             world.tick(&server);
         }
+        let lamp = BlockPos::new(5, 63, 4);
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &lamp,
+            Block::REDSTONE_LAMP.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let lit = || {
+            pumpkin_data::block_properties::RedstoneOreLikeProperties::from_state_id(
+                world.get_block_state_id(&lamp),
+            )
+            .lit
+        };
+        let installed = || world.get_live_block_entity(&pos).unwrap();
+        assert!(!lit());
         observer.reload.store(true, Ordering::Relaxed);
+        let inactive = installed();
         step();
         world.tick(&server);
+        let active = installed();
+        assert!(!Arc::ptr_eq(&inactive, &active));
         assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Active);
         assert_eq!(observer.clicks.load(Ordering::Relaxed), 1);
+        assert!(lit(), "support did not power the lamp");
         for _ in 0..30 {
             world.tick(&server);
         }
+        assert!(!Arc::ptr_eq(&active, &installed()));
         assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Cooldown);
-        for _ in 0..10 {
+        for elapsed in 1..=10 {
             world.tick(&server);
+            assert_eq!(lit(), elapsed < 4, "cooldown tick {elapsed}");
         }
         assert_eq!(state().sculk_sensor_phase, SculkSensorPhase::Inactive);
         world.level.shutdown().await;

@@ -28,6 +28,7 @@ use crate::entity::{
 use crate::world::World;
 
 const EMERGE_DURATION: i32 = 134;
+const EMERGE_EXIT_RETRY_TICKS: i32 = 10;
 const DARKNESS_DISPLAY_LIMIT: i32 = 200;
 const DARKNESS_DURATION: i32 = 260;
 const DARKNESS_RADIUS: f64 = 20.0;
@@ -64,8 +65,9 @@ impl Goal for EmergeGoal {
         if entity.pose.load() == EntityPose::Emerging {
             entity.set_pose(EntityPose::Standing);
             if entity.pose.load() == EntityPose::Emerging {
-                // A plugin vetoed standing. Retry the exit on the next goal cycle.
-                self.emerge_ticks.store(1, Ordering::Relaxed);
+                // A plugin vetoed standing. Delay the next exit attempt without replaying emergence.
+                self.emerge_ticks
+                    .store(EMERGE_EXIT_RETRY_TICKS, Ordering::Relaxed);
             } else {
                 entity.data.store(0, Ordering::Relaxed);
             }
@@ -230,7 +232,7 @@ impl Mob for WardenEntity {
 mod tests {
     use super::*;
     use crate::{
-        entity::ai::test_support,
+        entity::ai::{goal::goal_selector::GoalSelector, test_support},
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{EventPriority, entity::entity_pose_change::EntityPoseChangeEvent},
@@ -240,15 +242,19 @@ mod tests {
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use std::sync::atomic::AtomicBool;
 
-    struct VetoOnce(AtomicBool);
-    impl EventRwHandler<EntityPoseChangeEvent> for VetoOnce {
+    struct PoseVeto {
+        enabled: AtomicBool,
+        attempts: AtomicI32,
+    }
+    impl EventRwHandler<EntityPoseChangeEvent> for PoseVeto {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut EntityPoseChangeEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if self.0.swap(false, Ordering::Relaxed) {
+                self.attempts.fetch_add(1, Ordering::Relaxed);
+                if self.enabled.load(Ordering::Relaxed) {
                     event.cancelled = true;
                 }
             })
@@ -266,7 +272,10 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::WARDEN,
         ));
-        let veto = Arc::new(VetoOnce(AtomicBool::new(true)));
+        let veto = Arc::new(PoseVeto {
+            enabled: AtomicBool::new(true),
+            attempts: AtomicI32::new(0),
+        });
         server
             .plugin_manager
             .register_blocking(veto.clone(), EventPriority::Normal, None);
@@ -276,22 +285,44 @@ mod tests {
         assert_eq!(entity.pose.load(), EntityPose::Standing);
         assert_eq!(data(), 0);
         assert_eq!(warden.emerge_ticks.load(Ordering::Relaxed), 0);
-        warden.emerge();
-        assert_eq!(entity.pose.load(), EntityPose::Emerging);
-        assert_eq!(data(), 1);
-        let mut goal = EmergeGoal {
-            emerge_ticks: warden.emerge_ticks.clone(),
-        };
-        warden.emerge_ticks.store(0, Ordering::Relaxed);
-        veto.0.store(true, Ordering::Relaxed);
-        goal.stop(warden.as_ref());
-        assert_eq!(entity.pose.load(), EntityPose::Emerging);
-        assert_eq!(data(), 1);
-        assert!(goal.can_start(warden.as_ref()));
-        goal.tick(warden.as_ref());
-        goal.stop(warden.as_ref());
-        assert_eq!(entity.pose.load(), EntityPose::Standing);
-        assert_eq!(data(), 0);
+        // Drive the real selector with the full and tick-only passes used by MobEntity.
+        for vetoes in [0, 1, 5] {
+            let selector = GoalSelector::default();
+            selector.add_goal(
+                0,
+                Box::new(EmergeGoal {
+                    emerge_ticks: warden.emerge_ticks.clone(),
+                }),
+            );
+            veto.enabled.store(false, Ordering::Relaxed);
+            warden.emerge();
+            veto.attempts.store(0, Ordering::Relaxed);
+            let exit = EMERGE_DURATION + 10 * vetoes;
+            for tick in 0..=exit {
+                veto.enabled.store(tick < exit, Ordering::Relaxed);
+                if tick % 2 == 0 {
+                    GoalSelector::tick(&selector, warden.as_ref());
+                } else {
+                    GoalSelector::tick_goals(&selector, warden.as_ref(), false);
+                }
+                let attempts = if tick < EMERGE_DURATION {
+                    0
+                } else {
+                    1 + (tick - EMERGE_DURATION) / 10
+                };
+                assert_eq!(
+                    veto.attempts.load(Ordering::Relaxed),
+                    attempts,
+                    "tick {tick}"
+                );
+                if tick < exit {
+                    assert_eq!(entity.pose.load(), EntityPose::Emerging);
+                    assert_eq!(data(), 1);
+                }
+            }
+            assert_eq!(entity.pose.load(), EntityPose::Standing);
+            assert_eq!(data(), 0);
+        }
         world.level.shutdown().await;
         Ok(())
     }
