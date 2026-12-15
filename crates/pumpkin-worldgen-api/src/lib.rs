@@ -36,8 +36,36 @@ impl Biome {
 /// Raw host imports. Prefer the safe wrappers on [`WorldgenChunkBuffer`] and the free functions.
 #[doc(hidden)]
 pub mod sys {
-    #[link(wasm_import_module = "pumpkin")]
-    unsafe extern "C" {
+    // Native linkers can pull in unused worker code alongside the pure SDK helpers.
+    // Keep one signature list, but only import functions from the host on Wasm.
+    macro_rules! host_imports {
+        ($(pub $safety:ident fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {
+            #[cfg(target_family = "wasm")]
+            #[link(wasm_import_module = "pumpkin")]
+            unsafe extern "C" {
+                $(pub $safety fn $name($($arg: $ty),*) $(-> $ret)?;)*
+            }
+
+            $(
+                #[cfg(not(target_family = "wasm"))]
+                host_imports!(@native $safety fn $name($(_: $ty),*) $(-> $ret)? { unavailable() });
+            )*
+        };
+        (@native safe $($item:tt)*) => { pub $($item)* };
+        (@native unsafe $($item:tt)*) => {
+            #[allow(clippy::too_many_arguments, reason = "matches the worker ABI")]
+            pub unsafe $($item)*
+        };
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[cold]
+    #[expect(clippy::panic, reason = "native builds have no worldgen worker host")]
+    fn unavailable() -> ! {
+        panic!("Worldgen host calls require a Wasm worker")
+    }
+
+    host_imports! {
         pub safe fn log(level: i32, msg: *const u8, len: usize);
 
         pub safe fn get_default_block_state(name: *const u8, name_len: usize) -> i32;
@@ -60,7 +88,7 @@ pub mod sys {
         pub safe fn get_min_y() -> i32;
         pub safe fn get_height() -> u32;
         pub safe fn get_sea_level() -> i32;
-        pub fn get_dimension(out: *mut u8, cap: usize) -> usize;
+        pub unsafe fn get_dimension(out: *mut u8, cap: usize) -> usize;
         pub safe fn run_vanilla() -> bool;
         pub safe fn sample_vanilla_biome_id(x: i32, y: i32, z: i32) -> i32;
         pub safe fn sample_vanilla_height(x: i32, z: i32) -> i64;
@@ -90,8 +118,8 @@ pub mod sys {
             state_id: super::BlockStateId,
         );
 
-        pub fn get_heightmap_by_kind(kind: i32, out: *mut i32) -> usize;
-        pub fn get_column_blocks(
+        pub unsafe fn get_heightmap_by_kind(kind: i32, out: *mut i32) -> usize;
+        pub unsafe fn get_column_blocks(
             x: u8,
             z: u8,
             min_y: i32,
@@ -107,7 +135,7 @@ pub mod sys {
             count: usize,
         );
         pub safe fn set_blocks_batch(entries: *const super::BlockEntry, count: usize);
-        pub fn get_section_blocks(section_y: i32, out: *mut super::BlockStateId) -> usize;
+        pub unsafe fn get_section_blocks(section_y: i32, out: *mut super::BlockStateId) -> usize;
         pub safe fn set_section_blocks(
             section_y: i32,
             states: *const super::BlockStateId,
@@ -117,10 +145,10 @@ pub mod sys {
         pub safe fn get_biome_id(x: u8, y: i32, z: u8) -> u8;
         pub safe fn set_biome_id(x: u8, y: i32, z: u8, biome_id: u8);
         pub safe fn fill_biome_id(biome_id: u8);
-        pub fn get_biomes_grid(out: *mut u8, cap: usize) -> usize;
+        pub unsafe fn get_biomes_grid(out: *mut u8, cap: usize) -> usize;
         pub safe fn set_biomes_grid(biomes: *const u8, len: usize);
 
-        pub fn set_block_entity_nbt(
+        pub unsafe fn set_block_entity_nbt(
             x: u8,
             y: i32,
             z: u8,
@@ -129,7 +157,7 @@ pub mod sys {
             err: *mut u8,
             err_cap: usize,
         ) -> i32;
-        pub fn spawn_initial_entity(
+        pub unsafe fn spawn_initial_entity(
             entity_type: *const u8,
             entity_type_len: usize,
             x: f64,
@@ -140,7 +168,7 @@ pub mod sys {
             err: *mut u8,
             err_cap: usize,
         ) -> i32;
-        pub fn place_structure_nbt(
+        pub unsafe fn place_structure_nbt(
             dx: i32,
             y: i32,
             dz: i32,
