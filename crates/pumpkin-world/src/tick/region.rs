@@ -894,9 +894,9 @@ fn collect_scheduled(
     position: Vector2<i32>,
     ticks: &mut TickData,
 ) {
-    ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-    ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
-    if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
+    let pending_blocks = chunk.block_ticks.step_tick(&mut ticks.block_ticks);
+    let pending_fluids = chunk.fluid_ticks.step_tick(&mut ticks.fluid_ticks);
+    if pending_blocks || pending_fluids {
         scheduled.insert(position);
     }
 }
