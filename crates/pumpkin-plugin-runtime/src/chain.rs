@@ -157,6 +157,18 @@ impl ReentryContext {
             })
     }
 
+    /// The context for host work started on behalf of the current guest call: one level
+    /// deeper, so every import into another guest consumes a depth level.
+    pub fn for_import() -> wasmtime::Result<Option<Self>> {
+        REENTRY_CONTEXT
+            .try_with(|context| *context)
+            .unwrap_or_else(|_| {
+                DRIVER_REENTRY.with_borrow(|reentry| reentry.as_ref()?.current_context())
+            })
+            .map(Self::child)
+            .transpose()
+    }
+
     pub fn child(self) -> wasmtime::Result<Self> {
         Self {
             depth: self.depth + 1,

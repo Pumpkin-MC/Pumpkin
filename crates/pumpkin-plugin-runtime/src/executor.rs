@@ -598,7 +598,7 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = oneshot::channel();
-        let (context, lease) = self.submitter_chain();
+        let (context, lease) = self.submitter_chain()?;
         self.shared
             .accessor_sender
             .send(Box::new(AccessorCall {
@@ -621,7 +621,7 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
-        let (context, lease) = self.submitter_chain();
+        let (context, lease) = self.submitter_chain()?;
         self.shared
             .accessor_sender
             .send(Box::new(BlockingAccessorCall {
@@ -636,12 +636,18 @@ where
         })
     }
 
-    /// The submitting thread's chain, leased while it is live so the job can finish
-    /// its descendant calls even if the submitter stops waiting.
-    fn submitter_chain(&self) -> (Option<ReentryContext>, Option<RootAdmissionGuard>) {
-        let context = ReentryContext::current();
+    /// The submitting thread's chain one level deeper, leased while it is live so the job can
+    /// finish its descendant calls even if the submitter stops waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the submitter is at the reentry depth limit.
+    fn submitter_chain(
+        &self,
+    ) -> wasmtime::Result<(Option<ReentryContext>, Option<RootAdmissionGuard>)> {
+        let context = ReentryContext::for_import()?;
         let lease = context.and_then(|context| self.shared.policy.lease(context));
-        (context, lease)
+        Ok((context, lease))
     }
 
     fn ensure_accepting(&self, message: &'static str) -> wasmtime::Result<()> {

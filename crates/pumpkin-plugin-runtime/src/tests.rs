@@ -847,6 +847,50 @@ async fn sync_host_import_into_another_store_joins_the_chain() {
     }
 }
 
+/// A native import from a native export runs one level below the export's guest call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_import_consumes_a_depth_level() {
+    let policy = LegacySyncReentry::new();
+    let store = legacy_store(test_store(), &policy).await;
+    let handle = store.handle();
+    let limit_handle = store.handle();
+    let (outer, inner) = store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let outer = ReentryContext::current().expect("a guest call runs in a chain");
+                let inner = guest
+                    .call_native_concurrent(move || {
+                        handle.run_with_accessor_blocking(|_| {
+                            Box::pin(async { Ok(ReentryContext::current()) })
+                        })
+                    })
+                    .await?
+                    .expect("the native import runs in the export's chain");
+                let at_limit = ReentryContext {
+                    depth: MAX_SYNC_REENTRY_DEPTH,
+                    ..outer
+                };
+                let error = scope(
+                    at_limit,
+                    limit_handle.run_with_accessor(|_| Box::pin(async { Ok(()) })),
+                )
+                .await
+                .expect_err("a native import at the depth limit must not run");
+                assert!(error.to_string().contains("maximum depth"));
+                Ok((outer, inner))
+            })
+        })
+        .await
+        .expect("native import");
+    assert_eq!(inner.chain_id, outer.chain_id);
+    assert_eq!(inner.depth, outer.depth + 1);
+
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("shut down test store");
+}
+
 /// A native export abandoned by its guest call keeps its chain: blocking host work it
 /// starts can still call into other plugins while the export holds the admission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
