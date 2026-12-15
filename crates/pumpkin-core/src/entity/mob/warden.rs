@@ -240,6 +240,9 @@ impl WardenEntity {
             (brain.identity(), brain.attack_target_revision())
         });
         let (old, proposed) = self.anger().proposed(target.as_ref(), amount);
+        // VibrationInfo may already retain a detached source. Only a removal
+        // during the synchronous anger event invalidates this proposal.
+        let was_removed = target.get_entity().is_removed();
         let next = if let Some(server) = world.server.upgrade() {
             let event = server.plugin_manager.fire_blocking(
                 &server,
@@ -251,7 +254,10 @@ impl WardenEntity {
                     cancelled: false,
                 },
             );
-            if event.cancelled || event.new_anger < 0 {
+            if event.cancelled
+                || event.new_anger < 0
+                || (!was_removed && target.get_entity().is_removed())
+            {
                 return;
             }
             event.new_anger
@@ -570,13 +576,22 @@ impl Mob for WardenEntity {
         self.restore_listener(nbt);
         *self.anger() = AngerManagement::read(nbt);
         if nbt.get_compound("Brain").is_some() {
-            // A plain load must not initiate an exit. Only reconsider an
-            // already interrupted transition when a new Brain takes over.
-            if matches!(
-                self.pending_stand.load(),
-                Some(PendingStand::VetoedEmergence(_))
-            ) {
+            // Replacing a live Brain drops the running behavior without
+            // calling its stop hook. A restored emergence can reclaim the pose.
+            if self.get_entity().pose.load() == EntityPose::Emerging {
                 self.pending_stand.store(Some(PendingStand::AwaitEmergence));
+            }
+            // Older Pumpkin saves wrote the generic Mob Brain but neither
+            // Warden compound. Those persistent mobs never ran finalize_spawn.
+            if self.mob_entity.persistence_required.load(Ordering::Relaxed)
+                && nbt.get("anger").is_none()
+                && nbt.get("listener").is_none()
+            {
+                self.mob_entity.with_brain(self, |brain| {
+                    if !brain.has_memory_value(types::DIG_COOLDOWN.id()) {
+                        brain.set_with_expiry(types::DIG_COOLDOWN, (), ai::DIGGING_COOLDOWN);
+                    }
+                });
             }
             self.get_entity().set_bedrock_flag(flag::SONIC_BOOM, false);
         }
@@ -735,6 +750,14 @@ impl Mob for WardenEntity {
         _level: &dyn SpawnRuleLevel,
     ) -> f32 {
         0.0
+    }
+
+    fn mob_ignore_explosion(&self, _: &crate::world::Explosion<'_>, _: &World) -> bool {
+        self.underground()
+    }
+
+    fn mob_dampens_vibrations(&self) -> bool {
+        true
     }
 
     fn mob_is_pushable(&self) -> bool {

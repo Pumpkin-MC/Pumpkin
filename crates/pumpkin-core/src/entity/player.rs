@@ -6870,38 +6870,40 @@ impl Player {
         };
         // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
-        world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
-            position.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::new(Some(self.as_ref()), Some(state)),
-        );
+        let context =
+            crate::world::game_event::GameEventContext::new(Some(self.as_ref()), Some(state));
         server
             .block_registry
             .broken(world, block, self, position, &server, state);
-        if creative || !Arc::ptr_eq(&self.world(), world) {
-            return true;
+        if !creative && Arc::ptr_eq(&self.world(), world) {
+            // Before tool damage: a broken tool leaves the hand empty.
+            let held = self.inventory().held_item();
+            let used_item = held
+                .get_data_component::<ToolImpl>()
+                .is_some()
+                .then_some(held.item.id);
+            self.apply_tool_damage_for_block_break(state);
+            // Vanilla `Item.mineBlock`: only tools count as used.
+            if let Some(item_id) = used_item {
+                self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
+            }
+            // Vanilla `Block.playerDestroy`, which runs only with the right tool.
+            if block_drop {
+                self.increment_stat(
+                    statistics::StatisticCategory::Mined,
+                    block.id.as_u16() as i32,
+                    1,
+                );
+                self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
+            }
         }
-
-        // Before tool damage: a broken tool leaves the hand empty.
-        let held = self.inventory().held_item();
-        let used_item = held
-            .get_data_component::<ToolImpl>()
-            .is_some()
-            .then_some(held.item.id);
-        self.apply_tool_damage_for_block_break(state);
-        // Vanilla `Item.mineBlock`: only tools count as used.
-        if let Some(item_id) = used_item {
-            self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
-        }
-        // Vanilla `Block.playerDestroy`, which runs only with the right tool.
-        if block_drop {
-            self.increment_stat(
-                statistics::StatisticCategory::Mined,
-                block.id.as_u16() as i32,
-                1,
-            );
-            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-        }
+        // A game-event callback can change the selected slot. Finish using
+        // the breaking tool before notifying listeners, including in creative.
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+            position.to_centered_f64(),
+            &context,
+        );
         true
     }
 
@@ -10535,6 +10537,81 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_destroy_slot_change_cannot_redirect_tool_damage_or_usage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::world::generic_game::GenericGameEvent,
+        };
+        use pumpkin_data::{
+            game_event::GameEvent, item::Item, item_stack::ItemStack, statistic::StatisticCategory,
+        };
+        use pumpkin_inventory::Inventory;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+        use std::sync::atomic::AtomicI32;
+        struct Switch(Arc<Player>, AtomicI32);
+        impl EventRwHandler<GenericGameEvent> for Switch {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.event_key == GameEvent::BlockDestroy.name() {
+                        self.1.fetch_add(1, Ordering::Relaxed);
+                        self.0.inventory().set_selected_slot(1);
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
+        player
+            .permission_lvl
+            .store(pumpkin_util::permission::PermissionLvl::Four);
+        let hook = Arc::new(Switch(player.clone(), AtomicI32::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(hook.clone(), EventPriority::Normal, None);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let inv = player.inventory();
+        inv.set_stack(0, ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+        inv.set_stack(1, ItemStack::new(1, &Item::IRON_PICKAXE));
+        for (mode, count) in [(GameMode::Survival, 1), (GameMode::Creative, 2)] {
+            player.gamemode.store(mode);
+            inv.set_selected_slot(0);
+            world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+            assert!(player.break_block(&world, &pos));
+            assert!(!player.break_block(&world, &pos));
+            assert_eq!(hook.1.load(Ordering::Relaxed), count);
+            assert_eq!(inv.held_item().item.id, Item::IRON_PICKAXE.id);
+            for (slot, item, damage) in
+                [(0, &Item::DIAMOND_PICKAXE, 1), (1, &Item::IRON_PICKAXE, 0)]
+            {
+                assert_eq!(inv.get_stack(slot).get_damage(), damage);
+                assert_eq!(
+                    player.get_stat(StatisticCategory::Used, i32::from(item.id)),
+                    damage
+                );
+            }
+            assert_eq!(
+                player.get_stat(
+                    StatisticCategory::Mined,
+                    i32::from(Block::STONE.id.as_u16())
+                ),
+                1
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn used_hand_stack_keeps_listener_edits_and_still_consumes() {

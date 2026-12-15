@@ -230,7 +230,11 @@ pub fn is_valid_vibration(
             return false;
         }
     }
-    !context.affected_state.is_some_and(|state| {
+    !dampens_vibrations(context)
+}
+
+pub fn dampens_vibrations(context: &GameEventContext<'_>) -> bool {
+    context.affected_state.is_some_and(|state| {
         pumpkin_data::Block::from_state_id(state.id)
             .has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
     })

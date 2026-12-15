@@ -33,9 +33,12 @@ impl BlockEntity for CalibratedSculkSensorBlockEntity {
         &self,
         world: &World,
         event: GameEvent,
-        _context: &GameEventContext<'_>,
+        context: &GameEventContext<'_>,
         source_position: Vector3<f64>,
     ) {
+        if crate::world::vibration::dampens_vibrations(context) {
+            return;
+        }
         self.vibration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

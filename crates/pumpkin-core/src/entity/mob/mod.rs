@@ -2775,6 +2775,22 @@ pub trait Mob: EntityBase + Send + Sync {
         crate::entity::push_entity(self, entity);
     }
 
+    // Only the blanket EntityBase implementation calls these hooks. Keep
+    // them off the Mob trait object used by native plugins.
+    fn mob_ignore_explosion(&self, _explosion: &crate::world::Explosion<'_>, _world: &World) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    fn mob_dampens_vibrations(&self) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// See [`EntityBase::is_invulnerable_to`].
     fn mob_is_invulnerable_to(
         &self,
@@ -3798,14 +3814,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
     }
 
-    fn ignore_explosion(&self, _: &crate::world::Explosion<'_>, _: &World) -> bool {
-        self.cast_any()
-            .downcast_ref::<warden::WardenEntity>()
-            .is_some_and(warden::WardenEntity::underground)
+    fn ignore_explosion(&self, explosion: &crate::world::Explosion<'_>, world: &World) -> bool {
+        self.mob_ignore_explosion(explosion, world)
     }
 
     fn dampens_vibrations(&self) -> bool {
-        self.cast_any().is::<warden::WardenEntity>()
+        self.mob_dampens_vibrations()
     }
 
     fn is_invulnerable_to(

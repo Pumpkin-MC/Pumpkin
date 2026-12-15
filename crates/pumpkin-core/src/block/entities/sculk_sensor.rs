@@ -162,9 +162,12 @@ impl BlockEntity for SculkSensorBlockEntity {
         &self,
         world: &World,
         event: GameEvent,
-        _context: &GameEventContext<'_>,
+        context: &GameEventContext<'_>,
         source_position: Vector3<f64>,
     ) {
+        if crate::world::vibration::dampens_vibrations(context) {
+            return;
+        }
         self.vibration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -240,5 +243,65 @@ impl SculkSensorBlockEntity {
             last_vibration_frequency: Mutex::new(0),
             vibration: Mutex::new(VibrationListenerState::default()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn both_sensors_ignore_carpet_placement_but_hear_stone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            block::{
+                blocks::redstone::sculk_sensor::SculkSensorBlock,
+                entities::{
+                    BlockEntity, calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity,
+                    sculk_sensor::SculkSensorBlockEntity,
+                },
+            },
+            entity::ai::test_support,
+            world::game_event::GameEventContext,
+        };
+        use pumpkin_data::{Block, game_event::GameEvent};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut results = Vec::new();
+        for calibrated in [false, true] {
+            let (block, listener): (_, Box<dyn BlockEntity>) = if calibrated {
+                (
+                    &Block::CALIBRATED_SCULK_SENSOR,
+                    Box::new(CalibratedSculkSensorBlockEntity::new(pos)),
+                )
+            } else {
+                (
+                    &Block::SCULK_SENSOR,
+                    Box::new(SculkSensorBlockEntity::new(pos)),
+                )
+            };
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+            assert!(SculkSensorBlock::can_activate(&world, &pos, calibrated));
+            for placed in [&Block::WHITE_CARPET, &Block::STONE] {
+                listener.handle_game_event(
+                    &world,
+                    GameEvent::BlockPlace,
+                    &GameEventContext::new(None, Some(placed.default_state)),
+                    pos.up().to_centered_f64(),
+                );
+                for _ in 0..3 {
+                    world.level_time.lock().unwrap().world_age += 1;
+                    listener.tick(&world);
+                }
+                results.push(SculkSensorBlock::can_activate(&world, &pos, calibrated));
+            }
+        }
+        assert_eq!(results, [true, false, true, false]);
+        Ok(())
     }
 }

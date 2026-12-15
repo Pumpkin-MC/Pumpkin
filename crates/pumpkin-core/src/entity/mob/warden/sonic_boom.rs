@@ -180,6 +180,7 @@ fn fire(mob: &dyn Mob, target: &dyn EntityBase) {
     mob.play_entity_sound(Sound::EntityWardenSonicBoom, 3.0, 1.0);
     if current()
         && mob.can_attack(target)
+        && in_range(mob, target)
         && target.damage_with_context(
             target,
             10.0,

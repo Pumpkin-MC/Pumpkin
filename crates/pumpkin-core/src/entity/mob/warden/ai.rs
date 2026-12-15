@@ -359,12 +359,14 @@ impl Behavior for Digging {
                 mob.play_entity_sound(Sound::EntityWardenAgitated, 5.0, 1.0);
                 super::bedrock_sound(mob.get_entity(), "agitated");
             });
-            self.stop(tick, false);
+            // Liquid-only digging discards immediately without a pose change.
+            tick.defer(|mob| mob.get_entity().remove());
         }
     }
     fn stop(&mut self, tick: &mut BrainTick<'_>, _: bool) {
         tick.defer(|mob| {
-            if !mob.get_entity().is_removed() {
+            if mob.get_entity().pose.load() == EntityPose::Digging && !mob.get_entity().is_removed()
+            {
                 mob.get_entity().remove();
             }
         });

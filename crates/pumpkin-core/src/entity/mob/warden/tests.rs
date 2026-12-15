@@ -224,6 +224,32 @@ async fn rejected_hits_provoke_only_an_active_warden() -> TestResult {
 }
 
 #[tokio::test]
+async fn mob_policies_distinguish_underground_wardens_from_other_mobs() -> TestResult {
+    use crate::world::{BlockInteraction, Explosion};
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let explosion = Explosion::new(1.0, Vector3::default(), BlockInteraction::Keep);
+    let other = cow(&world, 1.0);
+    assert!(!other.ignore_explosion(&explosion, &world));
+    assert!(!other.dampens_vibrations());
+    let body = warden(&world);
+    let mob: &dyn EntityBase = body.as_ref();
+    for pose in [
+        EntityPose::Standing,
+        EntityPose::Emerging,
+        EntityPose::Digging,
+    ] {
+        body.get_entity().set_pose(pose);
+        assert!(mob.dampens_vibrations());
+        assert_eq!(
+            mob.ignore_explosion(&explosion, &world),
+            pose != EntityPose::Standing
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ground_takes_priority_over_water_when_digging() -> TestResult {
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);
@@ -729,6 +755,26 @@ async fn sonic_packets(player: &crate::entity::player::Player) -> usize {
         .count()
 }
 
+struct MoveOnBoom(Arc<dyn EntityBase>);
+impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for MoveOnBoom {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut crate::plugin::server::packet::PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        use pumpkin_protocol::{
+            Packet, bedrock::client::level_event::CSonicExplosion, serial::PacketRead,
+        };
+        Box::pin(async move {
+            if event.packet_id == CSonicExplosion::PACKET_ID
+                && VarInt::read(&mut event.payload.as_ref()).is_ok_and(|id| id.0 == 2039)
+            {
+                self.0.get_entity().set_pos(Vector3::new(16.0, 64.0, 0.0));
+            }
+        })
+    }
+}
+
 struct ResistOnHit(Arc<dyn EntityBase>);
 impl EventRwHandler<EntityDamageEvent> for ResistOnHit {
     fn handle<'a>(
@@ -752,6 +798,15 @@ impl EventRwHandler<EntityDamageEvent> for ResistOnHit {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sonic_boom_uses_scaled_chest_and_post_damage_resistance() -> TestResult {
+    check_sonic_boom(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sonic_boom_rechecks_range_after_particle_observers() -> TestResult {
+    check_sonic_boom(true).await
+}
+
+async fn check_sonic_boom(move_target: bool) -> TestResult {
     use pumpkin_data::attributes::Attributes;
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -773,6 +828,13 @@ async fn sonic_boom_uses_scaled_chest_and_post_damage_resistance() -> TestResult
     let living = target.get_living_entity().ok_or("cow must be alive")?;
     living.set_attribute_base(&Attributes::MAX_HEALTH, 30.0);
     living.set_health(30.0);
+    if move_target {
+        server.plugin_manager.register_blocking(
+            Arc::new(MoveOnBoom(target.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    }
     server.plugin_manager.register_blocking(
         Arc::new(ResistOnHit(target.clone())),
         EventPriority::Normal,
@@ -816,6 +878,13 @@ async fn sonic_boom_uses_scaled_chest_and_post_damage_resistance() -> TestResult
             Some(26)
         );
     });
+    if move_target {
+        assert_eq!(target.get_entity().pos.load().x, 16.0);
+        assert_eq!(living.health.load(), 30.0);
+        assert_eq!(target.get_entity().velocity.load(), Vector3::default());
+        server.shutdown().await;
+        return Ok(());
+    }
     assert_eq!(living.health.load(), 20.0);
     let source = body.get_entity().pos.load().add_raw(
         0.0,
@@ -844,7 +913,7 @@ async fn anger_callback_can_save_and_veto_a_player_switch() -> TestResult {
         plugin::{BoxFuture, EventRwHandler, api::events::EventPriority},
         server::Server,
     };
-    struct ProtectPlayer(Arc<WardenEntity>);
+    struct ProtectPlayer(Arc<WardenEntity>, AtomicI32);
     impl EventRwHandler<WardenAngerChangeEvent> for ProtectPlayer {
         fn handle<'a>(
             &'a self,
@@ -853,6 +922,7 @@ async fn anger_callback_can_save_and_veto_a_player_switch() -> TestResult {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 let mut nbt = NbtCompound::new();
+                self.1.fetch_add(1, Ordering::Relaxed);
                 self.0.write_custom_nbt(&mut nbt);
                 assert!(nbt.get_compound("anger").is_some());
                 assert_eq!((event.old_anger, event.new_anger), (0, 100));
@@ -869,16 +939,16 @@ async fn anger_callback_can_save_and_veto_a_player_switch() -> TestResult {
     world.add_entity_silent(original.clone());
     body.increase_anger(&original, 90, false);
     body.set_attack_target(original.clone());
-    server.plugin_manager.register_blocking(
-        Arc::new(ProtectPlayer(body.clone())),
-        EventPriority::Normal,
-        None,
-    );
+    let hook = Arc::new(ProtectPlayer(body.clone(), AtomicI32::new(0)));
+    server
+        .plugin_manager
+        .register_blocking(hook.clone(), EventPriority::Normal, None);
     body.post_damage_with_context(
         DamageType::PLAYER_ATTACK,
         Some(player.as_ref()),
         Some(player.as_ref()),
     );
+    assert_eq!(hook.1.load(Ordering::Relaxed), 1);
     assert_eq!(body.anger().active_anger(Some(player.as_ref())), 0);
     assert!(
         body.mob_entity
@@ -1895,7 +1965,6 @@ async fn ordinary_brain_load_does_not_inject_a_pose_transition() -> TestResult {
     let mut saved = NbtCompound::new();
     saved.put_compound("Brain", NbtCompound::new());
     for pose in [
-        EntityPose::Emerging,
         EntityPose::Roaring,
         EntityPose::Digging,
         EntityPose::Sniffing,
@@ -1954,6 +2023,14 @@ fn warden_with_restored_travel(world: &Arc<World>) -> Arc<WardenEntity> {
     body.write_custom_nbt(&mut saved);
     body.read_custom_nbt(&saved);
     body
+}
+
+fn is_vibration_signal(kind: i32, mut payload: &[u8]) -> bool {
+    use pumpkin_protocol::{
+        Packet, bedrock::client::level_event::CVibrationSignal, serial::PacketRead,
+    };
+    kind == CVibrationSignal::PACKET_ID
+        && VarInt::read(&mut payload).is_ok_and(|event| event.0 == 2027)
 }
 
 async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
@@ -2025,7 +2102,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
             let mut payload = packet.as_ref();
             let kind = VarUInt::read(&mut payload)?.0 as i32;
             if kind == CAddActor::PACKET_ID
-                || kind == CVibrationSignal::PACKET_ID
+                || is_vibration_signal(kind, payload)
                 || kind == CSetActorMotion::PACKET_ID
                 || (kind == CSetActorData::PACKET_ID && sonic_flag(payload, id) == Some(true))
             {
@@ -2082,10 +2159,7 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
     };
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
-        Packet,
-        bedrock::client::{CSetActorData, level_event::CVibrationSignal},
-        codec::var_uint::VarUInt,
-        serial::PacketRead,
+        Packet, bedrock::client::CSetActorData, codec::var_uint::VarUInt, serial::PacketRead,
     };
     struct DeliveryObserver {
         delivery: Delivery,
@@ -2101,7 +2175,7 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
             Box::pin(async move {
                 let count = match event.packet_id {
                     CSetActorData::PACKET_ID => &self.charges,
-                    CVibrationSignal::PACKET_ID => &self.signals,
+                    id if is_vibration_signal(id, &event.payload) => &self.signals,
                     _ => return,
                 };
                 let first = count.fetch_add(1, Ordering::Relaxed) == 0;
@@ -2150,7 +2224,7 @@ async fn check_retry_delivery(delivery: Delivery) -> TestResult {
         let kind = VarUInt::read(&mut payload)?.0 as i32;
         if kind == CSetActorData::PACKET_ID && sonic_flag(payload, entity.entity_id) == Some(true) {
             charges += 1;
-        } else if kind == CVibrationSignal::PACKET_ID {
+        } else if is_vibration_signal(kind, payload) {
             signals += 1;
         }
     }
@@ -2403,6 +2477,124 @@ async fn projectile_removed_by_game_event_handler_keeps_its_shooter() -> TestRes
     assert!(world.add_entity_silent(owner.clone()));
     advance_listener(&body, &world);
     assert_eq!(body.anger().active_anger(Some(owner.as_ref())), 10);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacing_a_running_emergence_brain_releases_the_pose() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let body = warden(&world);
+    body.emerge();
+    body.mob_entity
+        .with_brain(body.as_ref(), |brain| ai::update_activity(brain));
+    body.custom_server_ai_step(body.as_ref());
+    let entity = body.get_entity();
+    assert_eq!(entity.create_spawn_packet().data.0, 1);
+    let mut saved = NbtCompound::new();
+    saved.put_compound("Brain", NbtCompound::new());
+    body.read_custom_nbt(&saved);
+    assert!(body.prepare_mob_tick());
+    assert_eq!(entity.pose.load(), EntityPose::Standing);
+    assert_eq!(entity.create_spawn_packet().data.0, 0);
+    assert!(entity.height() > 1.0);
+    assert!(!body.is_invulnerable_to(&DamageType::MOB_ATTACK, None, None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_persistent_warden_gets_its_missing_dig_cooldown() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    for (persistent, legacy) in [(false, true), (true, false), (true, true)] {
+        let body = warden(&world);
+        let mut saved = NbtCompound::new();
+        if legacy {
+            saved.put_compound("Brain", NbtCompound::new());
+        } else {
+            body.write_custom_nbt(&mut saved);
+        }
+        saved.put_bool("PersistenceRequired", persistent);
+        body.read_custom_nbt(&saved);
+        body.get_entity().on_ground.store(true, Ordering::Relaxed);
+        assert!(body.prepare_mob_tick());
+        body.mob_entity.with_brain(body.as_ref(), |brain| {
+            assert_eq!(
+                brain.has_memory_value(types::DIG_COOLDOWN.id()),
+                persistent && legacy
+            );
+            ai::update_activity(brain);
+        });
+        body.custom_server_ai_step(body.as_ref());
+        assert_eq!(
+            body.get_entity().pose.load() == EntityPose::Digging,
+            !(persistent && legacy)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vetoed_ground_dig_does_not_discard_the_warden() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let veto = Arc::new(PoseVeto {
+        pose: EntityPose::Digging,
+        attempts: AtomicI32::new(0),
+        limit: AtomicI32::new(i32::MAX),
+    });
+    server
+        .plugin_manager
+        .register_blocking(veto.clone(), EventPriority::Normal, None);
+    let body = warden(&world);
+    let entity = body.get_entity();
+    entity.on_ground.store(true, Ordering::Relaxed);
+    body.mob_entity
+        .with_brain(body.as_ref(), |brain| ai::update_activity(brain));
+    for _ in 0..102 {
+        world.level_time.lock().unwrap().world_age += 1;
+        body.custom_server_ai_step(body.as_ref());
+        assert_eq!(entity.pose.load(), EntityPose::Standing);
+        assert!(!entity.is_removed());
+    }
+    assert!((1..=2).contains(&veto.attempts.load(Ordering::Relaxed)));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anger_rejects_removal_during_the_callback_but_keeps_an_already_detached_source()
+-> TestResult {
+    struct Remove(Arc<dyn EntityBase>);
+    impl EventRwHandler<WardenAngerChangeEvent> for Remove {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut WardenAngerChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.get_entity().remove();
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let body = warden(&world);
+    let target = cow(&world, 3.0);
+    world.add_entity_silent(target.clone());
+    server.plugin_manager.register_blocking(
+        Arc::new(Remove(target.clone())),
+        EventPriority::Normal,
+        None,
+    );
+    body.increase_anger(&target, 35, true);
+    assert!(target.get_entity().is_removed());
+    assert_eq!(body.active_anger(), 0);
+    body.increase_anger(&target, 35, true);
+    assert_eq!(body.active_anger(), 35);
     server.shutdown().await;
     Ok(())
 }
