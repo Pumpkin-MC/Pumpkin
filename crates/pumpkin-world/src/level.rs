@@ -1110,7 +1110,7 @@ impl Level {
     }
 
     #[must_use]
-    pub fn regions(&self) -> &crate::region::RegionDirectory {
+    pub const fn regions(&self) -> &Arc<crate::region::RegionDirectory> {
         &self.regions
     }
 

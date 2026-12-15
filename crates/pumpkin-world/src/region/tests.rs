@@ -134,6 +134,59 @@ fn chunk_routes_keep_the_source_region_until_a_move_is_published() {
 }
 
 #[test]
+fn only_nearby_transfers_need_their_source_region() {
+    use pumpkin_util::math::vector3::Vector3;
+
+    let mut world = WorldRegions::default();
+    let source = Vector2::new(0, 0);
+    let target = Vector2::new(-160, 0);
+    let other = Vector2::new(256, 0);
+    let member = RegionMember::Entity(42);
+    let player = RegionMember::Player(12);
+    for chunk in [source, target, other] {
+        world.load(chunk.x, chunk.y);
+    }
+    world.directory.add_member(member, || source);
+    world.directory.add_member(player, || other);
+    world.maintain();
+    let original = world.route(0, 0);
+    let local = world.route(256, 0);
+    let body = |chunk: ChunkPos| {
+        let x = f64::from(chunk.x) * 16.0;
+        BoundingBox::new(
+            Vector3::new(x - 0.5, 64.0, 0.0),
+            Vector3::new(x + 0.5, 65.0, 1.0),
+        )
+    };
+    let directory = &world.directory;
+    directory.move_member_with_bounds(member, || (target, Some(body(target))));
+    assert_eq!(directory.routes_in_area(other, other), [local]);
+    assert_eq!(directory.routes_for_chunks([other]), Some(vec![local]));
+    assert!(directory.covers_member_area(local, player, other, other));
+
+    // Half the entity is still visible across the cell boundary.
+    let edge = Vector2::new(target.x - 1, 0);
+    assert!(directory.routes_in_area(edge, edge).contains(&original));
+    directory.move_member(member, || target);
+    assert!(directory.routes_in_area(other, other).contains(&original));
+    directory.move_member_with_bounds(member, || (other, Some(body(other))));
+    assert!(!directory.routes_in_area(target, target).contains(&original));
+    assert!(
+        directory
+            .routes_for_chunks([other])
+            .unwrap()
+            .contains(&original)
+    );
+    assert!(!directory.covers_member_area(local, player, other, other));
+
+    // A resize can reach the old destination without another chunk change.
+    directory.update_member_bounds(member, &body(target).minmax(&body(other)));
+    assert!(directory.routes_in_area(target, target).contains(&original));
+    directory.remove_member(member);
+    assert_eq!(directory.routes_in_area(other, other), [local]);
+}
+
+#[test]
 fn batch_routes_follow_merges_splits_and_unloads() {
     let mut world = WorldRegions::default();
     let left = Vector2::new(0, 0);
