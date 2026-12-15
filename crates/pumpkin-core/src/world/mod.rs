@@ -218,6 +218,7 @@ use weather::Weather;
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+const MAX_STONECUTTER_SENDS: usize = 3;
 /// How far a world event reaches, in blocks.
 const WORLD_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
@@ -5047,17 +5048,31 @@ impl World {
             .send_current_equipment_attribute_modifiers();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
-            && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
-            let settings_packet = CRecipeBookSettings::default_closed();
-            if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
+            // The stonecutter list is not part of the recipe book, so it is always sent. A reload
+            // during the sends broadcasts its own list, which an older snapshot must not replace.
+            // Capped so recipes that keep changing cannot hold the join; a later reload covers them.
+            for _ in 0..MAX_STONECUTTER_SENDS {
+                let generation = server.recipe_manager.generation();
+                let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+                if let Some(data) = java_client.stonecutter_recipes_packet(&dynamic_recipes) {
+                    java_client.send_packet_now(data).await;
+                }
+                if generation == server.recipe_manager.generation() {
+                    break;
+                }
             }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
+            if server.advanced_config.recipe.send_recipes {
+                let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+                let settings_packet = CRecipeBookSettings::default_closed();
+                if let Ok(data) = java_client.serialize_packet(&settings_packet) {
+                    java_client.send_packet_now(data).await;
+                }
+                let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+                if let Ok(data) = java_client.serialize_packet(&add_packet) {
+                    java_client.send_packet_now(data).await;
+                }
             }
         }
         self.announce_player_join(player, server).await;

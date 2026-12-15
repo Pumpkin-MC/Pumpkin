@@ -29,13 +29,14 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
+use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::generation::generator::GeneratorInit;
 use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
+use pumpkin_protocol::java::client::play::{CChangeDifficulty, CRecipeBookAdd, CTabList};
 use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -745,15 +746,24 @@ impl Server {
             .execute_function(server, &source, "#minecraft:load");
 
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+        // The stonecutter list only depends on the client version, so build it once per version.
+        let mut stonecutter_packets = std::collections::BTreeMap::new();
         for player in self.get_all_players() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
-                }
+            let ClientPlatform::Java(client) = player.client.as_ref() else {
+                continue;
+            };
+            let version = client.version.load();
+            if version < JavaMinecraftVersion::V_1_21_2 {
+                continue;
+            }
+            if let Some(data) = stonecutter_packets
+                .entry(version)
+                .or_insert_with(|| client.stonecutter_recipes_packet(&dynamic_recipes))
+            {
+                client.try_enqueue_packet(data.clone());
+            }
+            if self.advanced_config.recipe.send_recipes {
+                client.try_send_packet(&CRecipeBookAdd::new(true, &dynamic_recipes));
             }
         }
     }

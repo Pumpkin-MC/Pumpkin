@@ -1,5 +1,7 @@
+use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::java::client::play::{
-    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CTransfer,
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CTransfer, CUpdateRecipes,
+    stonecutter_update_recipes_data,
 };
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
@@ -1070,6 +1072,15 @@ impl JavaClient {
 
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
         Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
+    }
+
+    pub(crate) fn stonecutter_recipes_packet(
+        &self,
+        dynamic_recipes: &[DynamicRecipe],
+    ) -> Option<Bytes> {
+        let version = self.version.load();
+        let recipes = stonecutter_update_recipes_data(dynamic_recipes, version).ok()?;
+        self.serialize_packet(&CUpdateRecipes::new(&recipes)).ok()
     }
 
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
