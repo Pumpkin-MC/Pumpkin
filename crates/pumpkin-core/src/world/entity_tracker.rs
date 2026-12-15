@@ -60,7 +60,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
-use pumpkin_scheduler::{RegionRoute, RegionScheduler, SchedulerError};
+use pumpkin_scheduler::{RegionContext, RegionRoute, RegionScheduler, SchedulerError};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -1977,12 +1977,12 @@ impl TrackedEntity {
     }
 }
 
-fn watched_regions(world: &World, player: &Player) -> Vec<RegionRoute> {
+fn watched_chunk_bounds(player: &Player) -> (Vector2<i32>, Vector2<i32>) {
     let view = player.watched_section.load();
     // Cylindrical includes an extra two chunks along each axis.
     let distance = i32::from(view.view_distance.get()) + 2;
     let center = view.center;
-    world.regions().routes_in_area(
+    (
         Vector2::new(
             center.x.saturating_sub(distance),
             center.y.saturating_sub(distance),
@@ -2006,15 +2006,28 @@ pub(super) struct TrackingBatch {
 
 impl TrackingBatch {
     pub(super) fn routes(&self, world: &World) -> Option<Vec<RegionRoute>> {
+        Self::routes_for(world, &self.players, &self.entities)
+    }
+
+    /// Include current viewers as well as players who can see into the region.
+    /// A player who just walked out of range still needs the removal packet.
+    pub(super) fn routes_for(
+        world: &World,
+        players: &[Arc<Player>],
+        entities: &[Arc<TrackedEntity>],
+    ) -> Option<Vec<RegionRoute>> {
         let directory = world.regions();
         let mut routes = FxHashSet::default();
-        for player in &self.players {
-            routes.insert(
-                directory.published_region_for_member(player.get_entity().region_member())?,
-            );
-            routes.extend(watched_regions(world, player));
+        for player in players {
+            let member = player.get_entity().region_member();
+            let route = directory.published_region_for_member(member)?;
+            routes.insert(route);
+            let (min, max) = watched_chunk_bounds(player);
+            if !directory.covers_member_area(route, member, min, max) {
+                routes.extend(directory.routes_in_area(min, max));
+            }
         }
-        for tracked in &self.entities {
+        for tracked in entities {
             let entity = tracked.entity.get_entity();
             routes.insert(directory.published_region_for_member(entity.region_member())?);
             routes.extend(directory.region_at(entity.chunk_pos.load()));
@@ -2034,16 +2047,29 @@ impl TrackingBatch {
     }
 
     pub(super) fn apply(world: &World, batches: Vec<Self>) {
+        if let [batch] = batches.as_slice() {
+            Self::apply_in_region(world, &batch.players, &batch.entities);
+            return;
+        }
         let mut players = Vec::new();
         let mut entities = Vec::new();
         for batch in batches {
             players.extend(batch.players);
             entities.extend(batch.entities);
         }
-        for player in &players {
+        Self::apply_in_region(world, &players, &entities);
+    }
+
+    /// Updates visibility while the caller holds the regions returned by [`Self::routes_for`].
+    pub(super) fn apply_in_region(
+        world: &World,
+        players: &[Arc<Player>],
+        entities: &[Arc<TrackedEntity>],
+    ) {
+        for player in players {
             player.send_velocity_changes();
         }
-        EntityTracker::update_tracked(world, &entities, &players);
+        EntityTracker::update_tracked(world, entities, players);
     }
 }
 
@@ -2303,7 +2329,10 @@ impl EntityTracker {
         let players = world.ticking_players(deferred);
         let watched: FxHashSet<_> = players
             .iter()
-            .flat_map(|player| watched_regions(world, player))
+            .flat_map(|player| {
+                let (min, max) = watched_chunk_bounds(player);
+                world.regions().routes_in_area(min, max)
+            })
             .collect();
         let pending: Vec<_> = groups
             .regions
@@ -2367,7 +2396,7 @@ impl EntityTracker {
         tracked_entities: &[Arc<TrackedEntity>],
         players: &[Arc<Player>],
     ) {
-        let context = pumpkin_scheduler::RegionContext::current();
+        let regional = RegionContext::current().is_some();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
@@ -2384,27 +2413,25 @@ impl EntityTracker {
 
         let mut entity_moved = vec![false; tracked_entities.len()];
         let update_position = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
-            pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
-                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                let old_pos = tracked.last_section_pos.load();
-                let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos);
-                    }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+            let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+            let old_pos = tracked.last_section_pos.load();
+            let section_changed = old_pos != new_pos;
+            let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+            if !section_changed && !sub_section_moved {
+                None
+            } else {
+                *moved_slot = true;
+                let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                if section_changed {
+                    tracked.last_section_pos.store(new_pos);
                 }
-            })
+                tracked.entity.get_player().map(|_| tracked.entity_id)
+            }
         };
         // Pairing can invoke plugins. Keep callbacks in the current region
         // on the same worker so they run in order.
-        let moved_player_ids: FxHashSet<i32> = if context.is_some() {
+        let moved_player_ids: FxHashSet<i32> = if regional {
             tracked_entities
                 .iter()
                 .zip(entity_moved.iter_mut())
@@ -2414,7 +2441,7 @@ impl EntityTracker {
             tracked_entities
                 .par_iter()
                 .zip(entity_moved.par_iter_mut())
-                .filter_map(update_position)
+                .filter_map(|entry| RegionContext::with_optional(None, || update_position(entry)))
                 .collect()
         };
 
@@ -2425,13 +2452,11 @@ impl EntityTracker {
                 .filter(|snap| moved_player_ids.contains(&snap.entity_id))
                 .collect();
             let update_player = |(tracked, &moved): (&Arc<TrackedEntity>, &bool)| {
-                pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+                if !moved {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                }
             };
-            if context.is_some() {
+            if regional {
                 tracked_entities
                     .iter()
                     .zip(entity_moved.iter())
@@ -2440,23 +2465,23 @@ impl EntityTracker {
                 tracked_entities
                     .par_iter()
                     .zip(entity_moved.par_iter())
-                    .for_each(update_player);
+                    .for_each(|entry| RegionContext::with_optional(None, || update_player(entry)));
             }
         }
 
         let send_changes = |tracked: &Arc<TrackedEntity>| {
-            pumpkin_scheduler::RegionContext::with_optional(context.clone(), || {
-                if tracked.entity.get_player().is_none() {
-                    tracked.send_changes(world);
-                } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                    tracked.entity.get_entity().send_dirty_entity_data();
-                }
-            });
+            if tracked.entity.get_player().is_none() {
+                tracked.send_changes(world);
+            } else if tracked.entity.get_entity().synched_data.is_dirty() {
+                tracked.entity.get_entity().send_dirty_entity_data();
+            }
         };
-        if context.is_some() {
+        if regional {
             tracked_entities.iter().for_each(send_changes);
         } else {
-            tracked_entities.par_iter().for_each(send_changes);
+            tracked_entities.par_iter().for_each(|tracked| {
+                RegionContext::with_optional(None, || send_changes(tracked));
+            });
         }
     }
 }

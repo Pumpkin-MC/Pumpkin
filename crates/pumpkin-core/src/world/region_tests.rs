@@ -609,6 +609,59 @@ async fn waiting_player_tick_follows_a_move_and_locks_the_mining_target()
     Ok(())
 }
 
+#[tokio::test]
+async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerLoaded};
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Miner")?;
+    let client = player.client.java().ok_or("Expected Java client")?;
+    player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
+    load_player_regions(&world, &[Vector2::new(0, 0)]).await?;
+    assert!(!player.needs_packet_processing());
+
+    client.packet_sequence.store(0, Relaxed);
+    assert!(player.needs_packet_processing());
+    world.process_player_packets(&server).await?;
+    assert_eq!(client.packet_sequence.load(Relaxed), -1);
+    assert!(!player.needs_packet_processing());
+
+    client
+        .pending_block_entity_resync
+        .lock()
+        .unwrap()
+        .push(BlockPos::new(0, 64, 0));
+    assert!(player.needs_packet_processing());
+    world.process_player_packets(&server).await?;
+    assert!(
+        client
+            .pending_block_entity_resync
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!player.needs_packet_processing());
+
+    player.set_client_loaded(false);
+    player.inbound_packets.push(RawPacket {
+        id: SPlayerLoaded::to_id(CURRENT_MC_VERSION),
+        payload: bytes::Bytes::new(),
+    });
+    assert!(player.needs_packet_processing());
+    world.process_player_packets(&server).await?;
+    assert!(player.has_client_loaded());
+    assert!(!player.needs_packet_processing());
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limit()
 -> Result<(), Box<dyn std::error::Error>> {
