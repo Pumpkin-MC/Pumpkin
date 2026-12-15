@@ -6449,6 +6449,28 @@ impl World {
         self.add_entity_silent(entity)
     }
 
+    /// Fires [`CreatureSpawnEvent`] for `entity`; `true` if a plugin cancelled it.
+    ///
+    /// [`CreatureSpawnEvent`]: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent
+    pub fn creature_spawn_cancelled(
+        self: &Arc<Self>,
+        entity: &dyn EntityBase,
+        reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
+        player: Option<Arc<Player>>,
+    ) -> bool {
+        let base = entity.get_entity();
+        self.cancelled_by_plugin(|| {
+            crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent::new(
+                base.entity_id,
+                base.entity_type.resource_name.to_string(),
+                base.pos.load(),
+                self.clone(),
+                reason,
+                player,
+            )
+        })
+    }
+
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
     ///
     /// [`CreatureSpawnEvent`]: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent
@@ -6458,19 +6480,7 @@ impl World {
         reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
         player: Option<Arc<Player>>,
     ) -> bool {
-        let base = entity.get_entity();
-        let mut event = crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent::new(
-            base.entity_id,
-            base.entity_type.resource_name.to_string(),
-            base.pos.load(),
-            self.clone(),
-            reason,
-            player,
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if self.creature_spawn_cancelled(entity.as_ref(), reason, player) {
             return false;
         }
         self.spawn_entity(entity)
