@@ -698,7 +698,7 @@ impl World {
                     |world, chunks| {
                         for (pos, recover) in chunks {
                             if recover {
-                                world.recover_generated_hearts(&pos);
+                                world.recover_generated_hearts(pos);
                             }
                             world.migrate_pending_block_entities(pos);
                         }
@@ -1338,10 +1338,7 @@ impl World {
             return Ok(0);
         }
 
-        if !self.moving_blocks.is_empty() {
-            self.run_simulation(move |world| world.apply_block_entity_ticks(&block_entities))
-                .await?;
-        } else {
+        if self.moving_blocks.is_empty() {
             self.run_region_batches(
                 block_entities.clone(),
                 |be| be.get_position().chunk_position(),
@@ -1353,6 +1350,9 @@ impl World {
                 world.flush_dirty_block_entities(&block_entities);
             })
             .await?;
+        } else {
+            self.run_simulation(move |world| world.apply_block_entity_ticks(&block_entities))
+                .await?;
         }
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();

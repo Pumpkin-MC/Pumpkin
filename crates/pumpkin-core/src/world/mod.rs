@@ -1180,14 +1180,14 @@ impl World {
         }
     }
 
-    fn recover_generated_hearts(self: &Arc<Self>, pos: &ChunkPos) {
-        let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
+    fn recover_generated_hearts(self: &Arc<Self>, pos: ChunkPos) {
+        let Some((scheduled, unchecked)) = self.level.read_chunk_sync(&pos, |chunk| {
             crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
         }) else {
             return;
         };
         if scheduled {
-            self.level.chunks_with_scheduled_ticks.insert(*pos);
+            self.level.chunks_with_scheduled_ticks.insert(pos);
         }
         // A chunk can unload after the scheduler drained its check but before dispatch.
         for heart in unchecked {
@@ -1209,7 +1209,7 @@ impl World {
             self.index_test_instance_pois(pos);
             self.activate_generated_entities(pos);
         }
-        for pos in migrations.iter().take(activated) {
+        for &pos in migrations.iter().take(activated) {
             self.recover_generated_hearts(pos);
         }
         for pos in migrations {
