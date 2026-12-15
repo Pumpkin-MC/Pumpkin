@@ -33,6 +33,7 @@ mod plants_and_support_blocks;
 mod polar_bear;
 mod rails;
 mod rails_and_fluids_extended;
+mod redstone_contraptions;
 mod redstone_gates;
 mod redstone_inputs;
 mod redstone_lamps_and_bulbs;
@@ -395,5 +396,17 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:redstone_parity_observer_pulses_when_moved_by_piston", redstone_parity::test_redstone_observer_pulses_when_moved_by_piston);
         register_test_function("pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion", redstone_parity::test_redstone_sculk_sensor_vibration_and_wool_occlusion);
         register_test_function("pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter", redstone_parity::test_redstone_calibrated_sculk_sensor_frequency_filter);
+
+        // redstone_contraptions
+        register_test_function("pumpkin:redstone_parity_repeater_extends_short_pulse", redstone_contraptions::test_redstone_repeater_extends_short_pulse);
+        register_test_function("pumpkin:redstone_parity_analog_comparator_memory_loop", redstone_contraptions::test_redstone_analog_comparator_memory_loop);
+        register_test_function("pumpkin:redstone_parity_t_flip_flop_dropper_hopper", redstone_contraptions::test_redstone_t_flip_flop_dropper_hopper);
+        register_test_function("pumpkin:redstone_parity_impulse_sv_item_sorter", redstone_contraptions::test_redstone_impulse_sv_item_sorter);
+        register_test_function("pumpkin:redstone_parity_flying_machine", redstone_contraptions::test_redstone_flying_machine);
+        register_test_function("pumpkin:redstone_parity_droppervator_item_elevator", redstone_contraptions::test_redstone_droppervator_item_elevator);
+        register_test_function("pumpkin:redstone_parity_observer_sugarcane_harvester", redstone_contraptions::test_redstone_observer_sugarcane_harvester);
+        register_test_function("pumpkin:redstone_parity_conductor_matrix", redstone_contraptions::test_redstone_conductor_matrix);
+        register_test_function("pumpkin:redstone_parity_half_adder_truth_table", redstone_contraptions::test_redstone_full_adder_truth_table);
+        register_test_function("pumpkin:redstone_parity_copper_bulb_binary_counter", redstone_contraptions::test_redstone_copper_bulb_binary_counter);
     });
 }
