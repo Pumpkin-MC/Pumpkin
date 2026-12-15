@@ -1532,7 +1532,7 @@ impl Player {
         let add_player = CAddPlayer {
             uuid: profile.id,
             player_name: profile.name.clone(),
-            target_runtime_id: VarULong(entity_id as u64),
+            target_runtime_id: (entity_id as u64).into(),
             platform_chat_id: String::new(),
             position: entity.pos.load().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
@@ -1556,7 +1556,7 @@ impl Player {
                 }],
             },
             actor_links: entity.bedrock_actor_links(),
-            passenger_of_block: None,
+            passenger_block_data: None,
             device_id: String::new(),
             build_platform: BuildPlatform::Unknown,
         };
