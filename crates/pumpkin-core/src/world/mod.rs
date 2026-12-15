@@ -348,6 +348,7 @@ struct WeatherAndSpawning {
     active_chunks: Arc<FxHashSet<ChunkPos>>,
     random_tick_speed: i64,
     precipitation: Option<Vec<BlockPos>>,
+    spawning_chunks: Vec<ChunkPos>,
     spawn_state: Arc<SpawnState>,
     spawn_list: Vec<&'static MobCategory>,
     spawn_enemies: bool,
@@ -361,23 +362,55 @@ struct WeatherAndSpawning {
 enum PendingWeather {
     Shared(WeatherAndSpawning),
     Regions(WeatherAndSpawning, Vec<pumpkin_scheduler::RegionRoute>),
+    Precipitation(
+        WeatherAndSpawning,
+        Vec<(Vec<pumpkin_scheduler::RegionRoute>, BlockPos)>,
+    ),
 }
 
 impl WeatherAndSpawning {
     fn routes(&self, world: &World) -> Option<Vec<pumpkin_scheduler::RegionRoute>> {
         let samples = self.precipitation.as_ref()?;
-        // Adjacent loaded cells belong to the same region, including the
-        // neighbors checked for freezing. Packs can spread to other active
-        // chunks, so keep the shuffled spawn loop under one reservation.
-        if self.spawn_list.is_empty() {
-            world
-                .regions()
-                .routes_for_chunks(samples.iter().map(BlockPos::chunk_position))
-        } else {
-            world
-                .regions()
-                .routes_for_chunks(self.active_chunks.iter().copied())
+        // A pack can wander into a neighboring chunk. Adjacent occupied
+        // cells share a region, including the diagonals.
+        world.regions().routes_for_chunks(
+            samples
+                .iter()
+                .map(BlockPos::chunk_position)
+                .chain(self.spawning_chunks.iter().copied()),
+        )
+    }
+
+    fn precipitation_groups(
+        &self,
+        world: &World,
+    ) -> Option<Vec<(Vec<pumpkin_scheduler::RegionRoute>, BlockPos)>> {
+        use crate::plugin::block::{
+            block_form::BlockFormEvent, cauldron_level_change::CauldronLevelChangeEvent,
+        };
+
+        let samples = self.precipitation.as_ref()?;
+        if samples.is_empty() {
+            return None;
         }
+        // Plugins can observe the order of snow, ice and cauldron updates
+        // across regions, including the resulting block and packet events.
+        let server = world.server.upgrade()?;
+        let plugins = &server.plugin_manager;
+        if plugins.has_handlers::<BlockFormEvent>()
+            || plugins.has_handlers::<CauldronLevelChangeEvent>()
+            || entity_islands::plugins_observe_passive_block_writes(plugins)
+            || entity_islands::plugins_observe_entity_ticks(plugins)
+        {
+            return None;
+        }
+        samples
+            .iter()
+            .map(|&pos| {
+                let routes = world.regions().routes_for_chunks([pos.chunk_position()])?;
+                Some((routes, pos))
+            })
+            .collect()
     }
 }
 
@@ -3230,8 +3263,7 @@ impl World {
         self: &Arc<Self>,
         ticks: WeatherAndSpawning,
     ) -> Result<Option<PendingWeather>, pumpkin_scheduler::SchedulerError> {
-        use futures::FutureExt;
-        use pumpkin_scheduler::{RegionOwner, SchedulerError};
+        use pumpkin_scheduler::SchedulerError;
 
         let Some(routes) = ticks.routes(self) else {
             return Ok(Some(PendingWeather::Shared(ticks)));
@@ -3240,9 +3272,45 @@ impl World {
             self.apply_weather_and_spawning(ticks);
             return Ok(None);
         }
-        // Release the whole group if one region is busy. Keep the original
-        // precipitation samples so a retry doesn't roll the weather twice.
+        // In dry weather the only precipitation check is whether water can
+        // freeze. With no spawn attempts, finish those checks on this worker
+        // if every sampled region is free. A busy region can wait separately.
+        let try_here = routes.len() == 1
+            || ticks.precipitation.as_ref().is_some_and(Vec::is_empty)
+            || (ticks.spawning_chunks.is_empty() && !self.is_raining());
         let mut pending = Some(ticks);
+        if try_here {
+            match self.try_weather_in_regions(&routes, &mut pending) {
+                Ok(()) => {}
+                Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
+                    if !self.regions().is_closed()
+                        && routes
+                            .iter()
+                            .any(|&route| !self.regions().is_current(route)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let Some(ticks) = pending else {
+            return Ok(None);
+        };
+        if routes.len() > 1
+            && let Some(samples) = ticks.precipitation_groups(self)
+        {
+            return Ok(Some(PendingWeather::Precipitation(ticks, samples)));
+        }
+        Ok(Some(PendingWeather::Regions(ticks, routes)))
+    }
+
+    // Leave the original samples in place if any region is busy or has
+    // retired. Rolling again could select positions in a different region.
+    fn try_weather_in_regions(
+        self: &Arc<Self>,
+        routes: &[pumpkin_scheduler::RegionRoute],
+        pending: &mut Option<WeatherAndSpawning>,
+    ) -> Result<(), pumpkin_scheduler::SchedulerError> {
+        use futures::FutureExt;
+        use pumpkin_scheduler::{RegionOwner, SchedulerError};
+
         let mut apply = || {
             let ticks = pending
                 .take()
@@ -3250,7 +3318,7 @@ impl World {
             self.apply_weather_and_spawning(ticks);
             Ok(())
         };
-        let attempt = if let [route] = routes.as_slice() {
+        let attempt = if let [route] = routes {
             self.regions().owner(*route)?.try_run(|_| apply())?
         } else {
             let owners = routes
@@ -3263,10 +3331,7 @@ impl World {
             })
             .now_or_never()
         };
-        if let Some(result) = attempt {
-            result?;
-        }
-        Ok(pending.map(|ticks| PendingWeather::Regions(ticks, routes)))
+        attempt.unwrap_or(Ok(()))
     }
 
     // ASYNC: Wait off the worker for the regions that can receive weather or spawn updates.
@@ -3274,20 +3339,55 @@ impl World {
         self: &Arc<Self>,
         pending: Option<PendingWeather>,
     ) -> Result<(), region::RegionAccessError> {
-        match pending {
-            None => Ok(()),
-            Some(PendingWeather::Shared(ticks)) => {
-                self.run_shared_gameplay(move |world| world.apply_weather_and_spawning(ticks))
+        let (ticks, routes) = match pending {
+            None => return Ok(()),
+            Some(PendingWeather::Shared(ticks)) => (ticks, None),
+            Some(PendingWeather::Regions(ticks, routes)) => (ticks, Some(routes)),
+            Some(PendingWeather::Precipitation(mut ticks, samples)) => {
+                // If a region retired while waiting, only its untouched samples
+                // belong in the ordered pass before spawning.
+                let pending = self
+                    .run_region_groups(samples, |world, _, positions| {
+                        world.apply_precipitation(positions);
+                        Ok(Vec::new())
+                    })
+                    .await?;
+                ticks.precipitation = Some(pending);
+                let routes = ticks.routes(self);
+                (ticks, routes)
+            }
+        };
+        let mut remaining = ticks;
+        if let Some(routes) = routes {
+            if routes.is_empty() {
+                return self
+                    .run_simulation(move |world| world.apply_weather_and_spawning(remaining))
                     .await
+                    .map_err(Into::into);
             }
-            Some(PendingWeather::Regions(ticks, routes)) => {
-                self.run_region_job(routes, move |world, _| {
-                    world.apply_weather_and_spawning(ticks);
-                    Ok(())
+            // A split or merge can retire the group while it waits. Only
+            // unstarted work comes back, so the spawners still run once.
+            let mut pending = self
+                .run_region_groups(vec![(routes, remaining)], |world, _, jobs| {
+                    for ticks in jobs {
+                        world.apply_weather_and_spawning(ticks);
+                    }
+                    Ok(Vec::new())
                 })
-                .await
-            }
+                .await?;
+            let Some(unstarted) = pending.pop() else {
+                return Ok(());
+            };
+            remaining = unstarted;
         }
+        if remaining.precipitation.is_some() {
+            // During a merge the old regions disappear from the map before
+            // their last callbacks finish. Wait for the replacement regions
+            // before taking the snapshot used by shared gameplay.
+            self.level.maintain_regions().await?;
+        }
+        self.run_shared_gameplay(move |world| world.apply_weather_and_spawning(remaining))
+            .await
     }
 
     fn plan_weather_and_spawning(
@@ -3339,14 +3439,36 @@ impl World {
             }
             samples
         });
+        // Keep the same spawn origins while waiting for regions. A chunk
+        // loaded in the meantime may belong to a region we didn't request.
+        let spawning_chunks = if !shared && !spawn_list.is_empty() {
+            self.level
+                .loaded_active_chunks(&active_chunks)
+                .iter()
+                .copied()
+                .filter(|&pos| spawn_state.has_nearby_player(pos))
+                .collect()
+        } else {
+            Vec::new()
+        };
         WeatherAndSpawning {
             active_chunks,
             random_tick_speed,
             precipitation,
+            spawning_chunks,
             spawn_state,
             spawn_list,
             spawn_enemies,
             special_spawns,
+        }
+    }
+
+    fn apply_precipitation(self: &Arc<Self>, samples: Vec<BlockPos>) {
+        let _scope = tick::ChunkTickScope::enter(self, FxHashSet::default());
+        for pos in samples {
+            if self.level.is_chunk_loaded(&pos.chunk_position()) {
+                self.tick_precipitation(pos);
+            }
         }
     }
 
@@ -3359,28 +3481,33 @@ impl World {
             active_chunks,
             random_tick_speed,
             precipitation,
+            spawning_chunks: origins,
             spawn_state,
             spawn_list,
             spawn_enemies,
             special_spawns,
         } = ticks;
+        let shared = precipitation.is_none();
         if let Some(samples) = precipitation {
-            for pos in samples {
-                if self.level.is_chunk_loaded(&pos.chunk_position()) {
-                    self.tick_precipitation(pos);
-                }
-            }
+            self.apply_precipitation(samples);
         } else {
             for &chunk in self.level.loaded_active_chunks(&active_chunks).iter() {
                 self.tick_chunk_weather(chunk, random_tick_speed);
             }
         }
 
-        // Vanilla shuffles spawning chunks before checking them in order.
+        // Each successful spawn changes mob caps and spawn costs for later
+        // attempts. Keep the shuffled order even across region boundaries.
         if !spawn_list.is_empty() {
-            let loaded = self.level.loaded_active_chunks(&active_chunks);
+            let current;
+            let loaded = if shared {
+                current = self.level.loaded_active_chunks(&active_chunks);
+                current.as_ref()
+            } else {
+                origins.as_slice()
+            };
             let mut spawning_chunks = Vec::with_capacity(loaded.len());
-            for pos in loaded.iter() {
+            for pos in loaded {
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
                     spawning_chunks.push((*pos, chunk));
                 }

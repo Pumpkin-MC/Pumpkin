@@ -1662,7 +1662,14 @@ mod tests {
             info.game_rules.advance_weather = false;
             info
         });
-        let active = Arc::new(std::iter::once(near).collect::<rustc_hash::FxHashSet<_>>());
+        // Simulation distance can include chunks that haven't loaded yet.
+        let missing = Vector2::new(512, 0);
+        assert!(world.regions().region_at(missing).is_none());
+        let active = Arc::new(
+            [near, missing]
+                .into_iter()
+                .collect::<rustc_hash::FxHashSet<_>>(),
+        );
         // Finish initial chunk activation and let the special spawners start their timers.
         world
             .tick_world_environment(&super::DeferredRegions::default())
@@ -1722,6 +1729,169 @@ mod tests {
             0
         );
         drop(held);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawning_only_reserves_loaded_chunks_near_players()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::natural_spawner::SpawnState;
+        use pumpkin_util::math::position::BlockPos;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let near = Vector2::new(0, 0);
+        let loading = Vector2::new(1, 0);
+        let far = Vector2::new(256, 0);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Explorer")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        for chunk in [near, far] {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        world.level.maintain_regions_for([near, far]).await?;
+        world
+            .spawn_state
+            .store(Arc::new(SpawnState::new(1024, &world.entities, &world)));
+        let active = Arc::new([near, loading, far].into_iter().collect());
+        let mut ticks = world.plan_weather_and_spawning(active, 0, false);
+        let route = world.regions().region_at(near).unwrap();
+        assert_eq!(ticks.spawning_chunks, [near]);
+        assert_eq!(ticks.routes(&world), Some(vec![route]));
+
+        // Weather still reaches a loaded chunk outside the mob spawning radius.
+        world
+            .level
+            .loaded_chunks
+            .insert(loading, ChunkData::empty_sync(loading.x, loading.y));
+        ticks.precipitation = Some(vec![BlockPos::new(4096, 0, 0)]);
+        let routes = ticks.routes(&world).ok_or("Missing weather regions")?;
+        assert!(routes.contains(&route));
+        assert!(routes.contains(&world.regions().region_at(far).unwrap()));
+        assert_eq!(ticks.spawning_chunks, [near]);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_weather_finishes_a_cancelled_region_merge()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
+        for pos in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let route = world.regions().region_at(chunks[0]).unwrap();
+        let owner = world.regions().owner(route)?;
+        let held = owner.begin(route).await?;
+        let callback = owner.enter(&held.context())?;
+        let active = Arc::new(chunks.into_iter().collect());
+        let mut ticks = world.plan_weather_and_spawning(active, 0, false);
+        ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0)]);
+        let pending = world.try_apply_weather_and_spawning(ticks)?;
+        assert!(pending.is_some());
+        let middle = Vector2::new(32, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(middle, ChunkData::empty_sync(32, 0));
+        // Cancel the merge after it has stopped the old regions, while
+        // the callback still prevents it from publishing their replacement.
+        let mut merge = Box::pin(world.level.maintain_regions_for([middle]));
+        assert!(futures::poll!(&mut merge).is_pending());
+        drop(merge);
+        assert!(!world.regions().is_current(route));
+        drop(callback);
+        drop(held);
+        world.finish_weather_and_spawning(pending).await?;
+        let merged = world.regions().region_at(middle).unwrap();
+        assert_eq!(world.regions().region_at(chunks[0]), Some(merged));
+        assert_eq!(world.regions().region_at(chunks[1]), Some(merged));
+        assert_eq!(world.regions().owner(merged)?.completed_operations(), 1);
+        for chunk in chunks {
+            assert_eq!(
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&chunk)
+                    .unwrap()
+                    .inhabited_time
+                    .load(Ordering::Relaxed),
+                1
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn precipitation_finishes_in_a_ready_region_while_another_waits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+        use std::time::Duration;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+        for chunk in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let owner = |pos| {
+            world
+                .regions()
+                .owner(world.regions().region_at(pos).unwrap())
+        };
+        let busy = owner(chunks[0])?;
+        let ready = owner(chunks[1])?;
+        let held = busy.begin(busy.route()).await?;
+        let active = Arc::new(chunks.into_iter().collect());
+        let mut ticks = world.plan_weather_and_spawning(active, 0, false);
+        ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0), BlockPos::new(4096, 0, 0)]);
+        let pending = world.try_apply_weather_and_spawning(ticks)?;
+        // The first attempt may have reserved and released the ready region
+        // before finding the busy one. Count only the work that follows.
+        let before = ready.completed_operations();
+        let release = async {
+            while ready.completed_operations() == before {
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(world.finish_weather_and_spawning(pending), release)
+        })
+        .await?;
+        result?;
+        assert_eq!(ready.completed_operations(), before + 1);
+        for chunk in chunks {
+            assert_eq!(
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&chunk)
+                    .unwrap()
+                    .inhabited_time
+                    .load(Ordering::Relaxed),
+                1
+            );
+        }
         server.shutdown().await;
         Ok(())
     }

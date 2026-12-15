@@ -415,27 +415,6 @@ impl World {
         result.map(RegionGroupResult::Finished)
     }
 
-    pub(crate) async fn run_region_job<T, F>(
-        self: &Arc<Self>,
-        routes: Vec<RegionRoute>,
-        work: F,
-    ) -> Result<T, RegionAccessError>
-    where
-        T: Send + 'static,
-        F: FnOnce(Arc<Self>, RegionContext) -> Result<T, SchedulerError> + Send + 'static,
-    {
-        let owners = routes
-            .into_iter()
-            .map(|route| self.regions().owner(route))
-            .collect::<Result<Vec<_>, _>>()?;
-        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let world = self.clone();
-        Ok(
-            RegionOwner::run_group_on(owners, &executor, move |context| work(world, context))
-                .await?,
-        )
-    }
-
     pub(crate) async fn run_chunk_job<T, F>(
         self: &Arc<Self>,
         pos: Vector2<i32>,
