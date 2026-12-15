@@ -472,10 +472,12 @@ async fn matching_routes_do_not_authorize_a_different_owner() {
         Err(SchedulerError::ForeignContext)
     ));
     drop(session);
+    let next = first.begin(route).await.unwrap();
     assert!(matches!(
         first.step_in(&context, None, |(), _| ()),
         Err(SchedulerError::InactiveRegionContext)
     ));
+    next.step(None, |(), _| ()).unwrap();
 }
 
 #[tokio::test]

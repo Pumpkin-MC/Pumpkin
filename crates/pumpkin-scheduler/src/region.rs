@@ -136,10 +136,10 @@ impl<S: Send> ReservationState for Mutex<RegionState<S>> {
         if !state.active {
             return Err(SchedulerError::Stopped);
         }
-        if !state
+        if state
             .session
             .as_ref()
-            .is_some_and(|session| Weak::ptr_eq(session, &Arc::downgrade(reservation)))
+            .is_none_or(|session| session.as_ptr() != Arc::as_ptr(reservation))
         {
             return Err(SchedulerError::InactiveRegionContext);
         }
@@ -347,17 +347,17 @@ impl RegionContext {
     }
 
     fn for_owner(&self, identity: &Arc<()>) -> Option<&Self> {
-        let target = Arc::downgrade(identity);
+        let target = Arc::as_ptr(identity);
         let mut context = Some(self);
         while let Some(current) = context {
-            if Weak::ptr_eq(&current.inner.owner, &target) {
+            if current.inner.owner.as_ptr() == target {
                 return Some(current);
             }
             let peer = current
                 .inner
                 .owners
                 .iter()
-                .find(|owner| Weak::ptr_eq(&owner.inner.owner, &target));
+                .find(|owner| owner.inner.owner.as_ptr() == target);
             if let Some(owner) = peer {
                 return Some(owner);
             }
@@ -875,10 +875,7 @@ impl<S: Send + 'static> RegionOwner<S> {
 
     /// Retains an active operation until its state access has finished.
     pub fn enter(&self, context: &RegionContext) -> Result<RegionInvocation<S>, SchedulerError> {
-        self.check_route(context.inner.route)?;
-        if !Weak::ptr_eq(&context.inner.owner, &Arc::downgrade(&self.identity)) {
-            return Err(SchedulerError::ForeignContext);
-        }
+        self.check_context_owner(context)?;
         let reservation = context
             .inner
             .session
@@ -977,7 +974,10 @@ impl<S: Send + 'static> RegionOwner<S> {
         }
         let reservation = self.reserve(&mut state, permit);
         Ok(RegionOperation {
-            context: self.context(&reservation, execution),
+            context: execution.map_or_else(
+                || self.local_context(&mut state, &reservation),
+                |lock| self.context(&reservation, Some(lock)),
+            ),
             reservation,
             dependency: None,
         })
@@ -1003,8 +1003,9 @@ impl<S: Send + 'static> RegionOwner<S> {
         state: &mut RegionState<S>,
         reservation: &Arc<RegionReservation>,
     ) -> RegionContext {
-        // A callback may keep its context after a tick ends. Reuse the storage
-        // only when no previous callback can see the new reservation.
+        // A plugin may keep its context after the callback returns. Reusing
+        // it would let the old callback act on the next operation. A nested
+        // callback can also keep the lock alive through a different context.
         if let Some(context) = &mut state.local_context
             && let Some(inner) = Arc::get_mut(&mut context.inner)
             && Arc::strong_count(&inner.execution) == 1
@@ -1275,15 +1276,20 @@ impl<S: Send + 'static> RegionOwner<S> {
         Ok(())
     }
 
+    fn check_context_owner(&self, context: &RegionContext) -> Result<(), SchedulerError> {
+        self.check_route(context.inner.route)?;
+        if context.inner.owner.as_ptr() != Arc::as_ptr(&self.identity) {
+            return Err(SchedulerError::ForeignContext);
+        }
+        Ok(())
+    }
+
     /// Checks that the context belongs to the current operation on this owner.
     ///
     /// A matching route alone cannot distinguish two successive operations
     /// on the same region. This check does not extend the reservation.
     pub fn validate_context(&self, context: &RegionContext) -> Result<(), SchedulerError> {
-        self.check_route(context.inner.route)?;
-        if !Weak::ptr_eq(&context.inner.owner, &Arc::downgrade(&self.identity)) {
-            return Err(SchedulerError::ForeignContext);
-        }
+        self.check_context_owner(context)?;
         let state = self
             .state
             .lock()
@@ -1327,10 +1333,7 @@ impl<S: Send + 'static> RegionOwner<S> {
         expected_revision: Option<u64>,
         operation: impl for<'a> FnOnce(&'a mut S, RegionOwnerToken<'a>) -> R,
     ) -> Result<R, SchedulerError> {
-        self.check_route(context.inner.route)?;
-        if !Weak::ptr_eq(&context.inner.owner, &Arc::downgrade(&self.identity)) {
-            return Err(SchedulerError::ForeignContext);
-        }
+        self.check_context_owner(context)?;
         self.step_checked(Some(context), expected_revision, operation)
     }
 

@@ -166,6 +166,13 @@ fn transfer_owners(
     Ok(owners.into_values().collect())
 }
 
+/// A split or merge can retire a region while its updates are waiting.
+/// Only a batch whose callback never started can be retried in full.
+enum RegionGroupResult<T, R> {
+    Finished(R),
+    Retired(Vec<T>),
+}
+
 impl World {
     pub(crate) fn regions_in_box(&self, area: BoundingBox) -> Vec<RegionRoute> {
         self.regions().routes_in_area(
@@ -341,22 +348,27 @@ impl World {
         });
         let mut pending = Vec::new();
         for result in futures::future::join_all(groups).await {
-            pending.extend(result?);
+            match result? {
+                RegionGroupResult::Finished(items) | RegionGroupResult::Retired(items) => {
+                    pending.extend(items);
+                }
+            }
         }
         Ok(pending)
     }
 
     // ASYNC: A region may split or merge before the group gets its turn.
-    async fn run_tick_group<T, F>(
+    async fn run_tick_group<T, F, R>(
         self: &Arc<Self>,
         routes: Vec<RegionRoute>,
         turns: Vec<T>,
         executor: &CpuExecutor,
         work: Arc<F>,
-    ) -> Result<Vec<T>, SchedulerError>
+    ) -> Result<RegionGroupResult<T, R>, SchedulerError>
     where
         T: Send + 'static,
-        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<Vec<T>, SchedulerError>
+        R: Send + 'static,
+        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<R, SchedulerError>
             + Send
             + Sync
             + 'static,
@@ -398,9 +410,9 @@ impl World {
                 .iter()
                 .any(|&route| !self.regions().is_current(route))
         {
-            return Ok(turns);
+            return Ok(RegionGroupResult::Retired(turns));
         }
-        result
+        result.map(RegionGroupResult::Finished)
     }
 
     pub(crate) async fn run_region_job<T, F>(
@@ -649,8 +661,29 @@ impl World {
         T: Send + 'static,
         F: Fn(&Arc<Self>, Vec<T>) + Send + Sync + 'static,
     {
+        self.run_counted_chunk_updates(items, chunk, move |world, items| {
+            apply(world, items);
+            0
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Runs chunk updates in order within each region and sums the results.
+    /// For block entity ticks, each worker reports how many block entities
+    /// it actually ticked. A chunk can contain any number of them.
+    pub(super) async fn run_counted_chunk_updates<T, F>(
+        self: &Arc<Self>,
+        items: Vec<T>,
+        chunk: impl Fn(&T) -> Vector2<i32>,
+        apply: F,
+    ) -> Result<usize, RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, Vec<T>) -> usize + Send + Sync + 'static,
+    {
         if items.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         if self.server.upgrade().is_none_or(|server| {
             !server.advanced_config.world.region_tick_scheduler
@@ -677,27 +710,34 @@ impl World {
             let route = routes[&chunk(&item)].ok_or(SchedulerError::InactiveRegionContext)?;
             groups.entry(route).or_insert_with(Vec::new).push(item);
         }
-        let jobs = groups
-            .into_iter()
-            .map(|(route, items)| (vec![route], items))
-            .collect();
+        if self.regions().is_closed() {
+            return Err(SchedulerError::Stopped.into());
+        }
+        // We looked up all the chunks under one read lock. Grouping them
+        // by region is enough to keep two workers off the same chunk.
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let apply = Arc::new(apply);
         let callback = apply.clone();
-        let pending = self
-            .run_region_groups(jobs, move |world, _, groups| {
-                for group in groups {
-                    callback(world, group);
-                }
-                Ok(Vec::new())
-            })
-            .await?;
-        if !pending.is_empty() {
-            self.run_shared_gameplay(move |world| {
-                apply(&world, pending.into_iter().flatten().collect());
-            })
-            .await?;
+        let work = Arc::new(move |world: &Arc<Self>, _: &RegionContext, items: Vec<T>| {
+            Ok(callback(world, items))
+        });
+        let jobs = groups
+            .into_iter()
+            .map(|(route, items)| self.run_tick_group(vec![route], items, &executor, work.clone()));
+        let mut pending = Vec::new();
+        let mut total = 0;
+        for result in futures::future::join_all(jobs).await {
+            match result? {
+                RegionGroupResult::Finished(count) => total += count,
+                RegionGroupResult::Retired(items) => pending.extend(items),
+            }
         }
-        Ok(())
+        if !pending.is_empty() {
+            total += self
+                .run_shared_gameplay(move |world| apply(&world, pending))
+                .await?;
+        }
+        Ok(total)
     }
 
     pub(crate) async fn run_region_batches<T, F, P>(

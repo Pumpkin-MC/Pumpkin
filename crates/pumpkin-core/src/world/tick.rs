@@ -1294,20 +1294,17 @@ impl World {
             return Ok(0);
         }
         if server.advanced_config.world.region_tick_scheduler {
-            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let total = count.clone();
-            self.run_chunk_updates(
-                active_chunks.iter().copied().collect(),
-                |pos| *pos,
-                move |world, chunks| {
-                    total.fetch_add(world.tick_block_entities_in(&chunks), Relaxed);
-                },
-            )
-            .await?;
+            let count = self
+                .run_counted_chunk_updates(
+                    active_chunks.iter().copied().collect(),
+                    |pos| *pos,
+                    |world, chunks| world.tick_block_entities_in(&chunks),
+                )
+                .await?;
             if self.level.chunk_save_hook.load().is_none() {
                 self.attach_level_hooks();
             }
-            return Ok(count.load(Relaxed));
+            return Ok(count);
         }
         let world = self.clone();
         let block_entities = server
