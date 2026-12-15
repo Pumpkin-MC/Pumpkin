@@ -295,6 +295,12 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
         "minecraft:eye_of_ender_signal"
     } else if entity_type.id == EntityType::ZOMBIE_VILLAGER.id {
         "minecraft:zombie_villager_v2"
+    } else if entity_type.boat.is_some() {
+        if crate::entity::vehicle::boat::is_chest_boat(entity_type) {
+            "minecraft:chest_boat"
+        } else {
+            "minecraft:boat"
+        }
     } else {
         entity_type.resource_name
     }
@@ -331,13 +337,13 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
     };
 
     if !self_entity.has_passengers() && this.is_pushable() {
-        self_entity.push_by(push * -1.0);
+        this.push_by(push * -1.0);
     }
 
     // A Java client runs only the other side's `pushEntities` on its player, so
-    // the pusher's own half stays off the Bedrock impulse
-    if !other_entity.has_passengers() && entity.is_pushable() {
-        other_entity.push_back_by(push);
+    // the pusher's own half stays off the Bedrock impulse.
+    if !other_entity.has_passengers() && entity.is_pushable() && entity.apply_push_impulse(push) {
+        other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1119,12 +1125,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 .map(LivingEntity::bedrock_pairing_attributes)
                 .unwrap_or_default(),
             actor_data: metadata,
-            // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
-            // empty -> client picks its own variant.
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
+            synced_properties: self
+                .get_mob()
+                .map_or_else(PropertySyncData::default, mob::Mob::mob_bedrock_properties),
             actor_links: entity.bedrock_actor_links(),
             passenger_of_block: None,
         };
@@ -1393,6 +1396,34 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Vanilla `Entity.push(Vec3)`, including a mob's push override.
+    fn push_by(&self, impulse: Vector3<f64>) {
+        if self.apply_push_impulse(impulse) {
+            let entity = self.get_entity();
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+            if self.get_player().is_some() {
+                entity
+                    .push_impulse
+                    .store(entity.push_impulse.load() + impulse);
+            }
+        }
+    }
+
+    fn accepts_push_impulses(&self) -> bool {
+        self.get_mob()
+            .is_none_or(mob::Mob::mob_accepts_push_impulses)
+    }
+
+    /// Applies a push. The caller handles velocity synchronization.
+    fn apply_push_impulse(&self, impulse: Vector3<f64>) -> bool {
+        if !self.accepts_push_impulses() {
+            return false;
+        }
+        let entity = self.get_entity();
+        entity.velocity.store(entity.velocity.load() + impulse);
+        true
+    }
+
     /// Vanilla `LivingEntity.onClimbable`.
     fn on_climbable(&self) -> bool {
         self.get_living_entity()
@@ -1626,7 +1657,7 @@ pub fn leashable_in_area(
 }
 
 /// Rotates `vector` around the Y axis.
-fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
+pub(crate) fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
     let cos = f64::from(angle.cos());
     let sin = f64::from(angle.sin());
     Vector3::new(
@@ -1954,9 +1985,17 @@ pub struct Entity {
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
 
-/// Overrides needed by position and size APIs that operate directly on `Entity`.
+/// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
 /// Implementations own shared state, without a reference back to the entity.
 pub(crate) trait EntityBehavior: Send + Sync {
+    fn accepts_effects(&self) -> bool {
+        true
+    }
+
+    fn can_ride(&self) -> bool {
+        true
+    }
+
     fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
         position
     }
@@ -1985,11 +2024,6 @@ pub(crate) trait EntityBehavior: Send + Sync {
 
     fn affected_by_blocks_without_physics(&self) -> bool {
         false
-    }
-
-    /// Vanilla `LivingEntity.addEffect` overrides: `false` refuses every status effect.
-    fn accepts_effects(&self) -> bool {
-        true
     }
 }
 
@@ -3409,22 +3443,6 @@ impl Entity {
         old
     }
 
-    /// Vanilla `Entity.push(Vec3)`. A player's pushes are also kept apart for Bedrock,
-    /// whose client doesn't predict them.
-    pub fn push_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-        if self.entity_type == &EntityType::PLAYER {
-            self.push_impulse.store(self.push_impulse.load() + impulse);
-        }
-    }
-
-    /// `push_by` on the pusher in its own `pushEntities`, which stays off the Bedrock impulse.
-    pub fn push_back_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-    }
-
     /// [`EntityBase::known_movement`] for callers holding only the base entity.
     pub fn known_movement(&self) -> Vector3<f64> {
         self.world
@@ -4558,6 +4576,12 @@ impl Entity {
         self.sneaking.load(Ordering::Relaxed)
     }
 
+    /// Vanilla `Entity.isDescending` uses the Shift input flag.
+    #[must_use]
+    pub fn is_descending(&self) -> bool {
+        self.is_sneaking()
+    }
+
     #[must_use]
     pub fn is_swimming(&self) -> bool {
         self.swimming.load(Ordering::Relaxed)
@@ -5605,7 +5629,7 @@ impl Entity {
         Vector3::new(pos.x, pos.y + self.get_eye_height(), pos.z)
     }
 
-    /// No visual-blocking block between the two eye positions (matching vanilla `ClipContext.Block.VISUAL`).
+    /// No colliding block between the two eye positions (vanilla's default sight check).
     #[must_use]
     pub fn has_line_of_sight(&self, other: &Self) -> bool {
         let from = self.get_eye_pos();
@@ -5619,7 +5643,7 @@ impl Entity {
             .clip(&pumpkin_world::clip::ClipContext::new(
                 from,
                 to,
-                pumpkin_world::clip::ClipBlock::Visual,
+                pumpkin_world::clip::ClipBlock::Collider,
                 pumpkin_world::clip::ClipFluid::None,
             ))
             .is_miss
@@ -6457,21 +6481,37 @@ impl Entity {
     }
 
     pub fn spawn_at_location(&self, stack: ItemStack) {
-        self.spawn_at_location_with_offset(stack, Vector3::default());
+        self.try_spawn_at_location(stack);
+    }
+
+    pub(crate) fn try_spawn_at_location(&self, stack: ItemStack) -> bool {
+        self.spawn_at_location_with_lifetime(stack, Vector3::default(), false)
     }
 
     pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
+        self.spawn_at_location_with_lifetime(stack, offset, false);
+    }
+
+    fn spawn_at_location_with_lifetime(
+        &self,
+        stack: ItemStack,
+        offset: Vector3<f64>,
+        extended: bool,
+    ) -> bool {
         if stack.is_empty() || stack.is_broken() {
-            return;
+            return false;
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         let item_entity = ItemEntity::new(entity, stack);
-        world.spawn_entity(Arc::new(item_entity));
+        if extended {
+            item_entity.set_extended_lifetime();
+        }
+        world.spawn_entity(Arc::new(item_entity))
     }
 
     pub fn has_passengers(&self) -> bool {
@@ -6603,7 +6643,14 @@ impl Entity {
             }
             carrier = current.get_entity().get_vehicle();
         }
-        if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
+        if !force
+            && (passenger
+                .get_entity()
+                .behavior
+                .as_ref()
+                .is_some_and(|behavior| !behavior.can_ride())
+                || !vehicle.can_add_passenger(passenger.as_ref()))
+        {
             return false;
         }
         let mut mount_event =
@@ -7747,6 +7794,18 @@ mod tests {
         assert_eq!(
             entity_type_to_bedrock_identifier(&EntityType::ZOMBIE_VILLAGER),
             "minecraft:zombie_villager_v2"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_BOAT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::BAMBOO_RAFT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_CHEST_BOAT),
+            "minecraft:chest_boat"
         );
         assert_eq!(entity_type_to_bedrock_identifier(&EntityType::COW), "cow");
     }

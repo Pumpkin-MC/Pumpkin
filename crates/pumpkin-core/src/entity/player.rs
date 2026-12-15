@@ -311,7 +311,9 @@ use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, BlockState, Enchantment, screen::WindowType, tag, translation};
+use pumpkin_data::{
+    Block, BlockId, BlockState, BlockStateId, Enchantment, screen::WindowType, tag, translation,
+};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -327,6 +329,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
+use pumpkin_protocol::bedrock::client::update_block::CUpdateBlock;
 use pumpkin_protocol::bedrock::client::{CUpdateEquip, HORSE_CONTAINER_TYPE};
 use pumpkin_protocol::bedrock::server::actor_event::{ActorEventID, SActorEvent};
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -360,6 +363,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::{Difficulty, GameMode, Hand};
 use pumpkin_world::biome;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+use pumpkin_world::world::BlockFlags;
 
 use crate::block;
 use crate::block::blocks::straw_bed::StrawBedBlock;
@@ -2244,6 +2248,43 @@ impl Player {
         }
     }
 
+    /// The stack a used hand slot gets after a use turned `before` into `after`, or `None` to
+    /// keep `current`. Vanilla shrinks the stack object it started with, so a listener's edit
+    /// of that stack still shrinks, while a stack it put in the slot instead stays as it is.
+    #[must_use]
+    pub fn used_hand_stack(
+        current: &ItemStack,
+        before: &ItemStack,
+        after: &ItemStack,
+    ) -> Option<ItemStack> {
+        if after.are_equal(before) {
+            return None;
+        }
+        if current.are_equal(before) {
+            return Some(after.clone());
+        }
+        // TODO: a listener that put a new stack of the same item in the slot is taken for an
+        // edit and still shrinks; telling them apart needs a slot revision.
+        if current.item != before.item {
+            return None;
+        }
+        let only_shrunk = after.is_empty() || after.are_items_and_components_equal(before);
+        if !only_shrunk {
+            // The use turned the stack into another one (a filled bucket, a damaged tool),
+            // which replaces the edited one like vanilla `setItemInHand`.
+            return Some(after.clone());
+        }
+        if after.item_count >= before.item_count {
+            return None;
+        }
+        let mut stack = current.clone();
+        stack.decrement(before.item_count - after.item_count);
+        if stack.item_count == 0 {
+            stack.clear();
+        }
+        Some(stack)
+    }
+
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
@@ -2445,7 +2486,7 @@ impl Player {
             return;
         }
 
-        if state.hardness <= 0.0 {
+        if Block::from_state_id(state.id).hardness <= 0.0 {
             return;
         }
 
@@ -3948,7 +3989,9 @@ impl Player {
                 );
                 if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
                     p.stop_mining();
-                    p.break_block(&pos);
+                    if !p.break_block(&world, &pos) {
+                        p.sync_block_state(&world, pos);
+                    }
                 }
             }
         }
@@ -4101,11 +4144,11 @@ impl Player {
         let speed = block::calc_block_breaking(self, state, Block::from_state_id(state.id));
         if speed <= 0.0 {
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
-            self.refuse_delayed_destroy(&world, position, state);
+            self.refuse_delayed_destroy(&world, position);
         } else if self.continue_mining(position, &world, state, starting_time) {
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
-            if !self.break_block(&position) {
-                self.refuse_delayed_destroy(&world, position, state);
+            if !self.break_block(&world, &position) {
+                self.refuse_delayed_destroy(&world, position);
             }
         } else {
             return;
@@ -4117,29 +4160,76 @@ impl Player {
     }
 
     /// Stops the delayed break animation and resynchronizes the target block.
-    fn refuse_delayed_destroy(&self, world: &Arc<World>, position: BlockPos, state: &BlockState) {
+    fn refuse_delayed_destroy(&self, world: &Arc<World>, position: BlockPos) {
         world.set_block_breaking(
             &self.living_entity.entity,
             position,
             BlockBreakingProgress::Stop,
         );
-        self.try_send_client_packet(&CBlockUpdate::new(
-            position,
-            VarInt(i32::from(state.id.as_u16())),
-        ));
+        self.sync_block_state(world, position);
     }
 
-    /// Clears normal and delayed mining state without sending block updates.
+    /// Resends the block at `position`, unless an event moved the player out of `world`.
+    pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
+        if !Arc::ptr_eq(&self.world(), world) {
+            return;
+        }
+        let state_id = world.get_block_state_id(&position);
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CBlockUpdate::new(
+                    position,
+                    VarInt(i32::from(state_id.as_u16())),
+                ));
+                // A predicted break removed the client's block entity; the block update alone
+                // recreates it empty (sign text, banner patterns, skull profile... vanish).
+                // Re-send its data after the block-change ACK so the client applies it to the
+                // restored block.
+                if world.get_block_entity(&position).is_some() {
+                    client
+                        .pending_block_entity_resync
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(position);
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                client.try_enqueue_client_packet(&CUpdateBlock::new(
+                    position,
+                    BlockState::to_be_network_id(state_id),
+                ));
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
+    /// Clears normal and delayed mining state and stops its break animation, without sending
+    /// block updates. Call it before the player leaves its world, the stop goes there.
     pub(crate) fn reset_mining(&self) {
-        self.mining.store(false, Ordering::Relaxed);
-        self.has_delayed_destroy.store(false, Ordering::Relaxed);
-        self.current_block_destroy_stage
-            .store(-1, Ordering::Relaxed);
-        self.current_block_breaking_speed
-            .store(0, Ordering::Relaxed);
+        let world = self.world();
+        if self.has_delayed_destroy.swap(false, Ordering::Relaxed) {
+            // The delayed target owns the animation.
+            self.mining.store(false, Ordering::Relaxed);
+            self.current_block_destroy_stage
+                .store(-1, Ordering::Relaxed);
+            self.current_block_breaking_speed
+                .store(0, Ordering::Relaxed);
+            let pos = *self
+                .delayed_destroy_pos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            world.set_block_breaking(&self.living_entity.entity, pos, BlockBreakingProgress::Stop);
+        } else {
+            self.stop_mining_in(&world);
+        }
     }
 
     pub(crate) fn stop_mining(&self) {
+        self.stop_mining_in(&self.world());
+    }
+
+    /// Stops mining and clears the break animation in `world`, where the mining started.
+    pub(crate) fn stop_mining_in(&self, world: &World) {
         let was_mining = self.mining.swap(false, Ordering::Relaxed);
         let stage = self.current_block_destroy_stage.swap(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
@@ -4150,11 +4240,7 @@ impl Player {
                 .mining_pos
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.world().set_block_breaking(
-                &self.living_entity.entity,
-                pos,
-                BlockBreakingProgress::Stop,
-            );
+            world.set_block_breaking(&self.living_entity.entity, pos, BlockBreakingProgress::Stop);
         }
     }
 
@@ -5861,6 +5947,64 @@ impl Player {
         self.abilities.lock().is_ok_and(|a| a.allow_modify_world)
     }
 
+    /// Vanilla `Player.blockActionRestricted`.
+    #[must_use]
+    pub fn block_action_restricted(&self, block: &Block) -> bool {
+        match self.gamemode.load() {
+            GameMode::Spectator => true,
+            GameMode::Adventure if !self.may_build() => {
+                let held = self.inventory().held_item();
+                held.is_empty()
+                    || !held
+                        .get_data_component::<pumpkin_data::data_component_impl::CanBreakImpl>()
+                        .is_some_and(|c| c.matches_block(block))
+            }
+            _ => false,
+        }
+    }
+
+    /// Vanilla `ServerPlayerGameMode.destroyBlock` checks, then breaks the block.
+    fn destroy_block(
+        self: &Arc<Self>,
+        server: &Server,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        let block = world.get_block(pos);
+        let held = self.inventory().held_item();
+        // Item.canDestroyBlock
+        if !server.item_registry.can_mine(held.item, self)
+            || (self.gamemode.load() == GameMode::Creative
+                && held
+                    .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
+                    .is_some_and(|t| !t.can_destroy_blocks_in_creative))
+        {
+            return None;
+        }
+        // GameMasterBlock
+        // TODO: Extractor game_master flag, replace this list
+        let game_master = matches!(
+            block.id,
+            BlockId::COMMAND_BLOCK
+                | BlockId::CHAIN_COMMAND_BLOCK
+                | BlockId::REPEATING_COMMAND_BLOCK
+                | BlockId::STRUCTURE_BLOCK
+                | BlockId::JIGSAW
+                | BlockId::TEST_BLOCK
+                | BlockId::TEST_INSTANCE_BLOCK
+        );
+        if (game_master && !self.can_use_game_master_blocks())
+            || self.block_action_restricted(block)
+        {
+            return None;
+        }
+        if !Arc::ptr_eq(&self.world(), world) {
+            return None;
+        }
+        world.break_block(pos, Some(self), flags)
+    }
+
     /// Queues a transfer and returns a handle to its packet outcome.
     ///
     /// The result does not indicate whether the client reached its destination.
@@ -6653,89 +6797,58 @@ impl Player {
         !state.tool_required() || self.inventory().held_item().is_correct_for_drops(block)
     }
 
-    pub fn break_block(self: &Arc<Self>, position: &BlockPos) -> bool {
-        let world = self.world();
+    /// Vanilla `ServerPlayerGameMode.destroyBlock` plus the survival after-break effects.
+    /// Breaks the block at `position` in `world`, the world the caller checked reach and
+    /// progress in. Fails if the player is no longer in it.
+    pub fn break_block(self: &Arc<Self>, world: &Arc<World>, position: &BlockPos) -> bool {
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
         let (block, state) = world.get_block_and_state(position);
         if state.is_air() {
             return false;
         }
 
-        let held = self.inventory().held_item();
-        let gamemode = self.gamemode.load();
-        let server = world.server.upgrade();
-        if self.cannot_mine_block(server.as_deref(), block, gamemode) {
-            return false;
-        }
-
-        if gamemode == GameMode::Creative {
-            let new_state = world.break_block(
-                position,
-                Some(self),
-                pumpkin_world::world::BlockFlags::NOTIFY_ALL
-                    | pumpkin_world::world::BlockFlags::SKIP_DROPS,
-            );
-            if new_state.is_some() {
-                if let Some(server) = &server {
-                    server
-                        .block_registry
-                        .broken(&world, block, self, position, server, state);
-                }
-                return true;
-            }
-            return false;
-        }
-
-        let block_drop = self.can_harvest(state, block);
+        let creative = self.gamemode.load() == GameMode::Creative;
+        let block_drop = !creative && self.can_harvest(state, block);
         let flags = if block_drop {
-            pumpkin_world::world::BlockFlags::NOTIFY_ALL
+            BlockFlags::NOTIFY_ALL
         } else {
-            pumpkin_world::world::BlockFlags::SKIP_DROPS
-                | pumpkin_world::world::BlockFlags::NOTIFY_ALL
+            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
         };
+        let Some(broken_state_id) = self.destroy_block(&server, world, position, flags) else {
+            return false;
+        };
+        // Completes the block (other door half...) even if an event moved the player.
+        let (block, state) = BlockState::from_id_with_block(broken_state_id);
+        server
+            .block_registry
+            .broken(world, block, self, position, &server, state);
+        if creative || !Arc::ptr_eq(&self.world(), world) {
+            return true;
+        }
 
-        let new_state = world.break_block(position, Some(self), flags);
-        if new_state.is_some() {
-            if let Some(server) = &server {
-                server
-                    .block_registry
-                    .broken(&world, block, self, position, server, state);
-            }
-            self.apply_tool_damage_for_block_break(state);
-            if block_drop {
-                self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-            }
-            let item_id = held.item.id;
+        // Before tool damage: a broken tool leaves the hand empty.
+        let held = self.inventory().held_item();
+        let used_item = held
+            .get_data_component::<ToolImpl>()
+            .is_some()
+            .then_some(held.item.id);
+        self.apply_tool_damage_for_block_break(state);
+        // Vanilla `Item.mineBlock`: only tools count as used.
+        if let Some(item_id) = used_item {
             self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
+        }
+        // Vanilla `Block.playerDestroy`, which runs only with the right tool.
+        if block_drop {
             self.increment_stat(
                 statistics::StatisticCategory::Mined,
                 block.id.as_u16() as i32,
                 1,
             );
-            return true;
+            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
         }
-        false
-    }
-
-    /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
-    /// spectator, creative tool and adventure `can_break` restrictions.
-    pub(crate) fn cannot_mine_block(
-        &self,
-        server: Option<&Server>,
-        block: &Block,
-        gamemode: GameMode,
-    ) -> bool {
-        let held = self.inventory().held_item();
-        let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
-        !can_mine_item
-            || gamemode == GameMode::Spectator
-            || (gamemode == GameMode::Creative
-                && held
-                    .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
-                    .is_some_and(|t| !t.can_destroy_blocks_in_creative))
-            || (gamemode == GameMode::Adventure
-                && !held
-                    .get_data_component::<pumpkin_data::data_component_impl::CanBreakImpl>()
-                    .is_some_and(|c| c.matches_block(block)))
+        true
     }
 
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
@@ -10309,6 +10422,46 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[test]
+    fn used_hand_stack_keeps_listener_edits_and_still_consumes() {
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+
+        let before = ItemStack::new(5, &Item::STONE);
+        let mut after = before.clone();
+        after.decrement(1);
+
+        // untouched slot: the use result is written back
+        let stack = Player::used_hand_stack(&before, &before, &after);
+        assert_eq!(stack.map(|s| s.item_count), Some(4));
+
+        // a listener renamed the stack: the rename stays and one item is still used
+        let mut renamed = before.clone();
+        renamed.set_custom_name("Plugin".to_string());
+        let stack = Player::used_hand_stack(&renamed, &before, &after).unwrap();
+        assert_eq!(stack.item_count, 4);
+        assert!(stack.get_custom_name().is_some());
+
+        // a listener put another item in the slot: it stays as it is
+        let replaced = ItemStack::new(3, &Item::DIRT);
+        assert!(Player::used_hand_stack(&replaced, &before, &after).is_none());
+
+        // a use that converts the stack replaces the listener's edit, like `setItemInHand`
+        let bucket = ItemStack::new(1, &Item::LAVA_BUCKET);
+        let mut renamed_bucket = bucket.clone();
+        renamed_bucket.set_custom_name("Plugin".to_string());
+        let emptied = ItemStack::new(1, &Item::BUCKET);
+        let stack = Player::used_hand_stack(&renamed_bucket, &bucket, &emptied).unwrap();
+        assert_eq!(stack.item, &Item::BUCKET);
+
+        // the last item used up the listener's stack
+        let single = ItemStack::new(1, &Item::STONE);
+        let mut renamed_single = single.clone();
+        renamed_single.set_custom_name("Plugin".to_string());
+        let stack = Player::used_hand_stack(&renamed_single, &single, ItemStack::EMPTY).unwrap();
+        assert!(stack.is_empty());
+    }
 
     #[test]
     fn bedrock_container_types_and_slots_map_consistently() {

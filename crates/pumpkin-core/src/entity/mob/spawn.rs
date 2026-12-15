@@ -3,6 +3,7 @@
 use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 
+use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity_variant::{AxolotlVariant, FoxVariant, HorseVariant, RabbitVariant};
@@ -77,6 +78,28 @@ pub trait SpawnRuleLevel: BlockAccessor {
                 |_| (),
             )
         })
+    }
+
+    fn can_see_sky_from_below_water(&self, pos: &BlockPos) -> bool {
+        let sea_level = self.world().sea_level;
+        if pos.0.y >= sea_level {
+            return self.can_see_sky(pos);
+        }
+        let mut scan = BlockPos::new(pos.0.x, sea_level, pos.0.z);
+        if !self.can_see_sky(&scan) {
+            return false;
+        }
+        for y in (pos.0.y + 1..sea_level).rev() {
+            scan.0.y = y;
+            let (block, state) = self.get_block_and_state(&scan);
+            // Vanilla BlockState.liquid() excludes waterlogged blocks and aquatic plants.
+            if state.opacity > 0
+                && ![&Block::WATER, &Block::LAVA, &Block::BUBBLE_COLUMN].contains(&block)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn can_see_sky(&self, pos: &BlockPos) -> bool {

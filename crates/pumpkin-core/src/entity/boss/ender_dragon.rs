@@ -1,4 +1,3 @@
-use crate::entity::effects::RefusesEffects;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::{Block, BlockStateId};
@@ -240,7 +239,7 @@ pub struct EnderDragonEntity {
 
 impl EnderDragonEntity {
     pub fn new(mut entity: Entity) -> Arc<Self> {
-        entity.behavior = Some(Arc::new(RefusesEffects));
+        entity.behavior = Some(Arc::new(super::BossBehavior));
         entity.no_physics.store(true, Ordering::Relaxed);
         let base_id = entity.entity_id;
         let dragon_uuid = entity.entity_uuid;

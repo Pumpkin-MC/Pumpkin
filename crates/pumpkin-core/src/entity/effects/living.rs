@@ -29,7 +29,7 @@ use super::{
 };
 use crate::entity::attributes::{ApprovedRemoval, Modifier};
 use crate::entity::living::LivingEntity;
-use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
+use crate::entity::{EntityBase, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
 };
@@ -84,15 +84,6 @@ impl EffectParticle {
                 color: None,
             },
         )
-    }
-}
-
-/// The wither and the ender dragon: no status effect takes hold.
-pub struct RefusesEffects;
-
-impl EntityBehavior for RefusesEffects {
-    fn accepts_effects(&self) -> bool {
-        false
     }
 }
 

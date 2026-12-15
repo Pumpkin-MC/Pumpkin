@@ -1,4 +1,6 @@
 use crate::entity::effects::EffectSource;
+use crate::plugin::api::events::entity::AreaEffectCloudApplyEvent;
+use crate::world::World;
 use pumpkin_data::block_state::PistonBehavior;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -143,7 +145,7 @@ impl AreaEffectCloudEntity {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(
+    pub(crate) fn build(
         entity: Entity,
         item_stack: ItemStack,
         effects_in: Vec<EffectEntry>,
@@ -277,23 +279,16 @@ impl AreaEffectCloudEntity {
             Vector3::new(pos.x - reach, pos.y, pos.z - reach),
             Vector3::new(pos.x + reach, pos.y + Self::HEIGHT, pos.z + reach),
         );
+        let targets = self.victim_candidates(&world, &search_box, &effects);
+
         let owner = self.owner.get(&world);
-        for target in world.get_all_at_box(&search_box) {
+        for target in targets {
             let target_entity = target.get_entity();
-            if self.victims().contains_key(&target_entity.entity_id)
-                || *target_entity.entity_type == EntityType::ENDER_DRAGON
-                || !is_affected_by_potions(target.as_ref())
-            {
-                continue;
-            }
             let Some(living) = target.get_living_entity() else {
                 continue;
             };
-            if !effects
-                .iter()
-                .any(|&(effect_type, ..)| living.can_be_affected(&Effect::new(effect_type, 0, 0)))
-                || !in_cloud(pos, target_entity.pos.load(), radius)
-            {
+            // `radiusOnUse` can shrink the cloud between victims.
+            if !in_cloud(pos, target_entity.pos.load(), radius) {
                 continue;
             }
 
@@ -339,6 +334,52 @@ impl AreaEffectCloudEntity {
                 return;
             }
         }
+    }
+
+    /// The living entities this pass may affect, after `AreaEffectCloudApplyEvent`.
+    fn victim_candidates(
+        &self,
+        world: &Arc<World>,
+        search_box: &BoundingBox,
+        effects: &[EffectEntry],
+    ) -> Vec<Arc<dyn EntityBase>> {
+        let mut targets: Vec<_> = world
+            .get_all_at_box(search_box)
+            .into_iter()
+            .filter(|target| {
+                let target_entity = target.get_entity();
+                !self.victims().contains_key(&target_entity.entity_id)
+                    && *target_entity.entity_type != EntityType::ENDER_DRAGON
+                    && is_affected_by_potions(target.as_ref())
+                    && target.get_living_entity().is_some_and(|living| {
+                        effects.iter().any(|&(effect_type, ..)| {
+                            living.can_be_affected(&Effect::new(effect_type, 0, 0))
+                        })
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
+            return targets;
+        }
+        if let Some(event) = world.plugin_event(|| {
+            AreaEffectCloudApplyEvent::new(
+                self.entity.entity_id,
+                targets
+                    .iter()
+                    .map(|target| target.get_entity().entity_id)
+                    .collect(),
+            )
+        }) {
+            if event.cancelled {
+                return Vec::new();
+            }
+            targets.retain(|target| {
+                event
+                    .affected_entities
+                    .contains(&target.get_entity().entity_id)
+            });
+        }
+        targets
     }
 
     /// Never held across `apply_effects_to`, whose plugin events may read the cooldowns.

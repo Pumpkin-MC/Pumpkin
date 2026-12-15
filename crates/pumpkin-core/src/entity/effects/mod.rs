@@ -19,8 +19,8 @@ mod weaving;
 mod wind_charged;
 mod wither;
 
+pub(crate) use living::ends_within;
 pub use living::{EffectSource, INFINITE_DURATION};
-pub(crate) use living::{RefusesEffects, ends_within};
 pub(crate) use nbt::{read_hidden_effects, write_hidden_effects};
 pub(crate) use sync::{bedrock_remove_effect_packet, effect_update_packets};
 

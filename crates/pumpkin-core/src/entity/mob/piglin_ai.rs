@@ -381,12 +381,10 @@ impl PiglinAi {
     }
 
     #[must_use]
-    pub fn is_idle(piglin: &PiglinEntity) -> bool {
-        let mut idle = false;
-        piglin.mob_entity.with_brain(piglin, |brain| {
-            idle = brain.is_active(Activity::Idle);
-        });
-        idle
+    pub fn is_idle(piglin: &dyn Mob) -> bool {
+        piglin
+            .get_mob_entity()
+            .with_brain(piglin, |brain| brain.is_active(Activity::Idle))
     }
 
     fn has_memory(piglin: &PiglinEntity, brain: Option<&BrainState>, id: MemoryModuleId) -> bool {
@@ -777,11 +775,10 @@ impl PiglinAi {
             if let Some(visible) = brain.get(types::NEAREST_VISIBLE_ADULT_PIGLINS) {
                 visible_adult_piglins.clone_from(visible);
             }
-            if let Some(nearby) = brain.get(types::NEARBY_ADULT_PIGLINS) {
-                nearby_adult_piglins.clone_from(nearby);
-            }
-
             if piglin.is_baby() {
+                if let Some(nearby) = brain.get(types::NEARBY_ADULT_PIGLINS) {
+                    nearby_adult_piglins.clone_from(nearby);
+                }
                 if let Some(attacker_arc) = Self::find_entity_arc(&world, attacker) {
                     brain.set_with_expiry(
                         types::AVOID_TARGET,
@@ -816,49 +813,44 @@ impl PiglinAi {
                 Self::broadcast_retreat(&visible_adult_piglins, &attacker_arc);
             }
         } else if adult_retaliate {
-            Self::maybe_retaliate(piglin, &world, attacker, &nearby_adult_piglins);
+            Self::maybe_retaliate(piglin, &world, attacker);
         }
     }
 
-    fn maybe_retaliate(
-        piglin: &PiglinEntity,
-        world: &Arc<World>,
-        attacker: &dyn EntityBase,
-        nearby_adult_piglins: &[Arc<dyn EntityBase>],
-    ) {
-        let mut universal_anger = false;
-        let mut single_anger = false;
-
-        piglin.mob_entity.with_brain(piglin, |brain| {
-            if brain.is_active(Activity::Avoid) {
-                return;
-            }
-            let ctx = Self::visibility_ctx(piglin, brain, world);
-            if !is_entity_attackable_ignoring_line_of_sight(&ctx, attacker) {
-                return;
-            }
-            if utils::is_other_target_much_further_away_than_current_attack_target(
-                brain, piglin, attacker, 4.0,
-            ) {
-                return;
-            }
-            if attacker.get_entity().entity_type == &EntityType::PLAYER
-                && world.level_info.load().game_rules.universal_anger
+    pub(super) fn maybe_retaliate(piglin: &dyn Mob, world: &Arc<World>, attacker: &dyn EntityBase) {
+        let result = piglin.get_mob_entity().with_brain(piglin, |brain| {
+            if brain.is_active(Activity::Avoid)
+                || !is_entity_attackable_ignoring_line_of_sight(
+                    &Self::visibility_ctx(piglin, brain, world),
+                    attacker,
+                )
+                || utils::is_other_target_much_further_away_than_current_attack_target(
+                    brain, piglin, attacker, 4.0,
+                )
             {
+                return None;
+            }
+
+            let universal_anger = attacker.get_entity().entity_type == &EntityType::PLAYER
+                && world.level_info.load().game_rules.universal_anger;
+            if universal_anger {
                 Self::set_anger_target_to_nearest_targetable_player_if_found(
                     piglin, brain, world, attacker,
                 );
-                universal_anger = true;
             } else {
                 Self::set_anger_target(piglin, brain, world, attacker);
-                single_anger = true;
             }
+            let nearby = brain.get(types::NEARBY_ADULT_PIGLINS)?.clone();
+            Some((universal_anger, nearby))
         });
 
+        let Some((universal_anger, nearby)) = result else {
+            return;
+        };
         if universal_anger {
-            Self::broadcast_universal_anger(world, nearby_adult_piglins);
-        } else if single_anger {
-            Self::broadcast_anger_target(world, attacker, nearby_adult_piglins);
+            Self::broadcast_universal_anger(world, &nearby);
+        } else {
+            Self::broadcast_anger_target(world, attacker, &nearby);
         }
     }
 
@@ -917,15 +909,18 @@ impl PiglinAi {
     ) {
         let current = utils::get_living_entity_from_uuid_memory(brain, world, types::ANGRY_AT);
         let ctx = Self::visibility_ctx(piglin, brain, world);
-        let current_is_closer = current.as_ref().is_some_and(|curr| {
+        let keep_current = current.as_ref().is_some_and(|curr| {
+            if Arc::ptr_eq(curr, new_target) {
+                return true;
+            }
             if !is_entity_attackable_ignoring_line_of_sight(&ctx, curr.as_ref()) {
                 return false;
             }
             let pos = piglin.get_entity().pos.load();
             pos.squared_distance_to_vec(&curr.get_entity().pos.load())
-                <= pos.squared_distance_to_vec(&new_target.get_entity().pos.load())
+                < pos.squared_distance_to_vec(&new_target.get_entity().pos.load())
         });
-        if current_is_closer {
+        if keep_current {
             return;
         }
         Self::set_anger_target(piglin, brain, world, new_target.as_ref());
@@ -1068,16 +1063,20 @@ impl PiglinAi {
             < Self::DESIRED_DISTANCE_FROM_ZOMBIFIED * Self::DESIRED_DISTANCE_FROM_ZOMBIFIED
     }
 
+    pub(super) fn anger_target(tick: &BrainTick<'_>) -> Option<Arc<dyn EntityBase>> {
+        utils::get_living_entity_from_uuid_memory(tick.state, tick.world, types::ANGRY_AT).filter(
+            |target| {
+                is_entity_attackable_ignoring_line_of_sight(&tick.visibility(), target.as_ref())
+            },
+        )
+    }
+
     fn find_nearest_valid_attack_target(tick: &BrainTick<'_>) -> Option<Arc<dyn EntityBase>> {
         if Self::is_near_zombified_in_brain(tick.mob, tick.state) {
             return None;
         }
 
-        let ctx = tick.visibility();
-        if let Some(angry_at) =
-            utils::get_living_entity_from_uuid_memory(tick.state, tick.world, types::ANGRY_AT)
-            && is_entity_attackable_ignoring_line_of_sight(&ctx, angry_at.as_ref())
-        {
+        if let Some(angry_at) = Self::anger_target(tick) {
             return Some(angry_at);
         }
 
@@ -1095,7 +1094,7 @@ impl PiglinAi {
             .state
             .get(types::NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD)
             && !Self::is_wearing_safe_armor(&player_no_gold.living_entity)
-            && is_entity_attackable(&ctx, player_no_gold.as_ref())
+            && is_entity_attackable(&tick.visibility(), player_no_gold.as_ref())
         {
             return Some(Arc::clone(player_no_gold) as Arc<dyn EntityBase>);
         }

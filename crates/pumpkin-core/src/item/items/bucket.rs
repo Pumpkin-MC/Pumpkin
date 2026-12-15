@@ -636,6 +636,9 @@ impl ItemBehaviour for EmptyBucketItem {
 
         let block_pos = hit.block_pos;
 
+        // TODO: fire `PlayerBucketFillEvent` before the pickup and remove the fluid only if it
+        // is unchanged (like `change_cauldron`); a cancel now deletes the source with no bucket
+        // and no client resync. Bucket emptying needs the same order.
         let Some(filled_item) = try_pickup_fluid_at(&world, block_pos) else {
             return;
         };
