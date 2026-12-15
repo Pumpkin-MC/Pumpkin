@@ -1,16 +1,30 @@
-//! Task scheduling
+//! Schedules plugin callbacks and gives them access to the parts of the
+//! world they need.
 //!
-//! Registering and cancelling delayed or repeating tasks is synchronous. Their async
-//! callbacks do not hold region locks. When region scheduling is enabled, use [`run_region_task`],
-//! [`run_area_task`], or [`run_entity_task`] before accessing blocks or entities. These
-//! calls wait for the required regions and hold them until the callback finishes, including
-//! while it awaits. They do not add a tick delay; finish unrelated I/O before requesting locks.
+//! A plugin might want to remove a temporary block after 100 ticks. Two
+//! things have to happen before it can make that change. The delay has to
+//! expire, and the plugin needs access to the region containing the block.
+//! Other players can change the block in the meantime.
 //!
-//! # Where to look
+//! # Scheduling a callback
 //!
-//! * [`schedule_delayed_task`] runs a task once
-//! * [`schedule_repeating_task`] runs it on a period
-//! * [`cancel_task`] stops future runs
+//! Use [`schedule_delayed_task`] to run a callback once or
+//! [`schedule_repeating_task`] to run it at regular intervals. Both return
+//! a task ID that you can pass to [`cancel_task`]. Delays are measured in
+//! server ticks, so the elapsed time depends on how quickly the server ticks.
+//!
+//! # Working with a region
+//!
+//! A timer callback starts without a region. In the example above, call
+//! [`run_region_task`] from the timer callback and check that the temporary
+//! block is still there before removing it. For a change spanning several
+//! chunks, use [`run_area_task`]. For a moving target, use [`run_entity_task`]
+//! so the host can look up the entity's current region.
+//!
+//! These calls wait for access and run the callback without adding another
+//! tick delay. The regions stay reserved until the callback returns, even
+//! while it awaits a future. Finish unrelated work such as a database query
+//! before requesting access.
 
 use std::{
     collections::BTreeMap,
@@ -33,6 +47,11 @@ enum TaskHandler {
 }
 
 static TASK_HANDLERS: Registry<TaskHandler> = Registry::new();
+/// Connects the task IDs returned by the host to the callbacks stored by the plugin.
+///
+/// Cancellation starts with a task ID. Dispatch starts with a handler ID.
+/// Keeping both mappings lets either path remove a one-shot callback when
+/// it is no longer needed.
 struct TaskIds {
     by_task: BTreeMap<u32, u32>,
     by_handler: BTreeMap<u32, u32>,
@@ -91,13 +110,11 @@ pub(crate) async fn dispatch(handler_id: u32, server: Server) {
     }
 }
 
-/// Schedules a task to run once after `delay_ticks` and returns the host's task id
+/// Schedules `handler` to run once after `delay_ticks` server ticks.
 ///
-/// The closure is consumed when the task runs, so it may move captured values into its future.
-///
-/// There are two unrelated ids in play: the handler id is the key into this crate's table and only
-/// the host's callback uses it, while the returned task id is the host's name for this scheduled
-/// run and is what [`cancel_task`] takes
+/// The closure can move captured values into its future because it runs
+/// at most once. Pass the returned task ID to [`cancel_task`] to cancel a
+/// pending run.
 ///
 /// # Examples
 ///
@@ -126,12 +143,13 @@ where
     task_id
 }
 
-/// Schedules a task to run after `delay_ticks` and then every `period_ticks`
+/// Schedules `handler` to run after `delay_ticks` and every `period_ticks` thereafter.
 ///
-/// Returns the host's task id, which [`cancel_task`] takes
+/// The host schedules the next run when it starts the current one. If the
+/// callback awaits a future, the next run may start before that future
+/// completes. Account for overlapping calls when sharing mutable state.
 ///
-/// A run can start while an earlier one is still suspended, so runs may overlap; the closure must
-/// not assume exclusive access to state it shares between runs
+/// Pass the returned task ID to [`cancel_task`] to stop future runs.
 ///
 /// # Examples
 ///
@@ -160,8 +178,15 @@ where
     task_id
 }
 
-/// Runs the callback while holding the region containing `pos`. The chunk must be loaded.
-/// The future completes when the callback finishes.
+/// Runs `handler` with access to the region containing `pos`.
+///
+/// Use this for a block in a loaded chunk. The call waits for the callback
+/// to finish and does not load the chunk for you.
+///
+/// # Errors
+///
+/// Returns an error if the host cannot acquire the region, the region
+/// changes while the call waits, or the callback fails.
 pub async fn run_region_task<F, Fut>(
     world: &crate::World,
     pos: crate::host::world::BlockPos,
@@ -175,8 +200,17 @@ where
     scheduler::run_region_task(world, pos, handler.0).await
 }
 
-/// Runs the callback while holding all regions in this loaded block rectangle.
-/// Nested requests that would deadlock return an error.
+/// Runs `handler` with access to the regions covered by `min` and `max`.
+///
+/// Pass opposite corners of the loaded area, with the lower coordinates
+/// in `min`. The host uses the horizontal bounds to find the regions and
+/// acquires them together before calling `handler`.
+///
+/// # Errors
+///
+/// Returns an error if any region is unavailable, the set of regions
+/// changes while waiting, a nested request would deadlock, or the callback
+/// fails.
 pub async fn run_area_task<F, Fut>(
     world: &crate::World,
     min: crate::host::world::BlockPos,
@@ -191,10 +225,16 @@ where
     scheduler::run_area_task(world, min, max, handler.0).await
 }
 
-/// Runs the callback while holding the entity's current region. Fails if the entity is removed.
+/// Runs `handler` with access to the entity's current region.
 ///
-/// If the entity changes regions while this call waits, it returns an error. Call it again
-/// to lock the entity's new region.
+/// The host checks the entity again after acquiring the region. If it has
+/// moved to another region, the callback will not run. A new call looks up
+/// the entity at its new location.
+///
+/// # Errors
+///
+/// Returns an error if the entity is gone, its region changes before the
+/// callback starts, the host cannot acquire the region, or the callback fails.
 pub async fn run_entity_task<F, Fut>(entity: &crate::Entity, handler: F) -> Result<(), String>
 where
     F: FnOnce(Server) -> Fut + Send + 'static,
@@ -204,6 +244,11 @@ where
     scheduler::run_entity_task(entity, handler.0).await
 }
 
+/// Keeps a one-shot callback registered while the host waits for a region.
+///
+/// Hold this guard across the host call. If the request fails or the
+/// future is dropped before dispatch, dropping the guard releases the
+/// unused callback and its captures.
 struct PendingHandler(u32);
 
 impl Drop for PendingHandler {
@@ -223,10 +268,10 @@ where
     )
 }
 
-/// Cancels a scheduled task by the task id that scheduling returned
+/// Cancels future runs of a delayed or repeating task.
 ///
-/// This stops future runs only; a run that is already suspended keeps going until it finishes or
-/// the host cancels it
+/// Use the ID returned when scheduling the task. A callback that has
+/// already started can continue running after this call returns.
 pub fn cancel_task(task_id: u32) {
     scheduler::cancel_task(task_id);
     let handler_id = TASK_IDS

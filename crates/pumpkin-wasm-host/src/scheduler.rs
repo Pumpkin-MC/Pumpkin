@@ -1,3 +1,30 @@
+//! Runs the callbacks that plugins register through the scheduler interface.
+//!
+//! A plugin can ask the host to call it on a later tick or to run a callback
+//! as soon as a particular region is available.
+//!
+//! # Delayed and repeating tasks
+//!
+//! A plugin keeps its closures in a table and gives the host a handler ID.
+//! [`TaskScheduler`] assigns each scheduled task a separate task ID. When the
+//! task is due, the host uses the handler ID to call back into the plugin.
+//! The plugin uses the task ID if it needs to cancel a future run.
+//!
+//! The server takes the due tasks out of the queue before starting any of
+//! their callbacks. A callback can therefore schedule or cancel another task
+//! without waiting for the server to release the queue.
+//!
+//! # Callbacks that access the world
+//!
+//! A plugin can request access to a position, an area, or an entity. These
+//! requests bypass the timer queue. The host looks up the required regions
+//! and checks the target again once it has acquired them. An entity, for
+//! instance, might have moved to another world while the request waited.
+//!
+//! The host keeps the regions reserved until the callback returns. Waiting
+//! for a database or network request inside that callback can therefore
+//! delay other work in the same regions.
+
 use std::cmp::Ordering;
 use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
@@ -11,13 +38,24 @@ use std::collections::{BinaryHeap, HashSet};
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use crate::runtime::guest_exports;
+/// Identifies a scheduled task across all of its runs.
+///
+/// Use this ID for cancellation. The handler ID belongs to the plugin's
+/// callback table and can have the same value in several plugins.
 pub type TaskId = u32;
 
+/// One pending invocation of a plugin callback.
+///
+/// [`TaskScheduler::take_due_tasks`] transfers the entry to the caller.
+/// After dispatch, pass it to [`TaskScheduler::reschedule`] to queue the
+/// next run of a repeating task. Entries with the same `next_tick` have
+/// equal priority, so their dispatch order is unspecified.
 pub struct ScheduledTask {
     pub id: TaskId,
     pub plugin: Arc<WasmPlugin>,
     pub handler_id: u32,
     pub next_tick: u64,
+    /// Ticks between runs, or `None` for a one-shot task.
     pub period: Option<u64>,
 }
 
@@ -42,6 +80,14 @@ impl Ord for ScheduledTask {
     }
 }
 
+/// Keeps plugin tasks ordered by the server tick on which they are due.
+///
+/// Call [`tick`] from the server tick loop to dispatch due tasks. A repeating
+/// task goes back on the queue as soon as the host starts its callback.
+/// If the callback suspends, another invocation can start before it returns.
+///
+/// Use [`Self::disable_plugin`] when unloading a plugin. This also prevents
+/// a task that has already left the queue from scheduling another run.
 pub struct TaskScheduler {
     tasks: Mutex<BinaryHeap<ScheduledTask>>,
     cancelled_tasks: Mutex<HashSet<TaskId>>,
@@ -125,6 +171,10 @@ impl TaskScheduler {
         id
     }
 
+    /// Marks a task so that [`Self::take_due_tasks`] skips its next run.
+    ///
+    /// The queue checks this mark when the task reaches the front. A callback
+    /// that has already started can continue running.
     pub fn cancel_task(&self, id: TaskId) {
         self.cancelled_tasks
             .lock()
@@ -132,6 +182,9 @@ impl TaskScheduler {
             .insert(id);
     }
 
+    /// Removes queued tasks and stops accepting new ones from this plugin instance.
+    ///
+    /// A reloaded plugin has a new identity, even if its name is unchanged.
     pub fn disable_plugin(&self, plugin: &Arc<WasmPlugin>) {
         let mut disabled_plugins = self
             .disabled_plugins
@@ -196,7 +249,8 @@ impl TaskScheduler {
         tasks_to_run
     }
 
-    /// Queues a repeating task for its next run, unless its plugin has been disabled in the meantime.
+    /// Queues the next run relative to `current_tick`, the tick that dispatched
+    /// the callback. One-shot tasks and tasks from disabled plugins are dropped.
     pub fn reschedule(&self, mut task: ScheduledTask, current_tick: u64) {
         let Some(period) = task.period else {
             return;
@@ -312,6 +366,7 @@ impl scheduler::HostWithStore<PluginHostState> for HasSelf<PluginHostState> {
     }
 }
 
+// ASYNC: Both acquiring the regions and calling back into the plugin can suspend.
 async fn run_owned_task(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     owner: ResourceOwner,
