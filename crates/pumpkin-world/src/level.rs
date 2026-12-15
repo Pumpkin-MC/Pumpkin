@@ -748,6 +748,9 @@ impl Level {
             .collect();
         for pos in scheduled_chunk_pos {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                if !active_chunks.contains(&pos) {
+                    continue;
+                }
                 let chunk = chunk.value();
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
                 ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
@@ -1378,6 +1381,38 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn scheduled_ticks_wait_until_chunk_is_active() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(5, 5);
+        let block_pos = BlockPos::new(80, 64, 80);
+        level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        level.schedule_block_tick(&Block::STONE, block_pos, 0, TickPriority::Normal);
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 0, TickPriority::Normal);
+        let unloaded = Vector2::new(6, 6);
+        level.chunks_with_scheduled_ticks.insert(unloaded);
+
+        let inactive = FxHashSet::default();
+        let ticks = level.get_tick_data(&inactive, 0);
+        assert!(ticks.block_ticks.is_empty());
+        assert!(ticks.fluid_ticks.is_empty());
+        assert!(level.chunks_with_scheduled_ticks.contains(&pos));
+        assert!(!level.chunks_with_scheduled_ticks.contains(&unloaded));
+
+        let active = FxHashSet::from_iter([pos]);
+        let ticks = level.get_tick_data(&active, 0);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
