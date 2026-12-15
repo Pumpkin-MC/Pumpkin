@@ -312,6 +312,66 @@ struct PendingPortalTeleport {
     transition: portal::TeleportTransition,
 }
 
+/// Pumpkin's own world data, empty when missing or unreadable.
+fn read_custom_data(level: &Level) -> NbtCompound {
+    let path = level
+        .level_folder
+        .root_folder
+        .join("pumpkin_custom_data.nbt");
+    if let Ok(bytes) = std::fs::read(path)
+        && let Ok(nbt) =
+            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                &mut std::io::Cursor::new(bytes),
+            ))
+    {
+        nbt.root_tag
+    } else {
+        NbtCompound::new()
+    }
+}
+
+/// Vanilla `LevelTicks.toRunThisTick` with its lazy `toRunThisTickSet`.
+#[derive(Default)]
+struct BlockTicksThisTick {
+    ticks: Vec<pumpkin_world::tick::OrderedTick<&'static Block>>,
+    next: usize,
+    /// Ticks not run yet, built on the first query.
+    set: FxHashSet<(BlockPos, pumpkin_data::BlockId)>,
+}
+
+impl BlockTicksThisTick {
+    const fn start(&mut self, ticks: &mut Vec<pumpkin_world::tick::OrderedTick<&'static Block>>) {
+        std::mem::swap(&mut self.ticks, ticks);
+        self.next = 0;
+    }
+
+    fn next(&mut self) -> Option<(BlockPos, &'static Block)> {
+        let tick = self.ticks.get(self.next)?;
+        let entry = (tick.position, tick.value);
+        self.next += 1;
+        if !self.set.is_empty() {
+            self.set.remove(&(entry.0, entry.1.id));
+        }
+        Some(entry)
+    }
+
+    /// Hands the buffer back for reuse.
+    fn finish(&mut self, ticks: &mut Vec<pumpkin_world::tick::OrderedTick<&'static Block>>) {
+        std::mem::swap(&mut self.ticks, ticks);
+        self.next = 0;
+        self.set.clear();
+    }
+
+    fn contains(&mut self, pos: BlockPos, block: pumpkin_data::BlockId) -> bool {
+        if self.set.is_empty() && self.next < self.ticks.len() {
+            let remaining = &self.ticks[self.next..];
+            self.set
+                .extend(remaining.iter().map(|tick| (tick.position, tick.value.id)));
+        }
+        self.set.contains(&(pos, block))
+    }
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -344,6 +404,9 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
+    handling_tick: std::sync::atomic::AtomicBool,
+    /// Block ticks of the running tick, for `will_block_tick_this_tick`.
+    block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
     /// Reused by `tick_chunks`.
@@ -518,21 +581,7 @@ impl World {
         let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
             .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
 
-        let custom_data_path = level
-            .level_folder
-            .root_folder
-            .join("pumpkin_custom_data.nbt");
-        let custom_data = if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            ) {
-            nbt.root_tag
-        } else {
-            NbtCompound::new()
-        };
+        let custom_data = read_custom_data(&level);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -578,6 +627,8 @@ impl World {
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+            handling_tick: std::sync::atomic::AtomicBool::new(false),
+            block_ticks_this_tick: std::sync::Mutex::default(),
             unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
             block_change_buffer: std::sync::Mutex::new(Vec::new()),
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
@@ -1384,6 +1435,13 @@ impl World {
         true
     }
 
+    /// Returns true while the world is inside its scheduled-tick / block-event phase,
+    /// matching vanilla `ServerLevel.isHandlingTick`.
+    #[must_use]
+    pub fn is_handling_tick(&self) -> bool {
+        self.handling_tick.load(Ordering::Relaxed)
+    }
+
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
         let mut queue = self
             .synced_block_event_queue
@@ -2188,7 +2246,10 @@ impl World {
         let start = std::time::Instant::now();
 
         self.flush_block_updates();
+        // Vanilla runs block events at the end of its level tick, still inside `handlingTick`.
+        self.handling_tick.store(true, Ordering::Relaxed);
         self.flush_synced_block_events();
+        self.handling_tick.store(false, Ordering::Relaxed);
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
@@ -2231,7 +2292,9 @@ impl World {
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
+        self.handling_tick.store(true, Ordering::Relaxed);
         self.tick_chunks();
+        self.handling_tick.store(false, Ordering::Relaxed);
         let chunk_elapsed = t_chunks.elapsed();
 
         let players = self.players.load();
@@ -2867,10 +2930,15 @@ impl World {
         // 1. Block ticks, then fluid ticks, one at a time in collected order (vanilla
         // `ServerLevel.tick`). Redstone depends on this order.
         // TODO: run independent redstone islands in parallel.
-        for scheduled_tick in &tick_data.block_ticks {
-            let pos = scheduled_tick.position;
+        self.lock_block_ticks_this_tick()
+            .start(&mut tick_data.block_ticks);
+        loop {
+            // The lock must be released before the tick runs.
+            let next = self.lock_block_ticks_this_tick().next();
+            let Some((pos, scheduled_block)) = next else {
+                break;
+            };
             let block = self.get_block(&pos);
-            let scheduled_block = scheduled_tick.value;
             // Bubble columns schedule their first tick while the block is still water.
             let pending_bubble_column =
                 scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
@@ -2885,6 +2953,8 @@ impl World {
                 });
             }
         }
+        self.lock_block_ticks_this_tick()
+            .finish(&mut tick_data.block_ticks);
 
         // 2. Fluid ticks
         for scheduled_tick in &tick_data.fluid_ticks {
@@ -6414,6 +6484,15 @@ impl World {
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        self.spawn_entity_with(entity, || true)
+    }
+
+    /// Runs the final placement check after plugin approval and before tracking the entity.
+    pub(crate) fn spawn_entity_with(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        before_spawn: impl FnOnce() -> bool,
+    ) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -6428,7 +6507,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_silent(entity)
+        self.add_entity_with(entity, before_spawn)
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -6458,8 +6537,16 @@ impl World {
         self.spawn_entity(entity)
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
+        self.add_entity_with(entity, || true)
+    }
+
+    #[expect(clippy::needless_pass_by_value)]
+    fn add_entity_with(
+        &self,
+        entity: Arc<dyn EntityBase>,
+        before_spawn: impl FnOnce() -> bool,
+    ) -> bool {
         let base_entity = entity.get_entity();
         if base_entity.removed.load(Ordering::Acquire) {
             return false;
@@ -6484,6 +6571,10 @@ impl World {
         else {
             return false;
         };
+
+        if !before_spawn() {
+            return false;
+        }
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
@@ -6712,6 +6803,40 @@ impl World {
                 outgoing_heart: None,
             });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+    }
+
+    /// Defers block entity removal and shape updates until every summon cell is cleared.
+    pub(crate) fn clear_summon_blocks(
+        self: &Arc<Self>,
+        cells: &[(BlockPos, BlockStateId)],
+    ) -> bool {
+        // Competing summons must claim the same solid cell first, regardless of orientation.
+        let mut ordered = cells.to_vec();
+        ordered.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
+        let air = BlockStateId::AIR;
+        let mut changes: Vec<(BlockPos, BlockChange)> = Vec::with_capacity(ordered.len());
+        for (pos, expected) in ordered {
+            let Some(change) = self.write_block_state_if(&pos, air, |state| state == expected)
+            else {
+                // No callbacks have run. Leave any intervening placement alone.
+                for (pos, change) in changes {
+                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                }
+                return false;
+            };
+            changes.push((pos, change));
+        }
+        // A shape update can run plugins that place a new block entity in a cleared cell.
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        for (pos, change) in changes {
+            self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE);
+        }
+        for &(pos, previous) in cells {
+            if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
+                self.update_block_neighbors(&pos, previous, air, flags);
+            }
+        }
+        true
     }
 
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
@@ -7626,6 +7751,19 @@ impl World {
 
     pub fn is_block_tick_scheduled(&self, block_pos: &BlockPos, block: &Block) -> bool {
         self.level.is_block_tick_scheduled(block_pos, block)
+    }
+
+    /// Returns whether `(block_pos, block)` is queued to run later in the current tick
+    /// (vanilla `LevelTicks.willTickThisTick`).
+    pub fn will_block_tick_this_tick(&self, block_pos: &BlockPos, block: &Block) -> bool {
+        self.lock_block_ticks_this_tick()
+            .contains(*block_pos, block.id)
+    }
+
+    fn lock_block_ticks_this_tick(&self) -> std::sync::MutexGuard<'_, BlockTicksThisTick> {
+        self.block_ticks_this_tick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn is_fluid_tick_scheduled(&self, block_pos: &BlockPos, fluid: &Fluid) -> bool {
@@ -10424,6 +10562,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn summon_updates_support_only_after_the_last_write_succeeds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let arm = BlockPos::new(7, 65, 8);
+        let other = BlockPos::new(9, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(arm.chunk_position(), ChunkData::empty_sync(0, 0));
+        let iron = Block::IRON_BLOCK.default_state.id;
+        let torch = Block::TORCH.default_state.id;
+        world.set_block_state(&arm, iron, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&arm.up(), torch, BlockFlags::NOTIFY_ALL);
+        let cells = [(arm, iron), (other, iron)];
+        assert!(!world.clear_summon_blocks(&cells));
+        assert_eq!(world.get_block_state_id(&arm), iron);
+        assert_eq!(world.get_block_state_id(&arm.up()), torch);
+
+        world.set_block_state(&other, iron, BlockFlags::NOTIFY_ALL);
+        assert!(world.clear_summon_blocks(&cells));
+        assert!(world.get_block_state(&arm.up()).is_air());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn heart_removal_updates_support_after_a_silent_replacement()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
@@ -11160,7 +11327,7 @@ mod tests {
             .bossbar_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(uuid::Uuid::new_v4());
+            .push(std::sync::Weak::new());
         world.entities.store(Arc::new(vec![wither.clone()]));
         wither.get_entity().remove();
         let empty = wither

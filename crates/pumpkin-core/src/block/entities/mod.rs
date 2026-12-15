@@ -74,6 +74,14 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
+    fn handle_game_event(
+        &self,
+        _world: &World,
+        _event: pumpkin_data::game_event::GameEvent,
+        _context: &crate::world::game_event::GameEventContext<'_>,
+        _source_position: pumpkin_util::math::vector3::Vector3<f64>,
+    ) {
+    }
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
