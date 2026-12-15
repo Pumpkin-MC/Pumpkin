@@ -1,3 +1,89 @@
+//! Scheduled block and fluid ticks, like vanilla `LevelTicks` and `LevelChunkTicks`.
+//! Diagram: `scheduler.svg` next to this file.
+//!
+//! # What is a scheduled tick?
+//! A block or fluid asks to be called again after some ticks: "run my
+//! `on_scheduled_tick` in 2 ticks". Repeaters, observers, torches, falling sand and
+//! flowing water all work this way. Redstone timing depends on *when* and *in which
+//! order* these ticks run, so this module copies vanilla's rules exactly.
+//!
+//! # Terms
+//! - `now`: the current level tick, counted by `Level::tick_clock`. It grows by one
+//!   every game tick.
+//! - `delay`: how many ticks to wait, given by the caller (repeater: 2 per step).
+//! - `trigger_tick`: `now + delay`, the absolute tick the tick is due at. Storing the
+//!   absolute tick instead of a countdown means nothing has to be decremented each tick.
+//! - `priority` ([`TickPriority`](super::TickPriority)): ties between ticks due at the
+//!   same tick. Lower runs first. A repeater pointing into a diode that faces another
+//!   way uses `ExtremelyHigh`, for example.
+//! - `sub_tick_order`: the order ticks were scheduled in, one counter per level. It ties
+//!   ticks that have the same trigger tick and priority: first scheduled, first run.
+//! - Overdue tick: `trigger_tick < now`. This happens when the chunk stopped ticking for
+//!   a while. The tick runs as soon as the chunk ticks again.
+//!
+//! # Main parts
+//! - [`ChunkTickScheduler`]: the ticks of one chunk. Every chunk has two, one for blocks
+//!   and one for fluids. Inside one mutex it holds:
+//!   - `queue`: a min-heap of [`OrderedTick`]s, so the next due tick is always on top.
+//!     Sorted by `(trigger_tick, priority, sub_tick_order)`.
+//!   - `queued_ticks`: a set of `(position, type)`. Scheduling the same block twice
+//!     keeps only the first tick, like vanilla.
+//!   - `pending`: ticks loaded from disk. They don't have a `trigger_tick` yet and wait
+//!     here until the chunk ticks for the first time.
+//!   - `now`: the last tick this chunk has seen, used to turn `trigger_tick` back into a
+//!     delay when saving.
+//! - `Level::scheduled_chunks`: the chunks that may have ticks. Each tick only visits
+//!   these, not every loaded chunk.
+//! - `TickData`: reused buffers holding the ticks due in the current tick.
+//!
+//! # Important functions
+//! - `Level::schedule_block_tick` / `schedule_fluid_tick`: the entry point for blocks.
+//!   Takes the next `sub_tick_order`, registers the chunk in `scheduled_chunks` and
+//!   calls [`ChunkTickScheduler::schedule_tick`].
+//! - `Level::is_block_tick_scheduled` ([`ChunkTickScheduler::is_scheduled`]): "do I
+//!   already have a tick waiting?". Observers use it, for example.
+//! - [`ChunkTickScheduler::step_tick`]: takes every due tick out of one chunk.
+//! - [`ChunkTickScheduler::advance_clock`]: only moves `now` for a chunk that doesn't
+//!   tick, so its saved delays stay correct.
+//! - [`ChunkTickScheduler::to_vec`]: the ticks to write to disk.
+//! - `Level::get_tick_data`: collects all due ticks of the level, in vanilla order.
+//! - `World::tick_chunks` (pumpkin-core): runs them.
+//!
+//! # One game tick, step by step (`Level::get_tick_data`)
+//! 1. `now` goes up by one.
+//! 2. Every chunk in `scheduled_chunks` is visited, sorted by position so the result is
+//!    the same every run:
+//!    - Chunk is ticking: `step_tick` first moves `pending` ticks into the heap. They
+//!      get negative `sub_tick_order`s, so they run before ticks scheduled later. Then
+//!      it pops every tick with `trigger_tick <= now`.
+//!    - Chunk is not ticking: `advance_clock` only. Its ticks wait and become overdue.
+//!    - Chunk has no ticks left: removed from `scheduled_chunks`.
+//! 3. `ChunkTickMerge` combines the ticks of all chunks like vanilla `drainContainers`.
+//!    Each chunk keeps its own order, and the chunks take turns by
+//!    `(priority, sub_tick_order)` of their next tick.
+//! 4. `World::tick_chunks` runs the block ticks, then the fluid ticks, one at a time
+//!    (never in parallel; that would break redstone timing).
+//!    - A tick is skipped when the block or fluid at its position is no longer the one
+//!      that scheduled it.
+//!    - `will_block_tick_this_tick` answers "is my tick still coming later in this
+//!      game tick?". Repeaters, comparators and torches use it.
+//!    - Ticks that run can schedule new ones. Those land in the heap and run in a later
+//!      game tick, never in the same one.
+//!
+//! # Saving and loading
+//! - Saving ([`ChunkTickScheduler::to_vec`]): `pending` ticks first, then the heap in
+//!   `sub_tick_order` order, each with `t = trigger_tick - now`. `t` is negative for an
+//!   overdue tick, exactly like vanilla's saved `t`.
+//! - Loading: the ticks go to `pending` with their delay frozen. The chunk is registered
+//!   in `scheduled_chunks`. The ticks get their `trigger_tick` when the chunk first
+//!   ticks (vanilla `unpack`), so time spent unloaded doesn't count.
+//!
+//! # Locks
+//! - Always lock in this order: a `loaded_chunks` shard, then `scheduled_chunks`, then
+//!   a scheduler. Any other order can deadlock.
+//! - The heap and `now` share one mutex, so a save running on another thread sees both
+//!   from the same moment.
+
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Mutex};
 
 use pumpkin_util::math::position::BlockPos;
@@ -5,11 +91,8 @@ use rustc_hash::FxHashSet;
 
 use crate::tick::{OrderedTick, ScheduledTick};
 
-/// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`.
-///
-/// Ticks carry an absolute trigger tick, so a chunk that stops ticking keeps its overdue
-/// ticks and runs them once it ticks again. Loaded ticks stay pending, their delays frozen,
-/// until the chunk first ticks. Buffers keep their capacity when they drain.
+/// Scheduled ticks of one chunk, like vanilla `LevelChunkTicks`. See the module docs for the
+/// whole flow. Buffers keep their capacity when they drain.
 pub struct ChunkTickScheduler<T> {
     inner: Mutex<ChunkTickSchedulerInner<T>>,
 }
