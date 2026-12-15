@@ -47,6 +47,7 @@ pub mod random_sequences;
 pub mod redstone;
 pub mod stopwatches;
 pub mod time;
+pub(crate) mod vibration;
 pub mod village_siege;
 pub mod wandering_trader_spawner;
 
@@ -2437,6 +2438,11 @@ impl World {
             });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
+        }
+        for be in &block_entities {
+            if be.game_event_listener().is_some() {
+                be.tick(self);
+            }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
@@ -6897,6 +6903,7 @@ impl World {
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }
             self.remove_block_entity(position);

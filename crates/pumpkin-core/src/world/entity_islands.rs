@@ -259,7 +259,10 @@ impl AuditedReach {
                         for y in min.y.max(start.y)..=max.y.min(end.y) {
                             for z in min.z.max(start.z)..=max.z.min(end.z) {
                                 let block = world.get_block(&BlockPos::new(x, y, z));
-                                if block.id == Block::END_GATEWAY.id {
+                                // Shrieker warnings can affect players beyond block-update reach.
+                                if block.id == Block::END_GATEWAY.id
+                                    || block.id == Block::SCULK_SHRIEKER.id
+                                {
                                     self.global = true;
                                 } else if changes_on_contact(block) {
                                     self.changes_blocks = true;

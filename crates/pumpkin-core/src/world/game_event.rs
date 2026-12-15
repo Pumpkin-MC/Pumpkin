@@ -64,6 +64,38 @@ impl World {
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
         let area = notified_area(position, radius);
+        for x in section_min.x..=section_max.x {
+            for z in section_min.z..=section_max.z {
+                let chunk = pumpkin_util::math::vector2::Vector2::new(x, z);
+                if !self.level.is_chunk_loaded(&chunk) {
+                    continue;
+                }
+                self.migrate_pending_block_entities(chunk);
+                let listeners: Vec<_> =
+                    self.block_entities
+                        .get(&chunk)
+                        .map_or_else(Vec::new, |entities| {
+                            entities
+                                .values()
+                                .filter(|entity| entity.game_event_listener().is_some())
+                                .cloned()
+                                .collect()
+                        });
+                for entity in listeners {
+                    let Some(listener) = entity.game_event_listener() else {
+                        continue;
+                    };
+                    let block = BlockPos::floored_v(listener.listener_position());
+                    let section = chunk_section_from_pos(&block);
+                    if section.y >= section_min.y
+                        && section.y <= section_max.y
+                        && block.squared_distance(&center) <= listener.listener_radius().pow(2)
+                    {
+                        listener.handle_game_event(self, event, context, position);
+                    }
+                }
+            }
+        }
         for entity in self.entity_index.listeners(self.entities.load_full(), area) {
             let Some(mob) = entity.get_mob() else {
                 continue;
