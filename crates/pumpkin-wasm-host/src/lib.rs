@@ -54,6 +54,7 @@ pub mod inventory;
 pub mod ipc;
 pub mod item_stack;
 pub mod java_dialogs;
+pub mod java_packet_serializers;
 pub mod living_entity;
 pub mod logging;
 pub mod mob;
@@ -1199,6 +1200,131 @@ mod tests {
                 Some(&(destroy_stage as u8))
             );
         }
+    }
+
+    fn native_bytes(packet: &impl pumpkin_protocol::ClientPacket) -> bytes::Bytes {
+        let mut buf = Vec::new();
+        pumpkin_core::net::java::JavaClient::write_packet_for_version(
+            packet,
+            JavaMinecraftVersion::V_26_4,
+            &mut buf,
+        )
+        .unwrap();
+        buf.into()
+    }
+
+    #[test]
+    fn serializes_scoreboard_packets_like_the_native_packets() {
+        use crate::pumpkin::plugin::java_packets::{CResetScore, CUpdateObjectives, CUpdateScore};
+        use pumpkin_protocol::java::client::play::{
+            CResetScore as NativeResetScore, CUpdateObjectives as NativeUpdateObjectives,
+            CUpdateScore as NativeUpdateScore, Mode, RenderType,
+        };
+        use pumpkin_util::text::TextComponent;
+
+        let objective = ClientboundPacket::CUpdateObjectives(CUpdateObjectives {
+            objective_name: "sidebar".to_string(),
+            mode: 0,
+            display_name: "Title".to_string(),
+            render_type: 0,
+            number_format: None,
+        });
+        assert_eq!(
+            serialize_java_packet(&objective, JavaMinecraftVersion::V_26_4),
+            Some(native_bytes(&NativeUpdateObjectives::new(
+                "sidebar".to_string(),
+                Mode::Add,
+                TextComponent::text("Title"),
+                RenderType::Integer,
+                None,
+            )))
+        );
+
+        let score = ClientboundPacket::CUpdateScore(CUpdateScore {
+            entity_name: "line-1".to_string(),
+            objective_name: "sidebar".to_string(),
+            value: 7,
+            display_name: Some("Styled line".to_string()),
+            number_format: None,
+        });
+        assert_eq!(
+            serialize_java_packet(&score, JavaMinecraftVersion::V_26_4),
+            Some(native_bytes(&NativeUpdateScore::new(
+                "line-1".to_string(),
+                "sidebar".to_string(),
+                VarInt(7),
+                Some(TextComponent::text("Styled line")),
+                None,
+            )))
+        );
+
+        for objective_name in [Some("sidebar".to_string()), None] {
+            let reset = ClientboundPacket::CResetScore(CResetScore {
+                entity_name: "line-1".to_string(),
+                objective_name: objective_name.clone(),
+            });
+            assert_eq!(
+                serialize_java_packet(&reset, JavaMinecraftVersion::V_26_4),
+                Some(native_bytes(&NativeResetScore {
+                    entity_name: "line-1".to_string(),
+                    objective_name,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn serializes_player_info_update_through_the_generated_dispatch() {
+        use crate::pumpkin::plugin::java_packets::{
+            CPlayerInfoUpdate, Player, PlayerAction, PlayerActionAddPlayer,
+        };
+        use crate::pumpkin::plugin::uuid::Uuid;
+
+        let packet = ClientboundPacket::CPlayerInfoUpdate(CPlayerInfoUpdate {
+            actions: 0x09,
+            players: vec![Player {
+                uuid: Uuid { high: 1, low: 2 },
+                actions: vec![
+                    PlayerAction::AddPlayer(PlayerActionAddPlayer {
+                        name: "Header".to_string(),
+                        properties: Vec::new(),
+                    }),
+                    PlayerAction::UpdateListed(true),
+                ],
+            }],
+        });
+
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_some());
+    }
+
+    #[test]
+    fn scoreboard_number_format_cannot_be_expressed_and_is_not_sent() {
+        use crate::pumpkin::plugin::common::InexpressibleHostType;
+        use crate::pumpkin::plugin::java_packets::{CUpdateObjectives, CUpdateScore};
+
+        let objective = ClientboundPacket::CUpdateObjectives(CUpdateObjectives {
+            objective_name: "sidebar".to_string(),
+            mode: 0,
+            display_name: "Title".to_string(),
+            render_type: 0,
+            number_format: Some(InexpressibleHostType::Setinel),
+        });
+        assert_eq!(
+            serialize_java_packet(&objective, JavaMinecraftVersion::V_26_4),
+            None
+        );
+
+        let score = ClientboundPacket::CUpdateScore(CUpdateScore {
+            entity_name: "line-1".to_string(),
+            objective_name: "sidebar".to_string(),
+            value: 1,
+            display_name: None,
+            number_format: Some(InexpressibleHostType::Setinel),
+        });
+        assert_eq!(
+            serialize_java_packet(&score, JavaMinecraftVersion::V_26_4),
+            None
+        );
     }
 
     #[test]
