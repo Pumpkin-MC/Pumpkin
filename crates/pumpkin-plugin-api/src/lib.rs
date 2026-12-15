@@ -59,6 +59,9 @@ pub mod wit {
         path: "../pumpkin-plugin-wit/v0.2",
         world: "plugin",
         pub_export_macro: true,
+        additional_type_attributes: {
+            "pumpkin:plugin/uuid@0.2.0/uuid": [#[derive(PartialEq, Eq, Hash)]],
+        },
         chainable_methods: [
             "pumpkin:plugin/command@0.2.0#command",
             "pumpkin:plugin/command@0.2.0#command-node",

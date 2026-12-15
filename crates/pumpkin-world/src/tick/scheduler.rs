@@ -62,7 +62,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         });
 
         if inner.queued_ticks.insert((tick.position, tick.value)) {
-            let index = (offset + tick.delay as usize) % MAX_TICK_DELAY;
+            // `offset` already points to the slot drained by the next `step_tick()`,
+            // so a tick with delay `d >= 1` fires on the `d`-th subsequent step.
+            let index = (offset + usize::from(tick.delay.saturating_sub(1))) % MAX_TICK_DELAY;
 
             inner.tick_queue[index].push(OrderedTick {
                 priority: tick.priority,
@@ -136,7 +138,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         for i in 0..MAX_TICK_DELAY {
             let index = (offset + i) % MAX_TICK_DELAY;
             res.extend(inner.tick_queue[index].iter().map(|x| ScheduledTick {
-                delay: i as u8,
+                delay: (i + 1) as u8,
                 priority: x.priority,
                 position: x.position,
                 value: x.value,
