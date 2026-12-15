@@ -149,7 +149,7 @@ impl World {
             .upgrade()
             .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
         {
-            self.run_region_batches(
+            self.run_chunk_tick_batches(
                 blocks.chain(fluids).chain(random),
                 ChunkTick::chunk,
                 ChunkTick::apply,

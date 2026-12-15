@@ -418,3 +418,71 @@ async fn player_chunk_completion_retries_after_region_merge()
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn chunk_ticks_finish_ready_regions_before_waiting_for_a_busy_region()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass, RegionContext};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    let workers = CpuExecutor::shared(CpuWorkClass::Simulation)?.current_num_threads();
+    let chunks: Vec<_> = (0..i32::try_from(workers * 4)?)
+        .map(|i| Vector2::new(i * 256, 0))
+        .collect();
+    for &chunk in &chunks {
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    world
+        .level
+        .maintain_regions_for(chunks.iter().copied())
+        .await?;
+    let routes = world.regions().routes();
+    assert_eq!(routes.len(), chunks.len());
+    let held = world.regions().owner(routes[0])?.begin(routes[0]).await?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let items = (0..3).flat_map(|tick| chunks.iter().map(move |&chunk| (chunk, tick)));
+    let ticks = world.run_chunk_tick_batches(
+        items,
+        |item| item.0,
+        move |world, (chunk, tick)| {
+            let route = world.regions().region_at(chunk);
+            assert_eq!(RegionContext::current().map(|ctx| ctx.route()), route);
+            let _ = tx.send((route, tick));
+        },
+    );
+    let observe = async {
+        let mut counts = vec![0; routes.len()];
+        for _ in 0..3 * (routes.len() - 1) {
+            let (route, tick) = rx.recv().await.ok_or("Missing chunk tick")?;
+            let index = routes
+                .iter()
+                .position(|&r| Some(r) == route)
+                .ok_or("Unknown region")?;
+            assert_ne!(index, 0);
+            assert_eq!(tick, counts[index]);
+            counts[index] += 1;
+        }
+        assert!(counts[1..].iter().all(|&count| count == 3));
+        drop(held);
+        for tick in 0..3 {
+            assert_eq!(rx.recv().await, Some((Some(routes[0]), tick)));
+        }
+        assert!(rx.recv().await.is_none());
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (result, observed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(ticks, observe)
+    })
+    .await?;
+    result?;
+    observed?;
+    world.level.shutdown().await;
+    Ok(())
+}

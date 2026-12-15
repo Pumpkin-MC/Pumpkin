@@ -1,14 +1,19 @@
 //! Runs world operations after locking the regions they can access.
 //!
-//! A region owner controls which operation may access its blocks and entities. Helpers wait
-//! for those regions before submitting gameplay to CPU workers, then recheck the entity's
-//! world and required regions in case it moved while waiting.
+//! Entity jobs wait for the regions they need, then check whether the entity moved.
+//! Small chunk tick batches can share a worker. The worker locks one region at a time
+//! and leaves busy regions for the async caller to retry.
 
-use std::sync::Arc;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
 
+use futures::FutureExt;
 use pumpkin_data::BlockStateId;
 use pumpkin_scheduler::{
-    CpuExecutor, CpuWorkClass, RegionContext, RegionOwner, RegionRoute, SchedulerError,
+    CpuExecutor, CpuWorkClass, RegionContext, RegionDomainId, RegionOwner, RegionRoute,
+    SchedulerError,
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -19,6 +24,37 @@ use thiserror::Error;
 
 use super::World;
 use crate::entity::{EntityBase, player::Player};
+
+type RegionBatch<T> = (RegionRoute, Vec<T>);
+
+/// Keep each region's callbacks together. Two jobs per worker leave room for
+/// uneven callback costs. Cap the target so a busy region runs on its own.
+fn chunk_tick_jobs<T>(
+    batches: impl Iterator<Item = RegionBatch<T>>,
+    callbacks: usize,
+    workers: usize,
+) -> Vec<Vec<RegionBatch<T>>> {
+    let target = callbacks.div_ceil(workers * 2).clamp(1, 256);
+    let mut jobs = Vec::new();
+    let mut job = Vec::new();
+    let mut count = 0;
+    for batch in batches {
+        if batch.1.len() >= target {
+            jobs.push(vec![batch]);
+            continue;
+        }
+        count += batch.1.len();
+        job.push(batch);
+        if count >= target {
+            jobs.push(std::mem::take(&mut job));
+            count = 0;
+        }
+    }
+    if !job.is_empty() {
+        jobs.push(job);
+    }
+    jobs
+}
 
 fn transfer_owners(
     entity: &Arc<dyn EntityBase>,
@@ -535,6 +571,107 @@ impl World {
         P: Fn(&T) -> Option<Vector2<i32>>,
         F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
     {
+        let batches = self
+            .collect_region_batches(items, chunk, skip_stale)
+            .await?;
+        self.dispatch_batches(batches.into_values(), skip_stale, Arc::new(work))
+            .await
+    }
+
+    /// Shares CPU jobs between small regions without sharing their locks.
+    // ASYNC: Busy regions wait for their turn without occupying a simulation worker.
+    pub(super) async fn run_chunk_tick_batches<T, F, P>(
+        self: &Arc<Self>,
+        items: impl IntoIterator<Item = T>,
+        chunk: P,
+        work: F,
+    ) -> Result<(), RegionAccessError>
+    where
+        T: Send + 'static,
+        P: Fn(&T) -> Vector2<i32>,
+        F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
+    {
+        let batches = self
+            .collect_region_batches(items, |item| Some(chunk(item)), false)
+            .await?;
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
+        let workers = executor.current_num_threads();
+        let work = Arc::new(work);
+        // Nested calls must keep the caller's reservations and dependency checks.
+        if batches.len() <= workers * 2 || RegionContext::current().is_some() {
+            return self
+                .dispatch_batches(batches.into_values(), false, work)
+                .await;
+        }
+
+        let callbacks = batches.values().map(|(_, items)| items.len()).sum();
+        let jobs = chunk_tick_jobs(batches.into_values(), callbacks, workers);
+        let results = futures::future::join_all(jobs.into_iter().map(|job| {
+            let world = self.clone();
+            let work = work.clone();
+            let executor = executor.clone();
+            async move {
+                if job.len() == 1 {
+                    return world.dispatch_batches(job, false, work).await;
+                }
+                let worker = world.clone();
+                let callback = work.clone();
+                let (busy, result) = executor
+                    .run(move || worker.run_ready_chunk_ticks(job, &*callback))
+                    .await?;
+                world.dispatch_batches(busy, false, work).await?;
+                result
+            }
+        }))
+        .await;
+        for result in results {
+            result?;
+        }
+        Ok(())
+    }
+
+    fn run_ready_chunk_ticks<T>(
+        self: &Arc<Self>,
+        mut job: Vec<RegionBatch<T>>,
+        work: &impl Fn(&Arc<Self>, T),
+    ) -> (Vec<RegionBatch<T>>, Result<(), RegionAccessError>) {
+        let mut result = Ok(());
+        job.retain_mut(|(route, items)| {
+            // A failed callback must not discard the other regions in this job.
+            let attempt = catch_unwind(AssertUnwindSafe(|| {
+                let owner = self.regions().owner(*route)?;
+                let Some(session) = owner.begin(*route).now_or_never() else {
+                    return Ok(true);
+                };
+                let session = session?;
+                owner.invoke(&session.context(), || {
+                    for item in items.drain(..) {
+                        work(self, item);
+                    }
+                })?;
+                Ok(false)
+            }))
+            .unwrap_or_else(|_| Err(SchedulerError::Backend("CPU job panicked".into())));
+            match attempt {
+                Ok(busy) => busy,
+                Err(err) => {
+                    result = Err(RegionAccessError::from(err));
+                    false
+                }
+            }
+        });
+        (job, result)
+    }
+
+    async fn collect_region_batches<T, P>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        chunk: P,
+        skip_stale: bool,
+    ) -> Result<FxHashMap<RegionDomainId, RegionBatch<T>>, RegionAccessError>
+    where
+        P: Fn(&T) -> Option<Vector2<i32>>,
+    {
         let mut routes = FxHashMap::default();
         let items: Vec<_> = items
             .into_iter()
@@ -545,7 +682,7 @@ impl World {
             })
             .collect();
         if items.is_empty() {
-            return Ok(());
+            return Ok(FxHashMap::default());
         }
         self.regions().resolve_routes(&mut routes);
         if routes.values().any(Option::is_none) {
@@ -575,9 +712,21 @@ impl World {
                 .1
                 .push(item);
         }
+        Ok(batches)
+    }
+
+    async fn dispatch_batches<T, F>(
+        self: &Arc<Self>,
+        batches: impl IntoIterator<Item = RegionBatch<T>>,
+        skip_stale: bool,
+        work: Arc<F>,
+    ) -> Result<(), RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
+    {
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let work = Arc::new(work);
-        let results = futures::future::join_all(batches.into_values().map(|(route, items)| {
+        let results = futures::future::join_all(batches.into_iter().map(|(route, items)| {
             let executor = executor.clone();
             let world = self.clone();
             let work = work.clone();
@@ -746,5 +895,35 @@ impl RegionWorld {
             self.world
                 .on_block_state_set(&position, previous, state, flags)
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_regions_share_jobs_and_large_regions_run_alone() {
+        let batches = (0..=500).map(|id| {
+            let route = RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            };
+            (route, vec![id; if id == 250 { 300 } else { 5 }])
+        });
+        let jobs = chunk_tick_jobs(batches, 2800, 8);
+        assert!(jobs.len() <= 17);
+        let mut regions = Vec::new();
+        for job in jobs {
+            for (route, items) in &job {
+                if items.len() == 300 {
+                    assert_eq!(job.len(), 1);
+                }
+                assert_eq!(route.id, RegionDomainId::new(items[0]));
+                regions.push(items[0]);
+            }
+        }
+        regions.sort_unstable();
+        assert_eq!(regions, (0..=500).collect::<Vec<_>>());
     }
 }
