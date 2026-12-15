@@ -1,10 +1,10 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{
     bedrock::types::{
-        PassengerOfBlockData, PropertySyncData, SyncedActorDataList, SyncedAttribute,
+        ActorRuntimeID, ActorUniqueID, PassengerOfBlockData, PropertySyncData, SyncedActorDataList,
+        SyncedAttribute,
     },
-    codec::{var_long::VarLong, var_ulong::VarULong},
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -17,9 +17,9 @@ use super::common::ActorLink;
 #[packet(13)]
 pub struct CAddActor {
     /// Unique entity ID across sessions.
-    pub target_actor_id: VarLong,
+    pub target_actor_id: ActorUniqueID,
     /// Runtime entity ID for the current session.
-    pub target_runtime_id: VarULong,
+    pub target_runtime_id: ActorRuntimeID,
     /// Entity type identifier (e.g. `minecraft:zombie` or `minecraft:arrow`).
     pub actor_type: String,
     /// World spawn coordinates.
@@ -41,5 +41,5 @@ pub struct CAddActor {
     /// Entity attachment links (e.g. passenger or leash connections).
     pub actor_links: Vec<ActorLink>,
     /// Optional block that the entity is riding.
-    pub passenger_of_block: Option<PassengerOfBlockData>,
+    pub passenger_block_data: Option<PassengerOfBlockData>,
 }

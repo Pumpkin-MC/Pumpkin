@@ -1008,8 +1008,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             metadata.merge(mob_metadata);
         }
         let packet = CAddActor {
-            target_actor_id: VarLong(runtime_id as i64),
-            target_runtime_id: VarULong(runtime_id),
+            target_actor_id: (runtime_id as i64).into(),
+            target_runtime_id: runtime_id.into(),
             actor_type: identifier.to_string(),
             position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
@@ -1025,7 +1025,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 float_entries_list: std::collections::HashMap::new(),
             },
             actor_links: entity.bedrock_actor_links(),
-            passenger_of_block: None,
+            passenger_block_data: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
             send(data);
