@@ -1,3 +1,14 @@
+//! Runs the worlds, player connections, and services shared by one server.
+//!
+//! The [ticker] sets the pace of the game. Before the worlds tick,
+//! the server runs datapack functions and dispatches scheduled plugin work.
+//! It then starts the world ticks together so a world waiting for a region
+//! can let another world make progress.
+//!
+//! Freezing the game stops ordinary world simulation. Players still need
+//! to send input and receive updates, so the server waits for outstanding
+//! regional turns to finish before processing players on their own.
+
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
@@ -82,7 +93,13 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
-/// Represents a Minecraft server instance.
+/// Holds the worlds and services belonging to one running server.
+///
+/// Each dimension has its own [`World`]. The server supplies the runtime
+/// and worker pools shared by those worlds. During normal gameplay,
+/// [`ticker::Ticker`] supplies the timing information
+/// the worlds use to decide which regions can tick. [`Self::tick`] lets a
+/// caller advance the server without imposing a regional deadline.
 #[repr(C)]
 pub struct Server {
     pub basic_config: BasicConfiguration,
@@ -173,8 +190,7 @@ pub struct Server {
     pub server_guid: u64,
     /// Player idle timeout in minutes (0 = disabled)
     pub player_idle_timeout: AtomicI32,
-    /// Manages scheduled tasks (e.g. from plugins)
-    /// Manages scheduled datapack functions (`/schedule`)
+    /// Datapack functions waiting for the tick requested by `/schedule`.
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
@@ -1657,42 +1673,61 @@ impl Server {
         }
     }
 
-    /// Main server tick method. This now handles both player/network ticking (which always runs)
-    /// and world/game logic ticking (which is affected by freeze state).
+    /// Runs one server tick and waits for its world ticks to finish.
+    ///
+    /// When the game is frozen, the server still processes player input
+    /// and network updates. A step or sprint can advance gameplay as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a tick or the final block update flush fails.
     // ASYNC: Waits for region locks and CPU jobs without occupying a tick worker.
     pub async fn tick(self: &Arc<Self>) -> Result<(), crate::world::region::RegionAccessError> {
+        self.tick_at(None).await
+    }
+
+    async fn tick_at(
+        self: &Arc<Self>,
+        time: Option<pumpkin_world::region::RegionTickTime>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
         let server = self.clone();
         let suspended = self
             .simulation_executor
             .run_single_threaded(move || server.suspend_player_flushes())
             .await?;
         let result = if self.tick_rate_manager.runs_game_elements() {
-            self.tick_worlds().await
+            self.tick_worlds_at(time.filter(|_| !self.tick_rate_manager.is_frozen()))
+                .await
         } else {
             self.sync_game_time();
             self.tick_players_and_network().await
         };
-        let server = self.clone();
-        let cleanup = self
-            .simulation_executor
-            .run(move || {
-                server.flush_pending_block_updates();
-                Self::resume_player_flushes(&suspended);
-            })
-            .await;
+        let worlds = self.worlds.load_full();
+        let flushed = futures::future::join_all(worlds.iter().map(World::flush_tick_blocks)).await;
+        // Resume every connection even when one world fails to flush.
+        self.simulation_executor
+            .run(move || Self::resume_player_flushes(&suspended))
+            .await?;
         result?;
-        cleanup?;
+        for (world, flush) in worlds.iter().zip(flushed) {
+            if let Err(error) = flush
+                && !(world.regions().is_closed() && error.is_owner_unavailable())
+            {
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
-    fn flush_pending_block_updates(&self) {
-        for world in self.worlds.load().iter() {
-            world.flush_block_updates();
-        }
-    }
-
-    /// Ticks essential server functions that must run even when the game is frozen.
-    /// This includes player ticking (network, keep-alives) and flushing world updates to clients.
+    /// Processes players and pending updates while world simulation is frozen.
+    ///
+    /// Waits for the last regional turns to finish so that a player cannot
+    /// tick here while still processing input from a previous tick.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a regional turn failed or the server cannot
+    /// process a world's pending updates or player input.
     pub async fn tick_players_and_network(
         self: &Arc<Self>,
     ) -> Result<(), crate::world::region::RegionAccessError> {
@@ -1702,11 +1737,10 @@ impl Server {
                 continue;
             }
             let result: Result<(), crate::world::region::RegionAccessError> = async {
+                world.finish_regional_ticks().await?;
+                world.maintain_regions().await?;
                 world
-                    .run_shared_gameplay(|world| {
-                        world.flush_block_updates();
-                        world.flush_synced_block_events();
-                    })
+                    .flush_tick_updates(false, &pumpkin_world::region::DeferredRegions::default())
                     .await?;
                 world.process_player_packets(self).await?;
                 let ticking_server = self.clone();
@@ -1729,9 +1763,24 @@ impl Server {
         Ok(())
     }
 
-    /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
+    /// Runs scheduled server work and ticks all worlds without a deadline.
+    ///
+    /// Use [`Self::tick`] when the call should also respect the freeze state
+    /// and flush pending block changes to clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server cannot run the scheduled work or a
+    /// world tick fails.
     pub async fn tick_worlds(
         self: &Arc<Self>,
+    ) -> Result<(), crate::world::region::RegionAccessError> {
+        self.tick_worlds_at(None).await
+    }
+
+    async fn tick_worlds_at(
+        self: &Arc<Self>,
+        time: Option<pumpkin_world::region::RegionTickTime>,
     ) -> Result<(), crate::world::region::RegionAccessError> {
         let server = self.clone();
         self.simulation_executor
@@ -1754,7 +1803,8 @@ impl Server {
             })
             .await?;
         let worlds = self.worlds.load_full();
-        let results = futures::future::join_all(worlds.iter().map(|world| world.tick(self))).await;
+        let results =
+            futures::future::join_all(worlds.iter().map(|world| world.tick_at(self, time))).await;
         for (world, result) in worlds.iter().zip(results) {
             if let Err(error) = result
                 && !(world.regions().is_closed() && error.is_owner_unavailable())

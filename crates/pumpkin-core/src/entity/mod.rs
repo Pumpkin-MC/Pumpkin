@@ -5415,13 +5415,9 @@ impl Entity {
 
         // Tear down `source_world` registration in the same order as `World::discard_entity`.
         source_world
-            .spawn_state
-            .load()
-            .remove_entity(source_world, old_arc.as_ref());
-        source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.unregister_entity(self);
+        source_world.unregister_entity(old_arc.as_ref());
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

@@ -1,18 +1,26 @@
-//! A packet can move a player to another region. Finish that packet, release the
-//! old region and resume the same player's queue in the new one. If a plugin
-//! changes the packet's target, keep its edits while waiting for that region.
+//! Processes player input in order, even when a packet moves the player to
+//! another region.
+//!
+//! A player can confirm a teleport and start breaking a block at the
+//! destination in the same tick. Locking the region where the player started
+//! would leave the block at the destination unprotected.
+//!
+//! Each player gets a turn. Before the turn starts, the world checks which
+//! regions the player and any ongoing interactions need. If a packet moves
+//! the player to another region, the turn releases its locks. It resumes
+//! with the next packet once the new region takes over.
+//!
+//! The target of a packet can also change. A plugin can redirect an interaction
+//! to a block in another region. In that case the turn keeps the edited packet
+//! ahead of the rest of the queue while it waits for the additional region.
+//! The packet counts once toward the player's limit and the plugin sees it once.
 
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_protocol::RawPacket;
-use pumpkin_scheduler::{
-    CpuExecutor, CpuWorkClass, RegionContext, RegionOwner, RegionRoute, SchedulerError,
-};
+use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
 
-use super::{
-    World,
-    region::{RegionAccessError, group_region_work},
-};
+use super::{World, region::RegionAccessError};
 use crate::{
     entity::{EntityBase, player::Player},
     net::ClientPlatform,
@@ -30,6 +38,8 @@ enum TurnResult {
 type PlayerAction =
     dyn Fn(&Arc<World>, &mut PlayerTurn, &RegionContext) -> TurnResult + Send + Sync;
 
+/// Carries one player's progress through a batch, including any packet
+/// that still needs a region before its handler can finish.
 struct PlayerTurn {
     index: usize,
     player: Arc<Player>,
@@ -59,6 +69,8 @@ impl PlayerTurn {
                 .is_some_and(|current| Arc::ptr_eq(&self.player, &current))
     }
 
+    /// Includes interactions that can outlast the packet that started them.
+    /// A player can still be mining a block after moving to another chunk.
     fn regions(&self, world: &World) -> Vec<RegionRoute> {
         let player = &self.player;
         let entity = player.get_entity();
@@ -180,6 +192,12 @@ impl PlayerTurn {
 }
 
 impl World {
+    pub(super) fn player_turn_routes(&self, player: &Arc<Player>) -> Vec<RegionRoute> {
+        PlayerTurn::new(0, player.clone()).regions(self)
+    }
+
+    /// Runs a callback for each player still in this world when their turn starts.
+    // ASYNC: A player can move while another operation holds their region.
     pub(crate) async fn run_player_batches<F>(
         self: &Arc<Self>,
         players: Vec<Arc<Player>>,
@@ -229,7 +247,24 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> Result<(), RegionAccessError> {
-        let players = self.players.load_full().as_ref().clone();
+        self.process_packets_except(server, &pumpkin_world::region::DeferredRegions::default())
+            .await
+    }
+
+    pub(super) async fn process_packets_except(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) -> Result<(), RegionAccessError> {
+        self.process_packet_batch(server, self.ticking_players(deferred).as_ref().clone())
+            .await
+    }
+
+    pub(super) async fn process_packet_batch(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        players: Vec<Arc<Player>>,
+    ) -> Result<(), RegionAccessError> {
         let server = server.clone();
         if !server.advanced_config.world.region_tick_scheduler {
             return self
@@ -261,7 +296,6 @@ impl World {
             .map(|(index, player)| PlayerTurn::new(index, player))
             .collect();
         let work: Arc<PlayerAction> = Arc::new(work);
-        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         while !pending.is_empty() {
             self.maintain_regions().await?;
             let mut items = Vec::with_capacity(pending.len());
@@ -280,72 +314,15 @@ impl World {
                 }
                 items.push((routes, turn));
             }
-            let groups = group_region_work(items).map(|(routes, turns)| {
-                self.run_player_group(
-                    routes.into_values().collect(),
-                    turns,
-                    &executor,
-                    work.clone(),
-                )
-            });
-            pending = Vec::new();
-            for result in futures::future::join_all(groups).await {
-                pending.extend(result?);
-            }
+            let work = work.clone();
+            pending = self
+                .run_region_groups(items, move |world, context, turns| {
+                    world.apply_player_turns(turns, context, &*work)
+                })
+                .await?;
             pending.sort_unstable_by_key(|turn| turn.index);
         }
         Ok(())
-    }
-
-    // ASYNC: A region may split or merge before the group gets its turn.
-    async fn run_player_group(
-        self: &Arc<Self>,
-        routes: Vec<RegionRoute>,
-        turns: Vec<PlayerTurn>,
-        executor: &CpuExecutor,
-        work: Arc<PlayerAction>,
-    ) -> Result<Vec<PlayerTurn>, SchedulerError> {
-        let owners = routes
-            .iter()
-            .map(|&route| self.regions().owner(route))
-            .collect::<Result<Vec<_>, _>>();
-        let mut pending = Some(turns);
-        let world = self.clone();
-        let result = match owners {
-            Err(error) => Err(error),
-            Ok(owners) => {
-                RegionOwner::run_group(owners, |context| {
-                    let pending = &mut pending;
-                    async move {
-                        let retained = context.retain()?;
-                        let turns = pending
-                            .take()
-                            .ok_or(SchedulerError::InactiveRegionContext)?;
-                        executor
-                            .run(move || {
-                                let _retained = retained;
-                                context
-                                    .execute(|| world.apply_player_turns(turns, &context, &*work))
-                            })
-                            .await?
-                    }
-                })
-                .await
-            }
-        };
-        // Only retry a retired group if none of its callbacks started.
-        if matches!(
-            result,
-            Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
-        ) && let Some(turns) = pending
-            && !self.regions().is_closed()
-            && routes
-                .iter()
-                .any(|&route| !self.regions().is_current(route))
-        {
-            return Ok(turns);
-        }
-        result
     }
 
     fn apply_player_turns(

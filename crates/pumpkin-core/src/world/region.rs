@@ -1,15 +1,33 @@
-//! Runs world operations after locking the regions they can access.
+//! Runs gameplay callbacks in the regions whose state they can read or change.
 //!
-//! Entity jobs wait for the regions they need, then check whether the entity moved.
-//! Small chunk tick batches can share a worker. The worker locks one region at a time
-//! and leaves busy regions for the async caller to retry.
+//! For a block update, the block's position usually tells us which region to
+//! lock. Moving a vehicle between worlds takes more work. The vehicle, its
+//! passengers and the destination can all belong to different regions, and a
+//! passenger can dismount while the transfer waits. The world checks the
+//! group again after acquiring the locks and before calling the transfer code.
+//!
+//! # Grouping work
+//!
+//! Two operations that need the same region have to take turns. If a third
+//! operation needs a region held by either of them, it joins the same group.
+//! The group runs in input order while unrelated groups can run in parallel.
+//!
+//! Several small batches of chunk ticks can also share a job on the simulation
+//! pool. Each batch still locks its own region. If one region is busy, the
+//! worker can move on to the next batch and let the caller retry the busy one.
+//!
+//! # Access from outside a tick
+//!
+//! Use [`WorldHandle::run_at`] to work at a position in a loaded chunk. The
+//! callback receives a [`RegionWorld`] for the duration of the call. This keeps
+//! the region locked while the callback reads or changes blocks, even if a
+//! plugin calls back into the world.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
 
-use futures::FutureExt;
 use pumpkin_data::BlockStateId;
 use pumpkin_scheduler::{
     CpuExecutor, CpuWorkClass, RegionContext, RegionDomainId, RegionOwner, RegionRoute,
@@ -56,7 +74,8 @@ fn chunk_tick_jobs<T>(
     jobs
 }
 
-/// Combine work that needs any of the same regions, preserving input order in each group.
+/// Groups operations connected by a common region, preserving input order
+/// within each group. The order of the groups themselves is unspecified.
 pub(super) fn group_region_work<T>(
     items: Vec<(Vec<RegionRoute>, T)>,
 ) -> impl Iterator<Item = (FxHashMap<RegionDomainId, RegionRoute>, Vec<T>)> {
@@ -108,6 +127,13 @@ fn transfer_owners(
                 }
             })?;
         owners.insert(route.id, world.regions().owner(route)?);
+        // A move may already be visible at the destination while the source
+        // still owns the entity. Keep both until the directory publishes it.
+        if let Some(current) = world.regions().region_at(base.chunk_pos.load())
+            && current != route
+        {
+            owners.insert(current.id, world.regions().owner(current)?);
+        }
         for id in super::entity_islands::links_of(entity.as_ref()) {
             if let Some(linked) = world.get_entity_by_id(id) {
                 let linked_world = linked.get_entity().world.load_full();
@@ -116,6 +142,12 @@ fn transfer_owners(
                     .published_region_for_member(linked.get_entity().region_member())
                 {
                     owners.insert(route.id, linked_world.regions().owner(route)?);
+                }
+                if let Some(current) = linked_world
+                    .regions()
+                    .region_at(linked.get_entity().chunk_pos.load())
+                {
+                    owners.insert(current.id, linked_world.regions().owner(current)?);
                 }
             }
         }
@@ -148,6 +180,12 @@ impl World {
         )
     }
 
+    /// Runs a transfer on the simulation pool with the source and destination locked.
+    ///
+    /// Include any other entities the callback will move in `extra`. The transfer
+    /// returns `Ok(None)` if the entity was removed or left this world before
+    /// the callback could start.
+    // ASYNC: Passengers and their regions can change while the transfer waits.
     pub(crate) async fn run_entity_transition<T, F>(
         self: &Arc<Self>,
         entity: Arc<dyn EntityBase>,
@@ -205,6 +243,11 @@ impl World {
         }
     }
 
+    /// Keeps the regions involved in a transfer locked across calls that can suspend.
+    ///
+    /// Prefer `run_entity_transition` for synchronous changes. Both forms check
+    /// the entity and its passengers before invoking `work` and run it at most once.
+    // ASYNC: The source and destination must stay available to the same transfer.
     pub(crate) async fn with_entity_transition<T, F, Fut>(
         self: &Arc<Self>,
         entity: Arc<dyn EntityBase>,
@@ -265,15 +308,20 @@ impl World {
         }
     }
 
-    pub(crate) async fn run_region_groups<T, R, F>(
+    /// Runs each group under the locks for all its regions.
+    ///
+    /// Return unfinished items from `work` if the group needs different regions.
+    /// The caller gets those items back, along with any groups whose regions
+    /// split or merged before their callback could start.
+    // ASYNC: Groups that share no regions can run while another group waits for a lock.
+    pub(super) async fn run_region_groups<T, F>(
         self: &Arc<Self>,
         items: Vec<(Vec<RegionRoute>, T)>,
         work: F,
-    ) -> Result<Vec<R>, RegionAccessError>
+    ) -> Result<Vec<T>, RegionAccessError>
     where
         T: Send + 'static,
-        R: Send + 'static,
-        F: Fn(&Arc<Self>, RegionContext, Vec<T>) -> Result<R, SchedulerError>
+        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<Vec<T>, SchedulerError>
             + Send
             + Sync
             + 'static,
@@ -281,29 +329,78 @@ impl World {
         if self.regions().is_closed() {
             return Err(SchedulerError::Stopped.into());
         }
-        let groups = group_region_work(items);
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let work = Arc::new(work);
-        let results = futures::future::join_all(groups.map(|(routes, items)| {
-            let world = self.clone();
-            let executor = executor.clone();
-            let work = work.clone();
-            async move {
-                let owners = routes
-                    .into_values()
-                    .map(|route| world.regions().owner(route))
-                    .collect::<Result<Vec<_>, _>>()?;
-                RegionOwner::run_group_on(owners, &executor, move |context| {
-                    work(&world, context, items)
+        let groups = group_region_work(items).map(|(routes, turns)| {
+            self.run_tick_group(
+                routes.into_values().collect(),
+                turns,
+                &executor,
+                work.clone(),
+            )
+        });
+        let mut pending = Vec::new();
+        for result in futures::future::join_all(groups).await {
+            pending.extend(result?);
+        }
+        Ok(pending)
+    }
+
+    // ASYNC: A region may split or merge before the group gets its turn.
+    async fn run_tick_group<T, F>(
+        self: &Arc<Self>,
+        routes: Vec<RegionRoute>,
+        turns: Vec<T>,
+        executor: &CpuExecutor,
+        work: Arc<F>,
+    ) -> Result<Vec<T>, SchedulerError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, &RegionContext, Vec<T>) -> Result<Vec<T>, SchedulerError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let owners = routes
+            .iter()
+            .map(|&route| self.regions().owner(route))
+            .collect::<Result<Vec<_>, _>>();
+        let mut pending = Some(turns);
+        let world = self.clone();
+        let result = match owners {
+            Err(error) => Err(error),
+            Ok(owners) => {
+                RegionOwner::run_group(owners, |context| {
+                    let pending = &mut pending;
+                    async move {
+                        let retained = context.retain()?;
+                        let turns = pending
+                            .take()
+                            .ok_or(SchedulerError::InactiveRegionContext)?;
+                        executor
+                            .run(move || {
+                                let _retained = retained;
+                                context.execute(|| work(&world, &context, turns))
+                            })
+                            .await?
+                    }
                 })
                 .await
             }
-        }))
-        .await;
-        results
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        };
+        // Only retry a retired group if none of its callbacks started.
+        if matches!(
+            result,
+            Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
+        ) && let Some(turns) = pending
+            && !self.regions().is_closed()
+            && routes
+                .iter()
+                .any(|&route| !self.regions().is_current(route))
+        {
+            return Ok(turns);
+        }
+        result
     }
 
     pub(crate) async fn run_region_job<T, F>(
@@ -346,8 +443,20 @@ impl World {
             .regions()
             .region_at(pos)
             .ok_or(RegionAccessError::Unavailable { x: pos.x, z: pos.y })?;
-        self.run_region_job(vec![route], move |world, _| Ok(work(world)))
-            .await
+        let scheduler = self.regions().scheduler(route)?;
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
+        let world = self.clone();
+        Ok(scheduler
+            .run(0, move |context| async move {
+                let retained = context.retain()?;
+                executor
+                    .run(move || {
+                        let _retained = retained;
+                        Ok(context.execute(|| work(world)))
+                    })
+                    .await?
+            })
+            .await?)
     }
 
     fn player_chunk_routes(&self, player: &Player, chunks: &[Vector2<i32>]) -> Vec<RegionRoute> {
@@ -390,8 +499,11 @@ impl World {
         routes.into_values().collect()
     }
 
-    /// Runs a player completion after locking its current region and the affected chunks.
-    /// If a region is replaced while waiting, retry before starting the callback.
+    /// Applies a chunk operation to a player who may have moved since it started.
+    ///
+    /// The callback needs the player's current region and the regions of the
+    /// chunks and entities it can affect. A disconnect or a change of world
+    /// makes the result obsolete, so the callback is skipped in either case.
     pub(crate) async fn run_player_chunk_job<T, F>(
         self: &Arc<Self>,
         player: Arc<Player>,
@@ -482,7 +594,8 @@ impl World {
         }
     }
 
-    /// Locks every region in the world for gameplay whose affected area cannot be determined.
+    /// Runs gameplay whose effects cannot be confined to a known set of regions.
+    /// With regional ticking enabled, this waits for every current region in the world.
     pub(crate) async fn run_shared_gameplay<T, F>(
         self: &Arc<Self>,
         work: F,
@@ -501,14 +614,17 @@ impl World {
         if !regional {
             return self.run_simulation(work).await.map_err(Into::into);
         }
-        let routes = self.regions().routes();
-        if routes.is_empty() {
+        let owners = self.regions().owners();
+        if owners.is_empty() {
             return self.run_simulation(work).await.map_err(Into::into);
         }
-        self.run_region_job(routes, move |world, _| Ok(work(world)))
-            .await
+        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
+        let world = self.clone();
+        Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(work(world))).await?)
     }
 
+    /// Runs CPU work on the simulation pool without acquiring any region locks.
+    /// The caller must arrange access to any live world state the job needs.
     pub(crate) async fn run_simulation<T, F>(self: &Arc<Self>, work: F) -> Result<T, SchedulerError>
     where
         T: Send + 'static,
@@ -520,7 +636,70 @@ impl World {
             .await
     }
 
-    /// Runs each region's batch in order, then waits for all batches before returning.
+    /// Keeps the order of updates within a region. Packet handlers may observe
+    /// the order across regions too, so keep those batches together.
+    // ASYNC: Wait for the affected regions without holding a queue lock.
+    pub(super) async fn run_chunk_updates<T, F>(
+        self: &Arc<Self>,
+        items: Vec<T>,
+        chunk: impl Fn(&T) -> Vector2<i32>,
+        apply: F,
+    ) -> Result<(), RegionAccessError>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, Vec<T>) + Send + Sync + 'static,
+    {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.server.upgrade().is_none_or(|server| {
+            !server.advanced_config.world.region_tick_scheduler
+                || super::entity_islands::plugins_observe_entity_ticks(&server)
+        }) {
+            return self
+                .run_shared_gameplay(move |world| apply(&world, items))
+                .await;
+        }
+        let mut routes = FxHashMap::default();
+        for item in &items {
+            routes.entry(chunk(item)).or_insert(None);
+        }
+        self.regions().resolve_routes(&mut routes);
+        // A chunk can unload between producing an update and sending it. The
+        // callback still has to run, even if its original region has retired.
+        if routes.values().any(Option::is_none) {
+            return self
+                .run_shared_gameplay(move |world| apply(&world, items))
+                .await;
+        }
+        let mut groups = FxHashMap::default();
+        for item in items {
+            let route = routes[&chunk(&item)].ok_or(SchedulerError::InactiveRegionContext)?;
+            groups.entry(route).or_insert_with(Vec::new).push(item);
+        }
+        let jobs = groups
+            .into_iter()
+            .map(|(route, items)| (vec![route], items))
+            .collect();
+        let apply = Arc::new(apply);
+        let callback = apply.clone();
+        let pending = self
+            .run_region_groups(jobs, move |world, _, groups| {
+                for group in groups {
+                    callback(world, group);
+                }
+                Ok(Vec::new())
+            })
+            .await?;
+        if !pending.is_empty() {
+            self.run_shared_gameplay(move |world| {
+                apply(&world, pending.into_iter().flatten().collect());
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn run_region_batches<T, F, P>(
         self: &Arc<Self>,
         items: impl IntoIterator<Item = T>,
@@ -616,17 +795,13 @@ impl World {
         job.retain_mut(|(route, items)| {
             // A failed callback must not discard the other regions in this job.
             let attempt = catch_unwind(AssertUnwindSafe(|| {
-                let owner = self.regions().owner(*route)?;
-                let Some(session) = owner.begin(*route).now_or_never() else {
-                    return Ok(true);
-                };
-                let session = session?;
-                owner.invoke(&session.context(), || {
+                let scheduler = self.regions().scheduler(*route)?;
+                let ran = scheduler.owner().try_run(|_| {
                     for item in items.drain(..) {
                         work(self, item);
                     }
                 })?;
-                Ok(false)
+                Ok(ran.is_none())
             }))
             .unwrap_or_else(|_| Err(SchedulerError::Backend("CPU job panicked".into())));
             match attempt {
@@ -640,7 +815,7 @@ impl World {
         (job, result)
     }
 
-    async fn collect_region_batches<T, P>(
+    pub(super) async fn collect_region_batches<T, P>(
         &self,
         items: impl IntoIterator<Item = T>,
         chunk: P,
@@ -762,8 +937,11 @@ impl RegionAccessError {
     }
 }
 
-/// Runs world work while the relevant region is locked for the calling operation.
-/// Callers receive owned results, so references to live state cannot outlast that access.
+/// Schedules access to a world by block position.
+///
+/// Obtain a handle from [`World::handle`]. Each call to [`Self::run_at`]
+/// looks up the region again because loading or unloading chunks can
+/// change region boundaries between calls.
 #[derive(Clone)]
 pub struct WorldHandle {
     world: Arc<World>,
@@ -774,37 +952,35 @@ impl WorldHandle {
         Self { world }
     }
 
-    /// Locks the region containing a loaded position, then runs synchronous gameplay.
+    /// Runs a synchronous callback in the region containing `position`.
     ///
-    /// Waiting does not occupy a simulation worker. Plugin callbacks run as part of the
+    /// Waiting for the region leaves the simulation workers free. Once the
+    /// callback starts, it keeps the region locked until it returns, even if
+    /// the caller stops waiting for the result.
     ///
-    /// same operation. Cancelling the caller does not release the region until the closure
-    /// finishes. The closure must not await, and this method does not load chunks.
+    /// This does not load chunks. If no region covers the position, the call
+    /// returns [`RegionAccessError::Unavailable`] without running the callback.
     pub async fn run_at<T, F>(&self, position: BlockPos, work: F) -> Result<T, RegionAccessError>
     where
         T: Send + 'static,
         F: FnOnce(&RegionWorld) -> Result<T, RegionAccessError> + Send + 'static,
     {
         let chunk = position.chunk_and_chunk_relative_position().0;
-        let route =
+        let scheduler =
             self.world
                 .regions()
-                .region_at(chunk)
+                .scheduler_at(chunk)
                 .ok_or(RegionAccessError::Unavailable {
                     x: chunk.x,
                     z: chunk.y,
                 })?;
-        let owner = self.world.regions().owner(route)?;
         let world = self.world.clone();
-        let invocation_owner = owner.clone();
-        owner
-            .run(route, move |context| async move {
+        scheduler
+            .run_sync(0, move |context| {
                 let operation = || {
-                    invocation_owner.invoke(&context, || {
-                        work(&RegionWorld {
-                            world,
-                            context: context.clone(),
-                        })
+                    work(&RegionWorld {
+                        world,
+                        context: context.clone(),
                     })
                 };
                 if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
@@ -819,11 +995,11 @@ impl WorldHandle {
     }
 }
 
-/// Access to a region while it is locked for the calling operation.
+/// Provides block access within the region selected by [`WorldHandle::run_at`].
 ///
-/// Methods return owned values and never expose the underlying world or entities.
-/// Position checks reject access outside that region. Effects reaching into neighboring
-/// regions need those regions to be locked separately.
+/// A callback can query several positions in the same region. Access to a
+/// position outside it returns [`RegionAccessError::OutsideRegion`]. Operations
+/// that affect more than one region need to acquire all of them together.
 pub struct RegionWorld {
     world: Arc<World>,
     context: RegionContext,
@@ -843,6 +1019,8 @@ impl RegionWorld {
         Ok(())
     }
 
+    /// Reads the block at `position`. Returns `Ok(None)` for an unloaded chunk
+    /// or a position outside the build limits within this region.
     pub fn block_state(
         &self,
         position: BlockPos,
@@ -853,8 +1031,10 @@ impl RegionWorld {
         })?)
     }
 
-    /// Writes a loaded block, then runs the existing placement and neighbor callbacks.
-    /// Callbacks run outside the state step so plugin calls can re-enter the owner.
+    /// Changes a loaded block and runs the callbacks requested by `flags`.
+    ///
+    /// The write finishes before placement and neighbor callbacks run.
+    /// A plugin can then access the region again as part of the same operation.
     pub fn set_block_state(
         &self,
         position: BlockPos,

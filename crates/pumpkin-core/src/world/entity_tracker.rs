@@ -1,3 +1,29 @@
+//! Keeps each player up to date with the entities they can see.
+//!
+//! A player can walk into range of a stationary mob just as easily as the
+//! mob can walk into range of the player. The tracker checks both kinds of
+//! movement. It checks each moving entity against all players in the batch,
+//! then checks stationary entities against just the players who moved.
+//!
+//! # Pairing an entity with a player
+//!
+//! A pairing starts when the tracker sends the entity's spawn data to a
+//! player. The player's chunk packet must come first, even when the entity
+//! is already close enough to see. While the pairing lasts, the player
+//! receives changes to the entity, such as movement and equipment updates.
+//! When the entity leaves view, the tracker sends a removal.
+//!
+//! # Tracking across regions
+//!
+//! A player can see into several regions. After a move, the tracker also
+//! needs the regions of entities the player used to see, so it can remove
+//! them from the client. The world groups these updates by the regions they
+//! share.
+//!
+//! Even in a region that nobody is watching, the tracker still records
+//! movement and counts ticks between updates. The region can do this work
+//! on its own until a player comes into view.
+
 use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
@@ -30,6 +56,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
+use pumpkin_scheduler::{RegionRoute, RegionScheduler, SchedulerError};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -131,11 +158,17 @@ impl BedrockUpdate {
     }
 }
 
+/// Identifies one pairing. A player can start tracking the same entity again
+/// while packets from an earlier pairing are still waiting to be sent.
 struct TrackingViewer {
     forgotten: AtomicBool,
     player: Arc<Player>,
 }
 
+/// Tracks one entity's viewers and the state used to compute its next update.
+///
+/// Changes in visibility go through [`Self::update_player`] or [`Self::update_players`]
+/// so each new viewer receives the entity's initial state before later changes.
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
@@ -1704,8 +1737,116 @@ impl TrackedEntity {
     }
 }
 
+fn watched_regions(world: &World, player: &Player) -> Vec<RegionRoute> {
+    let view = player.watched_section.load();
+    // Cylindrical includes an extra two chunks along each axis.
+    let distance = i32::from(view.view_distance.get()) + 2;
+    let center = view.center;
+    world.regions().routes_in_area(
+        Vector2::new(
+            center.x.saturating_sub(distance),
+            center.y.saturating_sub(distance),
+        ),
+        Vector2::new(
+            center.x.saturating_add(distance),
+            center.y.saturating_add(distance),
+        ),
+    )
+}
+
+/// A set of players or entities waiting for a visibility update.
+///
+/// The world combines batches that need any of the same regions before
+/// comparing player positions with the entities they might see.
+#[derive(Default)]
+pub(super) struct TrackingBatch {
+    pub(super) players: Vec<Arc<Player>>,
+    pub(super) entities: Vec<Arc<TrackedEntity>>,
+}
+
+impl TrackingBatch {
+    pub(super) fn routes(&self, world: &World) -> Option<Vec<RegionRoute>> {
+        let directory = world.regions();
+        let mut routes = FxHashSet::default();
+        for player in &self.players {
+            routes.insert(
+                directory.published_region_for_member(player.get_entity().region_member())?,
+            );
+            routes.extend(watched_regions(world, player));
+        }
+        for tracked in &self.entities {
+            let entity = tracked.entity.get_entity();
+            routes.insert(directory.published_region_for_member(entity.region_member())?);
+            routes.extend(directory.region_at(entity.chunk_pos.load()));
+            for viewer in tracked
+                .seen_by
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+            {
+                routes.insert(
+                    directory
+                        .published_region_for_member(viewer.player.get_entity().region_member())?,
+                );
+            }
+        }
+        Some(routes.into_iter().collect())
+    }
+
+    pub(super) fn apply(world: &World, batches: Vec<Self>) {
+        let mut players = Vec::new();
+        let mut entities = Vec::new();
+        for batch in batches {
+            players.extend(batch.players);
+            entities.extend(batch.entities);
+        }
+        for player in &players {
+            player.send_velocity_changes();
+        }
+        EntityTracker::update_tracked(world, &entities, &players);
+    }
+}
+
+/// Groups tracked entities by the region responsible for their updates.
+/// Viewers can change between ticks, so check them again before updating
+/// this group on its own.
+pub(super) struct TrackingRegion {
+    pub(super) scheduler: Arc<RegionScheduler<()>>,
+    pub(super) entities: Vec<Arc<TrackedEntity>>,
+}
+
+impl TrackingRegion {
+    pub(super) fn unwatched(&self) -> bool {
+        self.entities.iter().all(|tracked| {
+            !tracked.retired.load(Relaxed)
+                && tracked.entity.get_player().is_none()
+                && !tracked.has_viewers()
+        })
+    }
+
+    pub(super) fn update_unwatched(&self, world: &World) {
+        for tracked in &self.entities {
+            let pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+            tracked.last_section_pos.store(pos);
+            tracked.pos_dirty.swap(false, Relaxed);
+            tracked.send_changes(world);
+        }
+    }
+}
+
+pub(super) struct TrackingGroups {
+    pub(super) revision: u64,
+    pub(super) regions: Vec<TrackingRegion>,
+}
+
+/// Maintains a world's tracked entities and their pairings with players.
+///
+/// The tracker rebuilds its regional lists when entities enter or leave
+/// the world or change regions. If only the viewers change, it can reuse
+/// the same lists.
 pub struct EntityTracker {
-    pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    groups: Mutex<Option<Arc<TrackingGroups>>>,
+    entity_map: DashMap<i32, Arc<TrackedEntity>>,
 }
 
 impl Default for EntityTracker {
@@ -1718,6 +1859,7 @@ impl EntityTracker {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            groups: Mutex::default(),
             entity_map: DashMap::new(),
         }
     }
@@ -1780,6 +1922,7 @@ impl EntityTracker {
             track_deltas,
         ));
         self.entity_map.insert(entity_id, tracked.clone());
+        self.invalidate_groups();
 
         let players = world.players.load();
         tracked.update_players(players.as_ref(), world);
@@ -1796,6 +1939,7 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+            self.invalidate_groups();
             tracked.broadcast_removed(world);
         }
         self.add_entity(entity, world);
@@ -1841,6 +1985,7 @@ impl EntityTracker {
         }
 
         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+            self.invalidate_groups();
             tracked.broadcast_removed(world);
         }
     }
@@ -1861,9 +2006,128 @@ impl EntityTracker {
         }
     }
 
+    fn invalidate_groups(&self) {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Returns `None` if an entity has no published region or the region map
+    /// changes while the tracker is building the lists.
+    pub(super) fn tracking_groups(&self, world: &World) -> Option<Arc<TrackingGroups>> {
+        let mut cache = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let directory = world.regions();
+        let revision = directory.revision();
+        if let Some(groups) = &*cache
+            && groups.revision == revision
+        {
+            return Some(groups.clone());
+        }
+        let mut groups = FxHashMap::default();
+        for entry in &self.entity_map {
+            let member = entry.entity.get_entity().region_member();
+            let route = directory.published_region_for_member(member)?;
+            groups
+                .entry(route)
+                .or_insert_with(Vec::new)
+                .push(entry.value().clone());
+        }
+        let regions = groups
+            .into_iter()
+            .map(|(route, entities)| {
+                Some(TrackingRegion {
+                    scheduler: directory.scheduler(route).ok()?,
+                    entities,
+                })
+            })
+            .collect::<Option<_>>()?;
+        if revision != directory.revision() {
+            return None;
+        }
+        let groups = Arc::new(TrackingGroups { revision, regions });
+        *cache = Some(groups.clone());
+        Some(groups)
+    }
+
+    /// Updates regions with no viewers and returns the batches still waiting
+    /// for a region or a visibility check.
+    ///
+    /// `Ok(None)` means the tracker could not group the entities. No updates
+    /// have run, so the caller can process the whole list together.
+    pub(super) fn update_regions(
+        &self,
+        world: &World,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) -> Result<Option<Vec<TrackingBatch>>, SchedulerError> {
+        let Some(groups) = self.tracking_groups(world) else {
+            return Ok(None);
+        };
+        let players = world.ticking_players(deferred);
+        let watched: FxHashSet<_> = players
+            .iter()
+            .flat_map(|player| watched_regions(world, player))
+            .collect();
+        let pending: Vec<_> = groups
+            .regions
+            .par_iter()
+            .map(|region| {
+                if deferred.contains(region.scheduler.route()) {
+                    return Ok(None);
+                }
+                if watched.contains(&region.scheduler.route()) {
+                    return Ok(Some(region));
+                }
+                let done = region.scheduler.owner().try_run(|_| {
+                    if groups.revision != world.regions().revision() || !region.unwatched() {
+                        return false;
+                    }
+                    region.update_unwatched(world);
+                    true
+                });
+                match done {
+                    Ok(Some(true)) => Ok(None),
+                    Ok(_) | Err(SchedulerError::Stopped) => Ok(Some(region)),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let mut batches = Vec::new();
+        for region in pending.into_iter().flatten() {
+            batches.push(TrackingBatch {
+                players: Vec::new(),
+                entities: region.entities.clone(),
+            });
+        }
+        batches.extend(players.iter().map(|player| TrackingBatch {
+            players: vec![player.clone()],
+            entities: Vec::new(),
+        }));
+        Ok(Some(batches))
+    }
+
     pub fn update_all(&self, world: &World) {
+        self.update_all_except(world, &pumpkin_world::region::DeferredRegions::default());
+    }
+
+    pub(super) fn update_all_except(
+        &self,
+        world: &World,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) {
+        Self::update_tracked(
+            world,
+            &self.tracking_snapshot(|tracked| {
+                deferred.is_empty()
+                    || !deferred.contains_chunk(tracked.entity.get_entity().chunk_pos.load())
+            }),
+            &world.players.load(),
+        );
+    }
+
+    fn update_tracked(
+        world: &World,
+        tracked_entities: &[Arc<TrackedEntity>],
+        players: &[Arc<Player>],
+    ) {
         let context = pumpkin_scheduler::RegionContext::current();
-        let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
@@ -1877,8 +2141,6 @@ impl EntityTracker {
                 }
             })
             .collect();
-
-        let tracked_entities = self.tracking_snapshot(|_| true);
 
         let mut entity_moved = vec![false; tracked_entities.len()];
         let update_position = |(tracked, moved_slot): (&Arc<TrackedEntity>, &mut bool)| {
@@ -1900,7 +2162,8 @@ impl EntityTracker {
                 }
             })
         };
-        // Pairing can invoke plugins, so an admitted step stays on its calling worker.
+        // Pairing can invoke plugins. Keep callbacks in the current region
+        // on the same worker so they run in order.
         let moved_player_ids: FxHashSet<i32> = if context.is_some() {
             tracked_entities
                 .iter()
@@ -1988,6 +2251,66 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tracking_retries_only_busy_regions_and_drops_removed_entities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+        let cows = chunks.map(|chunk| {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(f64::from(chunk.x * 16 + 4), 64.0, 8.0),
+                &EntityType::COW,
+            ));
+            assert!(world.add_entity_silent(cow.clone()));
+            cow
+        });
+        world.level.maintain_regions_for(chunks).await?;
+        let tracker = &world.entity_tracker;
+        let tracked = cows.each_ref().map(|cow| {
+            tracker
+                .get_tracked_entity(cow.get_entity().entity_id)
+                .unwrap()
+        });
+        let owner = world
+            .regions()
+            .owner(world.regions().region_at(chunks[1]).unwrap())?;
+        let held = owner.begin(owner.route()).await?;
+        let pending = tracker
+            .update_regions(&world, &pumpkin_world::region::DeferredRegions::default())?
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 1);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 0);
+        drop(held);
+        owner
+            .try_run(|_| TrackingBatch::apply(&world, pending))?
+            .unwrap();
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 1);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
+        world.remove_entity(cows[1].as_ref());
+        world.maintain_regions().await?;
+        assert!(
+            tracker
+                .update_regions(&world, &pumpkin_world::region::DeferredRegions::default())?
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(tracked[0].tick_count.load(Relaxed), 2);
+        assert_eq!(tracked[1].tick_count.load(Relaxed), 1);
+        server.shutdown().await;
         Ok(())
     }
 

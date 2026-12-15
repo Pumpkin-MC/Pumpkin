@@ -1,3 +1,14 @@
+//! Tracks which chunks the world should simulate as players move around.
+//!
+//! A player's simulation distance defines a square of chunks around them.
+//! Moving one chunk east adds a strip along the eastern edge and removes
+//! one along the western edge. Chunks in the overlap keep ticking without
+//! going through activation again.
+//!
+//! Each player in range contributes one to the chunk's count. Forcing the
+//! chunk adds one more. This way a player can leave without stopping ticks
+//! in a chunk that another player or a command is keeping active.
+
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
@@ -8,12 +19,17 @@ pub(super) struct ActivePlayerArea {
     pub simulation_distance: i32,
 }
 
+/// Maintains the counts behind the world's active chunks.
+///
+/// A chunk can enter simulation distance before it finishes loading.
+/// The world uses `loaded_active_chunks` to tell when it can start
+/// processing the chunk's contents.
 #[derive(Default)]
 pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
-    forced_chunks: FxHashSet<Vector2<i32>>,
+    pub(super) forced_chunks: FxHashSet<Vector2<i32>>,
 }
 
 impl ActiveChunkTracker {
@@ -70,6 +86,7 @@ impl ActiveChunkTracker {
         }
     }
 
+    /// Appends a chunk to `newly_active` only when its count goes from zero to one.
     pub fn update_player(
         &mut self,
         id: Uuid,

@@ -1,12 +1,22 @@
-//! Check packet targets after decoding and before the handler changes the world.
-//! If a target is outside this turn's regions, keep the filtered packet at the
-//! front of the batch and retry it with the additional regions locked.
+//! Checks that a packet handler has access to the regions its target occupies.
+//!
+//! A plugin can edit a packet before the handler sees it. Once the handler
+//! knows which block, entity or destination the packet refers to, it checks
+//! that the regions locked for the player still cover the target.
+//!
+//! A failed check records the missing region. The handler must return before
+//! changing the world, since the player's turn will try the same packet again.
 
 use pumpkin_scheduler::{RegionContext, RegionRoute};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use super::{Player, Server, World};
 
+/// Collects the additional regions needed to handle one packet.
+///
+/// A successful check only means that no known region is missing. The
+/// handler still has to validate the target. The default value skips
+/// region checks when regional ticking is disabled.
 #[derive(Default)]
 pub struct PacketRegions<'a> {
     current: Option<(&'a World, &'a RegionContext)>,
@@ -55,6 +65,8 @@ impl<'a> PacketRegions<'a> {
         true
     }
 
+    /// An entity's position can change before the region map catches up.
+    /// Until then, an interaction needs both the old and the new region.
     pub(crate) fn entity(&mut self, id: i32) -> bool {
         if let Some((world, _)) = self.current
             && let Some(target) = world.get_entity_by_id(id)

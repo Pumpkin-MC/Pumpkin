@@ -1,5 +1,29 @@
-//! Splits a tick's entities into islands that touch disjoint state. Each island ticks in list
-//! order on its own thread, which gives the same result as ticking the whole list in order.
+//! Groups entities that can affect one another during a tick into islands.
+//!
+//! Two farms can share a region even when the mobs in one farm are well out
+//! of reach of the other. If the farms are independent, the simulation pool
+//! can tick their mobs in parallel. Within each island, entities tick in
+//! their original list order so that a push from one mob can affect the next
+//! mob's movement in the same tick.
+//!
+//! # What connects two entities?
+//!
+//! Distance alone isn't enough. Two mobs might both target the same player,
+//! or one might step on a pressure plate that changes a block the other reads.
+//! Both mobs belong to the same island in either case, even if the shared
+//! target has no turn in the entity list.
+//!
+//! [`EntityReach::of`] describes what one entity can reach. [`resolve`] accounts
+//! for the extra distance an entity might travel after a push. [`partition`]
+//! then joins entities that can interact, directly or through a shared player,
+//! entity or block change. The resulting islands apply only to this tick.
+//!
+//! # When to keep the original order
+//!
+//! The world keeps the original list order when an effect can reach beyond
+//! the areas the planner checks or a plugin can observe the order of events.
+//! Planning also has a limit on the number of checks. If the planner reaches
+//! that limit, the caller can tick the original list without splitting it.
 
 use std::collections::VecDeque;
 
@@ -22,13 +46,18 @@ use crate::entity::{
     vehicle::minecart::AbstractMinecart, velocity_transfer::PUSH_STRENGTH,
 };
 use crate::plugin::api::events::{
-    block::entity_block_form::EntityBlockFormEvent,
+    block::{block_explode::BlockExplodeEvent, entity_block_form::EntityBlockFormEvent},
     entity::{
-        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        EntityBreedEvent, EntityChangeBlockEvent, EntityDamageByBlockEvent,
+        EntityDamageByEntityEvent, EntityDamageEvent, EntityDeathEvent, EntityDismountEvent,
+        EntityExplodeEvent, EntityMountEvent, EntityPoseChangeEvent, EntityResurrectEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, ExplosionPrimeEvent,
+        FireworkExplodeEvent, PigZombieAngerEvent, PlayerDeathEvent, StriderTemperatureChangeEvent,
     },
-    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
+    vehicle::{
+        vehicle_damage::VehicleDamageEvent, vehicle_enter::VehicleEnterEvent,
+        vehicle_update::VehicleUpdateEvent,
+    },
     world::GenericGameEvent,
 };
 use crate::plugin::server::packet::PacketSentEvent;
@@ -97,6 +126,11 @@ const MIN_PARALLEL_ENTITIES: usize = 16;
 const SERIAL_PROBE_INTERVAL: u8 = 20;
 const PARALLEL_SHARE_DIVISOR: usize = 4;
 
+/// Decides when to try dividing the entity list again.
+///
+/// If most entities end up in one island, repeating the same checks each
+/// tick costs more than it saves. A change in the number of entities lets
+/// the planner try again sooner.
 #[derive(Default)]
 pub(super) struct Schedule {
     entity_count: usize,
@@ -133,13 +167,21 @@ impl Schedule {
     }
 }
 
-/// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
-/// so the tick runs in list order.
-// TODO: more events fire during entity ticks, e.g. the damage and explosion events.
+/// Keep list order when a plugin can observe the order of entity ticks.
 #[must_use]
 pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
     let plugins = &server.plugin_manager;
     plugins.has_handlers::<EntityTargetEvent>()
+        || plugins.has_handlers::<EntityDamageEvent>()
+        || plugins.has_handlers::<EntityDamageByEntityEvent>()
+        || plugins.has_handlers::<EntityDamageByBlockEvent>()
+        || plugins.has_handlers::<EntityDeathEvent>()
+        || plugins.has_handlers::<PlayerDeathEvent>()
+        || plugins.has_handlers::<EntityResurrectEvent>()
+        || plugins.has_handlers::<ExplosionPrimeEvent>()
+        || plugins.has_handlers::<BlockExplodeEvent>()
+        || plugins.has_handlers::<EntityExplodeEvent>()
+        || plugins.has_handlers::<FireworkExplodeEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
@@ -152,11 +194,14 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
+        || plugins.has_handlers::<VehicleDamageEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
+        || plugins.has_handlers::<EntityDismountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
 }
 
-/// What one entity can read or change next tick.
+/// Bounds the space an entity can occupy and the state it can read or change
+/// during one tick. Links also cover interactions outside these bounds.
 #[derive(Clone, Debug)]
 pub struct TickReach {
     /// Space it can occupy during the tick.
@@ -191,7 +236,10 @@ impl TickReach {
     }
 }
 
-/// Reach of an audited entity, as distances from its body.
+/// Describes the movement and interactions an entity's own tick code can cause.
+///
+/// Distances are relative to the entity's body. The planner adds motion
+/// from other entities before checking which interactions can overlap.
 #[derive(Clone, Debug)]
 pub struct AuditedReach {
     pub bounding_box: BoundingBox,
@@ -289,6 +337,10 @@ fn changes_on_contact(block: &Block) -> bool {
         .any(|candidate| candidate.id == block.id)
 }
 
+/// Describes an entity's reach before the planner accounts for other turns.
+///
+/// Use [`Self::of`] to ask the entity for its own bounds. If it cannot provide
+/// them, the planner estimates a wider area from its movement and attributes.
 pub enum EntityReach {
     Audited(AuditedReach),
     Conservative(TickReach),
@@ -302,6 +354,19 @@ pub(crate) enum BlockWriteCheck {
 }
 
 impl EntityReach {
+    /// Estimates which areas a regional turn can touch from its current state.
+    ///
+    /// When a worker checks the entity just before its turn, earlier pushes
+    /// are already part of its velocity. Island planning happens in advance,
+    /// so [`resolve`] has to account for those pushes separately.
+    pub(super) fn regional(self, config: &EntityIslandsConfig) -> Option<TickReach> {
+        let reach = match self {
+            Self::Audited(report) => finish(report, config.knockback_reach.max(PUSH_SLACK)),
+            Self::Conservative(reach) => reach,
+        };
+        (!reach.global).then_some(reach)
+    }
+
     #[must_use]
     pub(crate) fn block_write_check(&self, entity: &dyn EntityBase) -> BlockWriteCheck {
         match self {
@@ -452,11 +517,12 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     links
 }
 
-/// Turns reports into reaches.
+/// Computes the area each entity can reach during its turn.
 ///
-/// Audited bodies grow by the pushes they can receive, and by
-/// `knockback_reach` within reach of an unaudited entity.
-/// Returns `None` when the tick needs serial execution or planning exceeds its budget.
+/// Supply reports in tick order. An earlier entity can push one that has
+/// yet to move. An unaudited entity within range also adds a margin for
+/// knockback. Returns `None` if the list needs to tick in order or the
+/// planner exceeds its limit on the number of checks.
 #[must_use]
 pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Option<Vec<TickReach>> {
     if reports.iter().any(|report| match report {
@@ -510,7 +576,10 @@ pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Optio
     Some(reaches)
 }
 
-/// Removes contact-write fallbacks that no writer can make necessary.
+/// Rules out block changes where contact with a block has no effect.
+///
+/// Another entity could change the block before contact. Keep every
+/// possible chain of writes that starts with a known block change.
 pub(crate) fn prune_block_writes(
     world: &World,
     reaches: &mut [TickReach],
@@ -711,6 +780,7 @@ const fn union(a: &BoundingBox, b: &BoundingBox) -> BoundingBox {
     )
 }
 
+/// Groups of turns that can run in parallel for one tick.
 pub struct Islands {
     /// Node indices in list order.
     pub islands: Vec<Vec<usize>>,
@@ -721,9 +791,12 @@ pub struct Islands {
 /// Island of each entity and player.
 pub type IslandMap = FxHashMap<i32, usize>;
 
-/// Splits `nodes` (ticking entities in list order) into islands. Idle entities and players only
-/// connect islands.
-/// Returns `None` when the tick needs serial execution or planning exceeds its budget.
+/// Splits the ticking entities in `nodes` into islands, preserving list order
+/// within each island.
+///
+/// Players and idle entities can connect two groups, but only indices into
+/// `nodes` appear in the result. A return value of `None` means the caller
+/// must keep the original order for the entire list.
 #[must_use]
 pub fn partition(
     nodes: &[(i32, TickReach)],
