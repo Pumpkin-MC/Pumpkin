@@ -1,3 +1,13 @@
+//! Drives the ready queue for a single execution domain.
+//!
+//! Each new task gets a place in the queue and a waker that puts it back on
+//! the queue when it can make progress. A task may wake itself before its poll
+//! returns. The queue records that wakeup but never queues the same task twice.
+//!
+//! The driver takes a future out of the queue before polling it. This leaves
+//! the queue unlocked while application code runs, so the task can submit a
+//! child and wait for it on the same scheduler.
+
 use std::{
     any::Any,
     collections::{HashMap, VecDeque},
@@ -82,25 +92,21 @@ impl ArcWake for TaskSignal {
     }
 }
 
-/// A bounded queue of global tasks, polled by an executor supplied by the application.
+/// A bounded queue for asynchronous tasks shared by the server.
 ///
-/// Tasks and wakeups are added to a FIFO queue. Each poll advances one task. If a task
+/// The driver polls ready tasks in FIFO order. If a task waits for a result,
+/// other tasks can run to completion before it resumes. Recheck any assumptions
+/// about shared state after an await.
 ///
-/// returns `Pending`, the scheduler can poll another task until the first is woken. Duplicate
-/// wakeups are combined, including wakeups during a poll. Child tasks share the queue and its
-/// capacity with their parents, so a parent waiting for a child does not block it.
+/// # Capacity and shutdown
 ///
-/// Tasks can interleave, including unrelated call chains. Recheck state after each await and
+/// Each task holds a slot until it finishes, including time spent waiting for
+/// a child. A full queue rejects new requests with [`SchedulerError::QueueFull`]
+/// even when the caller is already running on this scheduler.
 ///
-/// do not hold domain locks or borrows across it. Run CPU-heavy work on the application's CPU
-/// executor. Turn budgets yield between polls and report slow polls, but cannot interrupt a poll
-/// that is already running.
-///
-/// Capacity counts ready, running, and pending tasks. A full queue rejects new tasks immediately,
-///
-/// including child tasks, so callers must handle the error. The injected executor controls the
-/// driver's lifetime. Dropping it fails pending handles and stops new tasks; the queue does not
-/// drain gracefully.
+/// The [`TaskExecutor`] owns the driver. Dropping the driver or calling
+/// [`stop`](Self::stop) closes the queue and discards outstanding work.
+/// Await the handles of tasks that must finish before shutdown.
 #[derive(Clone)]
 pub struct GlobalScheduler {
     shared: Arc<Shared>,
@@ -142,8 +148,11 @@ impl GlobalScheduler {
         Ok(Self { shared })
     }
 
-    /// Stops accepting tasks and drops outstanding work between polls.
-    /// A poll already running may finish; application state needs its own shutdown gate.
+    /// Closes the queue and drops tasks waiting for another poll.
+    ///
+    /// A poll already in progress can still finish. Callers that need to
+    /// prevent further changes during shutdown must check the application
+    /// state before applying a result.
     pub fn stop(&self) {
         let tasks = {
             let mut queue = self.shared.lock();
@@ -155,6 +164,11 @@ impl GlobalScheduler {
         self.shared.wake.wake();
     }
 
+    /// Queues a task and returns a handle to its result.
+    ///
+    /// Submission checks the domain, parent and available capacity without
+    /// waiting for a slot. Errors from the task itself reach the caller
+    /// through the handle.
     pub fn submit<T: Send + 'static>(
         &self,
         request: TaskRequest<T>,
@@ -172,15 +186,13 @@ impl GlobalScheduler {
         let context = {
             let mut queue = self.shared.lock();
             if queue.state != SchedulerState::Accepting {
-                return Err(SchedulerError::Stopped); // Check if scheduler is accepting work
+                return Err(SchedulerError::Stopped);
             }
             if let Some(parent) = &parent {
                 if !Arc::ptr_eq(&parent.owner, &self.shared.owner) {
-                    // Check if the task runs in the same domain as the parent
                     return Err(SchedulerError::ForeignContext);
                 }
                 if !queue.tasks.contains_key(&parent.id) {
-                    // Ensure active parent, or it cannot schedule
                     return Err(SchedulerError::InactiveParent { task: parent.id });
                 }
             }
@@ -201,7 +213,7 @@ impl GlobalScheduler {
             };
             let task_context = context.clone();
             let future = Box::pin(async move {
-                // Include the factory in the unwind boundary, not just its future
+                // The factory can panic before it returns a future.
                 let output = AssertUnwindSafe(async move { work(task_context).await })
                     .catch_unwind()
                     .await
@@ -312,7 +324,7 @@ impl Future for Driver {
                 }
                 if result.is_ready() {
                     if queue.tasks.remove(&id).is_some_and(|entry| entry.queued) {
-                        // A future may wake itself and then complete on the same poll
+                        // A future can wake itself and complete in the same poll.
                         queue.ready.retain(|queued| *queued != id);
                     }
                 } else if let Some(entry) = queue.tasks.get_mut(&id) {
@@ -347,7 +359,7 @@ impl Drop for Driver {
             queue.running = None;
             std::mem::take(&mut queue.tasks)
         };
-        // Future destructors and result wakeups must run without the queue lock
+        // Dropping a future can wake a task that needs the queue lock.
         drop(tasks);
     }
 }

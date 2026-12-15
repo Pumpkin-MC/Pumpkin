@@ -1,14 +1,28 @@
-//! Queues async tasks and coordinates access to region state.
+//! Schedules asynchronous tasks, coordinates access to regions and runs CPU work for the server.
 //!
-//! `GlobalScheduler` and `WorldScheduler` poll one task at a time. When a task awaits,
-//! another task can run, so the queue alone does not give a task exclusive access to game state.
-//! `RegionOwner` keeps a region available to one operation and its callbacks until they
-//! finish, including time spent awaiting. The operation can resume on another worker.
+//! A world can tick two distant groups of chunks at the same time. If a player in one group
+//! interacts with an entity in the other, the operation needs access to both. The world
+//! decides which regions are involved. The scheduler keeps them reserved for the operation
+//! and its callbacks, even when the work resumes on another thread.
 //!
-//! `CpuExecutor` runs synchronous jobs on separate simulation and background pools.
-//! This keeps generation and compilation from filling the simulation pool. Callers
-//! must still lock the regions they access and limit the memory held by queued jobs.
-//! Entity and External domains are defined, but their routing is not implemented here.
+//! # Choosing where to run work
+//!
+//! Use a [`GlobalScheduler`] for server-wide tasks and a [`WorldScheduler`] for changes
+//! shared by one world. Each queue polls one task at a time. When a task suspends, another
+//! can run before it resumes. For example, a generator update prepared in the background
+//! must still check that the world is loaded and the configuration has not changed.
+//!
+//! For gameplay, use the region's [`RegionOwner`] directly. An operation confined to one
+//! region can start with [`RegionOwner::try_run`]. If the region is busy, the worker can
+//! move on to another region while the caller waits asynchronously. Operations that need
+//! several regions can reserve them together with [`RegionOwner::run_group`].
+//!
+//! # CPU workers
+//!
+//! A [`TaskExecutor`] drives the task queues. Keep each poll short so other tasks get a
+//! turn. Send CPU-intensive work such as chunk generation to a [`CpuExecutor`]. When a
+//! job needs live region state, [`RegionOwner::run_on`] keeps the region reserved until
+//! the worker finishes, even if the caller stops waiting for the result.
 
 mod backend;
 mod cpu;

@@ -1,3 +1,21 @@
+//! Runs simulation and background jobs on separate Rayon pools.
+//!
+//! A simulation worker may need a chunk before it can finish a tick. If all
+//! workers waited for chunks on the same pool that generates them, no worker
+//! would be available to finish generation. The background pool lets those
+//! jobs make progress even while the simulation pool is busy.
+//!
+//! # Sharing CPU time
+//!
+//! A simulation job may divide its work among all simulation workers. While
+//! such a job is running, the dispatcher limits how many new background jobs
+//! can start. If the only simulation jobs use one worker each, background work
+//! can use the remaining capacity. Jobs already running finish normally.
+//!
+//! Generation and compilation leave room for compute jobs such as packet
+//! compression. Only one compilation runs at a time, so a queue of modules
+//! waiting to compile cannot occupy every generation worker.
+
 use std::{
     collections::VecDeque,
     num::NonZeroUsize,
@@ -10,10 +28,11 @@ use crate::{RegionContext, SchedulerError};
 
 const MIN_BACKGROUND_WORKERS: usize = 2;
 
-/// Selects a CPU work queue.
+/// Selects a job queue and the worker pool that serves it.
 ///
-/// Background work uses CPU capacity left by simulation jobs. Generation leaves one
-/// background slot for other work; compilation runs one job at a time.
+/// [`Simulation`](Self::Simulation) has a dedicated pool. The other classes
+/// share a background pool with separate queues so a large batch of chunks
+/// does not put every packet compression job at the end of the batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CpuWorkClass {
     /// Synchronous gameplay that contributes to a server tick.
@@ -165,17 +184,21 @@ impl Drop for RunningJobGuard {
 
 static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new();
 
-/// Runs synchronous jobs on the CPU worker pools.
+/// Submits synchronous jobs to the shared Rayon pools.
 ///
-/// Simulation jobs reserve the full simulation pool by default because they can
-/// start more Rayon jobs. Use `run_single_threaded` when one worker is enough so
-/// generation can use the remaining capacity. Background jobs already running
-/// finish normally. One slot stays available for compute work.
+/// Choose a [`CpuWorkClass`] with [`shared`](Self::shared). A simulation job
+/// submitted with [`run`](Self::run) can use the entire simulation pool. For
+/// work such as draining a lighting queue on one worker, use
+/// [`run_single_threaded`](Self::run_single_threaded) so generation can use
+/// the remaining CPU time.
 ///
-/// Limits apply to running jobs; queued jobs still hold their input data in memory.
+/// # Region access and cancellation
 ///
-/// Callers must limit that memory use and keep any required region locks until the job
-/// finishes. Copying a region context to a worker does not acquire or keep those locks.
+/// Queued jobs retain their inputs. The caller must bound the memory they hold.
+/// A job inherits the caller's [`RegionContext`], but copying the context does
+/// not keep a region reserved. A job that accesses live state must keep its
+/// reservation until the worker finishes, even if the caller is cancelled.
+/// Use [`RegionOwner::run_on`](crate::RegionOwner::run_on) for that case.
 #[derive(Clone)]
 pub struct CpuExecutor {
     pools: Arc<WorkerPools>,
@@ -198,8 +221,7 @@ impl CpuExecutor {
     }
 
     fn build(threads: usize) -> Result<Arc<WorkerPools>, rayon::ThreadPoolBuildError> {
-        // Simulation can wait synchronously for background results. Separate pools keep
-        // those results runnable; their shared CPU budget shrinks as simulation starts.
+        // Even the smallest pool needs room for generation and a compute job.
         let background_reserve = (threads / 3).max(MIN_BACKGROUND_WORKERS);
         let simulation_threads = threads.saturating_sub(background_reserve).max(1);
         let background_threads = simulation_threads + background_reserve;
@@ -258,8 +280,10 @@ impl CpuExecutor {
         pool.spawn_broadcast(move |_| RegionContext::with_optional(None, &job));
     }
 
-    /// Waits for a queued CPU job without occupying the async caller's worker.
-    /// Dropping this future discards the result; it does not cancel a queued or running job.
+    /// Queues a job and waits for its result without blocking the calling worker.
+    ///
+    /// Once the job is queued, dropping the future discards the result. The
+    /// worker still runs the job to completion.
     pub async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce() -> T + Send + 'static,
@@ -298,8 +322,14 @@ impl CpuExecutor {
         receive.await.map_err(|_| SchedulerError::Stopped)?
     }
 
-    /// Runs a synchronous simulation entry point on the simulation workers.
-    /// It must not be called by a background job waiting for simulation work.
+    /// Runs a job on the simulation pool and blocks the caller until it returns.
+    ///
+    /// A background worker must not wait here if the simulation can in turn
+    /// depend on that worker's result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an executor other than [`CpuWorkClass::Simulation`].
     pub fn install<T: Send>(&self, job: impl FnOnce() -> T + Send) -> T {
         assert_eq!(self.class, CpuWorkClass::Simulation);
         let region = RegionContext::current();

@@ -1,3 +1,8 @@
+//! Identifies the scope of a task independently of the thread that runs it.
+//!
+//! Each world and region has its own identifier. A scheduler checks the domain
+//! on submission so a request cannot enter another world's or region's queue.
+
 macro_rules! domain_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -22,40 +27,29 @@ domain_id!(RegionDomainId);
 domain_id!(EntityDomainId);
 domain_id!(ExternalDomainId);
 
-/// Selects the scheduler responsible for a task.
+/// Identifies the queue a task is intended for.
 ///
-/// Each domain polls one task at a time. If a task waits for a result, another task can run,
-/// so completion order can differ from queue order.
-///
-/// Pass owned inputs when sending work to another domain and return an owned result. Do not
-///
-/// carry borrowed game state or lock guards across the await. This scheduler routes Global,
-/// World, and Region tasks; callers must route Entity and External tasks.
+/// The caller selects a scheduler and submits a request for its domain. A matching
+/// domain lets the scheduler accept the request. Access to live region state
+/// still requires the current [`RegionRoute`](crate::RegionRoute) and its owner.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ExecutionDomain {
-    /// Queues server-wide lifecycle and registry work.
-    /// Gameplay still needs the locks for the regions it accesses.
+    /// Server-wide work, such as a change to a shared registry.
     Global,
 
-    /// Queues world lifecycle work and shared settings such as weather and time.
-    /// This queue does not lock gameplay regions for the task.
+    /// Changes shared by one world, such as installing a new generator.
     World(WorldDomainId),
 
-    /// Queues work for one world region.
-    ///
-    /// Keep the region locked while chunk ticks, block entities, scheduled block work,
-    /// spawning, or events for that region run. Unrelated regions can run in parallel when
-    /// their interactions do not overlap.
+    /// Work for one region. A region can contain many chunks, players and entities.
     Region(RegionDomainId),
 
-    /// Identifies work for a player or entity that can move between regions. Callers must
+    /// Work that follows a player or entity between regions.
     ///
-    /// route each operation through the entity's current region. Teleports, dimension changes,
-    /// mounting, spawning, and despawning must update or clear the old region assignment before
-    /// more work runs.
+    /// The caller resolves the current region before dispatch. A teleport can
+    /// change that choice while a request waits. This crate has no entity queue.
     Entity(EntityDomainId),
 
-    /// Identifies work from an external integration or completion source. Callers must route
-    /// this work themselves. Use Tokio for socket, filesystem, and other asynchronous I/O.
+    /// Work routed by an external integration, such as a network service.
+    /// The integration supplies its own executor.
     External(ExternalDomainId),
 }

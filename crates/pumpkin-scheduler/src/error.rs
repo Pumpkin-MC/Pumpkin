@@ -1,7 +1,15 @@
+//! Failures reported when submitting tasks or accessing region state.
+//!
+//! A stale route means the caller needs to look up the region again. A stale
+//! revision means the state has changed since the caller prepared its result.
+//! In that case, resolving the same route again would still leave the result
+//! out of date.
+
 use thiserror::Error;
 
 use crate::{ExecutionDomain, RegionDomainId, SchedulerTaskId};
 
+/// An error returned by a task queue, a region owner or a CPU executor.
 #[derive(Debug, Error)]
 pub enum SchedulerError {
     #[error("region group has no owners")]
