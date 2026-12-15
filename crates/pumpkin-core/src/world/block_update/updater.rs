@@ -1,4 +1,10 @@
-use std::cell::RefCell;
+//! The update queue, vanilla `CollectingNeighborUpdater`.
+//!
+//! Updates queued while one runs go before its older siblings (depth first). The stacks live
+//! per thread and keep their capacity, so a cascade doesn't allocate once warm. Entries name
+//! their world by slot instead of holding an `Arc` each.
+
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
@@ -6,10 +12,13 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 use tracing::error;
 
-use super::World;
+use crate::world::World;
 
 /// Default limit for Vanilla for updating neighbors
 const MAX_CHAINED_UPDATES: usize = 1_000_000;
+
+/// Vanilla `Block.UPDATE_LIMIT`: how deep shape updates may cause further shape updates.
+pub const SHAPE_UPDATE_LIMIT: u16 = 512;
 
 #[derive(Clone, Copy)]
 enum UpdateKind {
@@ -25,6 +34,7 @@ enum UpdateKind {
         neighbor_position: BlockPos,
         neighbor_state_id: BlockStateId,
         flags: BlockFlags,
+        update_limit: u16,
     },
 }
 
@@ -36,31 +46,61 @@ impl UpdateKind {
     }
 }
 
-struct QueuedUpdate<W> {
-    world: W,
+/// Identity of the world an update belongs to.
+trait SameWorld {
+    fn same_world(&self, other: &Self) -> bool;
+}
+
+impl SameWorld for Arc<World> {
+    fn same_world(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self, other)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct QueuedUpdate {
+    /// Index into `UpdateStack::worlds`; 0 is the world that started the cascade.
+    world: u16,
     kind: UpdateKind,
 }
 
 struct UpdateStack<W> {
-    remaining: Vec<QueuedUpdate<W>>,
-    staged: Vec<QueuedUpdate<W>>,
+    worlds: Vec<W>,
+    remaining: Vec<QueuedUpdate>,
+    staged: Vec<QueuedUpdate>,
     submitted: usize,
     limit: usize,
     gave_up: bool,
+    running: bool,
 }
 
-impl<W: Clone> UpdateStack<W> {
+impl<W: Clone + SameWorld> UpdateStack<W> {
     const fn new(limit: usize) -> Self {
         Self {
+            worlds: Vec::new(),
             remaining: Vec::new(),
             staged: Vec::new(),
             submitted: 0,
             limit,
             gave_up: false,
+            running: false,
         }
     }
 
+    fn world_slot(&mut self, world: &W) -> u16 {
+        let slot = self
+            .worlds
+            .iter()
+            .position(|known| known.same_world(world))
+            .unwrap_or_else(|| {
+                self.worlds.push(world.clone());
+                self.worlds.len() - 1
+            });
+        u16::try_from(slot).unwrap_or(u16::MAX)
+    }
+
     fn stage(&mut self, world: &W, kinds: impl Iterator<Item = UpdateKind>) {
+        let world = self.world_slot(world);
         for kind in kinds {
             if self.submitted >= self.limit {
                 if !self.gave_up {
@@ -74,10 +114,7 @@ impl<W: Clone> UpdateStack<W> {
                 return;
             }
             self.submitted += 1;
-            self.staged.push(QueuedUpdate {
-                world: world.clone(),
-                kind,
-            });
+            self.staged.push(QueuedUpdate { world, kind });
         }
     }
 
@@ -85,20 +122,40 @@ impl<W: Clone> UpdateStack<W> {
         // pass in newly submitted updates to be run before older siblings
         self.remaining.extend(self.staged.drain(..).rev());
     }
+
+    /// Ends the cascade but keeps the buffers.
+    fn reset(&mut self) {
+        self.worlds.clear();
+        self.remaining.clear();
+        self.staged.clear();
+        self.submitted = 0;
+        self.gave_up = false;
+        self.running = false;
+    }
 }
 
 // allow each Rayon worker to drain its cascade
 thread_local! {
-    static PENDING_UPDATES: RefCell<Option<UpdateStack<Arc<World>>>> =
-        const { RefCell::new(None) };
+    static PENDING_UPDATES: RefCell<UpdateStack<Arc<World>>> =
+        const { RefCell::new(UpdateStack::new(MAX_CHAINED_UPDATES)) };
+    /// Shape update limit of the update running on this thread.
+    static SHAPE_LIMIT: Cell<u16> = const { Cell::new(SHAPE_UPDATE_LIMIT) };
 }
 
 struct CascadeGuard;
 
 impl Drop for CascadeGuard {
     fn drop(&mut self) {
-        drop(PENDING_UPDATES.try_with(|pending| pending.borrow_mut().take()));
+        // Thread locals may already be gone while the thread exits.
+        if let Ok(()) = PENDING_UPDATES.try_with(|pending| pending.borrow_mut().reset()) {
+            SHAPE_LIMIT.set(SHAPE_UPDATE_LIMIT);
+        }
     }
+}
+
+/// Shape update limit of the block set running now; 0 means no further shape updates.
+pub(super) fn shape_limit() -> u16 {
+    SHAPE_LIMIT.get()
 }
 
 pub(super) fn update_neighbors_at(
@@ -152,58 +209,45 @@ pub(super) fn update_shape(
             neighbor_position,
             neighbor_state_id,
             flags,
+            update_limit: shape_limit().saturating_sub(1),
         }),
     );
 }
 
-fn cascade_in_progress() -> bool {
-    PENDING_UPDATES.with(|pending| pending.borrow().is_some())
-}
-
 fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
-    if cascade_in_progress() {
-        PENDING_UPDATES.with(|pending| {
-            if let Some(stack) = pending.borrow_mut().as_mut() {
-                stack.stage(world, updates);
-            }
-        });
-        return;
-    }
-
-    let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-    stack.stage(world, updates);
-    stack.promote_staged();
-
-    PENDING_UPDATES.with(|pending| {
-        *pending.borrow_mut() = Some(stack);
+    let start = PENDING_UPDATES.with(|pending| {
+        let mut stack = pending.borrow_mut();
+        stack.stage(world, updates);
+        if stack.running {
+            return false;
+        }
+        stack.running = true;
+        stack.promote_staged();
+        true
     });
-
-    let _guard = CascadeGuard;
-    run_cascade();
-}
-
-fn run_cascade() {
-    while let Some(update) = pop_update() {
-        execute(update);
-        PENDING_UPDATES.with(|pending| {
-            if let Some(stack) = pending.borrow_mut().as_mut() {
-                stack.promote_staged();
-            }
-        });
+    if start {
+        let _guard = CascadeGuard;
+        run_cascade(world);
     }
 }
 
-fn pop_update() -> Option<QueuedUpdate<Arc<World>>> {
-    PENDING_UPDATES.with(|pending| {
-        pending
-            .borrow_mut()
-            .as_mut()
-            .and_then(|stack| stack.remaining.pop())
-    })
+fn run_cascade(root: &Arc<World>) {
+    while let Some(update) = PENDING_UPDATES.with(|pending| pending.borrow_mut().remaining.pop()) {
+        if update.world == 0 {
+            execute(root, update.kind);
+        } else {
+            // Another dimension; rare, so clone its handle for the call.
+            let world = PENDING_UPDATES
+                .with(|pending| pending.borrow().worlds.get(usize::from(update.world)).cloned());
+            if let Some(world) = world {
+                execute(&world, update.kind);
+            }
+        }
+        PENDING_UPDATES.with(|pending| pending.borrow_mut().promote_staged());
+    }
 }
 
-fn execute(update: QueuedUpdate<Arc<World>>) {
-    let QueuedUpdate { world, kind } = update;
+fn execute(world: &Arc<World>, kind: UpdateKind) {
     match kind {
         UpdateKind::Neighbor {
             position,
@@ -224,7 +268,9 @@ fn execute(update: QueuedUpdate<Arc<World>>) {
             neighbor_position,
             neighbor_state_id,
             flags,
+            update_limit,
         } => {
+            let outer = SHAPE_LIMIT.replace(update_limit);
             world.execute_shape_update(
                 &position,
                 direction,
@@ -232,6 +278,7 @@ fn execute(update: QueuedUpdate<Arc<World>>) {
                 neighbor_state_id,
                 flags,
             );
+            SHAPE_LIMIT.set(outer);
         }
     }
 }
@@ -239,8 +286,8 @@ fn execute(update: QueuedUpdate<Arc<World>>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CascadeGuard, MAX_CHAINED_UPDATES, PENDING_UPDATES, UpdateKind, UpdateStack,
-        cascade_in_progress,
+        CascadeGuard, MAX_CHAINED_UPDATES, PENDING_UPDATES, SHAPE_LIMIT, SHAPE_UPDATE_LIMIT,
+        SameWorld, UpdateKind, UpdateStack,
     };
     use pumpkin_data::{BlockDirection, BlockId};
     use pumpkin_util::math::position::BlockPos;
@@ -249,6 +296,12 @@ mod tests {
 
     const OVERWORLD: &str = "overworld";
     const NETHER: &str = "nether";
+
+    impl SameWorld for &'static str {
+        fn same_world(&self, other: &Self) -> bool {
+            self == other
+        }
+    }
 
     fn neighbor_at(x: i32) -> UpdateKind {
         UpdateKind::Neighbor {
@@ -268,7 +321,11 @@ mod tests {
     }
 
     fn remaining_worlds(stack: &UpdateStack<&'static str>) -> Vec<&'static str> {
-        stack.remaining.iter().map(|update| update.world).collect()
+        stack
+            .remaining
+            .iter()
+            .map(|update| stack.worlds[usize::from(update.world)])
+            .collect()
     }
 
     #[test]
@@ -309,19 +366,22 @@ mod tests {
         stack.stage(&OVERWORLD, [neighbor_at(1), neighbor_at(2)].into_iter());
         stack.promote_staged();
 
-        assert_eq!(
-            stack
-                .remaining
-                .pop()
-                .map(|update| (update.world, update.kind.position().0.x)),
-            Some((OVERWORLD, 1)),
-        );
+        let first = stack.remaining.pop().map(|update| {
+            (
+                stack.worlds[usize::from(update.world)],
+                update.kind.position().0.x,
+            )
+        });
+        assert_eq!(first, Some((OVERWORLD, 1)));
 
         stack.stage(&NETHER, std::iter::once(neighbor_at(10)));
+        stack.stage(&OVERWORLD, std::iter::once(neighbor_at(11)));
         stack.promote_staged();
 
-        assert_eq!(remaining_positions(&stack), vec![2, 10]);
-        assert_eq!(remaining_worlds(&stack), vec![OVERWORLD, NETHER]);
+        assert_eq!(remaining_positions(&stack), vec![2, 11, 10]);
+        assert_eq!(remaining_worlds(&stack), vec![OVERWORLD, OVERWORLD, NETHER]);
+        // One handle per world, not per update.
+        assert_eq!(stack.worlds, vec![OVERWORLD, NETHER]);
     }
 
     #[test]
@@ -339,6 +399,7 @@ mod tests {
                 neighbor_position: BlockPos(Vector3::new(4, 1, 0)),
                 neighbor_state_id: pumpkin_data::BlockStateId::AIR,
                 flags: BlockFlags::NOTIFY_ALL,
+                update_limit: SHAPE_UPDATE_LIMIT,
             }),
         );
         stack.promote_staged();
@@ -348,16 +409,29 @@ mod tests {
     }
 
     #[test]
+    fn reset_keeps_the_buffers() {
+        let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
+        stack.stage(&OVERWORLD, (0..64).map(neighbor_at));
+        stack.promote_staged();
+        stack.running = true;
+        stack.reset();
+
+        assert!(!stack.running);
+        assert!(stack.remaining.is_empty() && stack.worlds.is_empty());
+        assert!(stack.remaining.capacity() >= 64);
+    }
+
+    #[test]
     #[expect(clippy::panic, reason = "Checks that unwinding resets the cascade")]
     fn panic_does_not_leave_a_cascade_running() {
         let result = std::panic::catch_unwind(|| {
-            PENDING_UPDATES.with(|pending| {
-                *pending.borrow_mut() = Some(UpdateStack::new(MAX_CHAINED_UPDATES));
-            });
+            PENDING_UPDATES.with(|pending| pending.borrow_mut().running = true);
+            SHAPE_LIMIT.set(3);
             let _guard = CascadeGuard;
             panic!("block callback panicked");
         });
         assert!(result.is_err());
-        assert!(!cascade_in_progress());
+        assert!(!PENDING_UPDATES.with(|pending| pending.borrow().running));
+        assert_eq!(SHAPE_LIMIT.get(), SHAPE_UPDATE_LIMIT);
     }
 }

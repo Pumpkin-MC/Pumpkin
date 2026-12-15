@@ -38,6 +38,24 @@ impl TickPriority {
     }
 }
 
+impl TickPriority {
+    /// Vanilla `TickPriority.byValue`: out of range values clamp to the ends.
+    #[must_use]
+    pub fn by_value(value: i32) -> Self {
+        Self::try_from(value).unwrap_or(if value < Self::ExtremelyHigh as i32 {
+            Self::ExtremelyHigh
+        } else {
+            Self::ExtremelyLow
+        })
+    }
+}
+
+/// A saved delay `t`; overdue (negative) ticks run right away, longer ones at the cap.
+#[must_use]
+pub fn saved_delay(t: i32) -> u8 {
+    t.clamp(0, MAX_TICK_DELAY as i32 - 1) as u8
+}
+
 #[derive(Debug)]
 pub struct TickPriorityNotFound;
 
@@ -65,29 +83,27 @@ pub struct ScheduledTick<T> {
     pub value: T,
 }
 
+/// A tick due at `trigger_tick`. Ordered like vanilla `ScheduledTick.DRAIN_ORDER`.
 #[derive(Clone)]
 pub struct OrderedTick<T> {
+    pub trigger_tick: i64,
     pub priority: TickPriority,
-    pub sub_tick_order: u64,
+    /// Schedule order; loaded ticks are negative so they run first.
+    pub sub_tick_order: i64,
 
     pub position: BlockPos,
     pub value: T,
 }
 
 impl<T> OrderedTick<T> {
-    pub const fn new(position: BlockPos, value: T) -> Self {
-        Self {
-            priority: TickPriority::Normal,
-            sub_tick_order: 0,
-            position,
-            value,
-        }
+    const fn key(&self) -> (i64, TickPriority, i64) {
+        (self.trigger_tick, self.priority, self.sub_tick_order)
     }
 }
 
 impl<T> PartialEq for OrderedTick<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.priority == other.priority && self.sub_tick_order == other.sub_tick_order
+        self.key() == other.key()
     }
 }
 
@@ -101,9 +117,7 @@ impl<T> PartialOrd for OrderedTick<T> {
 
 impl<T> Ord for OrderedTick<T> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.priority
-            .cmp(&other.priority)
-            .then_with(|| self.sub_tick_order.cmp(&other.sub_tick_order))
+        self.key().cmp(&other.key())
     }
 }
 
@@ -133,8 +147,8 @@ where
         let x = nbt.get_int("x")?;
         let y = nbt.get_int("y")?;
         let z = nbt.get_int("z")?;
-        let delay = nbt.get_int("t")? as u8;
-        let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
+        let delay = saved_delay(nbt.get_int("t")?);
+        let priority = TickPriority::by_value(nbt.get_int("p")?);
         let res_loc_str = nbt.get_string("i")?;
         let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
         let value = T::from_resource_location(&res_loc)?;

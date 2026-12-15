@@ -231,8 +231,8 @@ where
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-    let delay = nbt.get_int("t")? as u8;
-    let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
+    let delay = crate::tick::saved_delay(nbt.get_int("t")?);
+    let priority = TickPriority::by_value(nbt.get_int("p")?);
     let res_loc_str = nbt.get_string("i")?;
     let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
     let value = T::from_resource_location(&res_loc)?;

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     thread,
 };
 use tokio::time::timeout;
@@ -84,6 +84,8 @@ pub struct Level {
 
     /// Counts the number of ticks that have been scheduled for this world
     schedule_tick_counts: AtomicU64,
+    /// Level tick the scheduled ticks count from; advanced by `get_tick_data`.
+    tick_clock: AtomicI64,
 
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
@@ -126,10 +128,22 @@ pub struct Level {
     pub chunk_listener: Arc<ChunkListener>,
 }
 
+/// Ticks due this level tick. Reused between ticks so the buffers keep their capacity.
+#[derive(Default)]
 pub struct TickData {
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
+    scheduled_chunks: Vec<Vector2<i32>>,
+}
+
+impl TickData {
+    pub fn clear(&mut self) {
+        self.block_ticks.clear();
+        self.fluid_ticks.clear();
+        self.random_ticks.clear();
+        self.scheduled_chunks.clear();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -376,6 +390,7 @@ impl Level {
             chunk_saver,
             entity_saver,
             schedule_tick_counts: AtomicU64::new(0),
+            tick_clock: AtomicI64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             loaded_entity_chunks: Arc::default(),
@@ -677,18 +692,17 @@ impl Level {
         });
     }
 
+    /// Advances the level tick and fills `ticks` (cleared first) with what is due.
     pub fn get_tick_data(
         &self,
+        ticks: &mut TickData,
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
-    ) -> TickData {
+    ) {
         let samples_per_section = random_tick_speed.max(0);
-
-        let mut ticks = TickData {
-            block_ticks: Vec::new(),
-            fluid_ticks: Vec::new(),
-            random_ticks: Vec::with_capacity(active_chunks.len() * 3),
-        };
+        ticks.clear();
+        ticks.random_ticks.reserve(active_chunks.len() * 3);
+        let now = self.tick_clock.fetch_add(1, Ordering::Relaxed) + 1;
 
         // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
@@ -739,18 +753,25 @@ impl Level {
             }
         }
 
-        // 2. Process chunks with scheduled ticks
-        // We collect keys first to avoid holding DashSet shard lock while accessing loaded_chunks (deadlock risk)
-        let scheduled_chunk_pos: Vec<_> = self
-            .chunks_with_scheduled_ticks
-            .iter()
-            .map(|p| *p)
-            .collect();
-        for pos in scheduled_chunk_pos {
+        // 2. Scheduled ticks, vanilla `LevelTicks`: only ticking chunks run theirs, the rest
+        // keep them overdue. Sorted chunks make ties between chunks reproducible.
+        // Collect first: holding a DashSet shard lock while reading loaded_chunks can deadlock.
+        ticks
+            .scheduled_chunks
+            .extend(self.chunks_with_scheduled_ticks.iter().map(|p| *p));
+        ticks
+            .scheduled_chunks
+            .sort_unstable_by_key(|pos| (pos.x, pos.y));
+        for &pos in &ticks.scheduled_chunks {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
-                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
+                if active_chunks.contains(&pos) {
+                    chunk.block_ticks.step_tick(now, &mut ticks.block_ticks);
+                    chunk.fluid_ticks.step_tick(now, &mut ticks.fluid_ticks);
+                } else {
+                    chunk.block_ticks.advance_clock(now);
+                    chunk.fluid_ticks.advance_clock(now);
+                }
 
                 // Enqueue releases the queue lock before registering the chunk.
                 self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
@@ -763,10 +784,9 @@ impl Level {
             }
         }
 
-        ticks.block_ticks.sort_unstable();
-        ticks.fluid_ticks.sort_unstable();
-
-        ticks
+        // Vanilla `DRAIN_ORDER` across chunks: trigger tick, priority, schedule order.
+        ticks.block_ticks.sort();
+        ticks.fluid_ticks.sort();
     }
 
     pub fn clean_entity_chunk(self: &Arc<Self>, chunk: &Vector2<i32>) {
@@ -1299,6 +1319,13 @@ impl Level {
         self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
     }
 
+    /// Vanilla `subTickOrder`: one counter per level, taken from the ticking entity if any.
+    fn next_tick_order(&self) -> i64 {
+        let order = order::next_entity_order()
+            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
+        i64::try_from(order).unwrap_or(i64::MAX)
+    }
+
     fn schedule_block_tick_inner(
         &self,
         block: &'static Block,
@@ -1307,8 +1334,8 @@ impl Level {
         priority: TickPriority,
         persist: bool,
     ) {
-        let tick_order = order::next_entity_order()
-            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
+        let tick_order = self.next_tick_order();
+        let now = self.tick_clock.load(Ordering::Relaxed);
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
@@ -1319,7 +1346,7 @@ impl Level {
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
+                chunk.block_ticks.schedule_tick(&scheduled_tick, now, tick_order);
                 if persist {
                     chunk.mark_dirty(true);
                 }
@@ -1337,8 +1364,8 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
-        let tick_order = order::next_entity_order()
-            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
+        let tick_order = self.next_tick_order();
+        let now = self.tick_clock.load(Ordering::Relaxed);
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
@@ -1349,7 +1376,7 @@ impl Level {
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.fluid_ticks.schedule_tick(&scheduled_tick, tick_order);
+                chunk.fluid_ticks.schedule_tick(&scheduled_tick, now, tick_order);
             })
             .is_some()
         {
