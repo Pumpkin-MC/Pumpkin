@@ -3354,8 +3354,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-serde-structured",
- "wasmtime",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "pumpkin-plugin-api-fixture"
+version = "0.3.0+26.4-26.70"
+dependencies = [
+ "pumpkin-plugin-api",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -3446,6 +3454,7 @@ version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
  "ed25519-dalek",
+ "futures",
  "hex",
  "hyper",
  "postcard",

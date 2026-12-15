@@ -17,6 +17,7 @@ members = [
     "crates/pumpkin-native-wit",
     "crates/pumpkin-native-wit-macro",
     "crates/pumpkin-plugin-api",
+    "crates/pumpkin-plugin-api/tests/fixture",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
     "crates/pumpkin-protocol",

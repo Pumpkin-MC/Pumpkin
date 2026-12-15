@@ -1,89 +1,44 @@
-//! Builds the fixture in `tests/fixture` into a component and runs it on Wasmtime
-//!
-//! The fixture is compiled for `wasm32-wasip3`, so the first run needs
-//! `rustup target add wasm32-wasip3`
-
-// The Android emulator job has no cargo to build the fixture with
-#![cfg(not(target_os = "android"))]
-#![expect(
-    clippy::expect_used,
-    reason = "test setup failures should stop the test"
-)]
-
-use std::{
-    path::PathBuf,
-    process::Command,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU32, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
 };
-
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
-    Config, Engine, Store,
+    Engine, Store,
     component::{Accessor, Component, Func, Instance, Linker, Val, types::ComponentItem},
 };
 
-const METADATA_INSTANCE: &str = "pumpkin:plugin/metadata@0.2.0";
-const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.2.0";
-const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.2.0";
-const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.2.0";
+pub(crate) const METADATA_INSTANCE: &str = "pumpkin:plugin/metadata@0.2.0";
+pub(crate) const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.2.0";
+pub(crate) const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.2.0";
+pub(crate) const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.2.0";
 
-const ASYNC_CALLBACKS: [&str; 13] = [
-    "on-load",
-    "on-unload",
-    "handle-event",
-    "handle-command",
-    "handle-command-suggestion",
-    "handle-task",
-    "handle-ipc-message",
-    "handle-ai-goal-can-start",
-    "handle-ai-goal-should-continue",
-    "handle-ai-goal-start",
-    "handle-ai-goal-tick",
-    "handle-ai-goal-stop",
-    "handle-generate-phase",
-];
-
-fn fixture_path() -> &'static PathBuf {
-    static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let target_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("component-fixture");
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--package",
-                "pumpkin-plugin-api",
-                "--locked",
-                "--example",
-                "component_fixture",
-                "--target",
-                "wasm32-wasip3",
-                "--target-dir",
-            ])
-            .arg(&target_dir)
-            .status()
-            .expect("failed to run cargo to build the fixture");
-        assert!(status.success(), "building the fixture component failed");
-        target_dir.join("wasm32-wasip3/debug/examples/component_fixture.wasm")
-    })
+#[derive(Default)]
+pub(crate) struct State {
+    pub(crate) ids: std::sync::Mutex<std::collections::BTreeMap<&'static str, u32>>,
+    pub(crate) calls: std::sync::Mutex<Vec<String>>,
+    pub(crate) texts: std::sync::Mutex<Vec<String>>,
+    pub(crate) custom_data: std::sync::Mutex<Option<Val>>,
+    pub(crate) cancelled_tasks: AtomicU32,
+    pub(crate) ender_chest_slots: std::sync::Mutex<Vec<(u8, bool)>>,
+    // Notifies the test when the guest is waiting inside the host import.
+    pub(crate) entered: Notify,
+    // Lets the test decide when the host import can return.
+    pub(crate) release: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-fn engine() -> Engine {
-    let mut config = Config::new();
-    config.wasm_component_model(true);
-    config.wasm_component_model_async(true);
-    config.concurrency_support(true);
-    Engine::new(&config).expect("failed to create the Wasmtime engine")
+pub(crate) fn engine() -> Engine {
+    super::engine::controlled_engine()
 }
 
-fn load(engine: &Engine) -> Component {
-    Component::from_file(engine, fixture_path())
-        .expect("the built fixture is not a valid component")
+pub(crate) fn load(engine: &Engine) -> Component {
+    let path = super::component::directory().join("controlled-host.cwasm");
+    // SAFETY: Suite preparation serializes this component with the same engine configuration.
+    // Each run has its own artifact directory, which stays unchanged until the cases finish.
+    unsafe { Component::deserialize_file(engine, path) }.expect("prepared fixture component")
 }
 
-fn instance_funcs(
+pub(crate) fn instance_funcs(
     engine: &Engine,
     component: &Component,
     instance: &str,
@@ -109,7 +64,7 @@ fn instance_funcs(
         .collect()
 }
 
-fn is_async(funcs: &[(String, bool)], name: &str) -> bool {
+pub(crate) fn is_async(funcs: &[(String, bool)], name: &str) -> bool {
     funcs
         .iter()
         .find(|(candidate, _)| candidate == name)
@@ -117,85 +72,7 @@ fn is_async(funcs: &[(String, bool)], name: &str) -> bool {
         .expect("the function is missing from the component type")
 }
 
-#[test]
-fn component_declares_the_mixed_v0_2_world() {
-    let engine = engine();
-    let component = load(&engine);
-    let ty = component.component_type();
-
-    for name in ASYNC_CALLBACKS {
-        let export = ty.get_export(&engine, name).map(|export| export.ty);
-        assert!(
-            matches!(export, Some(ComponentItem::ComponentFunc(func)) if func.async_()),
-            "{name} should be an async export"
-        );
-    }
-
-    // Edits go through the borrowed event resource, so nothing is returned to the host
-    let handle_event = ty
-        .get_export(&engine, "handle-event")
-        .map(|export| export.ty);
-    assert!(
-        matches!(handle_event, Some(ComponentItem::ComponentFunc(func)) if func.results().len() == 0),
-        "handle-event should return nothing"
-    );
-
-    let init = ty
-        .get_export(&engine, "init-plugin")
-        .map(|export| export.ty);
-    assert!(
-        matches!(init, Some(ComponentItem::ComponentFunc(func)) if !func.async_()),
-        "bootstrap initialization should stay synchronous"
-    );
-
-    // Metadata and the non-async GameTest callbacks keep their synchronous signatures
-    let metadata = instance_funcs(&engine, &component, METADATA_INSTANCE, false);
-    assert!(
-        !is_async(&metadata, "get-metadata"),
-        "get-metadata should stay synchronous"
-    );
-    let gametest = instance_funcs(&engine, &component, GAMETEST_INSTANCE, false);
-    assert!(
-        is_async(&gametest, "invoke-async-test"),
-        "invoke-async-test should be async"
-    );
-    for sync in [
-        "invoke-void",
-        "invoke-test",
-        "invoke-block-predicate",
-        "invoke-entity-predicate",
-    ] {
-        assert!(!is_async(&gametest, sync), "{sync} should stay synchronous");
-    }
-
-    // The fixture imports one async host function and one synchronous one
-    let ipc = instance_funcs(&engine, &component, IPC_INSTANCE, true);
-    assert!(
-        is_async(&ipc, "send-ipc-message"),
-        "send-ipc-message should be an async import"
-    );
-    let scheduler = instance_funcs(&engine, &component, SCHEDULER_INSTANCE, true);
-    assert!(
-        !is_async(&scheduler, "cancel-task"),
-        "cancel-task should be a synchronous import"
-    );
-}
-
-#[derive(Default)]
-struct State {
-    ids: std::sync::Mutex<std::collections::BTreeMap<&'static str, u32>>,
-    calls: std::sync::Mutex<Vec<String>>,
-    texts: std::sync::Mutex<Vec<String>>,
-    custom_data: std::sync::Mutex<Option<Val>>,
-    cancelled_tasks: AtomicU32,
-    ender_chest_slots: std::sync::Mutex<Vec<(u8, bool)>>,
-    // Signals that the guest entered the host import and is now waiting on it
-    entered: Notify,
-    // Held by the host import until the test lets the awaited work finish
-    release: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
-}
-
-async fn instantiate(
+pub(crate) async fn instantiate(
     engine: &Engine,
     component: &Component,
     state: State,
@@ -213,8 +90,7 @@ async fn instantiate(
         })
         .expect("failed to define cancel-task");
 
-    // The reply is produced only after the test releases the host side, so the guest has to
-    // suspend at its await and resume when the host completes the import
+    // Hold the host reply until the test releases it, forcing the guest to suspend and resume.
     linker
         .instance(IPC_INSTANCE)
         .expect("failed to define the ipc import instance")
@@ -260,20 +136,20 @@ async fn instantiate(
     (store, instance)
 }
 
-fn export_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -> Func {
+pub(crate) fn export_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -> Func {
     instance
         .get_func(store, name)
         .expect("the export is missing from the component")
 }
 
-fn ipc_params(sender: &str, bytes: &[u8]) -> [Val; 2] {
+pub(crate) fn ipc_params(sender: &str, bytes: &[u8]) -> [Val; 2] {
     [
         Val::String(sender.into()),
         Val::List(bytes.iter().map(|byte| Val::U8(*byte)).collect()),
     ]
 }
 
-fn ipc_reply(result: &Val) -> Option<Vec<u8>> {
+pub(crate) fn ipc_reply(result: &Val) -> Option<Vec<u8>> {
     let Val::Result(Ok(Some(reply))) = result else {
         return None;
     };
@@ -288,96 +164,19 @@ fn ipc_reply(result: &Val) -> Option<Vec<u8>> {
         })
         .collect()
 }
-
-#[tokio::test]
-async fn async_handler_awaits_a_host_import_while_other_calls_proceed() {
-    let engine = engine();
-    let component = load(&engine);
-    let (release, released) = oneshot::channel();
-    let (mut store, instance) = instantiate(
-        &engine,
-        &component,
-        State {
-            cancelled_tasks: AtomicU32::new(0),
-            entered: Notify::new(),
-            release: std::sync::Mutex::new(Some(released)),
-            ..State::default()
-        },
-    )
-    .await;
-    let state = Arc::clone(store.data());
-
-    let init = export_func(&mut store, &instance, "init-plugin");
-    let handle_ipc = export_func(&mut store, &instance, "handle-ipc-message");
-    let metadata_instance = instance
-        .get_export_index(&mut store, None, METADATA_INSTANCE)
-        .expect("the metadata instance export is missing");
-    let get_metadata_index = instance
-        .get_export_index(&mut store, Some(&metadata_instance), "get-metadata")
-        .expect("the get-metadata export is missing");
-    let get_metadata = instance
-        .get_func(&mut store, get_metadata_index)
-        .expect("failed to look up get-metadata");
-
-    store
-        .run_concurrent(async |accessor| {
-            init.call_concurrent(accessor, &[], &mut [])
-                .await
-                .expect("calling init-plugin failed");
-
-            let mut metadata = [Val::Bool(false)];
-            get_metadata
-                .call_concurrent(accessor, &[], &mut metadata)
-                .await
-                .expect("calling get-metadata failed");
-            let name = ("name".to_string(), Val::String("fixture".into()));
-            assert!(
-                matches!(&metadata[0], Val::Record(fields) if fields.first() == Some(&name)),
-                "metadata should start with the fixture name"
-            );
-
-            // The slow call stays suspended in the guest on its host import while a second
-            // call into the same instance completes, which a blocking wait could not allow
-            let slow_params = ipc_params("slow", b"slow");
-            let mut slow_result = [Val::Bool(false)];
-            let slow = handle_ipc.call_concurrent(accessor, &slow_params, &mut slow_result);
-            let fast = async {
-                state.entered.notified().await;
-                let params = ipc_params("fast", b"fast");
-                let mut result = [Val::Bool(false)];
-                handle_ipc
-                    .call_concurrent(accessor, &params, &mut result)
-                    .await
-                    .expect("the fast handle-ipc-message call failed");
-                assert_eq!(ipc_reply(&result[0]).as_deref(), Some(&b"fast!"[..]));
-                release
-                    .send(())
-                    .expect("the slow import was no longer waiting for the release");
-            };
-            let (slow, ()) = tokio::join!(slow, fast);
-            slow.expect("the slow handle-ipc-message call failed");
-            assert_eq!(ipc_reply(&slow_result[0]).as_deref(), Some(&b"slow!"[..]));
-        })
-        .await
-        .expect("running the guest calls failed");
-
-    // The synchronous import ran once per handled message
-    assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 2);
-}
-
-struct ContextResource;
-struct ServerResource;
-struct PlayerResource;
-struct CommandResource;
-struct NodeResource;
-struct SenderResource;
-struct ArgsResource;
-struct EntityResource;
-struct ChunkResource;
-struct ItemResource;
-struct TextResource;
-struct RecipeResource;
-struct EnchantmentResource;
+pub(crate) struct ContextResource;
+pub(crate) struct ServerResource;
+pub(crate) struct PlayerResource;
+pub(crate) struct CommandResource;
+pub(crate) struct NodeResource;
+pub(crate) struct SenderResource;
+pub(crate) struct ArgsResource;
+pub(crate) struct EntityResource;
+pub(crate) struct ChunkResource;
+pub(crate) struct ItemResource;
+pub(crate) struct TextResource;
+pub(crate) struct RecipeResource;
+pub(crate) struct EnchantmentResource;
 
 #[expect(
     clippy::too_many_lines,
@@ -396,7 +195,15 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
     context
         .func_new(
             "[method]context.register-event",
-            |mut store, _, params, _| release_values(&mut store, params),
+            |mut store, _, params, _| {
+                store
+                    .data()
+                    .calls
+                    .lock()
+                    .expect("calls")
+                    .push("event".into());
+                release_values(&mut store, params)
+            },
         )
         .expect("context event registration");
     context
@@ -738,7 +545,7 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
         .expect("tracing");
 }
 
-fn owned<T: 'static>(accessor: &Accessor<Arc<State>>) -> Val {
+pub(crate) fn owned<T: 'static>(accessor: &Accessor<Arc<State>>) -> Val {
     accessor.with(|mut store| {
         Val::Resource(
             wasmtime::component::ResourceAny::try_from_resource(
@@ -748,82 +555,6 @@ fn owned<T: 'static>(accessor: &Accessor<Arc<State>>) -> Val {
             .expect("host resource"),
         )
     })
-}
-
-#[tokio::test]
-async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
-    let engine = engine();
-    let component = load(&engine);
-    let (mut store, instance) = instantiate(&engine, &component, State::default()).await;
-    let state = Arc::clone(store.data());
-    let init = export_func(&mut store, &instance, "init-plugin");
-    let on_load = export_func(&mut store, &instance, "on-load");
-    let on_unload = export_func(&mut store, &instance, "on-unload");
-    let ipc = export_func(&mut store, &instance, "handle-ipc-message");
-    let command = export_func(&mut store, &instance, "handle-command");
-    let suggest = export_func(&mut store, &instance, "handle-command-suggestion");
-    let task = export_func(&mut store, &instance, "handle-task");
-    let generate = export_func(&mut store, &instance, "handle-generate-phase");
-    let mut ai = Vec::new();
-    for hook in ["can-start", "should-continue", "start", "tick", "stop"] {
-        ai.push(export_func(
-            &mut store,
-            &instance,
-            &format!("handle-ai-goal-{hook}"),
-        ));
-    }
-    store.run_concurrent(async |accessor| {
-        init.call_concurrent(accessor, &[], &mut []).await.expect("init");
-        let mut result = [Val::Bool(false)];
-        ipc.call_concurrent(accessor, &ipc_params("helpers", b""), &mut result).await.expect("helpers");
-        assert_eq!(ipc_reply(&result[0]).as_deref(), Some(&b"helpers passed"[..]), "{:?}", result[0]);
-        on_load.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result).await.expect("load");
-        assert!(matches!(&result[0], Val::Result(Ok(None))));
-        let id = |key| *state.ids.lock().expect("ids").get(key).expect("registered id");
-        command.call_concurrent(accessor, &[Val::U32(id("command")), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), owned::<ArgsResource>(accessor)], &mut result).await.expect("command");
-        assert_eq!(result[0], Val::Result(Ok(Some(Box::new(Val::S32(1))))));
-        let request = Val::Record(vec![("input".into(), Val::String("fixture f".into())), ("cursor".into(), Val::U32(9)), ("start".into(), Val::U32(8)), ("remaining".into(), Val::String("f".into()))]);
-        suggest.call_concurrent(accessor, &[Val::U32(id("suggestion")), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), request], &mut result).await.expect("suggestions");
-        assert!(matches!(&result[0], Val::Record(fields) if fields[0].1 == Val::U32(8) && fields[1].1 == Val::U32(1)));
-        for key in ["task", "task", "repeating", "repeating"] {
-            task.call_concurrent(accessor, &[Val::U32(id(key)), owned::<ServerResource>(accessor)], &mut []).await.expect("task");
-        }
-        for (index, hook) in ai.iter().enumerate() {
-            let params = [Val::U32(0), owned::<ServerResource>(accessor), owned::<EntityResource>(accessor)];
-            if index < 2 {
-                hook.call_concurrent(accessor, &params, &mut result).await.expect("AI predicate");
-                assert_eq!(result[0], Val::Bool(index == 0));
-            } else {
-                hook.call_concurrent(accessor, &params, &mut []).await.expect("AI action");
-            }
-        }
-        for phase in ["biomes", "noise", "surface", "features"] {
-            generate.call_concurrent(accessor, &[Val::U32(0), Val::Enum(phase.into()), owned::<ChunkResource>(accessor)], &mut []).await.expect("generation");
-        }
-        on_unload.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result).await.expect("unload");
-        assert!(matches!(&result[0], Val::Result(Ok(None))));
-    }).await.expect("SDK exercise");
-    assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 6);
-    let slots = state.ender_chest_slots.lock().expect("ender chest");
-    assert_eq!(slots.len(), 81);
-    for (batch, writes) in slots.as_chunks::<27>().0.iter().enumerate() {
-        for (slot, &(actual_slot, has_item)) in writes.iter().enumerate() {
-            assert_eq!(usize::from(actual_slot), slot);
-            assert_eq!(has_item, batch == 0 && slot == 0);
-        }
-    }
-    assert_eq!(
-        *state.calls.lock().expect("calls"),
-        [
-            "recipe",
-            "enchantment",
-            "tracing",
-            "fixture task ran",
-            "fixture repeating task ran",
-            "fixture repeating task ran",
-            "surface"
-        ]
-    );
 }
 
 // Converting the fixture's stateless host handles releases dynamic borrow-table entries.
@@ -880,4 +611,70 @@ fn release_value(
         | Val::Result(Ok(Some(value)) | Err(Some(value))) => release_value(store, value),
         _ => Ok(()),
     }
+}
+
+pub(crate) fn interface_func(
+    store: &mut Store<Arc<State>>,
+    instance: &Instance,
+    interface: &str,
+    name: &str,
+) -> Func {
+    let interface = instance
+        .get_export_index(&mut *store, None, interface)
+        .expect("interface export");
+    let index = instance
+        .get_export_index(&mut *store, Some(&interface), name)
+        .expect("interface function");
+    instance
+        .get_func(&mut *store, index)
+        .expect("interface function export")
+}
+
+pub(crate) fn registered(state: &State, key: &str) -> u32 {
+    *state
+        .ids
+        .lock()
+        .expect("ids")
+        .get(key)
+        .expect("registered id")
+}
+
+pub(crate) async fn loaded(case: &str) -> (Store<Arc<State>>, Instance) {
+    let engine = engine();
+    let component = load(&engine);
+    let (mut store, instance) = instantiate(&engine, &component, State::default()).await;
+    let init = export_func(&mut store, &instance, "init-plugin");
+    let load = export_func(&mut store, &instance, "on-load");
+    let ipc = export_func(&mut store, &instance, "handle-ipc-message");
+    store
+        .run_concurrent(async |accessor| {
+            init.call_concurrent(accessor, &[], &mut [])
+                .await
+                .expect("init");
+            let mut result = [Val::Bool(false)];
+            load.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result)
+                .await
+                .expect("load");
+            assert!(matches!(&result[0], Val::Result(Ok(None))));
+            if !case.is_empty() {
+                ipc.call_concurrent(accessor, &ipc_params(case, b""), &mut result)
+                    .await
+                    .expect("API case");
+                let expected = format!("{case} passed").into_bytes();
+                assert_eq!(
+                    ipc_reply(&result[0]).as_deref(),
+                    Some(expected.as_slice()),
+                    "{case}: {:?}",
+                    result[0]
+                );
+            }
+        })
+        .await
+        .expect("guest setup");
+    (store, instance)
+}
+
+pub(crate) async fn exercise(case: &str) -> Arc<State> {
+    let (store, _instance) = loaded(case).await;
+    Arc::clone(store.data())
 }

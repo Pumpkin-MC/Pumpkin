@@ -110,6 +110,11 @@ This section covers changes to the plugin API inside this repo. How to write a p
 - **Change the layers together.** A WIT change also needs the host implementation for that API version (`crates/pumpkin-wasm-host/`, which generates its own bindings), the SDK (`pumpkin-plugin-api`) and sometimes the runtime (`pumpkin-plugin-runtime`). Run `cargo run --locked -p pumpkin-codegen -- wit` afterwards, because WIT data and packet mappings are generated. Breaking changes to the native plugin API bump `PLUGIN_API_VERSION` in `plugin/mod.rs`.
 - **Keep events working.** When you port gameplay that a plugin could want to observe or cancel, check whether an event for it already exists in `plugin/api/events/`. If it does, keep its contract: fire it at the same point existing callers do, fill in the same payload, and if it's cancellable, skip the effect when `cancelled()` returns true. Look at how the event is fired elsewhere before wiring it up. A port that skips an existing event silently breaks every plugin that relied on it.
 
+For new or changed Wasm plugin API behavior, add compiled fixture coverage following
+[Plugin API component tests](docs/PLUGIN_API_TESTING.md). Exercise the production host
+for host contracts and assert gameplay effects for cancellable events. The dedicated
+Plugin API Component Fixtures CI job must pass.
+
 ## Code quality
 
 Maintainers and CodeRabbit read every diff line by line, and they read ports next to the Java. The rules below are the things they keep flagging. Fixing them before handover saves a review round.

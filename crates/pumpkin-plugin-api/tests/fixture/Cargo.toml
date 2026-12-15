@@ -1,0 +1,23 @@
+[package]
+name = "pumpkin-plugin-api-fixture"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+controlled-host = ["dep:tracing"]
+production-host = ["dep:serde_json"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+pumpkin-plugin-api = { path = "../.." }
+tracing = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[lints]
+workspace = true
