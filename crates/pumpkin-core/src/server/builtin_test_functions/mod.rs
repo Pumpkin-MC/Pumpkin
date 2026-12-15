@@ -33,6 +33,7 @@ mod plants_and_support_blocks;
 mod polar_bear;
 mod rails;
 mod rails_and_fluids_extended;
+mod redstone_computers;
 mod redstone_contraptions;
 mod redstone_gates;
 mod redstone_inputs;
@@ -408,5 +409,14 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:redstone_parity_conductor_matrix", redstone_contraptions::test_redstone_conductor_matrix);
         register_test_function("pumpkin:redstone_parity_half_adder_truth_table", redstone_contraptions::test_redstone_full_adder_truth_table);
         register_test_function("pumpkin:redstone_parity_copper_bulb_binary_counter", redstone_contraptions::test_redstone_copper_bulb_binary_counter);
+
+        // redstone_computers
+        register_test_function("pumpkin:redstone_parity_comparator_rejects_observer_pulse", redstone_computers::test_redstone_comparator_rejects_observer_pulse);
+        register_test_function("pumpkin:redstone_parity_diode_priority_lock_beats_data", redstone_computers::test_redstone_diode_priority_lock_beats_data);
+        register_test_function("pumpkin:redstone_parity_d_flip_flop_repeater_lock", redstone_computers::test_redstone_d_flip_flop_repeater_lock);
+        register_test_function("pumpkin:redstone_parity_4bit_shift_register", redstone_computers::test_redstone_4bit_shift_register);
+        register_test_function("pumpkin:redstone_parity_hex_analog_adder", redstone_computers::test_redstone_hex_analog_adder);
+        register_test_function("pumpkin:redstone_parity_2to4_binary_decoder", redstone_computers::test_redstone_2to4_binary_decoder);
+        register_test_function("pumpkin:redstone_parity_zero_tick_piston_pulse", redstone_computers::test_redstone_zero_tick_piston_pulse);
     });
 }
