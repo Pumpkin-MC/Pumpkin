@@ -1347,10 +1347,10 @@ impl Server {
             GameEvent::EnabledRespawnScreen,
             if *immediate_respawn { 1.0 } else { 0.0 },
         );
-        let players = self.get_all_players();
+        let recipients = self.players.load();
         World::broadcast_java_clients(
             &packet,
-            players.iter().filter_map(|player| {
+            recipients.iter().filter_map(|player| {
                 player
                     .client
                     .java()
