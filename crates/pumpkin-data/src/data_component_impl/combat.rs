@@ -332,15 +332,34 @@ pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
     }
 }
 
-/// Rejects predicates over the bounds, so accepted items stay sendable.
+/// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
+// TODO: stored items over the bounds are dropped on load, like any invalid component;
+// migrate or quarantine them instead.
 fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
     let preds = adventure_predicates(data);
     let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
         && preds.iter().all(|p| {
-            p.get_compound("state")
-                .is_none_or(|s| s.child_tags.len() <= MAX_STATE_PROPERTIES)
+            p.get("state").is_none_or(|s| {
+                s.extract_compound().is_some_and(|s| {
+                    s.child_tags.len() <= MAX_STATE_PROPERTIES
+                        && s.child_tags.values().all(state_matcher_is_valid)
+                })
+            })
         });
     fits.then(|| data.clone())
+}
+
+/// Vanilla `ValueMatcher`: an exact string or a `{min, max}` range of strings.
+fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
+    match matcher {
+        NbtTag::String(_) => true,
+        NbtTag::Compound(range) => ["min", "max"].iter().all(|key| {
+            range
+                .get(key)
+                .is_none_or(|v| matches!(v, NbtTag::String(_)))
+        }),
+        _ => false,
+    }
 }
 
 fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {

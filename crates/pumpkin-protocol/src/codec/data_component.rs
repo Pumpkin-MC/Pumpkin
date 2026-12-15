@@ -3831,6 +3831,28 @@ mod tests {
     }
 
     #[test]
+    fn adventure_component_checks_state_matcher_types() {
+        let with_state = |name: &str, matcher: NbtTag| {
+            let mut state = pumpkin_nbt::compound::NbtCompound::new();
+            state.put(name, matcher);
+            let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+            predicate.put_compound("state", state);
+            NbtTag::Compound(predicate)
+        };
+        let mut range = pumpkin_nbt::compound::NbtCompound::new();
+        range.put_string("min", "1".to_string());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::String("3".into()))).is_some());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Compound(range))).is_some());
+        // Vanilla's string codec rejects numeric tags, e.g. SNBT `{age:3}`.
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Int(3))).is_none());
+        let mut bad_range = pumpkin_nbt::compound::NbtCompound::new();
+        bad_range.put_int("max", 3);
+        assert!(
+            CanPlaceOnImpl::read_data(&with_state("age", NbtTag::Compound(bad_range))).is_none()
+        );
+    }
+
+    #[test]
     fn partial_profile_is_written_with_a_false_tag() {
         let mut encoded = Vec::new();
         textured_profile().serialize(&mut encoded).unwrap();
