@@ -1772,11 +1772,12 @@ impl BedrockClient {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn handle_play_packet(
+    pub(crate) fn handle_play_packet(
         self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) -> Result<(), Error> {
         let payload = &packet.payload[..];
         let reader = &mut &payload[..];
@@ -1812,15 +1813,32 @@ impl BedrockClient {
             }
             SPlayerAuthInput::PACKET_ID => {
                 let packet = SPlayerAuthInput::read(reader)?;
-                self.handle_player_auth_input(player, packet, server);
+                let mut owned = regions.movement(packet.position.to_f64());
+                for action in packet.block_actions.iter().flatten() {
+                    owned &= regions.block(action.block_pos);
+                }
+                if owned {
+                    self.handle_player_auth_input(player, packet, server);
+                }
             }
             SRequestChunkRadius::PACKET_ID => {
                 let packet = SRequestChunkRadius::read(reader)?;
                 self.handle_request_chunk_radius(player, &packet);
             }
             SInventoryTransaction::PACKET_ID => {
+                use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
                 let packet = SInventoryTransaction::read(reader)?;
-                self.handle_inventory_action(player, packet);
+                let owned = match &packet.transaction_data {
+                    TransactionData::UseItem(item) => regions.block(item.block_position),
+                    TransactionData::UseItemOnEntity(item) => {
+                        i32::try_from(item.target_entity_runtime_id.0)
+                            .map_or(true, |id| regions.entity(id))
+                    }
+                    _ => true,
+                };
+                if owned {
+                    self.handle_inventory_action(player, packet);
+                }
             }
             SItemStackRequest::PACKET_ID => {
                 let packet = SItemStackRequest::read(reader)?;
@@ -1880,7 +1898,9 @@ impl BedrockClient {
             }
             SPlayerAction::PACKET_ID => {
                 let packet = SPlayerAction::read(reader)?;
-                self.handle_player_action(player, server, &packet);
+                if regions.block(packet.block_position) {
+                    self.handle_player_action(player, server, &packet);
+                }
             }
             SRespawn::PACKET_ID => {
                 let packet = SRespawn::read(reader)?;
@@ -1906,11 +1926,15 @@ impl BedrockClient {
             SLoadingScreen::PACKET_ID | SClientMovementPredictionSync::PACKET_ID => {}
             SBlockPickRequest::PACKET_ID => {
                 let packet = SBlockPickRequest::read(reader)?;
-                self.handle_block_pick_request(player, &packet);
+                if regions.block(packet.position) {
+                    self.handle_block_pick_request(player, &packet);
+                }
             }
             SBlockActorData::PACKET_ID => {
                 let packet = SBlockActorData::read(reader)?;
-                self.handle_block_actor_data(player, &packet);
+                if regions.block(packet.block_position) {
+                    self.handle_block_actor_data(player, &packet);
+                }
             }
             SRequestAbility::PACKET_ID => {
                 self.handle_request_ability(player, &SRequestAbility::read(reader)?);

@@ -165,10 +165,6 @@ impl World {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "tick phases keep their ordering across executor boundaries"
-    )]
     // ASYNC: Waits for region locks and CPU results between gameplay phases.
     pub async fn tick(
         self: &Arc<Self>,
@@ -184,16 +180,11 @@ impl World {
             world.flush_synced_block_events();
             // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
             world.process_poi_chunks();
-            // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
-            // tick advances time and runs scheduled ticks, and so before any player ticks.
         })
         .await?;
         let t_packets = std::time::Instant::now();
-        self.run_player_batches(
-            self.players.load_full().iter().cloned().collect(),
-            |_, player| player.process_inbound_packets(),
-        )
-        .await?;
+        // Handle every player's input before advancing time or ticking players.
+        self.process_player_packets(server).await?;
         let packet_elapsed = t_packets.elapsed();
         self.run_shared_gameplay(|world| {
             world.update_active_chunks();

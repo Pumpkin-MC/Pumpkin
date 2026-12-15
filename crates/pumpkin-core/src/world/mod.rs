@@ -190,6 +190,8 @@ pub mod environment;
 #[cfg(test)]
 mod late_peaceful_tests;
 pub mod natural_spawner;
+mod player_tick;
+pub(crate) use player_tick::PacketRegions;
 mod player_touch;
 #[cfg(test)]
 mod tnt_bench;

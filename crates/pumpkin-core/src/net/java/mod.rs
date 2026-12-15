@@ -25,7 +25,7 @@ use pumpkin_protocol::java::server::play::{
     SSeenAdvancement, SSelectTrade, SSetBeacon, SSetCommandBlock, SSetCommandMinecart,
     SSetCreativeSlot, SSetGameRule, SSetHeldItem, SSetJigsawBlock, SSetPlayerGround,
     SSetStructureBlock, SSetTestBlock, SSpectateEntity, SSwingArm, STeleportToEntity,
-    STestInstanceBlockAction, SUpdateSign, SUseItem, SUseItemOn,
+    STestInstanceBlockAction, SUpdateSign, SUseItem, SUseItemOn, Status,
 };
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::{
@@ -1157,41 +1157,22 @@ impl JavaClient {
     }
 
     #[expect(clippy::too_many_lines)]
-    pub fn handle_play_packet(
+    pub(crate) fn handle_play_packet(
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        regions: &mut crate::world::PacketRegions<'_>,
     ) -> Result<(), Box<dyn PumpkinError>> {
-        // The multiversion plugin has converted older clients' packets to 26.3 by now.
+        // The multiversion plugin has already translated the packet to the server version.
         let version = CURRENT_MC_VERSION;
-
-        let event_payload;
-        let (packet_id, mut payload) = if server
-            .plugin_manager
-            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-        ) {
-            let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                player.clone(),
-                packet.id,
-                packet.payload.clone(),
-            );
-            event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
-                return Ok(());
-            }
-            event_payload = event.payload;
-            (event.packet_id, &event_payload[..])
-        } else {
-            (packet.id, &packet.payload[..])
-        };
-
+        let (packet_id, mut payload) = (packet.id, &packet.payload[..]);
         match packet_id {
             id if id == SConfirmTeleport::to_id(version) => {
-                self.handle_confirm_teleport(
-                    player,
-                    &SConfirmTeleport::read(&mut payload, &version)?,
-                );
+                let packet = SConfirmTeleport::read(&mut payload, &version)?;
+                if regions.teleport(player) {
+                    self.handle_confirm_teleport(player, &packet);
+                }
             }
             id if id == SChangeGameMode::to_id(version) => {
                 self.handle_change_game_mode(
@@ -1287,17 +1268,21 @@ impl JavaClient {
                 );
             }
             id if id == SMoveVehicle::to_id(version) => {
-                self.handle_move_vehicle(
-                    player,
-                    &SMoveVehicle::read(&mut payload, &version)?,
-                    server,
-                );
+                let packet = SMoveVehicle::read(&mut payload, &version)?;
+                if regions.block(pumpkin_util::math::position::BlockPos::floored(
+                    packet.x, packet.y, packet.z,
+                )) {
+                    self.handle_move_vehicle(player, &packet, server);
+                }
             }
             id if id == SPaddleBoat::to_id(version) => {
                 self.handle_paddle_boat(player, &SPaddleBoat::read(&mut payload, &version)?);
             }
             id if id == SInteract::to_id(version) => {
-                self.handle_interact(player, &SInteract::read(&mut payload, &version)?, server);
+                let packet = SInteract::read(&mut payload, &version)?;
+                if regions.entity(packet.entity_id.0) {
+                    self.handle_interact(player, &packet, server);
+                }
             }
             id if id == SBundleItemSelected::to_id(version) => {
                 self.handle_bundle_item_selected(
@@ -1306,14 +1291,16 @@ impl JavaClient {
                 );
             }
             id if id == SAttack::to_id(version) => {
-                self.handle_attack(player, &SAttack::read(&mut payload, &version)?, server);
+                let packet = SAttack::read(&mut payload, &version)?;
+                if regions.entity(packet.entity_id.0) {
+                    self.handle_attack(player, &packet, server);
+                }
             }
             id if id == STeleportToEntity::to_id(version) => {
-                self.handle_teleport_to_entity(
-                    player,
-                    &STeleportToEntity::read(&mut payload, &version)?,
-                    server,
-                );
+                let packet = STeleportToEntity::read(&mut payload, &version)?;
+                if regions.spectator_target(server, packet.target) {
+                    self.handle_teleport_to_entity(player, &packet, server);
+                }
             }
             id if id == pumpkin_protocol::java::server::play::SKeepAlive::to_id(version) => {
                 self.handle_keep_alive(
@@ -1328,13 +1315,16 @@ impl JavaClient {
                 self.handle_client_tick_end(player);
             }
             id if id == STestInstanceBlockAction::to_id(version) => {
-                self.handle_test_instance_block_action(
-                    player,
-                    &STestInstanceBlockAction::read(&mut payload, &version)?,
-                );
+                let packet = STestInstanceBlockAction::read(&mut payload, &version)?;
+                if regions.block(packet.pos) {
+                    self.handle_test_instance_block_action(player, &packet);
+                }
             }
             id if id == SSetTestBlock::to_id(version) => {
-                self.handle_set_test_block(player, &SSetTestBlock::read(&mut payload, &version)?);
+                let packet = SSetTestBlock::read(&mut payload, &version)?;
+                if regions.block(packet.position) {
+                    self.handle_set_test_block(player, &packet);
+                }
             }
             id if id == SDebugSubscriptionRequest::to_id(version) => {
                 self.handle_debug_subscription_request(
@@ -1349,18 +1339,16 @@ impl JavaClient {
                 );
             }
             id if id == SPlayerPosition::to_id(version) => {
-                self.handle_position(
-                    player,
-                    server,
-                    &SPlayerPosition::read(&mut payload, &version)?,
-                );
+                let packet = SPlayerPosition::read(&mut payload, &version)?;
+                if regions.movement(packet.position) {
+                    self.handle_position(player, server, &packet);
+                }
             }
             id if id == SPlayerPositionRotation::to_id(version) => {
-                self.handle_position_rotation(
-                    player,
-                    server,
-                    &SPlayerPositionRotation::read(&mut payload, &version)?,
-                );
+                let packet = SPlayerPositionRotation::read(&mut payload, &version)?;
+                if regions.movement(packet.position) {
+                    self.handle_position_rotation(player, server, &packet);
+                }
             }
             id if id == SPlayerRotation::to_id(version) => {
                 self.handle_rotation(
@@ -1377,21 +1365,21 @@ impl JavaClient {
                 );
             }
             id if id == SPickItemFromBlock::to_id(version) => {
-                self.handle_pick_item_from_block(
-                    player,
-                    &SPickItemFromBlock::read(&mut payload, &version)?,
-                );
+                let packet = SPickItemFromBlock::read(&mut payload, &version)?;
+                if regions.block(packet.pos) {
+                    self.handle_pick_item_from_block(player, &packet);
+                }
             }
             id if id
                 == pumpkin_protocol::java::server::play::SPickItemFromEntity::to_id(version) =>
             {
-                self.handle_pick_item_from_entity(
-                    player,
-                    &pumpkin_protocol::java::server::play::SPickItemFromEntity::read(
-                        &mut payload,
-                        &version,
-                    )?,
-                );
+                let packet = pumpkin_protocol::java::server::play::SPickItemFromEntity::read(
+                    &mut payload,
+                    &version,
+                )?;
+                if regions.entity(packet.id.0) {
+                    self.handle_pick_item_from_entity(player, &packet);
+                }
             }
             id if id == SPlayerAbilities::to_id(version) => {
                 self.handle_player_abilities(
@@ -1401,29 +1389,32 @@ impl JavaClient {
                 );
             }
             id if id == SPlayerAction::to_id(version) => {
-                self.handle_player_action(
-                    player,
-                    &SPlayerAction::read(&mut payload, &version)?,
-                    server,
+                let packet = SPlayerAction::read(&mut payload, &version)?;
+                let digging = matches!(
+                    Status::try_from(packet.status.0),
+                    Ok(Status::StartedDigging | Status::CancelledDigging | Status::FinishedDigging)
                 );
+                if !digging || regions.block(packet.position) {
+                    self.handle_player_action(player, &packet, server);
+                }
             }
             id if id == SSetCommandBlock::to_id(version) => {
-                self.handle_set_command_block(
-                    player,
-                    &SSetCommandBlock::read(&mut payload, &version)?,
-                );
+                let packet = SSetCommandBlock::read(&mut payload, &version)?;
+                if regions.block(packet.pos) {
+                    self.handle_set_command_block(player, &packet);
+                }
             }
             id if id == SSetJigsawBlock::to_id(version) => {
-                self.handle_set_jigsaw_block(
-                    player,
-                    &SSetJigsawBlock::read(&mut payload, &version)?,
-                );
+                let packet = SSetJigsawBlock::read(&mut payload, &version)?;
+                if regions.block(packet.pos) {
+                    self.handle_set_jigsaw_block(player, &packet);
+                }
             }
             id if id == SJigsawGenerate::to_id(version) => {
-                self.handle_jigsaw_generate(
-                    player,
-                    &SJigsawGenerate::read(&mut payload, &version)?,
-                );
+                let packet = SJigsawGenerate::read(&mut payload, &version)?;
+                if regions.block(packet.pos) {
+                    self.handle_jigsaw_generate(player, &packet);
+                }
             }
             id if id == SPlayerCommand::to_id(version) => {
                 self.handle_player_command(
@@ -1464,17 +1455,19 @@ impl JavaClient {
                 self.handle_swing_arm(server, player, &SSwingArm::read(&mut payload, &version)?);
             }
             id if id == SUpdateSign::to_id(version) => {
-                self.handle_sign_update(player, &SUpdateSign::read(&mut payload, &version)?);
+                let packet = SUpdateSign::read(&mut payload, &version)?;
+                if regions.block(packet.location) {
+                    self.handle_sign_update(player, &packet);
+                }
             }
             id if id == SEditBook::to_id(version) => {
                 self.handle_edit_book(player, &SEditBook::read(&mut payload, &version)?);
             }
             id if id == SUseItemOn::to_id(version) => {
-                self.handle_use_item_on(
-                    player,
-                    &SUseItemOn::read(&mut payload, &version)?,
-                    server,
-                )?;
+                let packet = SUseItemOn::read(&mut payload, &version)?;
+                if regions.block(packet.position) {
+                    self.handle_use_item_on(player, &packet, server)?;
+                }
             }
             id if id == SUseItem::to_id(version) => {
                 self.handle_use_item(player, &SUseItem::read(&mut payload, &version)?, server);
@@ -1635,37 +1628,40 @@ impl JavaClient {
                 );
             }
             id if id == SSpectateEntity::to_id(version) => {
-                self.handle_spectate_entity(
-                    player,
-                    &SSpectateEntity::read(&mut payload, &version)?,
-                );
+                let packet = SSpectateEntity::read(&mut payload, &version)?;
+                if packet
+                    .target_entity_id()
+                    .is_none_or(|id| regions.entity(id))
+                {
+                    self.handle_spectate_entity(player, &packet);
+                }
             }
             id if id == SSetCommandMinecart::to_id(version) => {
-                self.handle_set_command_minecart(
-                    player,
-                    &SSetCommandMinecart::read(&mut payload, &version)?,
-                );
+                let packet = SSetCommandMinecart::read(&mut payload, &version)?;
+                if regions.entity(packet.entity_id.0) {
+                    self.handle_set_command_minecart(player, &packet);
+                }
             }
             id if id == SSetStructureBlock::to_id(version) => {
-                self.handle_set_structure_block(
-                    player,
-                    &SSetStructureBlock::read(&mut payload, &version)?,
-                );
+                let packet = SSetStructureBlock::read(&mut payload, &version)?;
+                if regions.block(packet.location) {
+                    self.handle_set_structure_block(player, &packet);
+                }
             }
             id if id == SSetGameRule::to_id(version) => {
                 self.handle_set_game_rule(player, &SSetGameRule::read(&mut payload, &version)?);
             }
             id if id == SBlockEntityTagQuery::to_id(version) => {
-                self.handle_block_entity_tag_query(
-                    player,
-                    &SBlockEntityTagQuery::read(&mut payload, &version)?,
-                );
+                let packet = SBlockEntityTagQuery::read(&mut payload, &version)?;
+                if regions.block(packet.location) {
+                    self.handle_block_entity_tag_query(player, &packet);
+                }
             }
             id if id == SEntityTagQuery::to_id(version) => {
-                self.handle_entity_tag_query(
-                    player,
-                    &SEntityTagQuery::read(&mut payload, &version)?,
-                );
+                let packet = SEntityTagQuery::read(&mut payload, &version)?;
+                if regions.entity(packet.entity_id.0) {
+                    self.handle_entity_tag_query(player, &packet);
+                }
             }
             id if id == SConfigurationAcknowledged::to_id(version) => {
                 self.handle_configuration_acknowledged(player);

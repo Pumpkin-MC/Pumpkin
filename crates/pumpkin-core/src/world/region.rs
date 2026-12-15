@@ -56,6 +56,32 @@ fn chunk_tick_jobs<T>(
     jobs
 }
 
+/// Combine work that needs any of the same regions, preserving input order in each group.
+pub(super) fn group_region_work<T>(
+    items: Vec<(Vec<RegionRoute>, T)>,
+) -> impl Iterator<Item = (FxHashMap<RegionDomainId, RegionRoute>, Vec<T>)> {
+    let mut sets = super::entity_islands::DisjointSets::new(items.len());
+    let mut by_owner = FxHashMap::default();
+    for (index, (routes, _)) in items.iter().enumerate() {
+        for route in routes {
+            if let Some(previous) = by_owner.insert(route.id, index) {
+                sets.union(index, previous);
+            }
+        }
+    }
+    let mut groups = FxHashMap::default();
+    for (index, (routes, item)) in items.into_iter().enumerate() {
+        let (owners, items) = groups
+            .entry(sets.find(index))
+            .or_insert_with(|| (FxHashMap::default(), Vec::new()));
+        for route in routes {
+            owners.insert(route.id, route);
+        }
+        items.push(item);
+    }
+    groups.into_values()
+}
+
 fn transfer_owners(
     entity: &Arc<dyn EntityBase>,
     destination: &Arc<World>,
@@ -255,28 +281,10 @@ impl World {
         if self.regions().is_closed() {
             return Err(SchedulerError::Stopped.into());
         }
-        let mut sets = super::entity_islands::DisjointSets::new(items.len());
-        let mut by_owner = FxHashMap::default();
-        for (index, (routes, _)) in items.iter().enumerate() {
-            for route in routes {
-                if let Some(previous) = by_owner.insert(route.id, index) {
-                    sets.union(index, previous);
-                }
-            }
-        }
-        let mut groups = FxHashMap::default();
-        for (index, (routes, item)) in items.into_iter().enumerate() {
-            let (owners, items) = groups
-                .entry(sets.find(index))
-                .or_insert_with(|| (FxHashMap::default(), Vec::new()));
-            for route in routes {
-                owners.insert(route.id, route);
-            }
-            items.push(item);
-        }
+        let groups = group_region_work(items);
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let work = Arc::new(work);
-        let results = futures::future::join_all(groups.into_values().map(|(routes, items)| {
+        let results = futures::future::join_all(groups.map(|(routes, items)| {
             let world = self.clone();
             let executor = executor.clone();
             let work = work.clone();
@@ -474,37 +482,6 @@ impl World {
         }
     }
 
-    pub(crate) async fn run_player_batches<F>(
-        self: &Arc<Self>,
-        players: Vec<Arc<Player>>,
-        work: F,
-    ) -> Result<(), RegionAccessError>
-    where
-        F: Fn(&Arc<Self>, Arc<Player>) + Send + Sync + 'static,
-    {
-        self.run_batches(
-            players,
-            |player| {
-                Arc::ptr_eq(&player.world(), self).then(|| player.get_entity().chunk_pos.load())
-            },
-            true,
-            move |world, player| {
-                // Teleports can move a player while this batch waits for admission.
-                if Arc::ptr_eq(&player.world(), world)
-                    && RegionContext::current().is_some_and(|context| {
-                        world
-                            .regions()
-                            .region_at(player.get_entity().chunk_pos.load())
-                            == Some(context.route())
-                    })
-                {
-                    work(world, player);
-                }
-            },
-        )
-        .await
-    }
-
     /// Locks every region in the world for gameplay whose affected area cannot be determined.
     pub(crate) async fn run_shared_gameplay<T, F>(
         self: &Arc<Self>,
@@ -559,7 +536,7 @@ impl World {
             .await
     }
 
-    async fn run_batches<T, F, P>(
+    pub(super) async fn run_batches<T, F, P>(
         self: &Arc<Self>,
         items: impl IntoIterator<Item = T>,
         chunk: P,

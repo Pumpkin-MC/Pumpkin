@@ -1708,12 +1708,7 @@ impl Server {
                         world.flush_synced_block_events();
                     })
                     .await?;
-                world
-                    .run_player_batches(
-                        world.players.load_full().iter().cloned().collect(),
-                        |_, player| player.process_inbound_packets(),
-                    )
-                    .await?;
+                world.process_player_packets(self).await?;
                 let ticking_server = self.clone();
                 world
                     .run_player_batches(

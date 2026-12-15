@@ -52,6 +52,14 @@ impl Player {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
+    pub(crate) const fn clamp_client_position(pos: Vector3<f64>) -> Vector3<f64> {
+        Vector3::new(
+            Self::clamp_horizontal(pos.x),
+            Self::clamp_vertical(pos.y),
+            Self::clamp_horizontal(pos.z),
+        )
+    }
+
     fn packed_rot(degrees: f32) -> u8 {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
@@ -220,13 +228,7 @@ impl Player {
 
         let entity = self.get_entity();
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
-            Vector3::new(
-                Self::clamp_horizontal(pos.x),
-                Self::clamp_vertical(pos.y),
-                Self::clamp_horizontal(pos.z),
-            )
-        });
+        let mut target = requested.position.map(Self::clamp_client_position);
 
         if self.is_movement_locked.load(Ordering::Relaxed) {
             self.apply_and_broadcast_look(requested);
@@ -269,6 +271,19 @@ impl Player {
                     cancelled = true;
                 }
             }}
+            // A plugin can redirect a move after we locked the packet's destination.
+            // Replaying the packet would fire the move event twice.
+            if server.advanced_config.world.region_tick_scheduler
+                && target != Some(pos)
+                && let Some(destination) = target
+                && let Some(context) = pumpkin_scheduler::RegionContext::current()
+                && let Some(route) = self.world().regions().region_at(
+                    pumpkin_util::math::position::BlockPos::floored_v(destination).chunk_position(),
+                )
+                && !context.contains_route(route)
+            {
+                cancelled = true;
+            }
             if cancelled {
                 self.reject_client_move();
                 return ClientMoveOutcome::Rejected;

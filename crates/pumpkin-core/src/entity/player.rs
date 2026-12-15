@@ -3464,96 +3464,66 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
-        const MAX_PACKETS_PER_TICK: usize = 64;
+    pub(crate) const MAX_PACKETS_PER_TICK: usize = 64;
 
-        // Both callers run this after the world's block-update flush. Acknowledge the previous
-        // tick's predictions here so Java clients receive the authoritative block states before
-        // resolving those predictions. Sending the ACK from the packet loop would make doors and
-        // other predicted blocks briefly revert because their updates are not flushed until the
-        // next tick.
+    pub(crate) fn acknowledge_block_changes(&self) {
+        // Flush block updates before acknowledging last tick's predictions. An earlier
+        // acknowledgement can briefly revert predicted blocks on the client.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
             self.send_block_change_ack(client);
         }
+    }
 
-        if self.inbound_packets.is_empty() {
-            return;
-        }
+    /// Run packet handlers once, before choosing regions for the packet they return.
+    pub(crate) fn filter_inbound_packet(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        packet: RawPacket,
+    ) -> Option<RawPacket> {
+        use crate::plugin::server::packet::PacketReceivedEvent;
+        let event = server.plugin_manager.fire_blocking(
+            server,
+            PacketReceivedEvent::new(self.clone(), packet.id, packet.payload),
+        );
+        (!event.cancelled).then_some(RawPacket {
+            id: event.packet_id,
+            payload: event.payload,
+        })
+    }
 
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            return;
-        }
-        let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) else {
-            return;
-        };
-        let Some(server_arc) = self.world().server.upgrade() else {
-            return;
-        };
-
-        let mut count = 0;
-
-        while let Some(mut packet) = self.inbound_packets.pop() {
-            if self.client.closed() {
-                break;
-            }
-
-            match self.client.as_ref() {
-                ClientPlatform::Java(client) => {
-                    if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
-                        if e.is_kick() {
-                            if let Some(kick_reason) = e.client_kick_reason() {
-                                client.try_kick(&TextComponent::text(kick_reason));
-                            } else {
-                                client.try_kick(&TextComponent::text(format!(
-                                    "Error while handling incoming packet {e}"
-                                )));
-                            }
+    pub(crate) fn handle_inbound_packet(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        packet: &RawPacket,
+        regions: &mut crate::world::PacketRegions<'_>,
+    ) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                if let Err(e) = client.handle_play_packet(self, server, packet, regions) {
+                    if e.is_kick() {
+                        if let Some(kick_reason) = e.client_kick_reason() {
+                            client.try_kick(&TextComponent::text(kick_reason));
+                        } else {
+                            client.try_kick(&TextComponent::text(format!(
+                                "Error while handling incoming packet {e}"
+                            )));
                         }
-                        log_at_level!(
-                            e.severity(),
-                            "Failed to handle play packet id {} (payload {} bytes): {}",
-                            packet.id,
-                            packet.payload.len(),
-                            e
-                        );
                     }
+                    log_at_level!(
+                        e.severity(),
+                        "Failed to handle play packet id {} (payload {} bytes): {}",
+                        packet.id,
+                        packet.payload.len(),
+                        e
+                    );
                 }
-                ClientPlatform::Bedrock(client) => {
-                    let cancelled = if server_arc
-                        .plugin_manager
-                        .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-                    ) {
-                        let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                            player_arc.clone(),
-                            packet.id,
-                            packet.payload.clone(),
-                        );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
-                        if !event.cancelled {
-                            packet = RawPacket {
-                                id: event.packet_id,
-                                payload: event.payload,
-                            };
-                        }
-                        event.cancelled
-                    } else {
-                        false
-                    };
-                    if !cancelled
-                        && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
-                    {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
-                    }
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Err(err) = client.handle_play_packet(self, server, packet, regions) {
+                    tracing::error!("Failed to handle Bedrock play packet: {err}");
                 }
-
-                ClientPlatform::SimulatedPlayer(_) => {}
             }
-
-            count += 1;
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
-            }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 

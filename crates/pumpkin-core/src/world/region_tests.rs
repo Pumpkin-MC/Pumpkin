@@ -486,3 +486,301 @@ async fn chunk_ticks_finish_ready_regions_before_waiting_for_a_busy_region()
     world.level.shutdown().await;
     Ok(())
 }
+
+async fn load_player_regions(
+    world: &super::World,
+    chunks: &[pumpkin_util::math::vector2::Vector2<i32>],
+) -> Result<(), pumpkin_scheduler::SchedulerError> {
+    use pumpkin_world::chunk::ChunkData;
+
+    for &chunk in chunks {
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    world
+        .level
+        .maintain_regions_for(chunks.iter().copied())
+        .await
+}
+
+#[tokio::test]
+async fn waiting_player_tick_follows_a_move_and_locks_the_mining_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_scheduler::RegionContext;
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Miner")?;
+    player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
+    let chunks = [
+        Vector2::new(0, 0),
+        Vector2::new(256, 0),
+        Vector2::new(-256, 0),
+    ];
+    load_player_regions(&world, &chunks).await?;
+    let source = world
+        .regions()
+        .region_at(chunks[0])
+        .ok_or("Missing source")?;
+    let held = world.regions().owner(source)?.begin(source).await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let mut ticks = std::pin::pin!(world.run_player_batches(
+        vec![player.clone()],
+        move |world, player| {
+            let ctx = RegionContext::current().expect("Missing player context");
+            assert_eq!(Some(ctx.route()), world.regions().region_at(chunks[1]));
+            assert_eq!(
+                Some(ctx.route()),
+                world
+                    .regions()
+                    .published_region_for_member(player.get_entity().region_member())
+            );
+            assert!(
+                ctx.contains_route(
+                    world
+                        .regions()
+                        .region_at(chunks[2])
+                        .expect("Missing target")
+                )
+            );
+            assert!(!ctx.contains_route(source));
+            observed.fetch_add(1, Relaxed);
+        }
+    ));
+    assert!(futures::poll!(&mut ticks).is_pending());
+    player.get_entity().set_pos(Vector3::new(4096.0, 64.0, 0.0));
+    player.start_delayed_destroy(BlockPos::new(-4096, 64, 0));
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), ticks).await??;
+    assert_eq!(calls.load(Relaxed), 1);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::ai::test_support::{java_sound_recipient, regional_server},
+        plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority,
+            server::packet::PacketReceivedEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{
+        ClientPacket, MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerPosition,
+    };
+    use pumpkin_scheduler::{RegionContext, RegionRoute};
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Input {
+        seen: Mutex<Vec<RegionRoute>>,
+        rewritten: tokio::sync::Notify,
+    }
+
+    impl EventRwHandler<PacketReceivedEvent> for Input {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketReceivedEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let route = RegionContext::current()
+                    .expect("Missing input region")
+                    .route();
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(route);
+                if seen.len() == 1 {
+                    let mut data = Vec::new();
+                    SPlayerPosition {
+                        position: Vector3::new(4096.0, 64.0, 0.0),
+                        collision: 0,
+                    }
+                    .write_packet_data(&mut data, &CURRENT_MC_VERSION)
+                    .unwrap();
+                    event.packet_id = SPlayerPosition::to_id(CURRENT_MC_VERSION);
+                    event.payload = data.into();
+                    self.rewritten.notify_one();
+                } else {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Moving")?;
+    player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
+    player.set_client_loaded(true);
+    let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+    load_player_regions(&world, &chunks).await?;
+    let source = world
+        .regions()
+        .region_at(chunks[0])
+        .ok_or("Missing source")?;
+    let target = world
+        .regions()
+        .region_at(chunks[1])
+        .ok_or("Missing destination")?;
+    let held = world.regions().owner(target)?.begin(target).await?;
+    let input = Arc::new(Input::default());
+    server
+        .plugin_manager
+        .register_blocking(input.clone(), EventPriority::Normal, None);
+    for _ in 0..=Player::MAX_PACKETS_PER_TICK {
+        player.inbound_packets.push(RawPacket {
+            id: -1,
+            payload: bytes::Bytes::new(),
+        });
+    }
+    let mut packets = std::pin::pin!(world.process_player_packets(&server));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut packets => panic!("Packet processing finished while the destination was busy: {result:?}"),
+            () = input.rewritten.notified() => {}
+        }
+    }).await?;
+    assert_eq!(input.seen.lock().unwrap().as_slice(), &[source]);
+    assert_eq!(player.get_entity().chunk_pos.load(), chunks[0]);
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), packets).await??;
+    assert_eq!(player.get_entity().chunk_pos.load(), chunks[1]);
+    assert_eq!(player.inbound_packets.len(), 1);
+    let seen = input.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), Player::MAX_PACKETS_PER_TICK);
+    assert!(seen[1..].iter().all(|&route| route == target));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn player_ticks_retry_after_a_merge_and_skip_disconnected_players()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_scheduler::RegionContext;
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::Mutex;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Waiting")?;
+    let (leaving, _other_peer) = java_sound_recipient(&server, &world, "Leaving")?;
+    for p in [&player, &leaving] {
+        p.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+    }
+    let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
+    load_player_regions(&world, &chunks).await?;
+    let route = world
+        .regions()
+        .region_at(chunks[0])
+        .ok_or("Missing region")?;
+    let held = world.regions().owner(route)?.begin(route).await?;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let mut ticks = std::pin::pin!(world.run_player_batches(
+        vec![leaving.clone(), player.clone()],
+        move |_, player| {
+            let ctx = RegionContext::current().expect("Missing player context");
+            observed
+                .lock()
+                .unwrap()
+                .push((player.entity_id(), ctx.route()));
+        }
+    ));
+    assert!(futures::poll!(&mut ticks).is_pending());
+    leaving
+        .client
+        .java()
+        .ok_or("Expected a Java client")?
+        .close();
+    let bridge = Vector2::new(32, 0);
+    load_player_regions(&world, &[bridge]).await?;
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), ticks).await??;
+    let merged = world
+        .regions()
+        .region_at(chunks[0])
+        .ok_or("Missing merged region")?;
+    assert_ne!(merged, route);
+    assert_eq!(*calls.lock().unwrap(), [(player.entity_id(), merged)]);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_event_cannot_redirect_a_player_outside_the_locked_regions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::ai::test_support::{java_sound_recipient, regional_server},
+        plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority,
+            player::player_move::PlayerMoveEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{
+        ClientPacket, MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerPosition,
+    };
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    #[derive(Default)]
+    struct Redirect(AtomicUsize);
+
+    impl EventRwHandler<PlayerMoveEvent> for Redirect {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Relaxed);
+                event.to = Vector3::new(4096.0, 64.0, 0.0);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Redirected")?;
+    let initial = Vector3::new(0.0, 64.0, 0.0);
+    player.get_entity().set_pos(initial);
+    player.set_client_loaded(true);
+    load_player_regions(&world, &[Vector2::new(0, 0), Vector2::new(256, 0)]).await?;
+    let handler = Arc::new(Redirect::default());
+    server
+        .plugin_manager
+        .register_blocking(handler.clone(), EventPriority::Normal, None);
+    let mut data = Vec::new();
+    SPlayerPosition {
+        position: Vector3::new(1.0, 64.0, 0.0),
+        collision: 0,
+    }
+    .write_packet_data(&mut data, &CURRENT_MC_VERSION)
+    .unwrap();
+    player.inbound_packets.push(RawPacket {
+        id: SPlayerPosition::to_id(CURRENT_MC_VERSION),
+        payload: data.into(),
+    });
+    world.process_player_packets(&server).await?;
+    assert_eq!(handler.0.load(Relaxed), 1);
+    assert_eq!(player.get_entity().pos.load(), initial);
+    assert!(player.awaiting_teleport.lock().unwrap().is_some());
+    server.shutdown().await;
+    Ok(())
+}
