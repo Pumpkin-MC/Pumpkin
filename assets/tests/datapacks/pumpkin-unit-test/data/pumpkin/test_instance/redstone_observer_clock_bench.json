@@ -5,5 +5,5 @@
   "function": "pumpkin:redstone_observer_clock_bench",
   "max_ticks": 240,
   "setup_ticks": 0,
-  "manual_only": true
+  "manual_only": false
 }
