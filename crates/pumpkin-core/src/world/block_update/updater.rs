@@ -20,18 +20,20 @@ const MAX_CHAINED_UPDATES: usize = 1_000_000;
 /// Vanilla `Block.UPDATE_LIMIT`: how deep shape updates may cause further shape updates.
 pub const SHAPE_UPDATE_LIMIT: u16 = 512;
 
+/// Positions derived from a direction aren't stored, to keep the queue small.
 #[derive(Clone, Copy)]
 enum UpdateKind {
     Neighbor {
-        position: BlockPos,
         source_position: BlockPos,
+        /// Direction from the source to the updated block; `None` updates the source itself.
+        direction: Option<BlockDirection>,
         source_block: BlockId,
         include_fluid: bool,
     },
     Shape {
         position: BlockPos,
+        /// Direction to the neighbor whose shape changed.
         direction: BlockDirection,
-        neighbor_position: BlockPos,
         neighbor_state_id: BlockStateId,
         flags: BlockFlags,
         update_limit: u16,
@@ -39,9 +41,16 @@ enum UpdateKind {
 }
 
 impl UpdateKind {
-    const fn position(&self) -> &BlockPos {
-        match self {
-            Self::Neighbor { position, .. } | Self::Shape { position, .. } => position,
+    fn position(&self) -> BlockPos {
+        match *self {
+            Self::Neighbor {
+                source_position,
+                direction,
+                ..
+            } => direction.map_or(source_position, |direction| {
+                source_position.offset(direction.to_offset())
+            }),
+            Self::Shape { position, .. } => position,
         }
     }
 }
@@ -60,9 +69,12 @@ impl SameWorld for Arc<World> {
 #[derive(Clone, Copy)]
 struct QueuedUpdate {
     /// Index into `UpdateStack::worlds`; 0 is the world that started the cascade.
-    world: u16,
+    world: u8,
     kind: UpdateKind,
 }
+
+// Two entries per cache line.
+const _: () = assert!(size_of::<QueuedUpdate>() <= 32);
 
 struct UpdateStack<W> {
     worlds: Vec<W>,
@@ -87,7 +99,7 @@ impl<W: Clone + SameWorld> UpdateStack<W> {
         }
     }
 
-    fn world_slot(&mut self, world: &W) -> u16 {
+    fn world_slot(&mut self, world: &W) -> u8 {
         let slot = self
             .worlds
             .iter()
@@ -96,7 +108,7 @@ impl<W: Clone + SameWorld> UpdateStack<W> {
                 self.worlds.push(world.clone());
                 self.worlds.len() - 1
             });
-        u16::try_from(slot).unwrap_or(u16::MAX)
+        u8::try_from(slot).unwrap_or(u8::MAX)
     }
 
     fn stage(&mut self, world: &W, kinds: impl Iterator<Item = UpdateKind>) {
@@ -140,6 +152,8 @@ thread_local! {
         const { RefCell::new(UpdateStack::new(MAX_CHAINED_UPDATES)) };
     /// Shape update limit of the update running on this thread.
     static SHAPE_LIMIT: Cell<u16> = const { Cell::new(SHAPE_UPDATE_LIMIT) };
+    /// Whether a plugin listens for block physics, read once per cascade.
+    static PHYSICS_LISTENERS: Cell<bool> = const { Cell::new(false) };
 }
 
 struct CascadeGuard;
@@ -154,6 +168,11 @@ impl Drop for CascadeGuard {
             SHAPE_LIMIT.set(SHAPE_UPDATE_LIMIT);
         }
     }
+}
+
+/// Whether the running cascade fires `BlockPhysicsEvent`.
+pub(super) fn physics_listeners() -> bool {
+    PHYSICS_LISTENERS.get()
 }
 
 /// Shape update limit of the block set running now; 0 means no further shape updates.
@@ -175,8 +194,8 @@ pub(super) fn update_neighbors_at(
             .into_iter()
             .filter(|direction| except != Some(*direction))
             .map(|direction| UpdateKind::Neighbor {
-                position: position.offset(direction.to_offset()),
                 source_position,
+                direction: Some(direction),
                 source_block,
                 include_fluid: true,
             }),
@@ -187,8 +206,8 @@ pub(super) fn update_neighbor(world: &Arc<World>, position: &BlockPos, source_bl
     submit(
         world,
         std::iter::once(UpdateKind::Neighbor {
-            position: *position,
             source_position: *position,
+            direction: None,
             source_block: source_block.id,
             include_fluid: false,
         }),
@@ -209,7 +228,6 @@ pub(super) fn update_shape(
         std::iter::once(UpdateKind::Shape {
             position: *position,
             direction,
-            neighbor_position,
             neighbor_state_id,
             flags,
             update_limit: shape_limit().saturating_sub(1),
@@ -230,6 +248,11 @@ fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
     });
     if start {
         let _guard = CascadeGuard;
+        PHYSICS_LISTENERS.set(world.server.upgrade().is_some_and(|server| {
+            server
+                .plugin_manager
+                .has_handlers::<crate::plugin::api::events::block::block_physics::BlockPhysicsEvent>()
+        }));
         run_cascade(world);
     }
 }
@@ -258,13 +281,13 @@ fn run_cascade(root: &Arc<World>) {
 fn execute(world: &Arc<World>, kind: UpdateKind) {
     match kind {
         UpdateKind::Neighbor {
-            position,
             source_position,
             source_block,
             include_fluid,
+            ..
         } => {
             world.execute_neighbor_update(
-                &position,
+                &kind.position(),
                 &source_position,
                 source_block.to_block(),
                 include_fluid,
@@ -273,7 +296,6 @@ fn execute(world: &Arc<World>, kind: UpdateKind) {
         UpdateKind::Shape {
             position,
             direction,
-            neighbor_position,
             neighbor_state_id,
             flags,
             update_limit,
@@ -282,7 +304,7 @@ fn execute(world: &Arc<World>, kind: UpdateKind) {
             world.execute_shape_update(
                 &position,
                 direction,
-                &neighbor_position,
+                &position.offset(direction.to_offset()),
                 neighbor_state_id,
                 flags,
             );
@@ -313,8 +335,8 @@ mod tests {
 
     fn neighbor_at(x: i32) -> UpdateKind {
         UpdateKind::Neighbor {
-            position: BlockPos(Vector3::new(x, 0, 0)),
             source_position: BlockPos(Vector3::new(x, 0, 0)),
+            direction: None,
             source_block: BlockId::AIR,
             include_fluid: true,
         }
@@ -404,7 +426,6 @@ mod tests {
             std::iter::once(UpdateKind::Shape {
                 position: BlockPos(Vector3::new(4, 0, 0)),
                 direction: BlockDirection::Up,
-                neighbor_position: BlockPos(Vector3::new(4, 1, 0)),
                 neighbor_state_id: pumpkin_data::BlockStateId::AIR,
                 flags: BlockFlags::NOTIFY_ALL,
                 update_limit: SHAPE_UPDATE_LIMIT,

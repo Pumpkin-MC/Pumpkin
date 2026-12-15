@@ -92,10 +92,12 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
-    pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
+    /// Chunks that may hold scheduled ticks. A plain set: iterating a `DashSet` allocates
+    /// per shard, every tick. Lock order: `loaded_chunks` shard, this set, then a scheduler.
+    scheduled_chunks: Mutex<FxHashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
-    chunk_watchers: Arc<DashMap<Vector2<i32>, usize>>,
+    chunk_watchers: Arc<DashMap<Vector2<i32>, usize, FxBuildHasher>>,
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
@@ -144,6 +146,11 @@ impl TickData {
         self.random_ticks.clear();
         self.scheduled_chunks.clear();
     }
+}
+
+/// Tie-break for ticks from different chunks, matching the sorted chunk visit order.
+const fn chunk_order(pos: BlockPos) -> (i32, i32) {
+    (pos.0.x >> 4, pos.0.z >> 4)
 }
 
 #[derive(Clone, Copy)]
@@ -394,9 +401,9 @@ impl Level {
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             loaded_entity_chunks: Arc::default(),
-            chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
+            scheduled_chunks: Mutex::default(),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
-            chunk_watchers: Arc::new(DashMap::new()),
+            chunk_watchers: Arc::default(),
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
@@ -755,38 +762,70 @@ impl Level {
 
         // 2. Scheduled ticks, vanilla `LevelTicks`: only ticking chunks run theirs, the rest
         // keep them overdue. Sorted chunks make ties between chunks reproducible.
-        // Collect first: holding a DashSet shard lock while reading loaded_chunks can deadlock.
+        // Copy first: the set lock must not be held while locking `loaded_chunks`.
         ticks
             .scheduled_chunks
-            .extend(self.chunks_with_scheduled_ticks.iter().map(|p| *p));
+            .extend(self.lock_scheduled_chunks().iter());
         ticks
             .scheduled_chunks
             .sort_unstable_by_key(|pos| (pos.x, pos.y));
         for &pos in &ticks.scheduled_chunks {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
-                if active_chunks.contains(&pos) {
-                    chunk.block_ticks.step_tick(now, &mut ticks.block_ticks);
-                    chunk.fluid_ticks.step_tick(now, &mut ticks.fluid_ticks);
+                let ticks_left = if active_chunks.contains(&pos) {
+                    // Both run: `|` doesn't short-circuit.
+                    chunk.block_ticks.step_tick(now, &mut ticks.block_ticks)
+                        | chunk.fluid_ticks.step_tick(now, &mut ticks.fluid_ticks)
                 } else {
-                    chunk.block_ticks.advance_clock(now);
-                    chunk.fluid_ticks.advance_clock(now);
-                }
+                    chunk.block_ticks.advance_clock(now) | chunk.fluid_ticks.advance_clock(now)
+                };
 
-                // Enqueue releases the queue lock before registering the chunk.
-                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
-                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
-                });
+                // Enqueue releases the queue lock before registering the chunk, so recheck
+                // under the set's lock.
+                if !ticks_left {
+                    let mut scheduled = self.lock_scheduled_chunks();
+                    if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
+                        scheduled.remove(&pos);
+                    }
+                }
             } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
                 self.loaded_chunks.entry(pos)
             {
-                self.chunks_with_scheduled_ticks.remove(&pos);
+                self.lock_scheduled_chunks().remove(&pos);
             }
         }
 
-        // Vanilla `DRAIN_ORDER` across chunks: trigger tick, priority, schedule order.
-        ticks.block_ticks.sort();
-        ticks.fluid_ticks.sort();
+        // Vanilla `DRAIN_ORDER` across chunks: trigger tick, priority, schedule order. Only
+        // loaded ticks can tie across chunks; those keep chunk order, like a stable sort
+        // would, without its scratch buffer.
+        ticks
+            .block_ticks
+            .sort_unstable_by_key(|tick| (tick.key(), chunk_order(tick.position)));
+        ticks
+            .fluid_ticks
+            .sort_unstable_by_key(|tick| (tick.key(), chunk_order(tick.position)));
+    }
+
+    fn lock_scheduled_chunks(&self) -> std::sync::MutexGuard<'_, FxHashSet<Vector2<i32>>> {
+        self.scheduled_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Lets the level tick look at this chunk's scheduled ticks.
+    pub fn track_scheduled_chunk(&self, pos: Vector2<i32>) {
+        self.lock_scheduled_chunks().insert(pos);
+    }
+
+    /// Stops looking at a chunk once it has no scheduled ticks left.
+    pub fn untrack_idle_chunk(&self, pos: Vector2<i32>) {
+        let chunk = self.loaded_chunks.get(&pos);
+        let mut scheduled = self.lock_scheduled_chunks();
+        if chunk
+            .is_none_or(|chunk| !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks())
+        {
+            scheduled.remove(&pos);
+        }
     }
 
     pub fn clean_entity_chunk(self: &Arc<Self>, chunk: &Vector2<i32>) {
@@ -884,8 +923,22 @@ impl Level {
         chunk_deleted || entity_deleted
     }
 
+    /// Drains load and unload notices. A loaded chunk with saved ticks joins the scheduled
+    /// chunks, like vanilla `LevelTicks.addContainer`; nothing else would run them.
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
-        std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+        std::iter::from_fn(|| {
+            let change = self.loaded_chunk_changes.pop()?;
+            if let LoadedChunkChange::Loaded(pos) = change
+                && self
+                    .read_chunk_sync(&pos, |chunk| {
+                        chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
+                    })
+                    .unwrap_or(false)
+            {
+                self.track_scheduled_chunk(pos);
+            }
+            Some(change)
+        })
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Result<SyncChunk, String> {
@@ -1355,7 +1408,7 @@ impl Level {
             })
             .is_some()
         {
-            self.chunks_with_scheduled_ticks.insert(chunk_pos);
+            self.track_scheduled_chunk(chunk_pos);
         }
     }
 
@@ -1384,7 +1437,7 @@ impl Level {
             })
             .is_some()
         {
-            self.chunks_with_scheduled_ticks.insert(chunk_pos);
+            self.track_scheduled_chunk(chunk_pos);
         }
     }
 
@@ -1439,6 +1492,49 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn saved_ticks_run_after_the_chunk_loads() {
+        use crate::chunk::format::anvil::SingleChunkDataSerializer;
+        use crate::tick::{ScheduledTick, TickPriority};
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(0, 0);
+        let saved = ChunkData::empty_sync(0, 0);
+        saved.block_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 2,
+                priority: TickPriority::Normal,
+                position: BlockPos::new(1, 64, 1),
+                value: &Block::OBSERVER,
+            },
+            0,
+            0,
+        );
+        let loaded = ChunkData::from_bytes(&saved.to_pump_bytes().unwrap(), pos).unwrap();
+        level.loaded_chunks.insert(pos, Arc::new(loaded));
+        level
+            .loaded_chunk_changes
+            .push(LoadedChunkChange::Loaded(pos));
+        level.loaded_chunk_changes().for_each(drop);
+
+        let active = std::iter::once(pos).collect();
+        let mut ticks = TickData::default();
+        let mut due = Vec::new();
+        for _ in 0..3 {
+            level.get_tick_data(&mut ticks, &active, 0);
+            due.push(ticks.block_ticks.len());
+        }
+        // Loaded between ticks at 0, so the tick runs after its delay, at 2.
+        assert_eq!(due, [0, 1, 0]);
+        level.shutdown().await;
     }
 
     #[tokio::test]

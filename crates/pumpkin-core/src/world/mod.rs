@@ -345,7 +345,11 @@ pub struct World {
     pub server: Weak<Server>,
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
     /// A map of unsent block changes, keyed by block position.
-    unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
+    unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
+    /// Reused by `tick_chunks`.
+    spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
+    /// Reused by `flush_block_updates`.
+    block_change_buffer: std::sync::Mutex<Vec<(BlockPos, BlockStateId)>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
@@ -383,14 +387,15 @@ pub struct World {
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
-    pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+    pub block_entities:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, rustc_hash::FxBuildHasher>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
-    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
+    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, rustc_hash::FxBuildHasher>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
@@ -573,7 +578,9 @@ impl World {
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
-            unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
+            unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
+            block_change_buffer: std::sync::Mutex::new(Vec::new()),
+            spawning_chunks: std::sync::Mutex::new(Vec::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
             pending_mounts: crossbeam::queue::SegQueue::new(),
@@ -599,11 +606,11 @@ impl World {
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
-            block_entities: DashMap::new(),
+            block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
-            custom_block_entity_data: DashMap::new(),
+            custom_block_entity_data: DashMap::default(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
@@ -720,7 +727,7 @@ impl World {
                 continue;
             };
             if scheduled {
-                self.level.chunks_with_scheduled_ticks.insert(*pos);
+                self.level.track_scheduled_chunk(*pos);
             }
             // A chunk can unload after the scheduler drained its check but before dispatch.
             for heart in unchecked {
@@ -2619,153 +2626,131 @@ impl World {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
+    /// Sends the queued block changes, one packet per chunk section.
     pub fn flush_block_updates(&self) {
-        let mut block_state_updates_by_chunk_section: HashMap<
-            Vector3<i32>,
-            Vec<(BlockPos, BlockStateId)>,
-        > = HashMap::new();
-        let changes = {
-            let mut guard = self
-                .unsent_block_changes
+        // The buffer keeps its capacity between flushes.
+        let mut changes = std::mem::take(
+            &mut *self
+                .block_change_buffer
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        for (position, block_state_id) in changes {
-            let chunk_section = chunk_section_from_pos(&position);
-            block_state_updates_by_chunk_section
-                .entry(chunk_section)
-                .or_default()
-                .push((position, block_state_id));
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        changes.extend(
+            self.unsent_block_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain(),
+        );
+        let players = self.players.load();
+        if !changes.is_empty() && !players.is_empty() {
+            self.send_block_changes(&players, &mut changes);
         }
+        changes.clear();
+        *self
+            .block_change_buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = changes;
+    }
+
+    fn send_block_changes(
+        &self,
+        players: &[Arc<Player>],
+        changes: &mut [(BlockPos, BlockStateId)],
+    ) {
+        let section_key = |(pos, _): &(BlockPos, BlockStateId)| {
+            let section = chunk_section_from_pos(pos);
+            (section.x, section.z, section.y)
+        };
+        changes.sort_unstable_by_key(section_key);
+        let has_bedrock = players
+            .iter()
+            .any(|player| matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)));
 
         // TODO: only send packet to players who have the chunks loaded
         // TODO: Send light updates to update the wire directly next to a broken block
-        for (chunk_section, updates) in block_state_updates_by_chunk_section {
-            if updates.is_empty() {
-                continue;
-            }
-            let chunk_pos = Vector2::new(chunk_section.x, chunk_section.z);
-            if updates.len() == 1 {
-                let (block_pos, block_state_id) = updates[0];
-                let be_block_id = BlockState::to_be_network_id(block_state_id);
+        for updates in changes.chunk_by(|a, b| section_key(a) == section_key(b)) {
+            let section = chunk_section_from_pos(&updates[0].0);
+            let chunk_pos = Vector2::new(section.x, section.z);
+            let in_range = |player: &&Arc<Player>| {
+                player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+            };
+
+            if let [(block_pos, block_state_id)] = updates {
                 self.broadcast_to_chunk_editioned(
                     chunk_pos,
-                    &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
+                    &CBlockUpdate::new(*block_pos, i32::from(block_state_id.as_u16()).into()),
+                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                        *block_pos,
+                        BlockState::to_be_network_id(*block_state_id),
+                    ),
                 );
-                if let Some(block_entity) = self.get_block_entity(&block_pos)
-                    && let Some(nbt) = block_entity.chunk_data_nbt()
-                {
+            } else {
+                Self::broadcast_java_players(
+                    &CMultiBlockUpdate::new(updates),
+                    players.iter().filter(in_range),
+                );
+                if has_bedrock {
+                    for player in players.iter().filter(in_range) {
+                        if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
+                            for (block_pos, block_state_id) in updates {
+                                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                                    *block_pos,
+                                    BlockState::to_be_network_id(*block_state_id),
+                                );
+                                if let Ok(data) = client.serialize_packet(&packet) {
+                                    client.try_enqueue_packet(data);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Vanilla `broadcastBlockEntityIfNeeded`: only states with a block entity.
+            for (block_pos, block_state_id) in updates {
+                if !block_state_id.to_block().has_block_entity() {
+                    continue;
+                }
+                let Some(block_entity) = self.get_block_entity(block_pos) else {
+                    continue;
+                };
+                if let Some(nbt) = block_entity.chunk_data_nbt() {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                     self.broadcast_to_chunk(
                         chunk_pos,
                         &CBlockEntityData::new(
-                            block_pos,
+                            *block_pos,
                             VarInt(block_entity.get_id() as i32),
                             bytes.as_ref().into(),
                         ),
                     );
                 }
-                if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
+                if has_bedrock
+                    && let Some(data) = block_entity.bedrock_block_actor_data(*block_state_id)
+                {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
-                        &CBlockActorData::new(block_pos, data),
+                        &CBlockActorData::new(*block_pos, data),
                     );
-                }
-            } else {
-                let players = self.players.load();
-                let mut java_recipients = Vec::new();
-
-                let recipients = players.iter().filter(|p| {
-                    p.watched_section
-                        .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-
-                let mut bedrock_packets = Vec::new();
-                for (block_pos, block_state_id) in &updates {
-                    let be_block_id = BlockState::to_be_network_id(*block_state_id);
-                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        be_block_id,
-                    );
-                    let actor_packet = self
-                        .bedrock_block_entity_data(*block_state_id, *block_pos)
-                        .map(|data| CBlockActorData::new(*block_pos, data));
-                    bedrock_packets.push((update_packet, actor_packet));
-                }
-
-                let mut bedrock_recipients = Vec::new();
-                for p in recipients {
-                    match p.client.as_ref() {
-                        ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                        ClientPlatform::Bedrock(be_client) => {
-                            bedrock_recipients.push(be_client);
-                        }
-                        ClientPlatform::SimulatedPlayer(_) => {}
-                    }
-                }
-
-                for be_client in bedrock_recipients {
-                    for (update_packet, actor_packet) in &bedrock_packets {
-                        if let Ok(data) = be_client.serialize_packet(update_packet) {
-                            be_client.try_enqueue_packet(data);
-                        }
-                        if let Some(actor_packet) = actor_packet
-                            && let Ok(data) = be_client.serialize_packet(actor_packet)
-                        {
-                            be_client.try_enqueue_packet(data);
-                        }
-                    }
-                }
-
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
-                );
-
-                for (block_pos, _) in &updates {
-                    if let Some(block_entity) = self.get_block_entity(block_pos)
-                        && let Some(nbt) = block_entity.chunk_data_nbt()
-                    {
-                        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
-                            chunk_pos,
-                            &CBlockEntityData::new(
-                                *block_pos,
-                                VarInt(block_entity.get_id() as i32),
-                                bytes.as_ref().into(),
-                            ),
-                        );
-                    }
                 }
             }
 
-            let mut bedrock_water_packets = Vec::new();
-            for (block_pos, block_state_id) in &updates {
-                let water_state = bedrock_water_state(*block_state_id);
-                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
-                    *block_pos,
-                    BlockState::to_be_network_id(water_state),
-                    1,
-                );
-                bedrock_water_packets.push(packet);
-            }
-
-            if !bedrock_water_packets.is_empty() {
-                let players = self.players.load();
-                let recipients = players.iter().filter(|player| {
-                    player
-                        .watched_section
-                        .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-                for player in recipients {
+            if has_bedrock {
+                for player in players.iter().filter(in_range) {
                     if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                        for packet in &bedrock_water_packets {
-                            if let Ok(data) = client.serialize_packet(packet) {
+                        for (block_pos, block_state_id) in updates {
+                            let packet =
+                                pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
+                                    *block_pos,
+                                    BlockState::to_be_network_id(bedrock_water_state(
+                                        *block_state_id,
+                                    )),
+                                    1,
+                                );
+                            if let Ok(data) = client.serialize_packet(&packet) {
                                 client.try_enqueue_packet(data);
                             }
                         }
@@ -2863,7 +2848,6 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
         const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_chunks = self
@@ -2975,21 +2959,31 @@ impl World {
             self.tick_chunk_weather(chunk_pos, random_tick_speed);
         }
 
-        // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
-        if !spawn_list.is_empty() {
-            let mut spawning_chunks = Vec::new();
-            for pos in active_chunks.iter() {
-                if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
-                    spawning_chunks.push((*pos, chunk));
-                }
-            }
-
-            spawning_chunks.shuffle(&mut rng());
-
-            for (pos, chunk) in spawning_chunks {
-                self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
+        // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.
+        // The list keeps its capacity between ticks.
+        let mut spawning_chunks = std::mem::take(
+            &mut *self
+                .spawning_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for pos in active_chunks.iter() {
+            if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
+                spawning_chunks.push((*pos, chunk));
             }
         }
+        if !spawn_list.is_empty() {
+            spawning_chunks.shuffle(&mut rng());
+        }
+        for (pos, chunk) in &spawning_chunks {
+            chunk.inhabited_time.fetch_add(1, Relaxed);
+            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state);
+        }
+        spawning_chunks.clear();
+        *self
+            .spawning_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawning_chunks;
 
         if spawn_mobs && self.dimension == Dimension::OVERWORLD {
             self.phantom_spawner.tick(self, spawn_enemies);
@@ -2998,19 +2992,6 @@ impl World {
             self.village_siege.tick(self, spawn_enemies);
             self.wandering_trader_spawner.tick(self);
         }
-
-        // Batch these cheap lookups and atomic increments to avoid waking Rayon
-        // workers for tiny tasks every tick, while retaining parallelism for large sets.
-        let loaded_chunks = self.level.loaded_chunks.clone();
-        let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-        active_chunks_vec
-            .par_iter()
-            .with_min_len(INHABITED_TIME_BATCH_SIZE)
-            .for_each(|pos| {
-                if let Some(chunk) = loaded_chunks.get(pos) {
-                    chunk.inhabited_time.fetch_add(1, Relaxed);
-                }
-            });
     }
 
     pub fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
@@ -8444,15 +8425,6 @@ impl World {
         self.block_entities
             .get(&block_pos.chunk_position())
             .and_then(|entities| entities.get(block_pos).cloned())
-    }
-
-    fn bedrock_block_entity_data(
-        &self,
-        state_id: BlockStateId,
-        position: BlockPos,
-    ) -> Option<NbtCompound> {
-        self.get_block_entity(&position)?
-            .bedrock_block_actor_data(state_id)
     }
 
     /// Builds Bedrock block actor tags that are not represented by Java block states alone.

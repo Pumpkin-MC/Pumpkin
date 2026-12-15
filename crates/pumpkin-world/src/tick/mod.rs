@@ -96,7 +96,7 @@ pub struct OrderedTick<T> {
 }
 
 impl<T> OrderedTick<T> {
-    const fn key(&self) -> (i64, TickPriority, i64) {
+    pub(crate) const fn key(&self) -> (i64, TickPriority, i64) {
         (self.trigger_tick, self.priority, self.sub_tick_order)
     }
 }

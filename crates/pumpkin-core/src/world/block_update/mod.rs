@@ -103,8 +103,8 @@ impl World {
         };
 
         // Build the event only for listeners; this runs for every neighbor update.
-        if let Some(server) = self.server.upgrade()
-            && server.plugin_manager.has_handlers::<BlockPhysicsEvent>()
+        if updater::physics_listeners()
+            && let Some(server) = self.server.upgrade()
         {
             let event = server.plugin_manager.fire_blocking(
                 &server,

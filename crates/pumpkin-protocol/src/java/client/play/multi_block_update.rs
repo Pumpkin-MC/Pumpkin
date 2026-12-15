@@ -4,6 +4,7 @@ use pumpkin_macros::java_packet;
 use pumpkin_util::math::position::{BlockPos, chunk_section_from_pos, pack_local_chunk_section};
 use pumpkin_util::math::vector3::{self, Vector3};
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::{
@@ -19,18 +20,18 @@ use crate::{
 /// (e.g., explosions, structure generation, or large-scale terraforming).
 #[java_packet(SECTION_BLOCKS_UPDATE)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CMultiBlockUpdate {
+pub struct CMultiBlockUpdate<'a> {
     /// Chunk section position (x, y, z)
     pub chunk_section: Vector3<i32>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     pub suppress_light_updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
-    pub updates: Vec<(BlockPos, BlockStateId)>,
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
+    pub updates: Cow<'a, [(BlockPos, BlockStateId)]>,
 }
 
-impl CMultiBlockUpdate {
+impl<'a> CMultiBlockUpdate<'a> {
     #[must_use]
-    pub fn new(updates: &[(BlockPos, BlockStateId)]) -> Self {
+    pub fn new(updates: &'a [(BlockPos, BlockStateId)]) -> Self {
         let chunk_section = updates
             .first()
             .map_or_else(Vector3::default, |(pos, _)| chunk_section_from_pos(pos));
@@ -38,7 +39,7 @@ impl CMultiBlockUpdate {
         Self {
             chunk_section,
             suppress_light_updates: false,
-            updates: updates.to_vec(),
+            updates: Cow::Borrowed(updates),
         }
     }
 
@@ -51,12 +52,12 @@ impl CMultiBlockUpdate {
         Self {
             chunk_section,
             suppress_light_updates,
-            updates,
+            updates: Cow::Owned(updates),
         }
     }
 }
 
-impl ClientPacket for CMultiBlockUpdate {
+impl ClientPacket for CMultiBlockUpdate<'_> {
     fn write_packet_data(
         &self,
         mut write: impl Write,
@@ -72,7 +73,7 @@ impl ClientPacket for CMultiBlockUpdate {
 
             write.write_var_int(&VarInt(self.updates.len() as i32))?;
 
-            for (pos, state_id) in &self.updates {
+            for (pos, state_id) in self.updates.iter() {
                 let local_pos = pack_local_chunk_section(pos) as u64;
                 let raw_state_id = state_id.as_u16();
                 let packed = (u64::from(raw_state_id) << 12) | (local_pos & 0xFFF);
@@ -84,7 +85,7 @@ impl ClientPacket for CMultiBlockUpdate {
             write.write_i16_be(self.updates.len() as i16)?;
             write.write_i32_be((self.updates.len() * 4) as i32)?;
 
-            for (pos, state_id) in &self.updates {
+            for (pos, state_id) in self.updates.iter() {
                 let rel_x = (pos.0.x & 0xF) as u16;
                 let rel_z = (pos.0.z & 0xF) as u16;
                 let rel_y = (pos.0.y & 0xFF) as u16;
@@ -99,7 +100,7 @@ impl ClientPacket for CMultiBlockUpdate {
             write.write_i32_be(self.chunk_section.z)?;
             write.write_var_int(&VarInt(self.updates.len() as i32))?;
 
-            for (pos, state_id) in &self.updates {
+            for (pos, state_id) in self.updates.iter() {
                 let rel_x = (pos.0.x & 0xF) as u16;
                 let rel_z = (pos.0.z & 0xF) as u16;
                 let rel_y = (pos.0.y & 0xFF) as u16;
@@ -115,7 +116,7 @@ impl ClientPacket for CMultiBlockUpdate {
     }
 }
 
-impl<'a> ServerPacket<'a> for CMultiBlockUpdate {
+impl<'a> ServerPacket<'a> for CMultiBlockUpdate<'_> {
     fn read(bytebuf: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
         if *version >= JavaMinecraftVersion::V_1_16 {
             let encoded_pos = bytebuf.get_i64_be()?;
@@ -149,7 +150,7 @@ impl<'a> ServerPacket<'a> for CMultiBlockUpdate {
             Ok(Self {
                 chunk_section,
                 suppress_light_updates,
-                updates,
+                updates: Cow::Owned(updates),
             })
         } else if *version <= JavaMinecraftVersion::V_1_7_6 {
             let chunk_x = bytebuf.get_i32_be()?;
@@ -181,7 +182,7 @@ impl<'a> ServerPacket<'a> for CMultiBlockUpdate {
             Ok(Self {
                 chunk_section,
                 suppress_light_updates: false,
-                updates,
+                updates: Cow::Owned(updates),
             })
         } else {
             let chunk_x = bytebuf.get_i32_be()?;
@@ -212,7 +213,7 @@ impl<'a> ServerPacket<'a> for CMultiBlockUpdate {
             Ok(Self {
                 chunk_section,
                 suppress_light_updates: false,
-                updates,
+                updates: Cow::Owned(updates),
             })
         }
     }
