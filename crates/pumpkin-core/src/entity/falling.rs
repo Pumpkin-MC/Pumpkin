@@ -452,16 +452,12 @@ impl EntityBase for FallingEntity {
 
     fn entity_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList>
-    {
-        let mut meta =
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList::new();
+    ) -> Option<pumpkin_protocol::bedrock::types::SyncedActorDataList> {
+        let mut meta = pumpkin_protocol::bedrock::types::SyncedActorDataList::new();
         let runtime_id = BlockState::to_be_network_id(self.block_state_id.load());
         meta.set(
             pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::VARIANT,
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int(
-                runtime_id as i32,
-            ),
+            pumpkin_protocol::bedrock::types::MetadataValue::Int(runtime_id as i32),
         );
         Some(meta)
     }

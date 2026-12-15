@@ -6,11 +6,13 @@ use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
-use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
-use pumpkin_protocol::bedrock::packets::client::item_registry::{CItemRegistry, ItemData};
-use pumpkin_protocol::bedrock::packets::client::level_event::{CLevelEvent, LevelEvent};
-use pumpkin_protocol::bedrock::packets::client::{
-    CBiomeDefinitionList, CJigsawStructureData, CVoxelShapes, block_actor_data::CBlockActorData,
+use pumpkin_protocol::bedrock::{
+    network_item::NetworkItemDescriptor,
+    packets::client::{
+        CBiomeDefinitionList, CBlockActorData, CItemRegistry, CJigsawStructureData, CLevelEvent,
+        CVoxelShapes,
+    },
+    types::{ItemData, LevelEvent},
 };
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
@@ -102,9 +104,9 @@ use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
-use pumpkin_protocol::bedrock::packets::client::set_actor_data::{CSetActorData, PropertySyncData};
-use pumpkin_protocol::bedrock::packets::client::start_game::{
-    BlockProperty, CStartGame, ServerTelemetryData,
+use pumpkin_protocol::bedrock::{
+    packets::client::{CSetActorData, CStartGame},
+    types::{BlockProperty, PropertySyncData, ServerTelemetryData},
 };
 use pumpkin_protocol::java::client::play::{
     CBlockUpdate, CDisguisedChatMessage, CExplosion, CRespawn, CSetBlockDestroyStage, CWorldEvent,
@@ -117,22 +119,17 @@ use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, IdOr, SoundEvent,
     bedrock::{
-        packets::client::{
-            block_event::CBlockEvent as CBedrockBlockEvent,
-            common::BuildPlatform,
-            creative_content::{
-                CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
-                CreativeItemEntryPayload,
+        packets::{
+            client::{
+                BuildPlatform, CBlockEvent as CBedrockBlockEvent, CCreativeContent,
+                CLevelSoundEvent, CPlayerList, CRemoveActor, CUpdateAttributes,
             },
-            level_sound_event::CLevelSoundEvent,
-            player_list::{CPlayerList, PlayerListEntry, Skin},
-            remove_actor::CRemoveActor,
-            start_game::{Experiments, GamePublishSetting, LevelSettings},
-            update_attributes::{AttributeData, CUpdateAttributes},
+            server::{SActorEvent, SText},
         },
-        packets::server::{
-            actor_event::{ActorEventID, SActorEvent},
-            text::SText,
+        types::{
+            ActorEventID, AttributeData, CreativeCategory, CreativeGroupInfoPayload,
+            CreativeItemEntryPayload, Experiments, GamePublishSetting, LevelSettings,
+            PlayerListEntry, Skin,
         },
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
@@ -5311,7 +5308,7 @@ impl World {
                 ),
                 &pumpkin_protocol::bedrock::packets::client::CSetSpawnPosition {
                     spawn_position_type:
-                        pumpkin_protocol::bedrock::packets::client::SpawnPositionType::WorldRespawn,
+                        pumpkin_protocol::bedrock::types::SpawnPositionType::WorldRespawn,
                     block_position: spawn_block_pos,
                     dimension_type: bedrock_dimension.into(),
                     spawn_block_pos,

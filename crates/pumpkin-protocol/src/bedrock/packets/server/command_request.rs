@@ -2,9 +2,11 @@
 
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use uuid::Uuid;
 
-use crate::serial::{PacketRead, PacketReadSlice};
+use crate::{
+    bedrock::types::CommandOriginData,
+    serial::{PacketRead, PacketReadSlice},
+};
 
 /// Sent by the client to request server-side execution of a slash command.
 #[derive(Debug, PacketRead, PacketReadSlice)]

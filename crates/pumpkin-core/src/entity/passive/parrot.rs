@@ -398,9 +398,9 @@ impl Mob for ParrotEntity {
                     pumpkin_data::entity::EntityStatus::TamingFailed
                 },
                 if success {
-                    pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID::TamingSucceeded
+                    pumpkin_protocol::bedrock::types::ActorEventID::TamingSucceeded
                 } else {
-                    pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID::TamingFailed
+                    pumpkin_protocol::bedrock::types::ActorEventID::TamingFailed
                 },
             );
             return true;

@@ -1,11 +1,12 @@
 // Last verified for v2169
 
-use std::{io::Error, str::FromStr};
-
 use pumpkin_macros::packet;
 
 use crate::{
-    bedrock::enum_as_str::EnumAsStr,
+    bedrock::{
+        enum_as_str::EnumAsStr,
+        types::{ActorSwingSource, AnimateAction},
+    },
     codec::var_ulong::VarULong,
     serial::{PacketRead, PacketWrite},
 };

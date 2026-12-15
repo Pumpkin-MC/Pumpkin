@@ -17,7 +17,7 @@ use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
-use pumpkin_protocol::bedrock::packets::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::clip::ClipBlock;
 use rand::RngExt;
@@ -271,19 +271,15 @@ impl EntityBase for FishingBobberEntity {
 
     fn entity_bedrock_spawn_metadata(
         &self,
-    ) -> Option<pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList>
-    {
-        let mut meta =
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList::new();
+    ) -> Option<pumpkin_protocol::bedrock::types::SyncedActorDataList> {
+        let mut meta = pumpkin_protocol::bedrock::types::SyncedActorDataList::new();
         meta.set(
             pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::OWNER,
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int64(
-                i64::from(
-                    self.owner
-                        .get(&self.entity.world.load())
-                        .map_or(0, |owner| owner.get_entity().entity_id),
-                ),
-            ),
+            pumpkin_protocol::bedrock::types::MetadataValue::Int64(i64::from(
+                self.owner
+                    .get(&self.entity.world.load())
+                    .map_or(0, |owner| owner.get_entity().entity_id),
+            )),
         );
         Some(meta)
     }

@@ -1,9 +1,8 @@
 use std::io::{Error, ErrorKind, Read};
 
 use pumpkin_macros::packet;
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
-use super::player_action::PlayerActionType;
 use crate::{
     bedrock::types::{ItemStackRequest, PlayerBlockAction, PlayerInventoryAction},
     codec::{

@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
+use crate::{bedrock::types::AttributeData, codec::var_ulong::VarULong, serial::PacketWrite};
 
 /// Sent by the server to update an entity's attribute values (e.g. health, absorption, movement speed, hunger).
 #[derive(PacketWrite)]

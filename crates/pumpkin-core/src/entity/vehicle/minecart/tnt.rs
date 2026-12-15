@@ -6,7 +6,7 @@ use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use rand::RngExt;
 
 use std::sync::Arc;

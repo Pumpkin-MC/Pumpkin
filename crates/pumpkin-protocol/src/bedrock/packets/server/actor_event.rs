@@ -1,11 +1,10 @@
 // Last verified for v2169
 
-use std::io::{Error, Read, Write};
-
 use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
+    bedrock::types::ActorEventID,
     codec::{var_int::VarInt, var_ulong::VarULong},
     serial::{PacketRead, PacketWrite},
 };

@@ -4,8 +4,10 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_inventory::build_equipment_slots;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
-use pumpkin_protocol::bedrock::packets::client::take_item_actor::CTakeItemActor;
-use pumpkin_protocol::bedrock::packets::server::actor_event::{ActorEventID, SActorEvent};
+use pumpkin_protocol::bedrock::{
+    packets::{client::CTakeItemActor, server::SActorEvent},
+    types::{ActorEventID, AnimateAction, MetadataValue, SyncedActorDataList},
+};
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -1192,13 +1194,10 @@ impl LivingEntity {
                     .fetch_and(!mask, Ordering::Relaxed);
             }
 
-            let mut meta =
-                pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList::new();
+            let mut meta = SyncedActorDataList::new();
             meta.set(
                 pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::FLAGS,
-                pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int64(
-                    self.entity.bedrock_flags.load(Ordering::Relaxed),
-                ),
+                MetadataValue::Int64(self.entity.bedrock_flags.load(Ordering::Relaxed)),
             );
             meta
         });
@@ -1225,13 +1224,10 @@ impl LivingEntity {
                 .fetch_and(!mask, Ordering::Relaxed);
         }
 
-        let mut meta =
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::SyncedActorDataList::new();
+        let mut meta = SyncedActorDataList::new();
         meta.set(
             pumpkin_protocol::bedrock::packets::client::set_actor_data::entity_data_key::FLAGS_TWO,
-            pumpkin_protocol::bedrock::packets::client::set_actor_data::MetadataValue::Int64(
-                self.entity.bedrock_flags_two.load(Ordering::Relaxed),
-            ),
+            MetadataValue::Int64(self.entity.bedrock_flags_two.load(Ordering::Relaxed)),
         );
         self.entity.send_bedrock_actor_data(&meta);
     }
@@ -2174,7 +2170,7 @@ impl LivingEntity {
         let je_packet =
             pumpkin_protocol::java::client::play::CSwingArm::new(entity_id.into(), false);
         let be_packet = pumpkin_protocol::bedrock::packets::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::packets::server::animate::AnimateAction::SwingArm,
+            action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
             swing_source: None,
@@ -2190,7 +2186,7 @@ impl LivingEntity {
 
         let je_packet = CSwingArm::new(entity_id.into(), true);
         let be_packet = pumpkin_protocol::bedrock::packets::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::packets::server::animate::AnimateAction::SwingArm,
+            action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
             swing_source: None,

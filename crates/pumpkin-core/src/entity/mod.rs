@@ -44,12 +44,11 @@ use pumpkin_protocol::bedrock::packets::client::{CAddActor, CSetActorMotion};
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::{
     PositionFlag,
-    bedrock::packets::client::set_actor_data::{
-        CSetActorData, MetadataValue, PropertySyncData, SyncedActorDataList, entity_data_flag,
-        entity_data_key,
+    bedrock::{
+        packets::client::set_actor_data::{CSetActorData, entity_data_flag, entity_data_key},
+        types::{MetadataValue, PropertySyncData, SyncedActorDataList},
     },
-    codec::var_int::VarInt,
-    codec::var_ulong::VarULong,
+    codec::{var_int::VarInt, var_ulong::VarULong},
     java::client::play::{
         CEntityPositionSync, CEntityVelocity, CPlayerPosition, CSetEntityMetadata, CSetPassengers,
         CSpawnEntity, Metadata, MetadataSerializer,

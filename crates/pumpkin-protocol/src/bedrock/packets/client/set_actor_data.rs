@@ -1,14 +1,11 @@
 // Last verified for v2169
 
-use std::{collections::HashMap, io::Write};
-
 use crate::{
-    codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+    bedrock::types::{PropertySyncData, SyncedActorDataList},
+    codec::var_ulong::VarULong,
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use std::io::Error;
 
 /// Sent by the server to update metadata and Molang properties of an entity (e.g. name tags, fire, scale).
 #[derive(PacketWrite)]
@@ -315,7 +312,8 @@ mod tests {
 
     #[test]
     fn actor_flag_sets_correct_flags_key() {
-        use super::{MetadataValue, entity_data_flag};
+        use super::entity_data_flag;
+        use crate::bedrock::types::MetadataValue;
         let mut metadata = SyncedActorDataList::new();
 
         metadata.set_actor_flag(entity_data_flag::BABY, true);

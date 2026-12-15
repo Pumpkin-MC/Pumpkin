@@ -4,7 +4,7 @@ use pumpkin_macros::packet;
 
 use crate::serial::PacketWrite;
 
-/// Sent by the server in response to [`SRequestNetworkSettings`](crate::bedrock::server::request_network_settings::SRequestNetworkSettings) to configure packet compression and client throttling.
+/// Sent by the server in response to [`SRequestNetworkSettings`](crate::bedrock::packets::server::request_network_settings::SRequestNetworkSettings) to configure packet compression and client throttling.
 #[derive(PacketWrite)]
 #[packet(143)]
 pub struct CNetworkSettings {

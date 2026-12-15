@@ -1,5 +1,5 @@
 use pumpkin_data::translation;
-use pumpkin_protocol::bedrock::packets::client::PackIdVersion;
+use pumpkin_protocol::bedrock::types::PackIdVersion;
 use pumpkin_util::text::TextComponent;
 
 #[allow(clippy::wildcard_imports)]

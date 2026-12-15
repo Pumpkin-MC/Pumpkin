@@ -1,8 +1,6 @@
 use pumpkin_macros::packet;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use uuid::Uuid;
 
-use crate::{codec::var_long::VarLong, serial::PacketWrite};
+use crate::{bedrock::types::PassengerOfBlockData, codec::var_long::VarLong, serial::PacketWrite};
 
 /// Sent by the server to attach or detach an entity to/from a block.
 #[derive(Clone, Debug, PartialEq, PacketWrite)]

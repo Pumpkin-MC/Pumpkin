@@ -1,14 +1,16 @@
 use std::io::{Error, ErrorKind, Read};
 
 use pumpkin_macros::packet;
-use pumpkin_util::math::position::BlockPos;
 
-use crate::bedrock::network_item::NetworkItemDescriptor;
 use crate::{
-    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
+    bedrock::types::{
+        InventoryAction, LegacySetItemSlot, MismatchTransactionData, NormalTransactionData,
+        ReleaseItemTransactionData, TransactionData, UseItemOnEntityTransactionData,
+        UseItemTransactionData, legacy_set_item_slot::collection_length,
+    },
+    codec::{var_int::VarInt, var_uint::VarUInt},
     serial::PacketRead,
 };
-use pumpkin_util::math::vector3::Vector3;
 
 pub const WINDOW_ID_INVENTORY: i32 = 0;
 pub const WINDOW_ID_OFF_HAND: i32 = 119;
@@ -84,6 +86,7 @@ impl PacketRead for SInventoryTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bedrock::types::HandSlot;
 
     #[test]
     fn decodes_use_item_transaction_with_empty_hand() {

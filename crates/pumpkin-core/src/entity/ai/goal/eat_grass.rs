@@ -5,7 +5,7 @@ use pumpkin_data::Block;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
-use pumpkin_protocol::bedrock::packets::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_world::world::BlockFlags;
 use rand::RngExt;
 

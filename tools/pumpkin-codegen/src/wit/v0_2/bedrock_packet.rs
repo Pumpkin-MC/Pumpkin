@@ -37,12 +37,16 @@ pub fn build() -> String {
 
     let dirs = [
         (
-            Path::new("../../crates/pumpkin-protocol/src/bedrock/server"),
+            Path::new("../../crates/pumpkin-protocol/src/bedrock/packets/server"),
             FileCategory::Server,
         ),
         (
-            Path::new("../../crates/pumpkin-protocol/src/bedrock/client"),
+            Path::new("../../crates/pumpkin-protocol/src/bedrock/packets/client"),
             FileCategory::Client,
+        ),
+        (
+            Path::new("../../crates/pumpkin-protocol/src/bedrock/types"),
+            FileCategory::HelperTypes,
         ),
         (
             Path::new("../../crates/pumpkin-protocol/src/bedrock/network_item.rs"),

@@ -19,7 +19,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_inventory::inventory::SimpleInventory;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::packets::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use rand::RngExt;

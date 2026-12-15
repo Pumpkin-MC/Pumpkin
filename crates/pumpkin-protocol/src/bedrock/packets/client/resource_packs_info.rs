@@ -1,6 +1,9 @@
 // Last verified for v2169
 
-use crate::serial::PacketWrite;
+use crate::{
+    bedrock::types::{PackIdVersion, PackInfoData},
+    serial::PacketWrite,
+};
 use pumpkin_macros::packet;
 
 /// Sent by the server to list all resource and behavior packs required or available to download.

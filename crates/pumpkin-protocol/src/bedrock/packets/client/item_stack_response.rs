@@ -1,10 +1,6 @@
 use std::io::{Error, Write};
 
-use crate::{
-    bedrock::network_item::FullContainerName,
-    codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
-};
+use crate::{bedrock::types::ItemStackResponseInfo, codec::var_uint::VarUInt, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Sent by the server to approve or reject item stack requests and sync modified slots.
@@ -34,6 +30,7 @@ impl PacketWrite for CItemStackResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{bedrock::types::ItemStackResponseSlotInfo, codec::var_int::VarInt};
 
     #[test]
     fn rejects_out_of_range_durability_correction() {

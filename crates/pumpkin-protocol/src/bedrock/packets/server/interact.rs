@@ -3,7 +3,7 @@
 use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::{codec::var_ulong::VarULong, serial::PacketRead};
+use crate::{bedrock::types::Action, codec::var_ulong::VarULong, serial::PacketRead};
 
 /// Sent by the client when interacting with an entity (mounting, NPC dialogue, opening inventory).
 #[derive(Debug, PacketRead)]

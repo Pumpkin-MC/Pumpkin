@@ -128,7 +128,7 @@ pub fn build_bedrock_mapping() -> String {
     output.push_str("    match packet {\n");
 
     process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/client",
+        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
         "",
         &mut output,
         "packet",
@@ -146,7 +146,7 @@ pub fn build_bedrock_mapping() -> String {
     output.push_str("    match id {\n");
 
     process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/server",
+        "../../crates/pumpkin-protocol/src/bedrock/packets/server",
         "",
         &mut output,
         "packet",
@@ -164,7 +164,7 @@ pub fn build_bedrock_mapping() -> String {
     output.push_str("}\n\n");
 
     process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/client",
+        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
         "",
         &mut output,
         "packet",
@@ -178,7 +178,7 @@ pub fn build_bedrock_mapping() -> String {
         "pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacket> {\n",
     );
     process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/client",
+        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
         "",
         &mut output,
         "packet",

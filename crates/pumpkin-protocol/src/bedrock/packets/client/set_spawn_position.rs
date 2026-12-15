@@ -3,7 +3,7 @@
 use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::SpawnPositionType, codec::var_int::VarInt, serial::PacketWrite};
 
 /// Updates the player or world spawn coordinates, affecting respawning and compass orientation.
 #[derive(Clone, Copy, PacketWrite)]

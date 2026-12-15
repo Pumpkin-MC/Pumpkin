@@ -10,7 +10,7 @@ use pumpkin_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestSlotInfo;
+use pumpkin_protocol::bedrock::types::{ItemStackRequestAction, ItemStackRequestSlotInfo};
 
 impl BedrockClient {
     #[allow(clippy::too_many_lines)]
@@ -19,11 +19,12 @@ impl BedrockClient {
         player: &Arc<Player>,
         packet: pumpkin_protocol::bedrock::packets::server::item_stack_request::SItemStackRequest,
     ) {
-        use pumpkin_protocol::bedrock::packets::client::item_stack_response::{
-            CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
-            ItemStackResponseSlotInfo,
+        use pumpkin_protocol::bedrock::{
+            packets::client::item_stack_response::CItemStackResponse,
+            types::{
+                ItemStackResponseContainerInfo, ItemStackResponseInfo, ItemStackResponseSlotInfo,
+            },
         };
-        use pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestAction;
 
         let (responses, inventory_updated) = {
             let current_screen_handler = player
@@ -910,9 +911,9 @@ impl BedrockClient {
 /// Such requests are rejected whole, before any stack changes.
 fn touches_unroutable_slot(
     screen_handler: &dyn ScreenHandler,
-    action: &pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestAction,
+    action: &ItemStackRequestAction,
 ) -> bool {
-    use pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestAction as A;
+    use pumpkin_protocol::bedrock::types::ItemStackRequestAction as A;
     let slots = match action {
         A::Take {
             source,
@@ -1253,7 +1254,7 @@ pub(crate) fn record_update(
 
 fn get_slot_stack(
     screen_handler: &dyn ScreenHandler,
-    slot_info: &pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestSlotInfo,
+    slot_info: &ItemStackRequestSlotInfo,
     created_item: Option<&ItemStack>,
 ) -> ItemStack {
     if let (ContainerName::CreatedOutput, Some(stack)) =
@@ -1284,7 +1285,7 @@ fn get_slot_stack(
 fn update_slot_stack(
     player: &Player,
     screen_handler: &mut dyn ScreenHandler,
-    slot_info: &pumpkin_protocol::bedrock::packets::server::item_stack_request::ItemStackRequestSlotInfo,
+    slot_info: &ItemStackRequestSlotInfo,
     new_stack: ItemStack,
 ) {
     if slot_info.container_name.container_name == ContainerName::Cursor {

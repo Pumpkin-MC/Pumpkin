@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{BlockDirection, HorizontalFacingExt};
-use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 

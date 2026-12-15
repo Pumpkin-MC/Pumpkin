@@ -12,7 +12,7 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::network_item::ItemStackWrapper;
 use pumpkin_protocol::bedrock::packets::client::CAddItemActor;
-use pumpkin_protocol::bedrock::packets::server::actor_event::{ActorEventID, SActorEvent};
+use pumpkin_protocol::bedrock::{packets::server::actor_event::SActorEvent, types::ActorEventID};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;

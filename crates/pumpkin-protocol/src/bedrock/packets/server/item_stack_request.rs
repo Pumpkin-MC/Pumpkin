@@ -1,10 +1,6 @@
 use std::io::{Error, ErrorKind, Read};
 
-use crate::{
-    bedrock::network_item::FullContainerName,
-    codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::{PacketRead, PacketWrite},
-};
+use crate::{bedrock::types::ItemStackRequest, codec::var_uint::VarUInt, serial::PacketRead};
 use pumpkin_macros::packet;
 
 const MAX_COLLECTION_LENGTH: u32 = 1024;
@@ -42,7 +38,14 @@ impl PacketRead for SItemStackRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock::network_item::ContainerName;
+    use crate::{
+        bedrock::{
+            network_item::{ContainerName, FullContainerName},
+            types::{ItemStackRequestAction, ItemStackRequestSlotInfo, StackRequestItem},
+        },
+        codec::var_int::VarInt,
+        serial::PacketWrite,
+    };
 
     #[test]
     fn stack_request_slot_uses_raw_i32_network_id() {

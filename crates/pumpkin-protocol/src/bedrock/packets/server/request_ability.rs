@@ -1,6 +1,5 @@
 use crate::{bedrock::types::AbilityValue, codec::var_int::VarInt, serial::PacketRead};
 use pumpkin_macros::packet;
-use std::io::{Error, Read};
 
 /// Sent by the client to request permission to modify a player ability (such as flying).
 #[derive(PacketRead)]

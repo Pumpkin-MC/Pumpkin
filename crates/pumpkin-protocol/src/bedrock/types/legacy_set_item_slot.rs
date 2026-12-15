@@ -10,7 +10,10 @@ pub struct LegacySetItemSlot {
 
 const MAX_COLLECTION_LENGTH: u32 = 1024;
 
-fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error> {
+pub(in crate::bedrock) fn collection_length<R: Read>(
+    reader: &mut R,
+    name: &str,
+) -> Result<usize, Error> {
     let len = VarUInt::read(reader)?.0;
     if len > MAX_COLLECTION_LENGTH {
         return Err(Error::new(

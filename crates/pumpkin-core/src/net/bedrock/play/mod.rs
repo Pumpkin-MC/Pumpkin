@@ -18,31 +18,20 @@ use pumpkin_protocol::{
         network_item::{
             ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
         },
-        packets::client::{
-            chunk_radius_updated::CChunkRadiusUpdated, container_open::CContainerOpen,
-            inventory_content::CInventoryContent, player_hotbar::CPlayerHotbar,
-            update_block::CUpdateBlock,
-        },
-        packets::server::{
-            actor_event::{ActorEventID, SActorEvent},
-            animate::{AnimateAction, SAnimate},
-            block_pick_request::SBlockPickRequest,
-            command_request::SCommandRequest,
-            container_close::SContainerClose,
-            emote::SEmote,
-            emote_list::SEmoteList,
-            interact::{Action, SInteract},
-            inventory_transaction::{
-                SInventoryTransaction, TransactionData, WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY,
-                WINDOW_ID_OFF_HAND,
+        packets::{
+            client::{
+                CChunkRadiusUpdated, CContainerOpen, CInventoryContent, CPlayerHotbar, CUpdateBlock,
             },
-            mob_equipment::SMobEquipment,
-            player_action::{PlayerActionType as PlayerAction, SPlayerAction},
-            player_auth_input::{InputData, SPlayerAuthInput},
-            request_chunk_radius::SRequestChunkRadius,
-            respawn::SRespawn,
-            set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            text::SText,
+            server::{
+                SActorEvent, SAnimate, SBlockPickRequest, SCommandRequest, SContainerClose, SEmote,
+                SEmoteList, SInteract, SInventoryTransaction, SMobEquipment, SPlayerAction,
+                SPlayerAuthInput, SRequestChunkRadius, SRespawn, SSetLocalPlayerAsInitialized,
+                SText, WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY, WINDOW_ID_OFF_HAND,
+            },
+        },
+        types::{
+            Action, ActorEventID, AnimateAction, InputData, PlayerActionType as PlayerAction,
+            TransactionData,
         },
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},

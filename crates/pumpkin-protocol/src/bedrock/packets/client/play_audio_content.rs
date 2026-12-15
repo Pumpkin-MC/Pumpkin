@@ -1,7 +1,6 @@
 use pumpkin_macros::packet;
-use pumpkin_util::math::position::BlockPos;
 
-use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
+use crate::{bedrock::types::AudioContentSound, serial::PacketWrite};
 
 /// Sent by the server to instruct the client to play signed audio content.
 #[derive(Clone, Debug, PartialEq, PacketWrite)]

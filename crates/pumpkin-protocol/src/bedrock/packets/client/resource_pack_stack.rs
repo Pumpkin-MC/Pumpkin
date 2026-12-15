@@ -1,6 +1,6 @@
 // Last verified for v2259
 
-use crate::{bedrock::packets::client::start_game::Experiments, serial::PacketWrite};
+use crate::{bedrock::types::Experiments, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Identifies a specific pack instance and sub-pack layer in the active resource pack stack.

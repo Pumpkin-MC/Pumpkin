@@ -1,11 +1,10 @@
 // Last verified for v2169
 
-use bytes::Bytes;
 use pumpkin_macros::packet;
 
-use crate::serial::PacketWrite;
+use crate::{bedrock::types::MissingBlobData, serial::PacketWrite};
 
-/// Sent by the server in response to [`SClientCacheBlobStatus`](crate::bedrock::server::client_cache_blob_status::SClientCacheBlobStatus) with requested chunk blobs.
+/// Sent by the server in response to [`SClientCacheBlobStatus`](crate::bedrock::packets::server::client_cache_blob_status::SClientCacheBlobStatus) with requested chunk blobs.
 #[derive(PacketWrite)]
 #[packet(136)]
 pub struct CClientCacheMissResponse {
@@ -17,6 +16,7 @@ pub struct CClientCacheMissResponse {
 mod tests {
     use super::*;
     use crate::serial::PacketWrite;
+    use bytes::Bytes;
 
     #[test]
     fn blobs_are_written_as_id_then_length_prefixed_data() {

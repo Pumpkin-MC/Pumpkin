@@ -4,7 +4,7 @@ use pumpkin_macros::packet;
 
 use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
-/// Sent by the server in response to [`SRequestChunkRadius`](crate::bedrock::server::request_chunk_radius::SRequestChunkRadius) to confirm the approved chunk render distance.
+/// Sent by the server in response to [`SRequestChunkRadius`](crate::bedrock::packets::server::request_chunk_radius::SRequestChunkRadius) to confirm the approved chunk render distance.
 #[derive(PacketWrite)]
 #[packet(70)]
 pub struct CChunkRadiusUpdated {

@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
-use pumpkin_protocol::bedrock::packets::server::inventory_transaction::HandSlot;
+use pumpkin_protocol::bedrock::types::HandSlot;
 
 impl BedrockClient {
     fn correct_rejected_food_use(&self, player: &Player) {
@@ -86,7 +86,7 @@ impl BedrockClient {
         }
 
         for action in &packet.actions {
-            use pumpkin_protocol::bedrock::packets::server::inventory_transaction::InventoryActionSource;
+            use pumpkin_protocol::bedrock::types::InventoryActionSource;
             let source_type = InventoryActionSource::from(action.source_type);
             if source_type == InventoryActionSource::World {
                 let old_stack = descriptor_to_stack(&action.old_item);
@@ -535,9 +535,12 @@ impl BedrockClient {
         }
 
         if packet.legacy_request_id.0 != 0 {
-            use pumpkin_protocol::bedrock::packets::client::item_stack_response::{
-                CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
-                ItemStackResponseSlotInfo,
+            use pumpkin_protocol::bedrock::{
+                packets::client::item_stack_response::CItemStackResponse,
+                types::{
+                    ItemStackResponseContainerInfo, ItemStackResponseInfo,
+                    ItemStackResponseSlotInfo,
+                },
             };
 
             let mut container_infos = Vec::new();

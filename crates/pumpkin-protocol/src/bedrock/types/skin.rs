@@ -93,7 +93,7 @@ impl Skin {
         .to_vec();
     }
 
-    fn skip(data: &mut &[u8]) -> Option<()> {
+    pub(in crate::bedrock) fn skip(data: &mut &[u8]) -> Option<()> {
         skip_bytes(data)?; // skin ID
         skip_bytes(data)?; // resource patch
         <[u32; 2]>::read(data).ok()?; // image dimensions
@@ -128,7 +128,7 @@ impl Skin {
     }
 }
 
-fn skip_bytes(data: &mut &[u8]) -> Option<()> {
+pub(in crate::bedrock) fn skip_bytes(data: &mut &[u8]) -> Option<()> {
     let len = VarUInt::read(data).ok()?.0 as usize;
     data.split_off(..len)?;
     Some(())
@@ -180,5 +180,71 @@ impl PacketWrite for Skin {
         self.override_appearance.write(writer)?;
         self.is_trusted.to_string().write(writer)?;
         self.profile_hash.write(writer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_SKIN_GEOMETRY, SLIM_SKIN_RESOURCE_PATCH, Skin, WIDE_SKIN_RESOURCE_PATCH};
+
+    #[test]
+    fn skip_skin_respects_nested_lengths_and_rejects_truncation() -> std::io::Result<()> {
+        use super::*;
+        let mut skin = Skin::steve();
+        skin.animations.push(SkinAnimation {
+            image_width: 1,
+            image_height: 1,
+            image_data: vec![0; 4],
+            animation_type: 1,
+            frames: 2.0,
+            expression_type: 0,
+        });
+        skin.persona_pieces.push(PersonaPiece {
+            piece_id: "hat".into(),
+            piece_type: 1,
+            pack_id: Uuid::nil(),
+            is_default: false,
+            product_id: "sample".into(),
+        });
+        skin.piece_tint_colors.push(PieceTintColor {
+            piece_type: "persona_hand".into(),
+            colors: [1, 2, 3, 4],
+        });
+        let mut bytes = Vec::new();
+        skin.write(&mut bytes)?;
+        assert!(Skin::skip(&mut &bytes[..bytes.len() - 1]).is_none());
+        let next = Uuid::from_u128(42);
+        next.write(&mut bytes)?;
+        let mut data = bytes.as_slice();
+        assert!(Skin::skip(&mut data).is_some());
+        assert_eq!(data, next.as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_skin_contains_the_geometry_it_references() {
+        let skin = Skin::steve();
+
+        assert_eq!(skin.resource_patch, WIDE_SKIN_RESOURCE_PATCH);
+        assert_eq!(skin.geometry_data, DEFAULT_SKIN_GEOMETRY);
+        assert!(
+            String::from_utf8_lossy(&skin.geometry_data)
+                .contains(r#""identifier":"geometry.humanoid.custom""#)
+        );
+        assert!(skin.override_appearance);
+        assert!(skin.is_trusted);
+    }
+
+    #[test]
+    fn slim_fallback_skin_references_the_slim_geometry() {
+        let mut skin = Skin::steve();
+        skin.set_slim(true);
+
+        assert_eq!(skin.arm_size, "slim");
+        assert_eq!(skin.resource_patch, SLIM_SKIN_RESOURCE_PATCH);
+        assert!(
+            String::from_utf8_lossy(&skin.geometry_data)
+                .contains(r#""identifier":"geometry.humanoid.customSlim""#)
+        );
     }
 }

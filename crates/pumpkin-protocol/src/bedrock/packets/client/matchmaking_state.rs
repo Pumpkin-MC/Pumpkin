@@ -1,6 +1,6 @@
 use pumpkin_macros::packet;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::MatchmakingStateOptions, serial::PacketWrite};
 
 /// Sent by the server to inform the client of matchmaking status.
 #[derive(Clone, Debug, PartialEq, Eq, PacketWrite)]

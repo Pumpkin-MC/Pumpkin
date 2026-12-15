@@ -1,6 +1,6 @@
 // Last verified for v2169
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::TitleType, codec::var_int::VarInt, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Displays or controls on-screen titles, subtitles, or action bar notices.

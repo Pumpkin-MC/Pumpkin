@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::serial::PacketRead;
+use crate::{bedrock::types::LoadingScreenPacketType, serial::PacketRead};
 
 /// Sent by the client to update the server on client-side loading screen transitions.
 #[derive(PacketRead)]

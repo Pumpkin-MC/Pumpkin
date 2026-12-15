@@ -16,7 +16,7 @@ use pumpkin_data::tracked_data;
 use pumpkin_data::villager::{VillagerProfession, VillagerType};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::bedrock::packets::server::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use rand::RngExt;
 use uuid::Uuid;

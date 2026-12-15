@@ -18,8 +18,8 @@ use pumpkin_inventory::screen_handler::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::bedrock::{
-    packets::client::set_actor_data::{MetadataValue, SyncedActorDataList, entity_data_key},
-    packets::server::actor_event::ActorEventID,
+    packets::client::set_actor_data::entity_data_key,
+    types::{ActorEventID, MetadataValue, SyncedActorDataList},
 };
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CMerchantOffers;

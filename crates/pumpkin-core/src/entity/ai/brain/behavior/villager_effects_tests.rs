@@ -15,7 +15,7 @@ use pumpkin_data::{
     poi_type::PoiType,
     villager::VillagerProfession,
 };
-use pumpkin_protocol::bedrock::packets::server::actor_event::ActorEventID;
+use pumpkin_protocol::bedrock::types::ActorEventID;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical, world::BlockFlags};
 

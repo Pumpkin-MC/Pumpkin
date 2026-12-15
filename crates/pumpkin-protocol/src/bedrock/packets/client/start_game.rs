@@ -1,13 +1,13 @@
-use std::io::{Error, Write};
-
 use crate::{
-    bedrock::packets::client::{GameType, gamerules_changed::GameRule},
+    bedrock::{
+        packets::client::GameType,
+        types::{BlockProperty, LevelSettings, ServerJoinInformation, ServerTelemetryData},
+    },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
 /// Sent by the server to initialize the client's world, spawn coordinates, gamerules, and entity runtime ID.
@@ -84,6 +84,7 @@ pub struct CStartGame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_nbt::compound::NbtCompound;
 
     #[test]
     fn block_property_serializes_with_bedrock_nbt() {

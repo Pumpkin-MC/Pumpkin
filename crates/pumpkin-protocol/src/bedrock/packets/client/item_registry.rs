@@ -1,6 +1,6 @@
 use pumpkin_macros::packet;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{bedrock::types::ItemData, serial::PacketWrite};
 
 /// Sent by the server to register custom and vanilla item identifiers with their component definitions.
 #[derive(PacketWrite)]
