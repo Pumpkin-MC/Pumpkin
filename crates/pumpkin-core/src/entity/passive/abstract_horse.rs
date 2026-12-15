@@ -8,7 +8,6 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_state::SoundType;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::data_component_impl::EquippableImpl;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -510,25 +509,6 @@ pub trait AbstractHorse: Animal + AgeableMob {
         self.play_varied_sound(self.get_chest_equip_sound());
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         self.create_inventory();
-    }
-
-    fn equip_body_armor(&self, player: &Arc<Player>, stack: &mut ItemStack) {
-        let mut equipped = stack.clone();
-        equipped.item_count = 1;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        let equip_sound = equipped
-            .get_data_component::<EquippableImpl>()
-            .and_then(|equippable| equippable.equip_sound.clone());
-        self.get_mob_entity()
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, equipped);
-        let entity = self.get_entity();
-        let world = entity.world.load();
-        if let Some(sound) = equip_sound
-            && !entity.is_silent()
-        {
-            world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
-        }
-        world.emit_game_event(GameEvent::Equip.name(), entity.pos.load());
     }
 
     fn do_player_ride(&self, player: &Arc<Player>) {

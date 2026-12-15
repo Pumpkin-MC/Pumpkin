@@ -643,7 +643,7 @@ impl Mob for ShulkerEntity {
             if block == &Block::BRITTLE_ICE {
                 world
                     .block_registry
-                    .on_entity_step(block, &world, self, &below, state, false);
+                    .on_entity_step(block, &world, self, &below, state);
             }
         }
     }
@@ -1008,6 +1008,10 @@ struct ShulkerLookControl {
 impl Control for ShulkerLookControl {}
 
 impl LookControlTrait for ShulkerLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.timer > 0
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         Some(self.position)
     }

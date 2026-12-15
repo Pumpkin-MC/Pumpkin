@@ -15,6 +15,7 @@ pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
 pumpkin-plugin-runtime.workspace = true
 tokio = { workspace = true, features = [
+    "fs",
     "macros",
     "rt-multi-thread",
     "sync",

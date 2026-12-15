@@ -953,7 +953,7 @@ impl World {
         let blocks = data
             .block_ticks
             .into_iter()
-            .map(|tick| ChunkTick::Block(tick.position));
+            .map(|tick| ChunkTick::Block(tick.position, tick.value));
         let fluids = data
             .fluid_ticks
             .into_iter()

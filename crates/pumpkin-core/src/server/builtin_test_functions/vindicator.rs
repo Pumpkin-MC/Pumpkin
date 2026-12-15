@@ -40,7 +40,7 @@ async fn build_arena(test: &GameTestContext) -> GameTestResult<()> {
     Ok(())
 }
 
-async fn spawn(
+pub(super) async fn spawn(
     test: &GameTestContext,
     name: &str,
     pos: Vector3<f64>,
@@ -52,7 +52,7 @@ async fn spawn(
         .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
 }
 
-async fn spawn_passive(
+pub(super) async fn spawn_passive(
     test: &GameTestContext,
     name: &str,
     pos: Vector3<f64>,
@@ -65,7 +65,7 @@ async fn spawn_passive(
         .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
 }
 
-fn health(entity: &Arc<dyn EntityBase>) -> f32 {
+pub(super) fn health(entity: &Arc<dyn EntityBase>) -> f32 {
     entity
         .get_living_entity()
         .map_or(0.0, |living| living.health.load())

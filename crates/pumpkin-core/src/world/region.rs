@@ -654,7 +654,7 @@ impl World {
         }
         if self.server.upgrade().is_none_or(|server| {
             !server.advanced_config.world.region_tick_scheduler
-                || super::entity_islands::plugins_observe_entity_ticks(&server)
+                || super::entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
         }) {
             return self
                 .run_shared_gameplay(move |world| apply(&world, items))

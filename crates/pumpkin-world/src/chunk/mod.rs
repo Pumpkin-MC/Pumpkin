@@ -41,6 +41,16 @@ pub enum ChunkReadingError {
     ParsingError(ChunkParsingError),
 }
 
+impl ChunkReadingError {
+    #[must_use]
+    pub const fn is_unsupported_data_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+        )
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ChunkWritingError {
     #[error("Io error: {0}")]
@@ -1125,6 +1135,12 @@ pub enum ChunkParsingError {
     FailedReadStatus(pumpkin_nbt::Error),
     #[error("The chunk isn't generated yet")]
     ChunkNotGenerated,
+    #[error(
+        "Unsupported chunk DataVersion {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        expected = crate::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        mc_version = crate::CURRENT_MC_VERSION
+    )]
+    UnsupportedDataVersion(i32),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }

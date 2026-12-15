@@ -27,6 +27,7 @@ use crate::{
 };
 use pumpkin_core::entity::ai::goal::Goal;
 use pumpkin_core::entity::mob::Mob as InternalMob;
+use pumpkin_core::entity::mob::cube_mob::CubeMob;
 use pumpkin_core::entity::passive::tamable::TamableAnimal;
 use pumpkin_core::server::Server;
 

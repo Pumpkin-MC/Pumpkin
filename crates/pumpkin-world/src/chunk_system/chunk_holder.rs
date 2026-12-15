@@ -30,6 +30,7 @@ pub struct ChunkHolder {
     pub occupied: NodeKey,
     pub occupied_by: EdgeKey,
     pub public: bool,
+    pub refused: bool,
     pub tasks: [NodeKey; StagedChunkEnum::COUNT],
 }
 
@@ -44,6 +45,7 @@ impl Default for ChunkHolder {
             occupied: NodeKey::null(),
             occupied_by: EdgeKey::null(),
             public: false,
+            refused: false,
             tasks: [NodeKey::null(); StagedChunkEnum::COUNT],
         }
     }

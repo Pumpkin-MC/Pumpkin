@@ -230,7 +230,8 @@ impl EntityTicks {
             .and_then(|island_schedule| {
                 let local: Vec<_> = indices.iter().map(|&i| self.tickable[i]).collect();
                 world.plan_entity_islands(
-                    server,
+                    &server.plugin_manager,
+                    &server.advanced_config.world.entity_islands,
                     &world.players.load(),
                     &self.entities,
                     &local,

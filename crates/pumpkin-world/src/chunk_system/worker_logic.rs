@@ -42,6 +42,10 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
+    UnsupportedVersion {
+        pos: ChunkPos,
+        error: String,
+    },
 }
 
 /// Checks if a chunk needs relighting based on the current lighting configuration
@@ -201,6 +205,20 @@ pub async fn io_read_work(
                         },
                     };
                     if send.send((pos, received)).is_err() {
+                        break;
+                    }
+                }
+                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                    if send
+                        .send((
+                            pos,
+                            RecvChunk::UnsupportedVersion {
+                                pos,
+                                error: err.to_string(),
+                            },
+                        ))
+                        .is_err()
+                    {
                         break;
                     }
                 }

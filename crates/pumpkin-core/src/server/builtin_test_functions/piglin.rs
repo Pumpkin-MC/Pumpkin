@@ -423,3 +423,40 @@ pub(super) async fn test_piglin_parity(test: GameTestContext) -> GameTestResult<
 
     Ok(())
 }
+
+pub(super) async fn test_piglin_brute_attacks_wither_skeleton(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    build_arena(&test).await?;
+    test.execute_command(&BlockPos::new(4, 1, 4), "summon minecraft:piglin_brute")
+        .await?;
+    let skeleton = test
+        .spawn_entity("minecraft:wither_skeleton", Vector3::new(4.5, 1.0, 5.5))
+        .await?;
+    skeleton.set_no_ai(true)?;
+    let world = server_world(&test)?;
+    let target = world
+        .get_entity_by_id(skeleton.entity_id())
+        .ok_or_else(|| GameTestError::World("Missing Wither Skeleton".into()))?;
+    let brute = world
+        .get_entities_at_box(&arena_box(&test))
+        .into_iter()
+        .find(|entity| entity.get_entity().entity_type == &EntityType::PIGLIN_BRUTE)
+        .ok_or_else(|| GameTestError::World("Missing Piglin Brute".into()))?;
+    test.succeed_when(move |test| {
+        let target = target.clone();
+        let brute = brute.clone();
+        async move {
+            test.assert_true(
+                target
+                    .get_living_entity()
+                    .is_some_and(|living| living.health.load() < living.get_max_health())
+                    && brute.get_mob().is_some_and(|mob| {
+                        mob.get_mob_entity()
+                            .brain_has_memory_value(types::ATTACK_COOLING_DOWN.id())
+                    }),
+                "Piglin Brute should hit the Wither Skeleton and enter melee cooldown",
+            )
+        }
+    })
+}

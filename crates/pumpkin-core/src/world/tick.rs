@@ -45,7 +45,7 @@ use crate::{
     entity::EntityBase,
     server::Server,
 };
-use pumpkin_data::entity::EntityType;
+use pumpkin_data::{Block, entity::EntityType};
 use pumpkin_util::{
     Difficulty,
     math::{position::BlockPos, vector2::Vector2},
@@ -64,7 +64,7 @@ use tracing::debug;
 /// tick may have changed it.
 #[derive(Clone, Copy)]
 enum ChunkTick {
-    Block(BlockPos),
+    Block(BlockPos, &'static Block),
     Fluid(BlockPos),
     Random(RandomTickSample),
 }
@@ -72,15 +72,21 @@ enum ChunkTick {
 impl ChunkTick {
     const fn chunk(&self) -> Vector2<i32> {
         match self {
-            Self::Block(pos) | Self::Fluid(pos) => pos.chunk_position(),
+            Self::Block(pos, _) | Self::Fluid(pos) => pos.chunk_position(),
             Self::Random(tick) => tick.position.chunk_position(),
         }
     }
 
     fn apply(world: &Arc<World>, tick: Self) {
         match tick {
-            Self::Block(pos) => {
+            Self::Block(pos, scheduled) => {
                 let block = world.get_block(&pos);
+                // Bubble columns schedule their first tick while the block is still water.
+                if block.id != scheduled.id
+                    && !(scheduled == &Block::BUBBLE_COLUMN && block == &Block::WATER)
+                {
+                    return;
+                }
                 if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
                     pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
                         world,
@@ -206,7 +212,7 @@ impl World {
         let blocks = ticks
             .block_ticks
             .into_iter()
-            .map(|tick| ChunkTick::Block(tick.position));
+            .map(|tick| ChunkTick::Block(tick.position, tick.value));
         let fluids = ticks
             .fluid_ticks
             .into_iter()
@@ -273,7 +279,8 @@ impl World {
             return Ok(());
         }
         let time = time.filter(|_| server.advanced_config.world.region_tick_scheduler);
-        let independent = time.filter(|_| !entity_islands::plugins_observe_entity_ticks(server));
+        let independent =
+            time.filter(|_| !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager));
         ticks.reap(independent.is_none()).await?;
         self.maintain_regions().await?;
         let mut deferred = if let Some(time) = time {
@@ -477,7 +484,7 @@ impl World {
         deferred: DeferredRegions,
     ) -> Result<(), super::region::RegionAccessError> {
         let regional = server.advanced_config.world.region_tick_scheduler
-            && !entity_islands::plugins_observe_entity_ticks(server);
+            && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
         let batches = if regional {
             let deferred = deferred.clone();
             self.run_simulation(move |world| world.entity_tracker.update_regions(&world, &deferred))
@@ -579,21 +586,27 @@ impl World {
                     },
                 )
                 .await?;
+                let activated = std::mem::take(&mut changes.activated);
                 let migrations = std::mem::take(&mut changes.migrations)
                     .into_iter()
-                    .filter(|pos| {
+                    .enumerate()
+                    .filter(|(_, pos)| {
                         if deferred.contains_chunk(*pos) {
                             self.pending_block_entity_migrations.push(*pos);
                             return false;
                         }
                         true
                     })
+                    .map(|(index, pos)| (pos, index < activated))
                     .collect();
                 self.run_chunk_updates(
                     migrations,
-                    |pos| *pos,
+                    |(pos, _)| *pos,
                     |world, chunks| {
-                        for pos in chunks {
+                        for (pos, recover) in chunks {
+                            if recover {
+                                world.recover_generated_hearts(&pos);
+                            }
                             world.migrate_pending_block_entities(pos);
                         }
                     },
@@ -985,22 +998,7 @@ impl World {
     ) -> EntityTicks {
         let entities_to_tick = self.entities.load_full();
         let entity_count = entities_to_tick.len();
-        let level_for_entities = self.level.clone();
-
-        let tickable: Vec<_> = entities_to_tick
-            .par_iter()
-            .enumerate()
-            .filter_map(|(index, entity)| {
-                let entity_chunk = entity.get_entity().chunk_pos.load();
-                if !active_chunks.contains(&entity_chunk) {
-                    return None;
-                }
-                if !level_for_entities.is_chunk_loaded(&entity_chunk) {
-                    return None;
-                }
-                Some((index, entity_chunk))
-            })
-            .collect();
+        let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
 
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
@@ -1021,11 +1019,18 @@ impl World {
             })
         };
         let regional = server.advanced_config.world.region_tick_scheduler;
-        let ordered_callbacks = entity_islands::plugins_observe_entity_ticks(server);
+        let ordered_callbacks =
+            entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
+                || tickable.iter().any(|(i, _)| {
+                    entities_to_tick[*i]
+                        .get_mob()
+                        .is_some_and(|mob| mob.requires_serial_tick(&server.plugin_manager))
+                });
         let ordered = needs_ordered_entity_ticks || ordered_callbacks;
         let islands = if !regional && !ordered {
             self.plan_entity_islands(
-                server,
+                &server.plugin_manager,
+                &server.advanced_config.world.entity_islands,
                 players,
                 &entities_to_tick,
                 &tickable,
@@ -1060,21 +1065,34 @@ impl World {
         }
     }
 
-    fn plan_entity_islands(
+    pub(super) fn plan_entity_islands(
         &self,
-        server: &Server,
+        plugins: &crate::plugin::PluginManager,
+        islands_config: &pumpkin_config::world::EntityIslandsConfig,
         players: &[Arc<crate::entity::player::Player>],
         entities_to_tick: &[Arc<dyn EntityBase>],
         tickable: &[(usize, Vector2<i32>)],
         schedule: &Mutex<entity_islands::Schedule>,
     ) -> Option<entity_islands::Islands> {
-        let islands_config = &server.advanced_config.world.entity_islands;
-        let plan_islands = schedule
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .should_plan(tickable.len());
+        let plan_islands = !entity_islands::plugins_observe_entity_ticks(plugins)
+            && schedule
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .should_plan(tickable.len());
         if plan_islands {
             let islands = (|| {
+                let mut passive_writes = Vec::new();
+                let observes_writes = entity_islands::plugins_observe_passive_block_writes(plugins);
+                for entity in entities_to_tick {
+                    if let Some(mob) = entity.get_mob()
+                        && let Some(reach) = mob.passive_block_writes()
+                    {
+                        if observes_writes || mob.requires_serial_tick(plugins) {
+                            return None;
+                        }
+                        passive_writes.push((entity.get_entity().entity_id, reach));
+                    }
+                }
                 let reports: Vec<_> = tickable
                     .par_iter()
                     .map(|(index, _)| {
@@ -1092,7 +1110,12 @@ impl World {
                     })
                     .collect();
                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
-                entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
+                entity_islands::prune_block_writes(
+                    self,
+                    &mut reaches,
+                    &block_write_checks,
+                    &passive_writes,
+                )?;
                 let nodes: Vec<_> = tickable
                     .iter()
                     .map(|(index, _)| entities_to_tick[*index].get_entity().entity_id)
@@ -1110,8 +1133,12 @@ impl World {
                     .iter()
                     .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
                     .collect();
-                let mut islands =
-                    entity_islands::partition(&nodes, &idle_entities, &player_bodies)?;
+                let mut islands = entity_islands::partition_with_passive_writes(
+                    &nodes,
+                    &idle_entities,
+                    &player_bodies,
+                    &passive_writes,
+                )?;
                 // Start the largest islands first.
                 islands
                     .islands
@@ -1131,8 +1158,16 @@ impl World {
     }
 
     fn apply_block_entity_ticks(self: &Arc<Self>, entities: &[Arc<dyn BlockEntity>]) {
+        let mut moving = Vec::new();
         for be in entities {
-            be.tick(self);
+            if super::MovingBlocks::is_moving_block(be.as_ref()) {
+                moving.push(be);
+            } else {
+                be.tick(self);
+            }
+        }
+        if !moving.is_empty() {
+            self.moving_blocks.tick(self, moving);
         }
         // Every block entity in the region must tick before comparators read its output.
         self.flush_comparator_updates(entities);
@@ -1210,17 +1245,22 @@ impl World {
             return Ok(0);
         }
 
-        self.run_region_batches(
-            block_entities.clone(),
-            |be| be.get_position().chunk_position(),
-            |world, be| be.tick(world),
-        )
-        .await?;
-        self.run_simulation(move |world| {
-            world.flush_comparator_updates(&block_entities);
-            world.flush_dirty_block_entities(&block_entities);
-        })
-        .await?;
+        if !self.moving_blocks.is_empty() {
+            self.run_simulation(move |world| world.apply_block_entity_ticks(&block_entities))
+                .await?;
+        } else {
+            self.run_region_batches(
+                block_entities.clone(),
+                |be| be.get_position().chunk_position(),
+                |world, be| be.tick(world),
+            )
+            .await?;
+            self.run_simulation(move |world| {
+                world.flush_comparator_updates(&block_entities);
+                world.flush_dirty_block_entities(&block_entities);
+            })
+            .await?;
+        }
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }

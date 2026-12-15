@@ -22,12 +22,11 @@ pub(super) struct ActivePlayerArea {
 /// Maintains the counts behind the world's active chunks.
 ///
 /// A chunk can enter simulation distance before it finishes loading.
-/// The world uses `loaded_active_chunks` to tell when it can start
+/// The world checks both activation and chunk load events before
 /// processing the chunk's contents.
 #[derive(Default)]
 pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
-    pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
     pub(super) forced_chunks: FxHashSet<Vector2<i32>>,
 }
@@ -54,7 +53,6 @@ impl ActiveChunkTracker {
         *count -= 1;
         if *count == 0 {
             self.watcher_counts.remove(&pos);
-            self.loaded_active_chunks.remove(&pos);
             active_chunks.remove(&pos);
         }
     }

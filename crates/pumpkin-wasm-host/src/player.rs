@@ -3361,7 +3361,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
         let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
-        run_blocking(accessor, move || player.break_block(&internal_pos)).await
+        run_blocking(accessor, move || {
+            player.break_block(&player.world(), &internal_pos)
+        })
+        .await
     }
 
     async fn swing_hand(

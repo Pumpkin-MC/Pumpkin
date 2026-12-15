@@ -518,13 +518,21 @@ impl Server {
             let generator = dimensions
                 .get(dim.minecraft_name)
                 .map(|definition| &definition.generator);
-            let level = Level::from_root_folder_with_generator(
+            let level = Level::try_from_root_folder_with_generator(
                 &config,
                 world_path.clone(),
                 seed,
                 dim.clone(),
                 generator,
-            );
+            )
+            .map_err(|err| match err {
+                pumpkin_world::chunk::io::converter::ChunkConversionError::Read(
+                    pumpkin_world::chunk::ChunkReadingError::ParsingError(
+                        pumpkin_world::chunk::ChunkParsingError::UnsupportedDataVersion(version),
+                    ),
+                ) => WorldInfoError::UnsupportedDataVersion(version),
+                other => WorldInfoError::DeserializationError(other.to_string()),
+            })?;
             let world = Arc::new(World::load(
                 level.clone(),
                 server.level_info.clone(),
