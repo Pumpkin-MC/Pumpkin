@@ -1,14 +1,27 @@
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::RandomImpl;
 use rand::RngExt;
 
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::mob::Mob;
 use crate::entity::{EntityBase, y_rot};
+use crate::world::World;
 
 pub const ATTACK_ANIMATION_DURATION: i32 = 10;
 pub const PROBABILITY_OF_SPAWNING_AS_BABY: f32 = 0.2;
+pub const OTHER_TARGET_MAX_EXTRA_DIST: f64 = 4.0;
+
+#[must_use]
+pub fn should_spawn_as_baby(world: &World) -> bool {
+    world
+        .random
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .next_f32()
+        < PROBABILITY_OF_SPAWNING_AS_BABY
+}
 
 // Vanilla `Vec3.normalize()` treats lengths below `1.0e-5F` as zero.
 const MIN_NORMALIZE_LENGTH: f64 = 1.0e-5f32 as f64;
