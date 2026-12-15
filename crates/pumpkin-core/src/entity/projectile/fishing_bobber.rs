@@ -312,17 +312,25 @@ impl FishingBobberEntity {
             world.spawn_entity(Arc::new(item_entity));
         }
 
-        if exp_to_drop > 0 {
-            let xp_pos = player_pos.add_raw(0.0, 0.5, 0.5);
-            let amount = exp_to_drop as u32;
-            if amount <= Self::MAX_SPLIT_EXPERIENCE {
-                ExperienceOrbEntity::spawn(&world, xp_pos, amount);
-            } else {
-                ExperienceOrbEntity::spawn_single(&world, xp_pos, amount);
-            }
-        }
-
+        Self::drop_catch_experience(&world, player_pos, exp_to_drop);
         Some(1)
+    }
+
+    fn drop_catch_experience(
+        world: &Arc<crate::world::World>,
+        player_pos: Vector3<f64>,
+        exp_to_drop: i32,
+    ) {
+        if exp_to_drop <= 0 {
+            return;
+        }
+        let xp_pos = player_pos.add_raw(0.0, 0.5, 0.5);
+        let amount = exp_to_drop as u32;
+        if amount <= Self::MAX_SPLIT_EXPERIENCE {
+            ExperienceOrbEntity::spawn(world, xp_pos, amount);
+        } else {
+            ExperienceOrbEntity::spawn_single(world, xp_pos, amount);
+        }
     }
 
     fn clear_owner_bobber(&self) {
@@ -389,32 +397,9 @@ impl FishingBobberEntity {
                 let wait = self.wait_countdown.load(Ordering::Relaxed);
                 if wait > 0 {
                     self.wait_countdown.store(wait - 1, Ordering::Relaxed);
-                } else {
-                    // Start bite
-                    self.wait_countdown
-                        .store(rand::random::<i32>().abs() % 600 + 100, Ordering::Relaxed);
-
-                    let event = self.fire_fish_event(
-                        self.owner.get_player(&world),
-                        None,
-                        String::new(),
-                        PlayerFishState::Bite,
-                        self.hand,
-                        0,
-                    );
-                    // A Bite listener may have discarded the bobber.
-                    if entity.is_removed() {
-                        return;
-                    }
-                    // A cancelled bite keeps waiting for the next one.
-                    if event.is_none_or(|event| !event.cancelled) {
-                        self.bite_countdown.store(40, Ordering::Relaxed);
-                        world.play_sound(
-                            Sound::EntityFishingBobberSplash,
-                            SoundCategory::Neutral,
-                            &entity.pos.load(),
-                        );
-                    }
+                } else if !self.start_bite(&world) {
+                    // A Bite listener discarded the bobber.
+                    return;
                 }
             }
         } else {
@@ -453,6 +438,34 @@ impl FishingBobberEntity {
             self.in_ground.store(true, Ordering::Relaxed);
             entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
         }
+    }
+
+    /// Fires the Bite event and starts the bite. Returns false if a listener removed the bobber.
+    fn start_bite(&self, world: &Arc<crate::world::World>) -> bool {
+        self.wait_countdown
+            .store(rand::random::<i32>().abs() % 600 + 100, Ordering::Relaxed);
+
+        let event = self.fire_fish_event(
+            self.owner.get_player(world),
+            None,
+            String::new(),
+            PlayerFishState::Bite,
+            self.hand,
+            0,
+        );
+        if self.entity.is_removed() {
+            return false;
+        }
+        // A cancelled bite keeps waiting for the next one.
+        if event.is_none_or(|event| !event.cancelled) {
+            self.bite_countdown.store(40, Ordering::Relaxed);
+            world.play_sound(
+                Sound::EntityFishingBobberSplash,
+                SoundCategory::Neutral,
+                &self.entity.pos.load(),
+            );
+        }
+        true
     }
 
     fn set_hooked_entity(&self, hooked: &Entity) {

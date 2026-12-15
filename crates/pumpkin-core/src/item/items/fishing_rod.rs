@@ -134,7 +134,13 @@ impl FishingRodItem {
             }
             bobber_base.get_entity().remove();
         }
-        player.fishing_bobber.store(-1, Ordering::Relaxed);
+        // Only clear this bobber; a listener may have cast a new one meanwhile.
+        let _ = player.fishing_bobber.compare_exchange(
+            bobber_id,
+            -1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
 
         if dmg > 0
             && let Some(slot_index) = slot_index
