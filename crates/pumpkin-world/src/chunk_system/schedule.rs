@@ -981,6 +981,23 @@ impl GenerationSchedule {
                 continue;
             }
 
+            // Keep the reservation check and unpublication atomic without
+            // changing the order of task cleanup and the unload notification.
+            let finishing = holder.public.then(|| {
+                level
+                    .finishing_veins
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            if finishing
+                .as_ref()
+                .is_some_and(|reserved| reserved.contains(&pos))
+            {
+                self.chunk_map.insert(pos, holder);
+                self.unload_chunks.insert(pos);
+                continue;
+            }
+
             for task in holder.tasks {
                 if !task.is_null() {
                     let is_in_flight = self.graph.nodes.get(task).is_some_and(|n| n.in_flight);
@@ -998,6 +1015,7 @@ impl GenerationSchedule {
                 self.unpublish_chunk(pos);
                 holder.public = false;
             }
+            drop(finishing);
 
             if let Some(tmp) = holder.chunk {
                 match tmp {

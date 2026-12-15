@@ -797,6 +797,9 @@ impl Cache {
                 }
             }
             StagedChunkEnum::Spawn => {
+                // Neighboring Lighting requires Features two chunks out. Only now
+                // can no later decoration remove a support across the boundary.
+                crate::generation::feature::features::sculk::vein::VeinRules::postprocess(self);
                 ProtoChunk::spawn_mobs(self, block_registry);
             }
             StagedChunkEnum::Full => {

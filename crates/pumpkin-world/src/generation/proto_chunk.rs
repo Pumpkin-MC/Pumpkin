@@ -73,6 +73,12 @@ use crate::generation::structure::template::BlockPlacer;
 use crate::tick::{ScheduledTick, TickPriority};
 
 pub trait GenerationCache: HeightLimitView + BlockAccessor {
+    /// A single proto chunk masks world coordinates into its local block array.
+    /// Regional caches already route accesses to the owning chunk.
+    fn contains_feature_position(&self, _pos: BlockPos) -> bool {
+        true
+    }
+
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk;
     fn get_center_chunk(&self) -> &ProtoChunk;
 
@@ -777,6 +783,37 @@ impl ProtoChunk {
         self.pending_block_entities.push(nbt);
     }
 
+    pub(super) fn ensure_sculk_block_entity(&mut self, pos: BlockPos, state: &BlockState) {
+        let Some(id) =
+            crate::generation::structure::template::get_block_entity_id(state.id.to_block().name)
+        else {
+            return;
+        };
+        let mut found = false;
+        self.pending_block_entities.retain(|nbt| {
+            if !Self::entity_at(nbt, pos) {
+                return true;
+            }
+            let keep = !found && nbt.get_string("id") == Some(id);
+            found |= keep;
+            keep
+        });
+        if !found {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", id.to_owned());
+            nbt.put_int("x", pos.0.x);
+            nbt.put_int("y", pos.0.y);
+            nbt.put_int("z", pos.0.z);
+            self.add_block_entity(nbt);
+        }
+    }
+
+    fn entity_at(nbt: &NbtCompound, pos: BlockPos) -> bool {
+        nbt.get_int("x") == Some(pos.0.x)
+            && nbt.get_int("y") == Some(pos.0.y)
+            && nbt.get_int("z") == Some(pos.0.z)
+    }
+
     /// Sets a generated chest's loot, retaining a vanilla-owned entry if a guest's NBT is undone.
     pub fn set_structure_chest_loot(&mut self, pos: Vector3<i32>, loot: &str, seed: i64) {
         let block_entity_count = self.pending_block_entities.len();
@@ -1204,6 +1241,19 @@ impl ProtoChunk {
             self.reserve_block_section(local_y);
         } else if self.flat_block_map[index] == block_state.id {
             return;
+        }
+        // A later feature or template can replace a generated sculk growth.
+        if !self.pending_block_entities.is_empty() {
+            let previous = self.flat_block_map[index].to_block_id();
+            if matches!(
+                previous,
+                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
+            ) && previous != block_state.id.to_block_id()
+            {
+                let pos = BlockPos::new((self.x << 4) + local_x, y, (self.z << 4) + local_z);
+                self.pending_block_entities
+                    .retain(|nbt| !Self::entity_at(nbt, pos));
+            }
         }
         self.flat_block_map[index] = block_state.id;
 
@@ -1990,12 +2040,11 @@ impl ProtoChunk {
             let decorator_seed = get_decorator_seed(population_seed, index as u64, step as u64);
             let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(decorator_seed));
 
-            let chunk = cache.get_center_chunk_mut();
             for collector_arc in tasks {
                 let mut collector = collector_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                collector.generate_in_chunk(chunk, block_registry, &mut random, world_seed);
+                collector.generate_in_chunk(cache, block_registry, &mut random, world_seed);
             }
         }
     }
@@ -2431,6 +2480,12 @@ impl BlockPlacer for ProtoChunk {
 }
 
 impl GenerationCache for ProtoChunk {
+    fn contains_feature_position(&self, pos: BlockPos) -> bool {
+        pos.0.x >> 4 == self.x
+            && pos.0.z >> 4 == self.z
+            && (0..i32::from(self.height())).contains(&(pos.0.y - i32::from(self.bottom_y())))
+    }
+
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {
         self
     }
