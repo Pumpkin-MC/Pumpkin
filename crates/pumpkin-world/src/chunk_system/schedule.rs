@@ -989,10 +989,7 @@ impl GenerationSchedule {
                 holder.public = false;
             }
 
-            if holder.read_failed {
-                continue;
-            }
-
+            let read_failed = holder.read_failed;
             if let Some(tmp) = holder.chunk {
                 match tmp {
                     Chunk::Level(chunk) => {
@@ -1000,12 +997,17 @@ impl GenerationSchedule {
                             hook.before_chunk_save(&chunk, true);
                         }
                         // Save chunk to disk if dirty
-                        if chunk.is_dirty() {
+                        if !read_failed && chunk.is_dirty() {
                             chunks.push((pos, Chunk::Level(chunk)));
                         }
                     }
                     Chunk::Proto(proto) => {
-                        if !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None) {
+                        if !read_failed
+                            && !matches!(
+                                proto.stage,
+                                StagedChunkEnum::Empty | StagedChunkEnum::None
+                            )
+                        {
                             chunks.push((pos, Chunk::Proto(proto)));
                         }
                     }
