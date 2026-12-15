@@ -1,3 +1,14 @@
+//! Detects cycles between operations that need additional regions.
+//!
+//! An operation in region A can call a plugin that needs region B. If another
+//! operation in B is already waiting for A, neither can finish. Before recording
+//! the new dependency, follow the existing dependencies from B. Reaching A or
+//! any other region held by the caller would close a cycle.
+//!
+//! A group can already hold several regions when it has to wait for the next
+//! one. Each of those regions contributes to the dependency. Dropping the
+//! request removes its entries, including when the caller cancels the wait.
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
@@ -15,8 +26,10 @@ struct WaitEdge {
 
 static REGION_WAITS: Mutex<Vec<WaitEdge>> = Mutex::new(Vec::new());
 
-/// Tracks only cross-owner requests. Ordinary ticks and same-owner callbacks
-/// do not visit the dependency graph.
+/// Keeps a request's dependencies in the graph for the lifetime of the request.
+///
+/// A callback returning to a region held by its caller can reuse the existing
+/// reservation without adding a dependency.
 pub(super) struct RegionDependency(Arc<()>);
 
 impl RegionDependency {

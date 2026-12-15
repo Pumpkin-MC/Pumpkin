@@ -1003,6 +1003,70 @@ async fn inherited_invocations_keep_every_owner_alive_after_cancellation() {
 }
 
 #[tokio::test]
+async fn stopping_a_group_member_wakes_a_call_waiting_on_another_owner() {
+    let owner = |id| {
+        RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            },
+            (),
+        )
+    };
+    let a = owner(9161);
+    let b = owner(9162);
+    let held = a.begin(a.route()).await.unwrap();
+    let group = RegionOwner::run_group(vec![a.clone(), b.clone()], |_| async { Ok(()) });
+    tokio::pin!(group);
+    assert!(futures::poll!(&mut group).is_pending());
+    b.stop();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), group)
+            .await
+            .unwrap(),
+        Err(SchedulerError::Stopped)
+    ));
+    drop(held);
+    assert!(a.begin(a.route()).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_cpu_group_can_select_each_owner_and_releases_them_together() {
+    use pumpkin_scheduler::{CpuExecutor, CpuWorkClass, RegionContext};
+
+    let owners = [9163, 9164, 9165].map(|id| {
+        RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            },
+            0u32,
+        )
+    });
+    let executor = CpuExecutor::shared(CpuWorkClass::Simulation).unwrap();
+    let members = owners.clone();
+    let expired = RegionOwner::run_group_on(owners.to_vec(), &executor, move |context| {
+        for owner in members {
+            context.with_region(owner.route(), || {
+                let selected = RegionContext::current().unwrap();
+                owner.step_in(&selected, None, |value, _| *value += 1)
+            })??;
+        }
+        Ok(context)
+    })
+    .await
+    .unwrap();
+    for owner in owners {
+        assert!(!expired.contains_route(owner.route()));
+        assert_eq!(owner.completed_operations(), 1);
+        assert_eq!(
+            owner.step(owner.route(), None, |value, _| *value).unwrap(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancelling_group_admission_releases_partial_reservations() {
     let a = RegionOwner::new(
         RegionRoute {
@@ -1025,6 +1089,8 @@ async fn cancelling_group_admission_releases_partial_reservations() {
             .await
             .is_err()
     );
+    assert!(!a.has_active_operation());
+    assert!(b.has_active_operation());
     let _available = tokio::time::timeout(Duration::from_secs(5), a.begin(a.route()))
         .await
         .unwrap()
@@ -1104,4 +1170,144 @@ async fn unrelated_operation_cannot_adopt_another_regions_callback() {
         .await
         .unwrap();
     region.stop();
+}
+
+#[tokio::test]
+async fn queued_work_and_inline_ticks_share_one_region() {
+    let region = start(9920, 1, 0, 4, 4096);
+    let owner = region.owner();
+    let (entered, waiting) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let task = region
+        .submit_owned(region.route(), 0, move |_| async move {
+            entered.send(()).unwrap();
+            resume.await.unwrap();
+            Ok(())
+        })
+        .unwrap();
+    waiting.await.unwrap();
+    assert!(
+        owner
+            .try_run(|_| panic!("tick overlapped queued work"))
+            .unwrap()
+            .is_none()
+    );
+    release.send(()).unwrap();
+    task.await.unwrap();
+    let context = owner.try_run(Clone::clone).unwrap().unwrap();
+    assert!(matches!(
+        owner.validate_context(&context),
+        Err(SchedulerError::InactiveRegionContext)
+    ));
+    assert_eq!(owner.completed_operations(), 2);
+    region.stop();
+}
+
+#[test]
+fn panicking_inline_tick_stops_the_region() {
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9921),
+            generation: 1,
+        },
+        (),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.try_run(|_| panic!("tick interrupted"))
+    }));
+    assert!(result.is_err());
+    assert!(!owner.has_active_operation());
+    assert!(matches!(
+        owner.try_run(|_| ()),
+        Err(SchedulerError::Stopped)
+    ));
+    assert_eq!(owner.completed_operations(), 1);
+}
+
+#[test]
+fn an_expired_inline_context_cannot_access_a_later_turn() {
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9922),
+            generation: 1,
+        },
+        (),
+    );
+    owner
+        .try_run(|_| assert!(owner.has_active_operation()))
+        .unwrap()
+        .unwrap();
+    assert!(!owner.has_active_operation());
+    let (old, retained) = owner
+        .try_run(|context| (context.clone(), context.retain().unwrap()))
+        .unwrap()
+        .unwrap();
+    assert!(owner.try_run(|_| ()).unwrap().is_none());
+    owner.validate_context(&old).unwrap();
+    assert!(owner.has_active_operation());
+    drop(retained);
+    assert!(!owner.has_active_operation());
+
+    for _ in 0..2 {
+        owner
+            .try_run(|current| {
+                owner.validate_context(current).unwrap();
+                assert!(!old.contains_route(owner.route()));
+                assert!(matches!(
+                    old.retain(),
+                    Err(SchedulerError::InactiveRegionContext)
+                ));
+                assert!(matches!(
+                    owner.step_in(&old, None, |(), _| ()),
+                    Err(SchedulerError::InactiveRegionContext)
+                ));
+            })
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(owner.completed_operations(), 4);
+}
+
+#[tokio::test]
+async fn retaining_a_selected_region_keeps_the_entire_group_alive() {
+    use pumpkin_scheduler::RegionContext;
+
+    let owners: Vec<_> = (10_000..10_256)
+        .map(|id| {
+            RegionOwner::new(
+                RegionRoute {
+                    id: RegionDomainId::new(id),
+                    generation: 1,
+                },
+                (),
+            )
+        })
+        .collect();
+    let routes = [owners[0].route(), owners[1].route()];
+    let (group, nested) = RegionOwner::run_group(owners.clone(), |context| async move {
+        let peer = routes
+            .into_iter()
+            .find(|route| *route != context.route())
+            .unwrap();
+        let group = context.retain()?;
+        let nested = context.with_region(peer, || RegionContext::current().unwrap().retain())??;
+        Ok((group, nested))
+    })
+    .await
+    .unwrap();
+
+    drop(group);
+    assert!(owners.iter().all(RegionOwner::is_busy));
+    assert!(owners.iter().all(RegionOwner::has_active_operation));
+    let mut idle = std::pin::pin!(owners[0].wait_until_idle());
+    assert!(futures::poll!(&mut idle).is_pending());
+    owners[0].stop();
+    assert!(owners[0].has_active_operation());
+    drop(nested);
+    assert!(futures::poll!(&mut idle).is_ready());
+    for owner in &owners {
+        assert!(!owner.has_active_operation());
+        assert!(!owner.is_busy());
+        assert_eq!(owner.completed_operations(), 1);
+    }
 }

@@ -1,3 +1,10 @@
+//! Transfers state between two distinct regions.
+//!
+//! The source and destination can exchange roles in concurrent transfers.
+//! Acquire both reservations in the same order for either direction, then
+//! present the states to the caller in the order it supplied. A transfer can
+//! check both revisions before making the first change.
+
 use futures::FutureExt;
 use std::sync::Arc;
 
@@ -5,10 +12,12 @@ use super::{RegionOwner, RegionOwnerToken, RegionSession, RegionState};
 use crate::SchedulerError;
 
 impl<S: Send + 'static> RegionOwner<S> {
-    /// Reserves both owners before a transfer starts. Opposing transfers acquire
+    /// Reserves two regions and returns their sessions in argument order.
     ///
-    /// reservations in the same order, without holding a worker or a state lock.
-    /// Call this from outside an existing session; callbacks use its context instead.
+    /// Call this from outside an existing session. Opposing transfers acquire
+    /// their reservations in the same order so neither can hold the region
+    /// the other needs. The caller can await both without borrowing either
+    /// state.
     pub async fn begin_pair(
         &self,
         other: &Self,
