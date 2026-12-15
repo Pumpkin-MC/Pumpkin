@@ -48,7 +48,10 @@ impl BrainTick<'_> {
     }
 
     pub fn set_pose(&mut self, pose: EntityPose) {
-        self.defer(move |mob| mob.get_entity().set_pose(pose));
+        self.defer(move |mob| {
+            let living = &mob.get_mob_entity().living_entity;
+            living.entity.set_pose_if(pose, || living.is_alive());
+        });
     }
 
     /// Runs the action outside the brain lock before the next Brain callback.
@@ -68,6 +71,7 @@ impl BrainTick<'_> {
         + Send
         + 'static,
     ) {
+        let revision = self.state.attack_target_revision();
         let previous_id = self
             .state
             .get(memory::types::ATTACK_TARGET)
@@ -75,7 +79,9 @@ impl BrainTick<'_> {
         self.defer_with_update(
             move |mob| crate::entity::mob::resolve_target_change(mob, previous_id, target, reason),
             move |tick, decision| {
-                if let Ok(target) = decision {
+                if let Ok(target) = decision
+                    && tick.state.attack_target_revision() == revision
+                {
                     apply(tick, target);
                 }
             },
@@ -162,6 +168,7 @@ pub struct BrainState {
     default_activity: Activity,
     schedule: Option<Schedule>,
     last_schedule_update: i64,
+    pub(crate) attack_target_is_plugin_override: bool,
 }
 
 impl Default for BrainState {
@@ -176,6 +183,7 @@ impl Default for BrainState {
             default_activity: Activity::Idle,
             schedule: None,
             last_schedule_update: -9999,
+            attack_target_is_plugin_override: false,
         };
         state.use_default_activity();
         state
@@ -197,6 +205,10 @@ impl DerefMut for Brain {
 }
 
 impl BrainState {
+    pub(crate) const fn attack_target_revision(&self) -> u64 {
+        self.memories.attack_target_revision
+    }
+
     pub fn register_memory(&mut self, id: MemoryModuleId) {
         self.memories.register(id);
     }
@@ -241,10 +253,14 @@ impl BrainState {
     }
 
     pub fn erase(&mut self, id: MemoryModuleId) {
+        if id == memory::types::ATTACK_TARGET.id() {
+            self.attack_target_is_plugin_override = false;
+        }
         self.memories.erase(id);
     }
 
     pub fn clear_memories(&mut self) {
+        self.attack_target_is_plugin_override = false;
         self.memories.clear_all();
     }
 
@@ -518,6 +534,7 @@ impl Brain {
             });
         }
         Self::apply_pending_memory_clear(&mut self.state, mob);
+        // An update can enqueue a follow-up that observes its committed state.
         if !self.state.effects.is_empty() {
             return Some(self.take_effects_at(cursor));
         }
@@ -1259,6 +1276,50 @@ mod tests {
         }
         origin.level.shutdown().await;
         destination.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn effect_queued_by_an_update_runs_before_the_next_behavior()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let observed = Arc::new(AtomicUsize::new(0));
+        let effect_observed = observed.clone();
+        let next_observed = observed.clone();
+        let mut brain = Brain::default();
+        brain.register_memory(types::PACIFIED.id());
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![
+                Box::new(OneShot::new("QueueEffect", Vec::new(), move |tick| {
+                    let observed = effect_observed.clone();
+                    tick.defer_with_update(
+                        |_| (),
+                        move |tick, ()| {
+                            tick.state.set(types::PACIFIED, true);
+                            tick.defer(move |mob| {
+                                assert!(
+                                    mob.get_mob_entity()
+                                        .brain_has_memory_value(types::PACIFIED.id())
+                                );
+                                observed.fetch_add(1, Ordering::Relaxed);
+                            });
+                        },
+                    );
+                    true
+                })),
+                Box::new(OneShot::new("ObserveEffect", Vec::new(), move |_| {
+                    assert_eq!(next_observed.load(Ordering::Relaxed), 1);
+                    true
+                })),
+            ],
+        ));
+        mob.0.set_brain(brain);
+        mob.0.tick_brain(&mob);
+        assert_eq!(observed.load(Ordering::Relaxed), 1);
+        world.level.shutdown().await;
         Ok(())
     }
 

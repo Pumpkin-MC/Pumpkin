@@ -176,7 +176,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                     argument("function", FunctionArgumentType)
                         .suggests(FunctionSuggestionProvider)
                         .then(
-                            argument("time", TimeArgumentType::any())
+                            argument("time", TimeArgumentType::new(0))
                                 .executes(ScheduleExecutor { replace: true })
                                 .then(
                                     literal("append").executes(ScheduleExecutor { replace: false }),

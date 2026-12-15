@@ -14,6 +14,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::effect::add_effect_to_players_around;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -34,6 +35,14 @@ const DARKNESS_INTERVAL: i32 = 120;
 pub struct WardenEntity {
     pub mob_entity: MobEntity,
     emerge_ticks: Arc<AtomicI32>,
+}
+
+struct WardenBehavior;
+
+impl crate::entity::EntityBehavior for WardenBehavior {
+    fn can_ride(&self) -> bool {
+        false
+    }
 }
 
 struct EmergeGoal {
@@ -74,7 +83,8 @@ impl Goal for EmergeGoal {
 }
 
 impl WardenEntity {
-    pub fn new(entity: Entity) -> Arc<Self> {
+    pub fn new(mut entity: Entity) -> Arc<Self> {
+        entity.behavior = Some(Arc::new(WardenBehavior));
         let mob_entity = MobEntity::new(entity);
         let emerge_ticks = Arc::new(AtomicI32::new(0));
         let warden = Self {
@@ -150,6 +160,14 @@ impl WardenEntity {
 }
 
 impl Mob for WardenEntity {
+    fn get_walk_target_value_in(
+        &self,
+        _pos: &pumpkin_util::math::position::BlockPos,
+        _level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        0.0
+    }
+
     fn mob_is_pushable(&self) -> bool {
         let pose = self.mob_entity.living_entity.entity.pose.load();
         pose != EntityPose::Digging
@@ -177,11 +195,11 @@ impl Mob for WardenEntity {
         }
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = &self.mob_entity.living_entity.entity;
         let bounding_box = entity.bounding_box.load();
-        !world.contains_any_liquid(bounding_box)
-            && world.is_unobstructed(entity)
-            && world.is_space_empty(bounding_box)
+        !level.contains_any_liquid(bounding_box)
+            && level.world().is_unobstructed(entity)
+            && level.is_space_empty(bounding_box)
     }
 }

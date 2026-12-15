@@ -31,6 +31,11 @@ pub struct ExperienceOrbEntity {
 }
 
 impl ExperienceOrbEntity {
+    #[cfg(test)]
+    pub(crate) const fn experience_amount(&self) -> u32 {
+        self.amount
+    }
+
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
 
@@ -131,7 +136,8 @@ impl ExperienceOrbEntity {
         let entity = &self.entity;
         let pos = entity.pos.load();
         let lost = self.following_player.get().is_none_or(|player| {
-            player.is_spectator()
+            player.get_entity().is_removed()
+                || player.is_spectator()
                 || player.get_entity().pos.load().squared_distance_to_vec(&pos) > 64.0
         });
         if lost {
@@ -298,12 +304,12 @@ impl EntityBase for ExperienceOrbEntity {
 
         entity.move_entity(caller, velo);
 
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         let on_ground = entity.on_ground.load(Ordering::Relaxed);
         let mut friction = Self::AIR_DRAG;
         if on_ground {
-            let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
+            let pos = entity.get_on_pos_with_offset(0.999_999);
             let block = entity.world.load().get_block(&pos);
             friction *= block.slipperiness;
         }
@@ -340,12 +346,14 @@ impl EntityBase for ExperienceOrbEntity {
             return false;
         }
 
+        let event_world = self.entity.world.load_full();
         let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+            event_world.clone(),
             self.entity.entity_id,
             damage_type,
             amount,
         );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
+        if let Some(server) = event_world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
@@ -388,7 +396,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = self.amount as i32;
+            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);

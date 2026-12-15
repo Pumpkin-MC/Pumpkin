@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::block::entities::{has_block_block_entity, piston::PistonBlockEntity};
 use crate::entity::EntityBase;
@@ -61,10 +62,10 @@ impl PistonBlock {
             return !props.extended;
         }
         #[expect(clippy::float_cmp)]
-        if state.hardness == -1.0 {
+        if block.hardness == -1.0 {
             return false;
         }
-        match state.piston_behavior {
+        match block.piston_behavior {
             pumpkin_data::block_state::PistonBehavior::Destroy => return can_break,
             pumpkin_data::block_state::PistonBehavior::Block => return false,
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
@@ -135,15 +136,24 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
-            let mut event =
+            let mut preview = PistonHandler::new(world, *pos, dir, true);
+            if !preview.calculate_push() {
+                return false;
+            }
+            let mut affected =
+                Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+            affected.extend_from_slice(&preview.moved_blocks);
+            affected.extend_from_slice(&preview.broken_blocks);
+            let event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
+                    world.clone(),
                     *pos,
                     format!("{dir:?}"),
+                    affected,
                 );
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.cancelled {
+            if world.fire_block_event(pos, block, event).is_none()
+                || world.get_block_state_id(pos) != state.id
+            {
                 return false;
             }
 
@@ -172,16 +182,64 @@ impl PistonBlock {
             return true;
         }
         // Reduce Piston
+        let pulled_blocks = if sticky && r#type == 1 {
+            let pull_pos = pos.offset_dir(dir.to_offset(), 2);
+            let mut preview = PistonHandler::new(world, *pos, dir, false);
+            let mut affected = if preview.calculate_push() {
+                let mut affected =
+                    Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+                affected.extend_from_slice(&preview.moved_blocks);
+                affected.extend_from_slice(&preview.broken_blocks);
+                affected
+            } else {
+                Vec::new()
+            };
+            // A retracting sticky piston finishes an extending `MOVING_PISTON` at `pull_pos`
+            // (with `last_progress >= 0.5`) before pulling it; preview with that restored state
+            // so slime/honey attachments are included without mutating the world pre-event.
+            if affected.is_empty()
+                && world.get_block(&pull_pos) == &Block::MOVING_PISTON
+                && let Some(entity) = world.get_block_entity(&pull_pos)
+                && let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>()
+                && piston.facing == dir
+                && piston.extending
+                && piston.last_progress.load() >= 0.5
+            {
+                let pushed_state = piston.pushed_block_state;
+                let pushed_block = Block::from_state_id(pushed_state.id);
+                if !pushed_state.is_air()
+                    && Self::is_movable(pushed_block, pushed_state, dir.opposite(), false, dir)
+                    && (pushed_block.piston_behavior == PistonBehavior::Normal
+                        || pushed_block == &Block::PISTON
+                        || pushed_block == &Block::STICKY_PISTON)
+                {
+                    let mut restored_preview = PistonHandler::new_with_override(
+                        world,
+                        *pos,
+                        dir,
+                        false,
+                        Some((pull_pos, pushed_block, pushed_state)),
+                    );
+                    if restored_preview.calculate_push() {
+                        affected.extend_from_slice(&restored_preview.moved_blocks);
+                        affected.extend_from_slice(&restored_preview.broken_blocks);
+                    }
+                }
+            }
+            affected
+        } else {
+            Vec::new()
+        };
 
-        let mut event =
-            crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
-                *pos,
-                format!("{dir:?}"),
-            );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let event = crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+            world.clone(),
+            *pos,
+            format!("{dir:?}"),
+            pulled_blocks,
+        );
+        if world.fire_block_event(pos, block, event).is_none()
+            || world.get_block_state_id(pos) != state.id
+        {
             return false;
         }
 
@@ -212,38 +270,35 @@ impl PistonBlock {
             .unwrap_or(BlockDirection::North)
             .to_facing();
 
-        world.add_block_entity(Arc::new(PistonBlockEntity {
-            position: *pos,
-            facing: dir,
-            pushed_block_state: BlockState::from_id(props.to_state_id(block)),
-            current_progress: 0.0.into(),
-            last_progress: 0.0.into(),
-            extending: false,
-            source: true,
-        }));
+        world.add_block_entity(Arc::new(PistonBlockEntity::new(
+            *pos,
+            BlockState::from_id(props.to_state_id(block)),
+            dir,
+            false,
+            true,
+        )));
 
         world.update_neighbors(pos, None);
         if sticky {
             let pull_pos = pos.offset_dir(dir.to_offset(), 2);
             let (block, _) = world.get_block_and_state(&pull_pos);
-            let mut dropped = false;
-            if block == &Block::MOVING_PISTON
+            let dropped = if block == &Block::MOVING_PISTON
                 && let Some(entity) = world.get_block_entity(&pull_pos)
                 && let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>()
                 && piston.facing == dir
                 && piston.extending
             {
-                if piston.last_progress.load() < 0.5 {
-                    dropped = true;
-                }
                 piston.finish(world);
-            }
+                true
+            } else {
+                false
+            };
             if !dropped {
                 let (block, state) = world.get_block_and_state(&pull_pos);
                 if r#type == 1
                     && !state.is_air()
                     && Self::is_movable(block, state, dir.opposite(), false, dir)
-                    && (state.piston_behavior == PistonBehavior::Normal
+                    && (block.piston_behavior == PistonBehavior::Normal
                         || block == &Block::PISTON
                         || block == &Block::STICKY_PISTON)
                 {
@@ -329,10 +384,12 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
                 let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>() else {
                     return;
                 };
-                if piston.extending && piston.current_progress.load() < 0.5
-                // TODO: more stuff...
+                if piston.extending
+                    && (piston.last_progress.load() < 0.5
+                        || world.get_world_age() == piston.last_ticked.load(Ordering::Relaxed)
+                        || world.is_handling_tick())
                 {
-                    // Piston reduced too quickly, if its a stick piston no blocks will be dragged
+                    // Piston retracted before the extension finished; sticky pistons drop their block.
                     r#type = 2;
                 }
             }
@@ -378,6 +435,9 @@ fn move_piston(
         Vec::with_capacity(moved_blocks.len() + broken_blocks.len());
     let move_direction = if extend { dir } else { dir.opposite() };
 
+    // TODO: vanilla destroys unconditionally, don't fire a cancellable BlockBreakEvent here,
+    // a rejected break leaves the move partially applied and the moving piston overwrites it
+    // (cancel only through the piston extend/retract event)
     for &broken_block_pos in broken_blocks.iter().rev() {
         let block_state = world.get_block_state(&broken_block_pos);
         world.break_block(
@@ -404,15 +464,13 @@ fn move_piston(
         );
 
         if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
-            world.add_block_entity(Arc::new(PistonBlockEntity {
-                position: target_pos,
-                facing: dir.to_facing().to_block_direction(),
-                pushed_block_state: moved_state,
-                current_progress: 0.0.into(),
-                last_progress: 0.0.into(),
-                extending: extend,
-                source: false,
-            }));
+            world.add_block_entity(Arc::new(PistonBlockEntity::new(
+                target_pos,
+                moved_state,
+                dir.to_facing().to_block_direction(),
+                extend,
+                false,
+            )));
         }
         affected_block_states.push(block_state);
     }
@@ -435,15 +493,13 @@ fn move_piston(
         let mut props = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
         props.facing = dir.to_facing();
         props.r#type = pistion_type;
-        world.add_block_entity(Arc::new(PistonBlockEntity {
-            position: extended_pos,
-            facing: dir.to_facing().to_block_direction(),
-            pushed_block_state: BlockState::from_id(props.to_state_id(&Block::PISTON_HEAD)),
-            current_progress: 0.0.into(),
-            last_progress: 0.0.into(),
-            extending: true,
-            source: true,
-        }));
+        world.add_block_entity(Arc::new(PistonBlockEntity::new(
+            extended_pos,
+            BlockState::from_id(props.to_state_id(&Block::PISTON_HEAD)),
+            dir.to_facing().to_block_direction(),
+            true,
+            true,
+        )));
     }
 
     let air_state = Block::AIR.default_state.id;

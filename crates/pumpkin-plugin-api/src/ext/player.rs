@@ -1,3 +1,5 @@
+#![allow(async_fn_in_trait)]
+
 use crate::wit::pumpkin::plugin::item_stack::ItemStack;
 use crate::wit::pumpkin::plugin::player::{
     BanIpOptions, BanPlayerOptions, BedrockDisconnectReason, BedrockKickOptions, JavaKickOptions,
@@ -10,8 +12,8 @@ pub trait PlayerEnderChestExt {
     /// Returns all 27 slots of the player's ender chest.
     fn get_all_ender_chest_items(&self) -> Vec<Option<ItemStack>>;
 
-    /// Sets all 27 slots of the player's ender chest from an iterator.
-    fn set_all_ender_chest_items(&self, items: impl IntoIterator<Item = Option<ItemStack>>);
+    /// Sets all 27 slots, clearing slots beyond the input and ignoring entries after slot 26.
+    async fn set_all_ender_chest_items(&self, items: impl IntoIterator<Item = Option<ItemStack>>);
 }
 
 impl PlayerEnderChestExt for Player {
@@ -21,9 +23,10 @@ impl PlayerEnderChestExt for Player {
             .collect()
     }
 
-    fn set_all_ender_chest_items(&self, items: impl IntoIterator<Item = Option<ItemStack>>) {
-        for (slot, item) in items.into_iter().take(27).enumerate() {
-            self.set_ender_chest_item(slot as u8, item);
+    async fn set_all_ender_chest_items(&self, items: impl IntoIterator<Item = Option<ItemStack>>) {
+        let padded = items.into_iter().chain(std::iter::repeat_with(|| None));
+        for (slot, item) in padded.take(27).enumerate() {
+            self.set_ender_chest_item(slot as u8, item).await;
         }
     }
 }
@@ -31,7 +34,7 @@ impl PlayerEnderChestExt for Player {
 impl JavaKickOptions {
     /// Creates a new `JavaKickOptions` with the given reason and default settings.
     #[must_use]
-    pub fn new(reason: TextComponent) -> Self {
+    pub const fn new(reason: TextComponent) -> Self {
         Self {
             reason,
             log_to_console: true,
@@ -135,11 +138,11 @@ impl BanIpOptions {
 
 /// Extension trait providing typed cooldown helpers for `Player`.
 pub trait PlayerCooldownExt {
-    /// Sets a client-side item cooldown overlay using any item key or `Item` enum.
+    /// Sets a client-side item cooldown overlay using a plain name or namespaced item key.
     fn set_cooldown(&self, item: impl crate::item::IntoItemKey, ticks: i32);
 
     /// Returns the remaining cooldown ticks for an item, if active.
-    fn get_cooldown(&self, item: impl crate::item::IntoItemKey) -> Option<i32>;
+    fn get_cooldown_ticks(&self, item: impl crate::item::IntoItemKey) -> Option<i32>;
 
     /// Checks if an item is currently on cooldown.
     fn has_cooldown(&self, item: impl crate::item::IntoItemKey) -> bool;
@@ -150,7 +153,7 @@ impl PlayerCooldownExt for Player {
         self.set_item_cooldown(&item.into_item_key(), ticks);
     }
 
-    fn get_cooldown(&self, item: impl crate::item::IntoItemKey) -> Option<i32> {
+    fn get_cooldown_ticks(&self, item: impl crate::item::IntoItemKey) -> Option<i32> {
         self.get_item_cooldown(&item.into_item_key())
     }
 

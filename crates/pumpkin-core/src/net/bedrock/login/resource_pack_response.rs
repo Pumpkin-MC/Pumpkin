@@ -24,7 +24,7 @@ fn resolve_pack_path(pack: &BedrockPack) -> Option<std::path::PathBuf> {
 
 impl BedrockClient {
     pub async fn handle_resource_pack_response(
-        &self,
+        self: &Arc<Self>,
         packet: SResourcePackClientResponse,
         server: &Arc<Server>,
     ) {
@@ -74,7 +74,7 @@ impl BedrockClient {
                         toggles: Vec::new(),
                         experiments_ever_toggled: false,
                     },
-                    include_editor_packs: false,
+                    editor_pack_types: CResourcePackStackPacket::EDITOR_PACK_NONE,
                 })
                 .await;
             }
@@ -102,7 +102,7 @@ impl BedrockClient {
         }
     }
 
-    async fn handle_status_send_packs(&self, pack_ids: &[String], server: &Arc<Server>) {
+    async fn handle_status_send_packs(self: &Arc<Self>, pack_ids: &[String], server: &Arc<Server>) {
         let br_config = &server.advanced_config.resource_pack.bedrock;
         if !br_config.enabled {
             tracing::warn!(
@@ -143,7 +143,7 @@ impl BedrockClient {
     }
 
     async fn stage_and_send_pack_info(
-        &self,
+        self: &Arc<Self>,
         requested_id: &str,
         pack: &BedrockPack,
         force: bool,

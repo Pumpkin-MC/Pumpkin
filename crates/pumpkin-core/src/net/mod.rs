@@ -1,6 +1,9 @@
 use crate::{
     entity::player::{ChatMode, Player},
-    net::{bedrock::BedrockClient, java::JavaClient},
+    net::{
+        bedrock::BedrockClient,
+        java::{Enqueued, JavaClient},
+    },
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -31,7 +34,7 @@ pub mod authentication;
 pub mod bedrock;
 pub mod chat;
 pub mod chunk_sender;
-pub use chunk_sender::{ChunkSendOutcome, ChunkSender};
+pub use chunk_sender::{ChunkSendOutcome, ChunkSender, DeliveryFailure, JavaCommit, JavaDelivery};
 pub mod java;
 pub mod lan_broadcast;
 pub mod packet_limiter;
@@ -131,6 +134,19 @@ pub fn decrement_pending_bytes(pending_bytes: &AtomicUsize, bytes: usize) {
     let _ = pending_bytes.fetch_update(Ordering::Release, Ordering::Relaxed, |val| {
         Some(val.saturating_sub(bytes))
     });
+}
+
+// A translator owns its wire IDs. Its extras can replace the stale primary,
+// so only filter individual packets when the server knows their layout.
+fn stale_tracking_extras(
+    current_protocol: bool,
+    mut extras: Vec<Bytes>,
+    filter: impl FnMut(Bytes) -> Option<Bytes>,
+) -> impl Iterator<Item = Bytes> {
+    if !current_protocol {
+        extras.clear();
+    }
+    extras.into_iter().filter_map(filter)
 }
 
 /// Server-side connection state for a simulated player.
@@ -332,22 +348,38 @@ impl ClientPlatform {
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.try_queue_packet_editioned(je_packet, be_packet);
+        match self {
+            Self::Java(java) => {
+                java.try_send_packet(je_packet);
+            }
+            Self::Bedrock(bedrock) => {
+                if let Ok(data) = bedrock.serialize_packet(be_packet) {
+                    bedrock.try_queue_packet_data(data);
+                }
+            }
+            Self::SimulatedPlayer(_) => {}
+        }
     }
 
-    pub(crate) fn try_queue_packet_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        je_packet: &J,
-        be_packet: &B,
-    ) -> bool {
+    pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
         match self {
-            Self::Java(java) => java
-                .serialize_packet(je_packet)
-                .is_ok_and(|data| java.try_enqueue_packet_data(data)),
-            Self::Bedrock(bedrock) => bedrock
-                .serialize_packet(be_packet)
-                .is_ok_and(|data| bedrock.try_queue_packet_data(data)),
-            Self::SimulatedPlayer(_) => false,
+            Self::Java(java) => java.try_enqueue_transfer(host, port),
+            Self::Bedrock(bedrock) => {
+                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                    host.to_owned(),
+                    port,
+                    false,
+                );
+                if bedrock
+                    .serialize_packet(&packet)
+                    .is_ok_and(|data| bedrock.try_queue_packet_data(data))
+                {
+                    Enqueued::Queued
+                } else {
+                    Enqueued::Dropped
+                }
+            }
+            Self::SimulatedPlayer(_) => Enqueued::Dropped,
         }
     }
 
@@ -373,8 +405,10 @@ impl ClientPlatform {
 
     pub fn enqueue_spawn_packet(&self, entity: &Arc<dyn crate::entity::EntityBase>) {
         match self {
-            Self::Java(java) => entity.send_java_spawn_packet(java),
-            Self::Bedrock(bedrock) => entity.send_bedrock_spawn_packet(bedrock),
+            Self::Java(java) => {
+                entity.send_java_spawn_packets(java, &mut |data| java.try_enqueue_packet(data));
+            }
+            Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
         }
     }
@@ -532,6 +566,12 @@ pub enum EncryptionError {
     NoPendingVerifyToken,
     #[error("verify token does not match")]
     VerifyTokenMismatch,
+    #[error("no key exchange is pending")]
+    NoPendingKeyExchange,
+    #[error("client sent an invalid public key")]
+    InvalidClientKey,
+    #[error("key exchange signature does not match")]
+    SignatureMismatch,
 }
 
 fn is_valid_player_name(name: &str) -> bool {

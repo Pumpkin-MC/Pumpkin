@@ -138,8 +138,8 @@ pub enum ItemStackRequestAction {
         pattern_id: String,
         repetitions: u8,
     },
-    CraftReserved {
-        reserved_id: String,
+    CraftDiscPress {
+        track_sound_event_id: String,
         repetitions: u8,
     },
     CraftNonImplemented,
@@ -228,8 +228,8 @@ impl PacketRead for ItemStackRequestAction {
                 pattern_id: String::read(buf)?,
                 repetitions: u8::read(buf)?,
             }),
-            16 => Ok(Self::CraftReserved {
-                reserved_id: String::read(buf)?,
+            16 => Ok(Self::CraftDiscPress {
+                track_sound_event_id: String::read(buf)?,
                 repetitions: u8::read(buf)?,
             }),
             17 => Ok(Self::CraftNonImplemented),

@@ -62,14 +62,14 @@ impl NoteBlock {
         state: BlockStateId,
         block: &Block,
     ) -> BlockStateId {
-        let upper_instrument = world.get_block_state(&pos.up()).instrument;
+        let upper_instrument = world.get_block(&pos.up()).instrument;
 
         let mut note_props = NoteBlockLikeProperties::from_state_id(state);
         if !is_base_block(upper_instrument) {
             note_props.instrument = upper_instrument;
             return note_props.to_state_id(block);
         }
-        let below_instrument = world.get_block_state(&pos.down()).instrument;
+        let below_instrument = world.get_block(&pos.down()).instrument;
         let below_instrument = if is_base_block(below_instrument) {
             below_instrument
         } else {

@@ -99,7 +99,7 @@ impl AbstractMinecart {
         } else {
             self.come_off_track(caller);
         }
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
         self.update_rotation(last_yaw);
         self.push_and_pickup_entities_old(caller, &world);
     }

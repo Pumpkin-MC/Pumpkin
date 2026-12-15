@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:fox_berry_harvesting_and_bush_immunity",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}
