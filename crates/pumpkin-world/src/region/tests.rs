@@ -34,6 +34,30 @@ impl WorldRegions {
 }
 
 #[test]
+fn chunk_batches_preserve_order_across_cells_and_require_every_route() {
+    let mut world = WorldRegions::default();
+    world.load(-1, 0);
+    world.load(0, 0);
+    world.maintain();
+    let work = [
+        (Vector2::new(-1, 0), 1),
+        (Vector2::new(160, 0), 2),
+        (Vector2::new(0, 0), 3),
+        (Vector2::new(1, 0), 4),
+    ];
+    assert!(world.directory.group_by_region(work).is_none());
+
+    world.load(160, 0);
+    world.maintain();
+    let near = world.route(-1, 0);
+    let far = world.route(160, 0);
+    let groups = world.directory.group_by_region(work).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[&near.id], (near, vec![1, 3, 4]));
+    assert_eq!(groups[&far.id], (far, vec![2]));
+}
+
+#[test]
 fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
     let mut world = WorldRegions::default();
     world.load(0, 0);
@@ -287,8 +311,13 @@ fn shrinking_a_connected_region_preserves_its_owner() {
     }
     world.maintain();
     let original = world.route(0, 0);
+    let chunks = [Vector2::new(0, 0), Vector2::new(64, 0)];
+    let revision = world.directory.revision();
+    assert!(world.directory.covers_chunks(original, chunks));
     world.unload(64, 0);
     world.maintain();
+    assert_ne!(world.directory.revision(), revision);
+    assert!(!world.directory.covers_chunks(original, chunks));
     assert_eq!(world.route(0, 0), original);
     assert_eq!(world.route(32, 0), original);
     assert!(world.directory.region_at(Vector2::new(64, 0)).is_none());

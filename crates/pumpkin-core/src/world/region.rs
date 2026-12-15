@@ -36,14 +36,12 @@ use pumpkin_scheduler::{
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
-use pumpkin_world::world::BlockFlags;
+use pumpkin_world::{region::RegionBatch, world::BlockFlags};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
 use super::World;
 use crate::entity::{EntityBase, player::Player};
-
-type RegionBatch<T> = (RegionRoute, Vec<T>);
 
 /// Keep each region's callbacks together. Two jobs per worker leave room for
 /// uneven callback costs. Cap the target so a busy region runs on its own.
