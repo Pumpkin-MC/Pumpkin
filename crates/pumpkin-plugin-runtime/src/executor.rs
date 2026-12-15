@@ -782,7 +782,8 @@ where
     /// Runs synchronous host work on Tokio's blocking pool in the importing guest call's chain
     ///
     /// Increments the reentry depth before spawning so callbacks inherit the same chain and
-    /// root admission on the blocking thread
+    /// root admission on the blocking thread. The operation holds a lease on that admission, so
+    /// its callbacks can still join the chain if the import is cancelled while it runs
     /// Without an active guest call, the operation runs without adding a reentry context
     ///
     /// # Errors
@@ -795,9 +796,15 @@ where
         F: FnOnce() -> R + Send + 'static,
     {
         let context = ReentryContext::for_import()?;
-        tokio::task::spawn_blocking(move || match context {
-            Some(context) => sync_scope(context, operation),
-            None => operation(),
+        // The closure keeps running if the import is cancelled, so it keeps the admission too.
+        let lease = context.and_then(|context| self.shared.policy.lease(context));
+        tokio::task::spawn_blocking(move || {
+            let output = match context {
+                Some(context) => sync_scope(context, operation),
+                None => operation(),
+            };
+            drop(lease);
+            output
         })
         .await
         .map_err(|error| {

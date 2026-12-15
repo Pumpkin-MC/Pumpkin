@@ -1001,6 +1001,80 @@ async fn native_import_consumes_a_depth_level() {
         .expect("shut down test store");
 }
 
+/// Blocking host work outlives a cancelled import, so it keeps its chain's admission: a
+/// later root cannot take it and then wait for that work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_blocking_import_keeps_its_chain() {
+    let policy = LegacySyncReentry::new();
+    let importing = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+    let later = legacy_store(test_store(), &policy).await;
+    let (gate, gate_open) = std::sync::mpsc::channel::<()>();
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let work_done = Arc::new(Notify::new());
+
+    let handle = importing.handle();
+    let callee = other.clone();
+    let signal = Arc::clone(&work_done);
+    importing
+        .call_guest(move |_| {
+            Box::pin(async move {
+                let runtime = tokio::runtime::Handle::current();
+                let import = handle.spawn_blocking_in_active_context(move || {
+                    let _ = gate_open.recv();
+                    let result = runtime.block_on(timeout(
+                        Duration::from_secs(1),
+                        callee.call_guest(|_| Box::pin(async { Ok(()) })),
+                    ));
+                    signal.notify_one();
+                    let _ = done.send(result);
+                });
+                // The guest cancels the import; the blocking work keeps running.
+                assert!(
+                    timeout(Duration::from_millis(10), import).await.is_err(),
+                    "the blocking work is still waiting for its gate"
+                );
+                Ok(())
+            })
+        })
+        .await
+        .expect("root call");
+
+    // A later root that waits for the blocking work must not hold the admission meanwhile.
+    let later_root = later.clone();
+    let later_call = tokio::spawn(async move {
+        later_root
+            .call_guest(move |_| {
+                Box::pin(async move {
+                    timeout(Duration::from_secs(2), work_done.notified())
+                        .await
+                        .map_err(|_| wasmtime::Error::msg("blocking work never finished"))
+                })
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    gate.send(()).expect("open the blocking work's gate");
+    timeout(Duration::from_secs(5), finished)
+        .await
+        .expect("blocking work did not finish")
+        .expect("blocking work result")
+        .expect("callback into another plugin waited for a new root admission")
+        .expect("callback into another plugin failed");
+    later_call
+        .await
+        .expect("later root task")
+        .expect("later root");
+
+    for store in [importing, other, later] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
 /// A native export abandoned by its guest call keeps its chain: blocking host work it
 /// starts can still call into other plugins while the export holds the admission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
