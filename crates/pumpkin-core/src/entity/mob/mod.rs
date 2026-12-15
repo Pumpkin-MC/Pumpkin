@@ -1828,6 +1828,17 @@ pub trait Mob: EntityBase + Send + Sync {
             .get_light_level_dependent_magic_value(&entity.get_eye_pos().to_block_pos())
     }
 
+    // TODO: Vanilla gives every entity its own `random = RandomSource.create()`, i.e.
+    // `LegacyRandomSource(RandomSupport.generateUniqueSeed())` = `LegacyRand::from_seed(get_seed())`.
+    // Move a `Mutex<LegacyRand>` onto `Entity` and return it here instead of the shared `ThreadRng`,
+    // so draws match `nextInt(bound)` / `Mth.nextDouble` and stay per entity. Then merge:
+    // - per-mob copies of that field: `BreezeEntity::movement_random`, `ShulkerEntity::random`;
+    // - one-shot `Xoroshiro::from_seed(get_seed())` sources that stand in for `this.random` /
+    //   `entity.getRandom()` (firework rocket, ominous item spawner, sulfur cube, enchantment
+    //   effects);
+    // - block/world call sites that stand in for `level.random` (barrel, ender chest, dispenser,
+    //   saplings, bonemeal placers, sea pickles, loot) should use `World::random` instead.
+    // Check each site against the decomp to see whether it draws from the entity or the level.
     fn get_random(&self) -> rand::rngs::ThreadRng {
         rand::rng()
     }

@@ -1960,9 +1960,17 @@ pub struct Entity {
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
 
-/// Overrides needed by position and size APIs that operate directly on `Entity`.
+/// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
 /// Implementations own shared state, without a reference back to the entity.
 pub(crate) trait EntityBehavior: Send + Sync {
+    fn accepts_effects(&self) -> bool {
+        true
+    }
+
+    fn can_ride(&self) -> bool {
+        true
+    }
+
     fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
         position
     }
@@ -6441,6 +6449,15 @@ impl Entity {
     }
 
     pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
+        self.spawn_at_location_with_lifetime(stack, offset, false);
+    }
+
+    fn spawn_at_location_with_lifetime(
+        &self,
+        stack: ItemStack,
+        offset: Vector3<f64>,
+        extended: bool,
+    ) {
         if stack.is_empty() || stack.is_broken() {
             return;
         }
@@ -6451,6 +6468,9 @@ impl Entity {
             return;
         }
         let item_entity = ItemEntity::new(entity, stack);
+        if extended {
+            item_entity.set_extended_lifetime();
+        }
         world.spawn_entity(Arc::new(item_entity));
     }
 
@@ -6583,7 +6603,14 @@ impl Entity {
             }
             carrier = current.get_entity().get_vehicle();
         }
-        if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
+        if !force
+            && (passenger
+                .get_entity()
+                .behavior
+                .as_ref()
+                .is_some_and(|behavior| !behavior.can_ride())
+                || !vehicle.can_add_passenger(passenger.as_ref()))
+        {
             return false;
         }
         let mut mount_event =
