@@ -35,7 +35,7 @@ macro_rules! active_contract {
         };
     };
 }
-active_contract!(0, 2);
+active_contract!(0, 3);
 
 pub(crate) fn plugin_package_version(resolve: &wit_parser::Resolve) -> Result<String, String> {
     resolve

@@ -1,4 +1,4 @@
-//! Rust SDK for plugins targeting `pumpkin:plugin@0.2.1`.
+//! Rust SDK for plugins targeting `pumpkin:plugin@0.3.0`.
 //!
 //! Implement [`Plugin`] and export it with [`register_plugin!`]. Register handlers in
 //! [`Plugin::on_load`]; [`Plugin::new`] and [`Plugin::metadata`] stay synchronous.
@@ -45,7 +45,7 @@ mod registry;
 pub mod scheduler;
 pub mod worldgen;
 
-/// The generated `pumpkin:plugin@0.2.1` guest bindings
+/// The generated `pumpkin:plugin@0.3.0` guest bindings
 #[allow(
     clippy::all,
     clippy::pedantic,

@@ -3,11 +3,11 @@ wit_bindgen::generate!({
     world: "plugin",
     pub_export_macro: true,
     additional_type_attributes: {
-        "pumpkin:plugin/uuid@0.2.1/uuid": [#[derive(PartialEq, Eq, Hash)]],
+        "pumpkin:plugin/uuid@0.3.0/uuid": [#[derive(PartialEq, Eq, Hash)]],
     },
     chainable_methods: [
-        "pumpkin:plugin/command@0.2.1#command",
-        "pumpkin:plugin/command@0.2.1#command-node",
-        "pumpkin:plugin/text@0.2.1#text-component"
+        "pumpkin:plugin/command@0.3.0#command",
+        "pumpkin:plugin/command@0.3.0#command-node",
+        "pumpkin:plugin/text@0.3.0#text-component"
     ]
 });

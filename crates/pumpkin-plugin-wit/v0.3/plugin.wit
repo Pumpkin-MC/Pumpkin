@@ -2,7 +2,7 @@
 ///
 /// This world defines the callbacks the plugin exports and the host functions
 /// it imports. The host selects this ABI by the package version.
-package pumpkin:plugin@0.2.1;
+package pumpkin:plugin@0.3.0;
 
 @since(version = 0.1.0)
 world plugin {
@@ -17,7 +17,33 @@ world plugin {
 
     /// Provides entity attribute types and modifiers.
     import attributes;
-    // Generated declarations
+    import advancement;
+    import block-entity;
+    import boss-bar;
+    import command;
+    import common;
+    import context;
+    import datapack;
+    import display;
+    import entity;
+    import forms;
+    import gui;
+    import i18n;
+    import inventory;
+    import ipc;
+    import item-stack;
+    import java-dialogs;
+    import logging;
+    import permission;
+    import player;
+    import recipe;
+    import scheduler;
+    import scoreboard;
+    import server;
+    import status-effect;
+    import text;
+    import uuid;
+    import %world;
     /// Provides custom enchantment registration and management.
     import enchantments;
     /// Provides damage types.
