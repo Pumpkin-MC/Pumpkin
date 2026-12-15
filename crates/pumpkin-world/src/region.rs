@@ -51,6 +51,9 @@ static NEXT_REGION: AtomicU64 = AtomicU64::new(1);
 type ChunkPos = Vector2<i32>;
 type CellPos = Vector2<i32>;
 
+/// Work for one published region, in the order it was collected.
+pub type RegionBatch<T> = (RegionRoute, Vec<T>);
+
 pub(crate) fn next_region_route() -> Result<RegionRoute, SchedulerError> {
     let id = NEXT_REGION
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -555,6 +558,81 @@ impl RegionDirectory {
             .filter(|region| region.ready)
             .nth(1)
             .is_some()
+    }
+
+    /// Returns the only region in the world if it is ready to tick.
+    /// Its boundaries can change while a worker collects scheduled ticks.
+    #[must_use]
+    pub fn single_region(&self) -> Option<RegionRoute> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if directory.regions.len() != 1 {
+            return None;
+        }
+        let region = directory.regions.values().next()?;
+        region.ready.then(|| region.scheduler.route())
+    }
+
+    /// Groups chunk work in one pass over the published region map.
+    ///
+    /// Returns `None` if any position has no ready region. The caller can
+    /// then publish the missing chunks and route the original lists again.
+    /// The iterator runs under a read lock, so it must only yield data.
+    pub fn group_by_region<T>(
+        &self,
+        items: impl IntoIterator<Item = (ChunkPos, T)>,
+    ) -> Option<FxHashMap<RegionDomainId, RegionBatch<T>>> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let items = items.into_iter();
+        let count = items.size_hint().0;
+        let regions = directory.regions.len().min(count);
+        let mut batches = FxHashMap::default();
+        batches.reserve(regions);
+        let capacity = count.div_ceil(regions.max(1));
+        let mut last = None;
+        for (chunk, item) in items {
+            let cell = cell_at(chunk);
+            let route = match last {
+                Some((previous, route)) if previous == cell => route,
+                _ => {
+                    let route = directory.route_at(cell)?;
+                    last = Some((cell, route));
+                    route
+                }
+            };
+            batches
+                .entry(route.id)
+                .or_insert_with(|| (route, Vec::with_capacity(capacity)))
+                .1
+                .push(item);
+        }
+        Some(batches)
+    }
+
+    /// Checks the whole batch against one snapshot of the region's boundaries.
+    /// A region can shrink without changing its route.
+    pub fn covers_chunks(
+        &self,
+        route: RegionRoute,
+        chunks: impl IntoIterator<Item = ChunkPos>,
+    ) -> bool {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(region) = directory.regions.get(&route.id) else {
+            return false;
+        };
+        region.ready
+            && region.scheduler.route() == route
+            && chunks
+                .into_iter()
+                .all(|chunk| region.cells.contains(&cell_at(chunk)))
     }
 
     /// True only while this exact owner covers the entire published world.

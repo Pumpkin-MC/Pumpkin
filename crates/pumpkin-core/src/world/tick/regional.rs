@@ -46,7 +46,10 @@ use std::{
 
 use futures::StreamExt;
 use pumpkin_scheduler::{RegionContext, RegionRoute, SchedulerError};
-use pumpkin_world::region::{DeferredRegions, RegionTickTime};
+use pumpkin_world::{
+    level::TickData,
+    region::{DeferredRegions, RegionTickTime},
+};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::task::JoinHandle;
@@ -58,12 +61,37 @@ use super::{
 use crate::{
     entity::{EntityBase, player::Player},
     world::{
+        PendingWeather,
         entity_tracker::{TrackingBatch, TrackingGroups, TrackingRegion},
         region::{RegionAccessError, group_region_work},
     },
 };
 
 type TickResult = Result<(), RegionAccessError>;
+
+/// A worker can start the callbacks as soon as it has the region. Otherwise
+/// the world needs the original lists to group them by their current routes.
+enum ChunkWork {
+    Callbacks(TickData, i64),
+    Running(i64),
+    Weather(Option<PendingWeather>),
+}
+
+impl ChunkTick {
+    fn iter(data: &TickData) -> impl Iterator<Item = Self> + Clone {
+        let blocks = data
+            .block_ticks
+            .iter()
+            .map(|tick| Self::Block(tick.position, tick.value));
+        let fluids = data
+            .fluid_ticks
+            .iter()
+            .map(|tick| Self::Fluid(tick.position));
+        let random = data.random_ticks.iter().copied().map(Self::Random);
+        blocks.chain(fluids).chain(random)
+    }
+}
+
 /// Signals that the world has finished its environment and lighting updates.
 ///
 /// A packet callback that finishes late must wait for this signal before
@@ -1074,6 +1102,104 @@ impl World {
             .await
     }
 
+    /// Runs the three lists on the worker that collected them. Scheduled
+    /// ticks can come from outside the active chunks, so check every position
+    /// before the first callback. A failed check leaves all three lists intact.
+    fn try_tick_chunk_callbacks(
+        self: &Arc<Self>,
+        route: RegionRoute,
+        data: &TickData,
+        started: impl FnOnce(),
+    ) -> Result<bool, SchedulerError> {
+        let scheduler = self.regions().scheduler(route)?;
+        let result = scheduler.owner().try_run(|_| {
+            let ticks = ChunkTick::iter(data);
+            if !self
+                .regions()
+                .covers_chunks(route, ticks.clone().map(|tick| tick.chunk()))
+            {
+                return false;
+            }
+            started();
+            for tick in ticks {
+                ChunkTick::apply(self, tick);
+            }
+            true
+        })?;
+        Ok(result.unwrap_or(false))
+    }
+
+    fn collect_chunk_work(
+        self: &Arc<Self>,
+        skipped: &DeferredRegions,
+    ) -> Result<ChunkWork, SchedulerError> {
+        let speed = self.level_info.load().game_rules.random_tick_speed;
+        let active = self.ticking_chunks(skipped);
+        let data = self.level.collect_chunk_ticks(&active, speed, skipped);
+        if data.block_ticks.is_empty()
+            && data.fluid_ticks.is_empty()
+            && data.random_ticks.is_empty()
+        {
+            let weather = self.try_weather_and_spawning(active, speed)?;
+            return Ok(ChunkWork::Weather(weather));
+        }
+        Ok(ChunkWork::Callbacks(data, speed))
+    }
+
+    // ASYNC: The deadline applies to callbacks. Wait for the worker to confirm
+    // which region will run them before deciding what to defer.
+    async fn collect_single_region(
+        self: &Arc<Self>,
+        ticks: &mut RegionalTicks,
+        route: RegionRoute,
+        deadline: Instant,
+    ) -> Result<ChunkWork, RegionAccessError> {
+        let (send, started) = tokio::sync::oneshot::channel();
+        let world = self.clone();
+        let mut collection = Box::pin(async move {
+            world
+                .run_simulation(move |world| {
+                    let work = world.collect_chunk_work(&DeferredRegions::default())?;
+                    if let ChunkWork::Callbacks(data, speed) = &work {
+                        let result = world.try_tick_chunk_callbacks(route, data, || {
+                            let _ = send.send(*speed);
+                        });
+                        match result {
+                            Ok(true) => return Ok(ChunkWork::Running(*speed)),
+                            Ok(false)
+                            | Err(SchedulerError::StaleRegion { .. } | SchedulerError::Stopped) => {
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
+                    // A busy or retired region leaves the batch untouched. Route
+                    // it again without advancing the scheduled queues a second time.
+                    Ok(work)
+                })
+                .await?
+        });
+
+        // Empty batches and batches that need routing finish on the normal
+        // collection path. Only callbacks that have started can run late.
+        let speed = tokio::select! {
+            biased;
+            result = &mut collection => return Ok(result?),
+            Ok(speed) = started => speed,
+        };
+        ticks
+            .submit(
+                std::iter::once(TurnRoutes::Local(route)),
+                deadline,
+                move |turns| async move {
+                    collection.await?;
+                    turns[0].complete();
+                    Ok(())
+                },
+            )
+            .await?;
+        Ok(ChunkWork::Running(speed))
+    }
+
     // ASYNC: A slow block callback keeps its remaining fluid and random ticks.
     async fn tick_chunk_groups(
         self: &Arc<Self>,
@@ -1081,48 +1207,46 @@ impl World {
         deferred: &mut DeferredRegions,
         time: RegionTickTime,
     ) -> TickResult {
-        let skipped = deferred.clone();
-        let (data, speed, weather) = self
-            .run_simulation(move |world| {
-                let speed = world.level_info.load().game_rules.random_tick_speed;
-                let active = world.ticking_chunks(&skipped);
-                let data = world.level.collect_chunk_ticks(&active, speed, &skipped);
-                // With no callbacks, weather can stay on the collection worker.
-                if data.block_ticks.is_empty()
-                    && data.fluid_ticks.is_empty()
-                    && data.random_ticks.is_empty()
-                {
-                    let pending = world.try_weather_and_spawning(active, speed)?;
-                    return Ok::<_, SchedulerError>((None, speed, pending));
-                }
-                Ok((Some(data), speed, None))
-            })
-            .await??;
-        let Some(data) = data else {
-            return self.finish_weather_and_spawning(weather).await;
+        let next = ticks.frames.len();
+        let work = if deferred.is_empty()
+            && let Some(route) = self.regions().single_region()
+        {
+            self.collect_single_region(ticks, route, time.now + time.interval)
+                .await?
+        } else {
+            let skipped = deferred.clone();
+            self.run_simulation(move |world| world.collect_chunk_work(&skipped))
+                .await??
         };
-        let blocks = data
-            .block_ticks
-            .into_iter()
-            .map(|tick| ChunkTick::Block(tick.position, tick.value));
-        let fluids = data
-            .fluid_ticks
-            .into_iter()
-            .map(|tick| ChunkTick::Fluid(tick.position));
-        let random = data.random_ticks.into_iter().map(ChunkTick::Random);
-        let batches = self
-            .collect_region_batches(
-                blocks.chain(fluids).chain(random),
-                |tick| Some(tick.chunk()),
-                false,
-            )
-            .await?;
+        let (batches, speed, revision) = match work {
+            ChunkWork::Weather(weather) => return self.finish_weather_and_spawning(weather).await,
+            ChunkWork::Running(speed) => {
+                let _ = ticks.resume_late(next, self, deferred, NextPhase::Weather(speed));
+                return self
+                    .tick_weather_and_spawning(self.ticking_chunks(deferred), speed)
+                    .await;
+            }
+            ChunkWork::Callbacks(data, speed) => {
+                let revision = self.regions().revision();
+                let callbacks = ChunkTick::iter(&data);
+                let batches = match self
+                    .regions()
+                    .group_by_region(callbacks.clone().map(|tick| (tick.chunk(), tick)))
+                {
+                    Some(batches) => batches,
+                    None => {
+                        self.collect_region_batches(callbacks, |tick| Some(tick.chunk()), false)
+                            .await?
+                    }
+                };
+                (batches, speed, revision)
+            }
+        };
         let (routes, batches): (Vec<_>, Vec<_>) = batches
             .into_values()
             .map(|(route, work)| (TurnRoutes::Local(route), work))
             .unzip();
         let world = self.clone();
-        let next = ticks.frames.len();
         ticks
             .submit(
                 routes.into_iter(),
@@ -1133,16 +1257,27 @@ impl World {
                         &turns,
                         batches.into_iter().enumerate().collect(),
                         Vec::len,
-                        |world, batch, route| {
-                            let scheduler = world.regions().scheduler(route)?;
+                        move |world, batch, route| {
+                            let regions = world.regions();
+                            let scheduler = regions.scheduler(route)?;
                             Ok(scheduler
                                 .owner()
                                 .try_run(|_| {
+                                    // A region can lose cells without changing its route.
+                                    if regions.revision() != revision
+                                        && !regions.covers_chunks(
+                                            route,
+                                            batch.iter().map(ChunkTick::chunk),
+                                        )
+                                    {
+                                        return false;
+                                    }
                                     for tick in batch.drain(..) {
                                         ChunkTick::apply(world, tick);
                                     }
+                                    true
                                 })?
-                                .is_some())
+                                .unwrap_or(false))
                         },
                         |_, batch| {
                             world.run_chunk_tick_batches(batch, ChunkTick::chunk, ChunkTick::apply)
@@ -1537,6 +1672,107 @@ mod tests {
             assert_eq!(new.calls.load(Ordering::Relaxed), 1);
             server.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unpublished_chunk_leaves_the_whole_batch_for_routing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, fluid::Fluid};
+        use pumpkin_world::tick::OrderedTick;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let [near, far] = load_distant_chunks(&world);
+        world.level.maintain_regions_for([near]).await?;
+        let route = world.regions().single_region().unwrap();
+        let path = BlockPos::new(4, 64, 4);
+        let water = BlockPos::new(far.x * 16, 64, 0);
+        world
+            .level
+            .loaded_chunks
+            .get(&near)
+            .unwrap()
+            .set_block_absolute_y(4, 64, 4, Block::DIRT_PATH.default_state.id);
+        let mut data = TickData::default();
+        data.block_ticks
+            .push(OrderedTick::new(path, &Block::DIRT_PATH));
+        data.fluid_ticks
+            .push(OrderedTick::new(water, &Fluid::WATER));
+        assert!(
+            !world.try_tick_chunk_callbacks(route, &data, || panic!("unrouted batch started"))?
+        );
+        assert_eq!(world.get_block(&path).id, Block::DIRT_PATH.id);
+        world.apply_chunk_ticks(data).await?;
+        assert_eq!(world.get_block(&path).id, Block::DIRT.id);
+        assert_ne!(world.regions().region_at(far).unwrap(), route);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_busy_single_region_resumes_without_advancing_its_queues_twice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::Block;
+        use pumpkin_world::tick::TickPriority;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = false;
+            info.game_rules.random_tick_speed = 0;
+            info
+        });
+        let chunk = Vector2::new(0, 0);
+        let data = ChunkData::empty_sync(0, 0);
+        let due = BlockPos::new(4, 64, 4);
+        let later = BlockPos::new(8, 64, 4);
+        for x in [4, 8] {
+            data.set_block_absolute_y(x, 64, 4, Block::DIRT_PATH.default_state.id);
+        }
+        world.level.loaded_chunks.insert(chunk, data.clone());
+        world.level.maintain_regions_for([chunk]).await?;
+        *world.active_chunks.write().unwrap() = Arc::new(std::iter::once(chunk).collect());
+        world.schedule_block_tick(&Block::DIRT_PATH, due, 0, TickPriority::Normal);
+        world.schedule_block_tick(&Block::DIRT_PATH, later, 1, TickPriority::Normal);
+
+        // The region became busy after the world chose which chunks to tick.
+        let route = world.regions().single_region().unwrap();
+        let owner = world.regions().owner(route)?;
+        let held = owner.begin(route).await?;
+        let now = Instant::now();
+        let time = RegionTickTime {
+            now,
+            scheduled: now,
+            interval: Duration::from_millis(1),
+        };
+        let mut deferred = DeferredRegions::default();
+        let mut ticks = world.regional_ticks.lock().await;
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            world.tick_chunk_groups(&mut ticks, &mut deferred, time),
+        )
+        .await??;
+        assert!(deferred.contains(route));
+        assert_eq!(world.get_block(&due).id, Block::DIRT_PATH.id);
+        assert_eq!(data.inhabited_time.load(Ordering::Relaxed), 0);
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(3), ticks.reap(true)).await??;
+        assert_eq!(world.get_block(&due).id, Block::DIRT.id);
+        assert!(world.is_block_tick_scheduled(&later, &Block::DIRT_PATH));
+        assert_eq!(data.inhabited_time.load(Ordering::Relaxed), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let work = world
+            .collect_single_region(&mut ticks, route, deadline)
+            .await?;
+        assert!(matches!(work, ChunkWork::Running(0)));
+        assert_eq!(world.get_block(&later).id, Block::DIRT.id);
+        drop(ticks);
+        server.shutdown().await;
         Ok(())
     }
 
