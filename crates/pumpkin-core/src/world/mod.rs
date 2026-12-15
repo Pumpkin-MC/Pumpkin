@@ -3511,11 +3511,12 @@ impl World {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(
+                    .get_with_height(
                         ChunkHeightmapType::WorldSurface,
                         position.x,
                         position.y,
                         self.dimension.min_y,
+                        (chunk.section.count * 16) as u32,
                     );
 
                 if height >= self.dimension.min_y {

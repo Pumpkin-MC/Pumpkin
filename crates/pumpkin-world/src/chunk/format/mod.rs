@@ -1906,4 +1906,74 @@ mod tests {
             Some(WORLD_DATA_VERSION)
         );
     }
+
+    #[test]
+    fn legacy_37_long_heightmaps_recompute_on_512_block_chunk_reload() {
+        use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_util::math::vector2::Vector2;
+
+        // 32 sections = 512 blocks high (-64..448), which requires 43 longs (10 bits/entry).
+        let sections: Vec<NbtCompound> = (-4..28)
+            .map(|y| {
+                test_section(
+                    y,
+                    if y == 0 {
+                        "minecraft:stone"
+                    } else {
+                        "minecraft:air"
+                    },
+                    true,
+                )
+            })
+            .collect();
+        let mut nbt = test_chunk(sections);
+
+        // Simulate a legacy 37-long heightmap saved before 10-bit packing was introduced.
+        let mut hm = NbtCompound::new();
+        hm.put(
+            "WORLD_SURFACE",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        hm.put(
+            "MOTION_BLOCKING",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        hm.put(
+            "MOTION_BLOCKING_NO_LEAVES",
+            NbtTag::LongArray(vec![0i64; ChunkHeightmaps::LONGS]),
+        );
+        nbt.root_tag.put_compound("Heightmaps", hm);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let expected_longs = ChunkHeightmaps::longs_for_height(512);
+        assert_eq!(expected_longs, 43);
+
+        {
+            let guard = chunk.heightmap.lock().unwrap();
+            assert_eq!(
+                guard.world_surface.as_ref().map(|a| a.len()),
+                Some(expected_longs)
+            );
+            assert_eq!(
+                guard.get_with_height(ChunkHeightmapType::WorldSurface, 0, 0, -64, 512),
+                15
+            );
+        };
+
+        // Verify Pump binary roundtrip preserves the recomputed 43-long heightmaps.
+        let pump_bytes = chunk.internal_to_bytes();
+        let reloaded =
+            ChunkData::internal_from_bytes(&pump_bytes, Vector2::new(0, 0)).expect("pump parses");
+        assert_eq!(
+            reloaded.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                -64,
+                512
+            ),
+            15
+        );
+    }
 }

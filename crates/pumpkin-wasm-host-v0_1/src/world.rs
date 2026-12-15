@@ -1509,11 +1509,12 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             .heightmap
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(
+            .get_with_height(
                 ChunkHeightmapType::WorldSurface,
                 x,
                 z,
                 chunk_data.section.min_y,
+                (chunk_data.section.count * 16) as u32,
             ))
     }
 

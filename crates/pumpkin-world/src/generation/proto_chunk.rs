@@ -461,25 +461,28 @@ impl ProtoChunk {
                     proto_chunk.flat_surface_height_map[index] = sh;
                     proto_chunk.flat_surface_wg_height_map[index] = sh;
                 } else {
-                    proto_chunk.flat_motion_blocking_height_map[index] = heightmap_data.get(
-                        ChunkHeightmapType::MotionBlocking,
-                        x,
-                        z,
-                        section_data.min_y,
-                    )
-                        as i16;
+                    proto_chunk.flat_motion_blocking_height_map[index] =
+                        heightmap_data.get_with_height(
+                            ChunkHeightmapType::MotionBlocking,
+                            x,
+                            z,
+                            section_data.min_y,
+                            (section_data.count * 16) as u32,
+                        ) as i16;
                     proto_chunk.flat_motion_blocking_no_leaves_height_map[index] =
-                        heightmap_data.get(
+                        heightmap_data.get_with_height(
                             ChunkHeightmapType::MotionBlockingNoLeaves,
                             x,
                             z,
                             section_data.min_y,
+                            (section_data.count * 16) as u32,
                         ) as i16;
-                    let surface_height = heightmap_data.get(
+                    let surface_height = heightmap_data.get_with_height(
                         ChunkHeightmapType::WorldSurface,
                         x,
                         z,
                         section_data.min_y,
+                        (section_data.count * 16) as u32,
                     ) as i16;
                     proto_chunk.flat_surface_height_map[index] = surface_height;
                     proto_chunk.flat_surface_wg_height_map[index] = surface_height;
@@ -1975,6 +1978,11 @@ impl ProtoChunk {
                             let mns = multi_noise_sampler.get_or_insert_with(|| {
                                 MultiNoiseSampler::generate(&noise_router.multi_noise)
                             });
+                            let shape = &settings.shape;
+                            let gen_min_y = i32::from(shape.min_y).max(chunk_min_y);
+                            let gen_top_y = (i32::from(shape.min_y) + i32::from(shape.height))
+                                .min(chunk_min_y + i32::from(chunk_height));
+                            let gen_height = (gen_top_y - gen_min_y).max(0) as u16;
                             let context = StructureGeneratorContext {
                                 seed,
                                 chunk_x: candidate_chunk_x,
@@ -1985,8 +1993,8 @@ impl ProtoChunk {
                                     candidate_chunk_z,
                                 ),
                                 sea_level: settings.sea_level,
-                                min_y: chunk_min_y,
-                                height: chunk_height,
+                                min_y: gen_min_y,
+                                height: gen_height,
                                 height_sampler: Some(hs),
                                 structure_key: Some(entry.structure),
                             };

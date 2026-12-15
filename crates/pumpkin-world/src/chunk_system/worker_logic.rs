@@ -506,4 +506,93 @@ mod tests {
             64
         );
     }
+
+    #[tokio::test]
+    async fn changed_layout_full_chunk_reconstructs_jigsaw_structure_spawn_bounds() {
+        use crate::generation::generator::WorldGenerator;
+        use pumpkin_data::structures::{Structure, StructureKeys};
+        use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+
+        let cfg = LevelConfig::default();
+        let base_dim = Dimension::OVERWORLD;
+        let lvl_base = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_struct_base"),
+            42,
+            base_dim.clone(),
+        );
+
+        let WorldGenerator::Noise(noise_gen) = &**lvl_base.world_gen.load() else {
+            panic!("expected Noise generator");
+        };
+
+        // Find a chunk intersecting a jigsaw structure with spawn_overrides (e.g. Trial Chambers or Pillager Outpost).
+        let mut target_chunk = None;
+        'search: for cx in -16..=16 {
+            for cz in -16..=16 {
+                let refs = ProtoChunk::structure_references_in_chunk(
+                    noise_gen,
+                    cx,
+                    cz,
+                    base_dim.min_y,
+                    base_dim.height as u16,
+                    |key| {
+                        matches!(
+                            key,
+                            StructureKeys::TrialChambers
+                                | StructureKeys::PillagerOutpost
+                                | StructureKeys::SwampHut
+                        ) && !Structure::get(&key).spawn_overrides.is_empty()
+                    },
+                );
+                if let Some((key, col)) = refs.into_iter().next() {
+                    let mut guard = col.lock().unwrap();
+                    let bb = guard.get_bounding_box();
+                    target_chunk = Some((Vector2::new(cx, cz), key, bb));
+                    break 'search;
+                }
+            }
+        }
+        let (chunk_pos, structure_key, bb) =
+            target_chunk.expect("expected a jigsaw/override structure within 16 chunks of origin");
+
+        // Save a Full chunk at the base layout and reload it under a taller 512-block layout.
+        let mut saved = Arc::try_unwrap(make_test_saved_chunk(base_dim.min_y, base_dim.height, 64))
+            .ok()
+            .unwrap();
+        saved.x = chunk_pos.x;
+        saved.z = chunk_pos.y;
+        saved.status = ChunkStatus::Full;
+
+        let mut tall_dim = base_dim;
+        tall_dim.height = 512;
+        let lvl_tall = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_struct_tall"),
+            42,
+            tall_dim.clone(),
+        );
+
+        let mut loaded = process_loaded_chunk(Arc::new(saved), &lvl_tall);
+        loaded.upgrade_to_level_chunk(&tall_dim, &LightingEngineConfig::Default);
+        let Chunk::Level(level_chunk) = loaded else {
+            panic!("expected LevelChunk");
+        };
+        lvl_tall.loaded_chunks.insert(chunk_pos, level_chunk);
+
+        let sample_x = (chunk_pos.x * 16 + 8).clamp(bb.min.x, bb.max.x);
+        let sample_z = (chunk_pos.y * 16 + 8).clamp(bb.min.z, bb.max.z);
+        let sample_y = i32::midpoint(bb.min.y, bb.max.y);
+        let sample_pos = BlockPos::new(sample_x, sample_y, sample_z);
+
+        let found = lvl_tall
+            .with_structure_spawn_bounds(&sample_pos, |bounds| {
+                bounds.iter().any(|b| b.structure == structure_key)
+            })
+            .unwrap_or(false);
+        assert!(
+            found,
+            "expected reconstructed spawn bounds for {structure_key:?} at {sample_pos:?} after layout change"
+        );
+    }
 }
