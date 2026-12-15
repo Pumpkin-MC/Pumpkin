@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 
 use super::{RegionContext, RegionOwner, RegionReservation};
 use crate::SchedulerError;
@@ -21,30 +24,24 @@ impl RegionDependency {
         source: &RegionContext,
         target: &RegionOwner<S>,
     ) -> Result<Self, SchedulerError> {
-        Self::for_contexts(std::slice::from_ref(source), target)
+        Self::for_contexts(std::iter::once(source), target)
     }
 
-    pub(super) fn for_contexts<S>(
-        sources: &[RegionContext],
+    pub(super) fn for_contexts<'a, S>(
+        sources: impl Iterator<Item = &'a RegionContext>,
         target: &RegionOwner<S>,
     ) -> Result<Self, SchedulerError> {
-        if sources
-            .iter()
-            .any(|source| source.inner.session.strong_count() == 0)
-        {
-            return Err(SchedulerError::InactiveRegionContext);
-        }
-        let mut held = Vec::new();
+        // A nested callback can inherit the same region from both its caller and the group.
+        let mut held = HashMap::with_capacity(sources.size_hint().0);
         for source in sources {
+            if source.inner.session.strong_count() == 0 {
+                return Err(SchedulerError::InactiveRegionContext);
+            }
             let mut current = Some(source);
             while let Some(context) = current {
                 for owner in std::iter::once(context).chain(context.inner.owners.iter()) {
-                    if owner.inner.session.strong_count() != 0
-                        && !held.iter().any(|held: &&RegionContext| {
-                            Weak::ptr_eq(&held.inner.owner, &owner.inner.owner)
-                        })
-                    {
-                        held.push(owner);
+                    if owner.inner.session.strong_count() != 0 {
+                        held.entry(owner.inner.owner.as_ptr()).or_insert(owner);
                     }
                 }
                 current = context.inner.parent.as_ref();
@@ -58,10 +55,7 @@ impl RegionDependency {
         let mut pending = vec![target_identity.clone()];
         let mut visited = Vec::new();
         while let Some(owner) = pending.pop() {
-            if let Some(source) = held
-                .iter()
-                .find(|source| Weak::ptr_eq(&owner, &source.inner.owner))
-            {
+            if let Some(source) = held.get(&owner.as_ptr()) {
                 return Err(SchedulerError::RegionDependencyCycle {
                     from: source.inner.route.id,
                     to: target.route.id,
@@ -79,7 +73,7 @@ impl RegionDependency {
             visited.push(owner);
         }
         let identity = Arc::new(());
-        for source in held {
+        for source in held.into_values() {
             waits.push(WaitEdge {
                 identity: Arc::downgrade(&identity),
                 source: source.inner.owner.clone(),
@@ -98,5 +92,77 @@ impl Drop for RegionDependency {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|edge| !Weak::ptr_eq(&edge.identity, &identity));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, task::Poll};
+
+    use super::{REGION_WAITS, RegionOwner, SchedulerError};
+    use crate::{RegionDomainId, RegionRoute};
+
+    fn owner(id: u64) -> RegionOwner<()> {
+        RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            },
+            (),
+        )
+    }
+
+    fn waits_for(target: &RegionOwner<()>) -> usize {
+        REGION_WAITS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|edge| edge.target.as_ptr() == Arc::as_ptr(&target.identity))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_blocked_group_tracks_every_held_owner_until_it_resumes() -> Result<(), SchedulerError>
+    {
+        // Skip sorting so the group locks both free regions before it has to wait.
+        let owners = [owner(1), owner(2), owner(3)];
+        let target = &owners[2];
+        let busy = target.begin(target.route()).await?;
+        let mut group = std::pin::pin!(RegionOwner::acquire_group(&owners));
+        assert!(futures::poll!(&mut group).is_pending());
+        assert_eq!(waits_for(target), 2);
+
+        for held in &owners[..2] {
+            let reverse = busy
+                .context()
+                .scope(held.run(held.route(), |_| async { Ok(()) }));
+            assert!(matches!(
+                futures::poll!(std::pin::pin!(reverse)),
+                Poll::Ready(Err(SchedulerError::RegionDependencyCycle { .. }))
+            ));
+        }
+        drop(busy);
+        let operations = group.await?;
+        assert_eq!(operations.len(), owners.len());
+        assert_eq!(waits_for(target), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_nested_group_removes_the_wait_for_its_parent()
+    -> Result<(), SchedulerError> {
+        let parent = owner(1);
+        let session = parent.begin(parent.route()).await?;
+        let owners = [owner(2), owner(3)];
+        let target = &owners[1];
+        let _busy = target.begin(target.route()).await?;
+        let mut group = Box::pin(session.context().scope(RegionOwner::acquire_group(&owners)));
+        assert!(futures::poll!(&mut group).is_pending());
+        // The parent is also reachable through the first acquired region.
+        assert_eq!(waits_for(target), 2);
+        drop(group);
+        assert_eq!(waits_for(target), 0);
+        assert_eq!(waits_for(&owners[0]), 0);
+        Ok(())
     }
 }

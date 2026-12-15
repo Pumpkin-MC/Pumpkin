@@ -5,6 +5,7 @@ use std::{
     num::NonZeroUsize,
     rc::Rc,
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
+    task::Poll,
 };
 
 use futures::{FutureExt, channel::oneshot, future::Shared, lock::OwnedMutexGuard};
@@ -903,11 +904,7 @@ impl<S: Send + 'static> RegionOwner<S> {
 
     async fn acquire_group(owners: &[Self]) -> Result<Vec<RegionOperation<S>>, SchedulerError> {
         let origin = RegionContext::current();
-        let mut operations = Vec::with_capacity(owners.len());
-        let mut held = Vec::with_capacity(owners.len() + usize::from(origin.is_some()));
-        if let Some(origin) = &origin {
-            held.push(origin.clone());
-        }
+        let mut operations: Vec<RegionOperation<S>> = Vec::with_capacity(owners.len());
         for owner in owners {
             let operation = if origin
                 .as_ref()
@@ -916,13 +913,18 @@ impl<S: Send + 'static> RegionOwner<S> {
             {
                 owner.acquire_operation(owner.route).await?
             } else {
-                let waiting = if held.is_empty() {
-                    None
-                } else {
-                    Some(RegionDependency::for_contexts(&held, owner)?)
+                // Only a blocked request can create a wait cycle. If the first poll
+                // would block, record the dependency before awaiting the same request.
+                let mut acquire = std::pin::pin!(owner.begin(owner.route));
+                let mut session = match futures::poll!(acquire.as_mut()) {
+                    Poll::Ready(result) => result?,
+                    Poll::Pending if origin.is_none() && operations.is_empty() => acquire.await?,
+                    Poll::Pending => {
+                        let held = origin.iter().chain(operations.iter().map(|op| &op.context));
+                        let _waiting = RegionDependency::for_contexts(held, owner)?;
+                        acquire.await?
+                    }
                 };
-                let mut session = owner.begin(owner.route).await?;
-                drop(waiting);
                 session.context.set_parent(origin.clone())?;
                 let dependency = origin
                     .as_ref()
@@ -935,7 +937,6 @@ impl<S: Send + 'static> RegionOwner<S> {
                     _dependency: dependency,
                 }
             };
-            held.push(operation.context.clone());
             operations.push(operation);
         }
         Ok(operations)
