@@ -1633,8 +1633,8 @@ pub fn leashable_in_area(
 
 /// Rotates `vector` around the Y axis.
 pub(crate) fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
-    let cos = f64::from(angle.cos());
-    let sin = f64::from(angle.sin());
+    let cos = f64::from(pumpkin_util::math::cos(angle));
+    let sin = f64::from(pumpkin_util::math::sin(angle));
     Vector3::new(
         vector.x * cos + vector.z * sin,
         vector.y,
