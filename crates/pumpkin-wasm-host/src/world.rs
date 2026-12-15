@@ -79,6 +79,7 @@ use pumpkin_core::block::entities::test_instance_block::TestInstanceBlockBlockEn
 use pumpkin_core::block::entities::trapped_chest::TrappedChestBlockEntity as InternalTrappedChestBlockEntity;
 use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as InternalTrialSpawnerBlockEntity;
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
+use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
@@ -273,13 +274,13 @@ pub(crate) fn to_wit_block_state(
         block_name: block.name.to_string(),
         luminance: state.luminance,
         opacity: state.opacity,
-        hardness: state.hardness,
+        hardness: block.hardness,
         is_air: state.is_air(),
         is_liquid: state.is_liquid(),
         is_solid: state.is_solid(),
         is_full_cube: state.is_full_cube(),
         has_random_ticks: state.has_random_ticks(),
-        piston_behavior: match state.piston_behavior {
+        piston_behavior: match block.piston_behavior {
             PistonBehavior::Normal => WitPistonBehavior::Normal,
             PistonBehavior::Destroy => WitPistonBehavior::Destroy,
             PistonBehavior::Block => WitPistonBehavior::Block,
@@ -291,8 +292,8 @@ pub(crate) fn to_wit_block_state(
         sided_transparency: state.sided_transparency(),
         replaceable: state.replaceable(),
         is_solid_block: state.is_solid_block(),
-        block_entity_type: state.block_entity_type,
-        instrument: to_wit_noteblock_instrument(state.instrument),
+        block_entity_type: block.block_entity_type,
+        instrument: to_wit_noteblock_instrument(block.instrument),
         collision_shapes: state
             .get_block_collision_shapes_at(internal_pos)
             .map(to_wit_bounding_box)
@@ -728,6 +729,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?;
         let current_info = world_ref.level_info.load();
         let mut new_info = (**current_info).clone();
+        new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
         new_info.spawn_x = location.pos.x;
         new_info.spawn_y = location.pos.y;
         new_info.spawn_z = location.pos.z;
@@ -1726,6 +1728,19 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     }
 }
 
+/// Cubes only get their size and matching stats when their spawn is finalized.
+fn size_cube_mob(
+    entity: &Arc<dyn pumpkin_core::entity::EntityBase>,
+    world: &Arc<pumpkin_core::world::World>,
+) {
+    if entity
+        .get_mob()
+        .is_some_and(|mob| mob.as_cube_mob().is_some())
+    {
+        finalize_spawn(entity, world, EntitySpawnReason::Command, None);
+    }
+}
+
 async fn spawn_entity_with_rotation(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     world: Arc<pumpkin_core::world::World>,
@@ -1957,6 +1972,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             &world,
             uuid::Uuid::new_v4(),
         );
+        size_cube_mob(&entity, &world);
         let spawned_entity = Arc::clone(&entity);
         run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
         accessor.add_res(entity)
@@ -2314,6 +2330,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
         let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
         let entity = pumpkin_core::entity::r#type::from_type(internal_type, pos, &world, uuid);
+        size_cube_mob(&entity, &world);
         spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
     }
 
@@ -2802,8 +2819,8 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         new_size: f64,
         time_seconds: u64,
     ) -> wasmtime::Result<()> {
-        let speed_millis = time_seconds.saturating_mul(1000);
-        self.set_diameter(border, new_size, Some(speed_millis))
+        let speed_ticks = time_seconds.saturating_mul(20);
+        self.set_diameter(border, new_size, Some(speed_ticks))
     }
 
     fn get_target_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {

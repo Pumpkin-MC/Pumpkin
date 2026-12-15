@@ -7,6 +7,7 @@ use crate::{
         ChunkData, ChunkEntityData, ChunkReadingError,
         io::{
             Dirtiable, FileIO, LoadedData,
+            converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
         },
         palette::has_random_ticking_fluid,
@@ -76,6 +77,7 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
     pub seed: Seed,
+    biome_zoom_seed: i64,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
     pub chunk_save_hook: ArcSwap<Option<Weak<dyn ChunkSaveHook>>>,
     pub level_folder: Arc<LevelFolder>,
@@ -147,7 +149,11 @@ pub struct LevelFolder {
 }
 
 impl LevelFolder {
-    pub fn open(root_folder: PathBuf, dimension: &Dimension) -> std::io::Result<Self> {
+    pub fn open(
+        root_folder: PathBuf,
+        dimension: &Dimension,
+        chunk_config: &ChunkConfig,
+    ) -> Result<Self, ChunkConversionError> {
         let dim_folder = Level::dimension_folder(&root_folder, dimension);
         let region_folder = dim_folder.join("region");
         let entities_folder = dim_folder.join("entities");
@@ -156,6 +162,26 @@ impl LevelFolder {
         std::fs::create_dir_all(&region_folder)?;
         std::fs::create_dir_all(&entities_folder)?;
         std::fs::create_dir_all(&poi_folder)?;
+
+        let target_format = RegionFormat::from_config(chunk_config);
+        for folder in [&region_folder, &entities_folder] {
+            let stats = convert_folder(folder, chunk_config, true).inspect_err(|err| {
+                error!(
+                    "Failed converting region files in {} to {} format: {err}",
+                    folder.display(),
+                    target_format.name()
+                );
+            })?;
+            if stats.regions_converted > 0 {
+                info!(
+                    "Converted {} region(s) ({} chunk(s)) in {} to {} format",
+                    stats.regions_converted,
+                    stats.chunks_converted,
+                    folder.display(),
+                    target_format.name()
+                );
+            }
+        }
 
         Ok(Self {
             root_folder,
@@ -197,6 +223,10 @@ impl Level {
             .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
             .map(|settings| &settings.generator);
         Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
+            .map_err(|err| match err {
+                ChunkConversionError::Io(err) => err,
+                other => std::io::Error::other(other),
+            })
     }
 
     /// Opens a level with the generator selected by the caller.
@@ -206,9 +236,9 @@ impl Level {
         seed: i64,
         dimension: Dimension,
         generator: Option<&Generator>,
-    ) -> std::io::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, ChunkConversionError> {
         let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
-        let folder = LevelFolder::open(root_folder, world_gen.dimension())?;
+        let folder = LevelFolder::open(root_folder, world_gen.dimension(), &level_config.chunk)?;
         Ok(Self::from_folder_with_world_generator(
             level_config,
             folder,
@@ -313,30 +343,6 @@ impl Level {
             cache.ensure_strongholds_generated();
         }
 
-        let target_format =
-            crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
-        for folder in [&level_folder.region_folder, &level_folder.entities_folder] {
-            match crate::chunk::io::converter::convert_folder(folder, &level_config.chunk, true) {
-                Ok(stats) if stats.regions_converted > 0 => {
-                    info!(
-                        "Converted {} region(s) ({} chunk(s)) in {} to {} format",
-                        stats.regions_converted,
-                        stats.chunks_converted,
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    error!(
-                        "Failed converting region files in {} to {} format: {err}",
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-            }
-        }
-
         let chunk_saver = match &level_config.chunk {
             ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
             ChunkConfig::Anvil(config) => {
@@ -363,6 +369,7 @@ impl Level {
 
         let level_ref = Arc::new(Self {
             seed,
+            biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
@@ -748,12 +755,14 @@ impl Level {
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
                 ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
 
-                // Remove from set if it no longer has ticks
-                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
-                }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                // Enqueue releases the queue lock before registering the chunk.
+                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                });
+            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
+                self.loaded_chunks.entry(pos)
+            {
+                self.chunks_with_scheduled_ticks.remove(&pos);
             }
         }
 
@@ -878,7 +887,13 @@ impl Level {
         };
 
         let _ticket = FetchTicket { level: self, pos };
-        recv.await.ok()
+        // The scheduler drops listeners for chunks waiting on a plugin.
+        recv.await
+            .ok()?
+            .inspect_err(|err| {
+                error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
+            })
+            .ok()
     }
 
     async fn load_single_entity_chunk(
@@ -943,6 +958,13 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
+                            LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                                tracing::error!(
+                                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
+                                    pos.x,
+                                    pos.y
+                                );
+                            }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
@@ -983,6 +1005,20 @@ impl Level {
 
         match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
+            Err(err) if err.is_unsupported_data_version() => {
+                error!(
+                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
+                    pos.x, pos.y
+                );
+                // Return an uncached empty chunk so callers cannot save over the stored chunk.
+                Arc::new(ChunkEntityData {
+                    x: pos.x,
+                    z: pos.y,
+                    data: std::sync::Mutex::new(Vec::new()),
+                    live: AtomicBool::new(false),
+                    dirty: AtomicBool::new(false),
+                })
+            }
             Err(err) => {
                 if !matches!(err, ChunkReadingError::ChunkNotExist) {
                     warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
@@ -1014,8 +1050,8 @@ impl Level {
     }
 
     #[must_use]
-    pub fn biome_zoom_seed(&self) -> i64 {
-        crate::biome::hash_seed(self.seed.0)
+    pub const fn biome_zoom_seed(&self) -> i64 {
+        self.biome_zoom_seed
     }
 
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
@@ -1129,6 +1165,47 @@ impl Level {
         id.flatten()
     }
 
+    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let origin = position.chunk_position();
+        let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        let min_y = chunk.section.min_y;
+        let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        let quart = crate::generation::biome::get_biome_blend_unclamped(
+            self.biome_zoom_seed,
+            position.0.x,
+            position.0.y.clamp(min_y, max_y),
+            position.0.z,
+        );
+        let target = Vector2::new(quart.x >> 2, quart.z >> 2);
+        if target != origin
+            && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
+        {
+            return Biome::from_id(
+                neighbor
+                    .section
+                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
+            );
+        }
+
+        // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
+        let x = origin.x << 2;
+        let z = origin.y << 2;
+        Biome::from_id(chunk.section.get_noise_biome_quart(
+            quart.x.clamp(x, x + 3),
+            quart.y,
+            quart.z.clamp(z, z + 3),
+        )?)
+    }
+
+    /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
+    /// falling back to `THE_VOID` when unloaded.
+    #[must_use]
+    pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
+        self.try_get_biome(position).unwrap_or(&Biome::THE_VOID)
+    }
+
     pub fn with_structure_spawn_bounds<R>(
         &self,
         position: &BlockPos,
@@ -1229,20 +1306,46 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
+        // SAFETY: Existing callers pass blocks from the static registry.
+        let block = unsafe { &*std::ptr::from_ref::<Block>(block) };
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, false);
+    }
+
+    /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
+    pub fn schedule_persistent_block_tick(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+    ) {
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
+    }
+
+    fn schedule_block_tick_inner(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+        persist: bool,
+    ) {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
             priority,
-            // SAFETY: `block` is a valid reference that outlives this function call for scheduling.
-            value: unsafe { &*std::ptr::from_ref::<Block>(block) },
+            value: block,
         };
 
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
+                if persist {
+                    chunk.mark_dirty(true);
+                }
             })
             .is_some()
         {

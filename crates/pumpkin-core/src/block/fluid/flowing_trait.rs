@@ -325,6 +325,8 @@ pub trait FlowingFluid: Send + Sync {
                 let should_convert = self.check_infinite_source_formation(world, fluid, pos);
 
                 if should_convert {
+                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
+                    // spread below.
                     let source_props = self.get_source(false);
                     let source_state_id = source_props.to_state_id(fluid);
                     world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
@@ -343,26 +345,26 @@ pub trait FlowingFluid: Send + Sync {
                     return;
                 }
             }
-        } else {
-            // Replace non-fluid blocks
-            let block = world.get_block(pos);
-            if block.id != Block::AIR.id {
-                self.before_destroying_block(world, pos);
-                world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
-            }
         }
 
-        let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+        // Before the replaced block breaks, so a cancel leaves it in place.
+        // TODO: pass the source position as `from`, not the target.
+        let replaced = Block::from_state_id(current_state_id);
+        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
             world.clone(),
             *pos,
             *pos,
-            &pumpkin_data::Block::WATER,
+            Block::from_state_id(state_id),
         );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if world.fire_block_event(pos, replaced, event).is_none() {
             return;
+        }
+        // Replace non-fluid blocks
+        if self.get_effective_props(fluid, current_state_id).is_none()
+            && replaced.id != Block::AIR.id
+        {
+            self.before_destroying_block(world, pos);
+            world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
 
         world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
