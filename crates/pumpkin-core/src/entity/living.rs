@@ -2920,11 +2920,7 @@ impl LivingEntity {
             if fall_distance <= 0.0 || prevent_fall_damage {
                 return;
             }
-            let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+            self.entity.land_on_block(caller, fall_distance);
         }
     }
 

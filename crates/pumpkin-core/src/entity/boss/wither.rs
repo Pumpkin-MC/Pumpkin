@@ -399,9 +399,7 @@ impl WitherEntity {
                 world.emit_game_event_with_context(
                     GameEvent::BlockDestroy.name(),
                     bpos.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(self),
-                    },
+                    &GameEventContext::new(Some(self), Some(state)),
                 );
                 destroyed = true;
             }

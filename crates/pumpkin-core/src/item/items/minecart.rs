@@ -83,9 +83,7 @@ impl ItemBehaviour for MinecartItem {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             location.to_centered_f64(),
-            &GameEventContext {
-                source_entity: Some(player),
-            },
+            &GameEventContext::new(Some(player), None),
         );
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

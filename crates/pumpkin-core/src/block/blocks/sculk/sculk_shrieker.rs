@@ -43,7 +43,29 @@ impl BlockMetadata for SculkShriekerBlock {
 }
 
 impl SculkShriekerBlock {
+    pub(crate) fn player_from_source(source: &Arc<dyn EntityBase>) -> Option<Arc<Player>> {
+        if let Ok(player) = Arc::downcast::<Player>(source.clone()) {
+            return Some(player);
+        }
+        if let Some(controller) = source.get_controlling_passenger()
+            && let Ok(player) = Arc::downcast::<Player>(controller)
+        {
+            return Some(player);
+        }
+        if (source.get_projectile_owner().is_some()
+            || source.get_entity().entity_type == &EntityType::ITEM)
+            && let Some(owner) = source.get_owner_entity()
+            && let Ok(player) = Arc::downcast::<Player>(owner)
+        {
+            return Some(player);
+        }
+        Arc::downcast::<Player>(crate::world::vibration::last_damaging_entity(source)?).ok()
+    }
+
     pub(crate) fn try_get_player(world: &World, entity: &dyn EntityBase) -> Option<Arc<Player>> {
+        if let Some(source) = GameEventContext::new(Some(entity), None).captured_source {
+            return Self::player_from_source(&source);
+        }
         if let Some(player) = world.get_player_by_id(entity.get_entity().entity_id) {
             return Some(player);
         }
@@ -111,15 +133,12 @@ impl SculkShriekerBlock {
 
         props.shrieking = true;
         world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
-        // The scheduler's offset already points at the next tick.
-        world.schedule_block_tick(block, *pos, SHRIEKING_TICKS - 1, TickPriority::Normal);
+        world.schedule_block_tick(block, *pos, SHRIEKING_TICKS, TickPriority::Normal);
         world.sync_world_event(WorldEvent::ParticlesSculkShriek, *pos, 0);
         world.emit_game_event_with_context(
             GameEvent::Shriek.name(),
             pos.to_centered_f64(),
-            &GameEventContext {
-                source_entity: Some(player.as_ref()),
-            },
+            &GameEventContext::new(Some(player.as_ref()), None),
         );
     }
 

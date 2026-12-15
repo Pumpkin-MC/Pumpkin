@@ -2438,7 +2438,9 @@ impl World {
         if self.moving_blocks.is_empty() {
             block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
         } else {
@@ -2447,7 +2449,9 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
             // Moving blocks push entities, so they tick one at a time like vanilla.
@@ -6568,7 +6572,7 @@ impl World {
     }
 
     /// Returns whether this call claimed the entity's removal.
-    fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+    pub(crate) fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
@@ -9559,9 +9563,7 @@ impl World {
         self.emit_game_event_with_context(
             event_key,
             position,
-            &game_event::GameEventContext {
-                source_entity: None,
-            },
+            &game_event::GameEventContext::new(None, None),
         );
     }
 

@@ -180,9 +180,7 @@ fn emit_crop_event(world: &World, pos: BlockPos, source: &dyn EntityBase, event:
     world.emit_game_event_with_context(
         event.name(),
         pos.to_centered_f64(),
-        &GameEventContext {
-            source_entity: Some(source),
-        },
+        &GameEventContext::new(Some(source), None),
     );
 }
 

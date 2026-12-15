@@ -489,9 +489,7 @@ impl CreakingHeartBlockEntity {
         world.emit_game_event_with_context(
             "entity_place",
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(creaking.as_ref()),
-            },
+            &GameEventContext::new(Some(creaking.as_ref()), None),
         );
         if !self.validate_spawn(world, creaking) {
             return;

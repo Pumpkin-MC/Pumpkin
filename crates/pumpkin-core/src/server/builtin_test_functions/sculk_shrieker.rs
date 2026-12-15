@@ -55,9 +55,7 @@ pub(super) async fn test_shrieker_vibration_and_duration(
                 server_world(&test)?.emit_game_event_with_context(
                     GameEvent::SculkSensorTendrilsClicking.name(),
                     absolute.to_centered_f64().add_raw(4.0, 0.0, 0.0),
-                    &GameEventContext {
-                        source_entity: Some(player.as_ref()),
-                    },
+                    &GameEventContext::new(Some(player.as_ref()), None),
                 );
                 Ok(())
             }

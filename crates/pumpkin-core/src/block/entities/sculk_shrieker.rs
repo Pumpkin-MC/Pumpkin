@@ -1,23 +1,22 @@
 use super::BlockEntity;
 use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
-use crate::entity::EntityBase;
 use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
-    vibration::{PARTICLE_SEND_DISTANCE, VibrationData, VibrationInfo, is_occluded},
+    vibration::{
+        VibrationData, VibrationInfo, is_occluded, is_valid_vibration, tick_block_listener,
+    },
 };
 use pumpkin_data::{
-    BlockStateId,
-    block_properties::SculkShriekerLikeProperties,
-    game_event::{GameEvent, PositionSourceType},
-    particle::Particle,
-    tag,
+    BlockStateId, block_properties::SculkShriekerLikeProperties, game_event::GameEvent, tag,
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle};
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
-use std::sync::{Arc, Mutex};
+use pumpkin_util::math::vector3::Vector3;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 const LISTENER_RADIUS: i32 = 8;
 
@@ -25,6 +24,7 @@ pub struct SculkShriekerBlockEntity {
     pub position: BlockPos,
     pub warning_level: Mutex<i32>,
     vibration: Mutex<VibrationData>,
+    dirty: AtomicBool,
 }
 
 impl BlockEntity for SculkShriekerBlockEntity {
@@ -44,6 +44,7 @@ impl BlockEntity for SculkShriekerBlockEntity {
         Self {
             position,
             warning_level: Mutex::new(warning_level),
+            dirty: AtomicBool::new(false),
             vibration: Mutex::new(
                 nbt.get_compound("listener")
                     .map(VibrationData::read_nbt)
@@ -86,48 +87,43 @@ impl BlockEntity for SculkShriekerBlockEntity {
         Some(self)
     }
 
+    fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
+    }
     fn tick(&self, world: &Arc<World>) {
-        let mut data = self
-            .vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !data.tick(
-            world.get_world_age(),
-            self.position.to_centered_f64(),
-            || self.are_adjacent_chunks_ticking(world),
-            |pos, delay| self.send_vibration_particle(world, pos, delay),
-        ) {
-            return;
-        }
-        let event = data.current.clone();
-        drop(data);
-        if let Some(event) = event {
-            let source = event
-                .entity
-                .or_else(|| event.source.and_then(|id| resolve_entity(world, id)));
-            let owner = source
-                .as_ref()
-                .filter(|entity| entity.get_projectile_owner().is_some())
-                .and_then(|entity| entity.get_owner_entity())
-                .or_else(|| {
-                    event
-                        .projectile_owner
-                        .and_then(|id| resolve_entity(world, id))
-                });
-            if let Some(player) = owner.or(source).and_then(|source| {
-                if source.get_player().is_some() {
-                    Arc::downcast::<crate::entity::player::Player>(source).ok()
-                } else {
-                    SculkShriekerBlock::try_get_player(world, source.as_ref())
+        tick_block_listener(
+            world,
+            self.position,
+            &self.vibration,
+            &self.dirty,
+            |event| {
+                let source = event.source_entity(world);
+                let owner = source
+                    .as_ref()
+                    .filter(|entity| entity.get_projectile_owner().is_some())
+                    .and_then(|entity| entity.get_owner_entity())
+                    .or_else(|| {
+                        event
+                            .projectile_owner
+                            .and_then(|id| world.get_entity_by_uuid(id))
+                    });
+                if let Some(responsible) = owner.or(source)
+                    && let Some(player) = SculkShriekerBlock::player_from_source(&responsible)
+                    && world
+                        .get_live_block_entity(&self.position)
+                        .is_some_and(|be| {
+                            be.as_any()
+                                .downcast_ref::<Self>()
+                                .is_some_and(|current| std::ptr::eq(current, self))
+                        })
+                {
+                    SculkShriekerBlock::try_shriek(world, &self.position, &player);
                 }
-            }) {
-                SculkShriekerBlock::try_shriek(world, &self.position, &player);
-            }
-        }
-        self.vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .current = None;
+            },
+        );
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -142,6 +138,7 @@ impl SculkShriekerBlockEntity {
         Self {
             position,
             warning_level: Mutex::new(0),
+            dirty: AtomicBool::new(false),
             vibration: Mutex::new(VibrationData {
                 current: None,
                 candidate: None,
@@ -150,67 +147,6 @@ impl SculkShriekerBlockEntity {
             }),
         }
     }
-
-    fn are_adjacent_chunks_ticking(&self, world: &World) -> bool {
-        let chunk = self.position.chunk_position();
-        let active = world
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (chunk.x - 1..=chunk.x + 1).all(|x| {
-            (chunk.y - 1..=chunk.y + 1).all(|z| {
-                let pos = Vector2::new(x, z);
-                active.contains(&pos) && world.level.is_chunk_loaded(&pos)
-            })
-        })
-    }
-
-    fn send_vibration_particle(&self, world: &World, origin: Vector3<f64>, delay: i32) -> bool {
-        let mut payload = Vec::new();
-        if VarInt(PositionSourceType::Block.to_id())
-            .encode(&mut payload)
-            .is_err()
-        {
-            return false;
-        }
-        payload.extend_from_slice(&self.position.as_long().to_be_bytes());
-        if VarInt(delay).encode(&mut payload).is_err() {
-            return false;
-        }
-        let packet = CParticle::new(
-            false,
-            false,
-            origin,
-            Vector3::new(0.0, 0.0, 0.0),
-            0.0,
-            1,
-            VarInt(i32::from(Particle::Vibration.to_id())),
-            &payload,
-        );
-        let mut sent = false;
-        for player in world.players.load().iter() {
-            if player
-                .get_entity()
-                .block_pos
-                .load()
-                .to_centered_f64()
-                .squared_distance_to_vec(&origin)
-                < PARTICLE_SEND_DISTANCE * PARTICLE_SEND_DISTANCE
-            {
-                player.try_send_client_packet(&packet);
-                sent = true;
-            }
-        }
-        sent
-    }
-}
-
-fn resolve_entity(world: &World, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
-    world.get_entity_by_uuid(id).or_else(|| {
-        world
-            .get_player_by_uuid(id)
-            .map(|player| player as Arc<dyn EntityBase>)
-    })
 }
 
 impl GameEventListener for SculkShriekerBlockEntity {
@@ -229,28 +165,40 @@ impl GameEventListener for SculkShriekerBlockEntity {
         context: &GameEventContext<'_>,
         source_position: Vector3<f64>,
     ) -> bool {
-        if !tag::GameEvent::MINECRAFT_SHRIEKER_CAN_LISTEN
-            .0
-            .contains(&event.name())
+        if self
+            .vibration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
+            .is_some()
         {
             return false;
         }
         let Some(source) = context.source_entity else {
             return false;
         };
-        let ignored_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-            .0
-            .contains(&event.name());
-        if source.is_spectator()
-            || (source.is_stepping_carefully() && ignored_sneaking)
-            || source.dampens_vibrations()
-            || SculkShriekerLikeProperties::from_state_id(world.get_block_state_id(&self.position))
-                .shrieking
-            || SculkShriekerBlock::try_get_player(world, source).is_none()
+        if !is_valid_vibration(
+            event,
+            context,
+            &tag::GameEvent::MINECRAFT_SHRIEKER_CAN_LISTEN,
+            false,
+        ) || SculkShriekerLikeProperties::from_state_id(world.get_block_state_id(&self.position))
+            .shrieking
+            || context
+                .captured_source
+                .as_ref()
+                .map_or_else(
+                    || SculkShriekerBlock::try_get_player(world, source),
+                    SculkShriekerBlock::player_from_source,
+                )
+                .is_none()
             || is_occluded(world, source_position, self.listener_position())
         {
             return false;
         }
+        let info =
+            VibrationInfo::from_context(event, source_position, self.listener_position(), context);
+        let time = world.get_world_age();
         let mut data = self
             .vibration
             .lock()
@@ -258,25 +206,8 @@ impl GameEventListener for SculkShriekerBlockEntity {
         if data.current.is_some() {
             return false;
         }
-        let time = world.get_world_age();
-        let distance = (source_position - self.listener_position()).length() as f32;
-        if data
-            .candidate
-            .as_ref()
-            .is_none_or(|(previous, tick)| *tick == time && distance < previous.distance)
-        {
-            data.candidate = Some((
-                VibrationInfo {
-                    event,
-                    distance,
-                    pos: source_position,
-                    source: Some(source.get_entity().entity_uuid),
-                    projectile_owner: source.get_projectile_owner().and_then(|owner| owner.uuid()),
-                    entity: resolve_entity(world, source.get_entity().entity_uuid),
-                },
-                time,
-            ));
-        }
+        data.offer(info, time);
+        self.dirty.store(true, Ordering::Relaxed);
         true
     }
 }
@@ -306,7 +237,7 @@ mod tests {
 
     struct Fixture {
         _folder: tempfile::TempDir,
-        _server: Arc<Server>,
+        server: Arc<Server>,
         _peer: tokio::io::DuplexStream,
         world: Arc<World>,
         player: Arc<Player>,
@@ -345,7 +276,7 @@ mod tests {
             );
             Ok(Self {
                 _folder: folder,
-                _server: server,
+                server,
                 _peer: peer,
                 world,
                 player,
@@ -357,9 +288,7 @@ mod tests {
             self.world.emit_game_event_with_context(
                 event.name(),
                 origin,
-                &GameEventContext {
-                    source_entity: source,
-                },
+                &GameEventContext::new(source, None),
             );
         }
 
@@ -394,6 +323,36 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sensor_dependency_four_tick_travel() -> Result<(), Box<dyn std::error::Error>> {
+        let f = Fixture::new().await?;
+        let time = f.world.get_world_age();
+        f.emit(
+            GameEvent::SculkSensorTendrilsClicking,
+            Some(f.player.as_ref()),
+            Vector3::new(5.5, 64.5, 1.5),
+        );
+        assert!(
+            f.saved()
+                .get_compound("listener")
+                .and_then(|n| n.get_compound("selector"))
+                .and_then(|n| n.get_compound("event"))
+                .is_some()
+        );
+        let mut observed = Vec::new();
+        for elapsed in 1..=4 {
+            f.world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = time + elapsed;
+            f.world.tick(&f.server);
+            observed.push(f.shrieking());
+        }
+        f.world.level.shutdown().await;
+        assert_eq!(observed, [false, false, false, true]);
+        Ok(())
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn simultaneous_shriekers_share_one_warning_without_duplicate_shrieks()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -538,7 +497,6 @@ mod tests {
             state: f.world.get_block_state(&f.pos),
             position: &f.pos,
             entity: f.player.as_ref(),
-            below_supporting_block: false,
         });
         assert!(
             !f.shrieking(),
@@ -750,7 +708,6 @@ mod tests {
             state: f.world.get_block_state(&f.pos),
             position: &f.pos,
             entity: &item,
-            below_supporting_block: false,
         });
         assert!(
             f.shrieking(),
@@ -777,7 +734,6 @@ mod tests {
             state: f.world.get_block_state(&f.pos),
             position: &f.pos,
             entity: &entity,
-            below_supporting_block: false,
         });
         assert!(
             !f.shrieking(),
