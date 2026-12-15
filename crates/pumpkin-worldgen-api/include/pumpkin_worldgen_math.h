@@ -199,8 +199,8 @@ static inline double pumpkin_pow2i(int k) {
     unsigned int n = k < 0 ? (0u - (unsigned int)k) : (unsigned int)k;
     while (n != 0u) {
         if (n & 1u) result *= base;
-        base *= base;
         n >>= 1;
+        if (n != 0u) base *= base;
     }
     return result;
 }
@@ -784,27 +784,20 @@ static inline double pumpkin_segment_parameter(pumpkin_vec3 offset, pumpkin_vec3
     return pumpkin_clamp_f64(ratio * proj, 0.0, 1.0);
 }
 
+static inline int pumpkin__vec3_isfinite(pumpkin_vec3 v) {
+    return pumpkin_isfinite(v.x) && pumpkin_isfinite(v.y) && pumpkin_isfinite(v.z);
+}
+
 /* Signed distance to a capsule segment from a to b with radius. */
 static inline double pumpkin_sd_capsule(pumpkin_vec3 p, pumpkin_vec3 a, pumpkin_vec3 b,
                                         double radius) {
     PUMPKIN__NO_FMA
     pumpkin_vec3 pa = pumpkin_vec3_sub(p, a);
     pumpkin_vec3 ba = pumpkin_vec3_sub(b, a);
-    if (!(pumpkin_isfinite(ba.x) && pumpkin_isfinite(ba.y) && pumpkin_isfinite(ba.z)) &&
-        pumpkin_isfinite(a.x) && pumpkin_isfinite(a.y) && pumpkin_isfinite(a.z) &&
-        pumpkin_isfinite(b.x) && pumpkin_isfinite(b.y) && pumpkin_isfinite(b.z) &&
-        pumpkin_isfinite(p.x) && pumpkin_isfinite(p.y) && pumpkin_isfinite(p.z)) {
-        pumpkin_vec3 a2 = pumpkin_vec3_scale(a, 0.5);
-        pumpkin_vec3 b2 = pumpkin_vec3_scale(b, 0.5);
-        pumpkin_vec3 p2 = pumpkin_vec3_scale(p, 0.5);
-        pumpkin_vec3 pa2 = pumpkin_vec3_sub(p2, a2);
-        pumpkin_vec3 ba2 = pumpkin_vec3_sub(b2, a2);
-        double h = pumpkin_segment_parameter(pa2, ba2);
-        if (h == 1.0) {
-            return 2.0 * pumpkin_vec3_length(pumpkin_vec3_sub(p2, b2)) - radius;
-        }
-        return 2.0 * pumpkin_vec3_length(pumpkin_vec3_sub(pa2, pumpkin_vec3_scale(ba2, h))) -
-               radius;
+    if ((!pumpkin__vec3_isfinite(pa) || !pumpkin__vec3_isfinite(ba)) &&
+        pumpkin__vec3_isfinite(a) && pumpkin__vec3_isfinite(b) && pumpkin__vec3_isfinite(p)) {
+        return 2.0 * pumpkin_sd_capsule(pumpkin_vec3_scale(p, 0.5), pumpkin_vec3_scale(a, 0.5),
+                                       pumpkin_vec3_scale(b, 0.5), radius * 0.5);
     }
     double h = pumpkin_segment_parameter(pa, ba);
     if (h == 1.0) {

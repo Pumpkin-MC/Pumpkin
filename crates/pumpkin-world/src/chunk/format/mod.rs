@@ -283,7 +283,7 @@ fn extract_u8_array(
                             biome.id
                         } else if let Some(custom) = crate::biome::custom::id(s) {
                             custom
-                        } else if s.contains(':') && !s.starts_with("minecraft:") {
+                        } else if s.contains(':') {
                             return Err(ChunkParsingError::MissingCustomBiome(Box::from(
                                 s.as_ref(),
                             )));
@@ -706,7 +706,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         })
     }
 
@@ -1459,7 +1459,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         })
     }
 

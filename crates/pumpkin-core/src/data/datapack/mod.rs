@@ -378,7 +378,7 @@ impl DatapackManager {
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        self.dynamic_registry_manager.apply_custom_registries(
+        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
             all_dynamic_registries,
             |registries| {
                 register_command_damage_types(&damage_type_registry);
@@ -391,7 +391,9 @@ impl DatapackManager {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = registries;
             },
-        );
+        ) {
+            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
+        }
         *self
             .loot_tables
             .write()

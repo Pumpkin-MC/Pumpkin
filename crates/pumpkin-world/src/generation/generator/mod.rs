@@ -39,6 +39,9 @@ pub struct FlatLayer {
     pub height: i32,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct StructureQueryFailed;
+
 pub trait CustomChunkGenerator: Send + Sync {
     fn dimension(&self) -> &Dimension;
     fn seed(&self) -> u64;
@@ -97,8 +100,9 @@ pub trait CustomChunkGenerator: Send + Sync {
         chunk: &mut ProtoChunk,
         _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
-    ) {
+    ) -> bool {
         self.step_to_noise(chunk);
+        true
     }
 
     fn step_to_surface_with_vanilla(
@@ -138,14 +142,19 @@ pub trait CustomChunkGenerator: Send + Sync {
 
     /// Top solid block this generator makes at `(x, z)`, so vanilla structures are placed on its
     /// terrain. `None` keeps vanilla's estimate.
-    fn structure_surface(&self, _x: i32, _z: i32) -> Option<i32> {
-        None
+    fn structure_surface(&self, _x: i32, _z: i32) -> Result<Option<i32>, StructureQueryFailed> {
+        Ok(None)
     }
 
     /// Biome this generator gives the block at `(x, y, z)`, for vanilla structure biome checks.
     /// `None` keeps the vanilla biome source.
-    fn structure_biome(&self, _x: i32, _y: i32, _z: i32) -> Option<&'static Biome> {
-        None
+    fn structure_biome(
+        &self,
+        _x: i32,
+        _y: i32,
+        _z: i32,
+    ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
+        Ok(None)
     }
 }
 
@@ -238,7 +247,8 @@ pub struct WorldgenOverlay {
 /// terrain and biomes they are checked against.
 pub struct StructureContext<'a> {
     pub generator: &'a VanillaGenerator,
-    pub starts: &'a StructureStartCache,
+    pub(crate) starts: super::structure::placement::StructureStartLookup<'a>,
+    pub(crate) enabled_sets: &'a FxHashSet<usize>,
     pub height_sampler: &'a mut dyn HeightSampler,
     pub biome_supplier: &'a dyn BiomeSupplier,
 }
@@ -466,23 +476,30 @@ impl HybridChunkGenerator {
             &mut ProtoChunk,
             Option<&VanillaGenerator>,
             Option<&dyn Fn(&mut ProtoChunk)>,
-        ),
-    ) {
+        ) -> bool,
+    ) -> bool {
         let vanilla = self.vanilla.as_deref();
-        match (mode, vanilla, &self.base) {
-            (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_fn(vanilla, chunk),
+        let completed = match (mode, vanilla, &self.base) {
+            (PhaseMode::Vanilla, Some(vanilla), _) => {
+                run_vanilla_fn(vanilla, chunk);
+                true
+            }
             (PhaseMode::Custom, Some(vanilla), Some(base)) => {
                 let run_vanilla = |c: &mut ProtoChunk| run_vanilla_fn(vanilla, c);
-                run_custom_fn(base.as_ref(), chunk, Some(vanilla), Some(&run_vanilla));
+                run_custom_fn(base.as_ref(), chunk, Some(vanilla), Some(&run_vanilla))
             }
             (PhaseMode::Custom, None, Some(base)) => {
-                run_custom_fn(base.as_ref(), chunk, None, None);
+                run_custom_fn(base.as_ref(), chunk, None, None)
             }
-            _ => {}
+            _ => true,
+        };
+        if !completed {
+            return false;
         }
         for overlay in self.overlays.iter().filter(|o| overlay_on(o.phases)) {
             run_custom_fn(overlay.generator.as_ref(), chunk, vanilla, None);
         }
+        true
     }
 
     /// The base generator, when it makes the terrain vanilla structures are placed on.
@@ -519,11 +536,17 @@ impl HybridChunkGenerator {
             .vanilla
             .as_deref()
             .filter(|_| self.uses_vanilla_structures())?;
+        let failed = std::cell::Cell::new(false);
         Some(f(StructureContext {
             generator: vanilla,
-            starts: self.structure_starts(vanilla),
-            height_sampler: &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
-            biome_supplier: &BaseBiomeSupplier::new(vanilla, self.biome_base()),
+            enabled_sets: if self.biome_base().is_some() {
+                &vanilla.configured_structure_sets
+            } else {
+                &vanilla.enabled_structure_sets
+            },
+            starts: self.structure_starts(vanilla).lookup(&failed),
+            height_sampler: &mut BaseHeightSampler::new(vanilla, self.terrain_base(), &failed),
+            biome_supplier: &BaseBiomeSupplier::new(vanilla, self.biome_base(), &failed),
         }))
     }
 
@@ -557,20 +580,26 @@ impl HybridChunkGenerator {
             self.phases.biomes,
             |p| p.biomes,
             |v, c| c.step_to_biomes(v),
-            CustomChunkGenerator::step_to_biomes_with_vanilla,
+            |base, chunk, vanilla, run| {
+                base.step_to_biomes_with_vanilla(chunk, vanilla, run);
+                true
+            },
         );
         chunk.stage = StagedChunkEnum::Biomes;
     }
 
-    pub(crate) fn run_noise(&self, chunk: &mut ProtoChunk) {
-        self.run_chunk_stage(
+    pub(crate) fn run_noise(&self, chunk: &mut ProtoChunk) -> bool {
+        if !self.run_chunk_stage(
             chunk,
             self.phases.noise,
             |p| p.noise,
             |v, c| c.step_to_noise(v),
             CustomChunkGenerator::step_to_noise_with_vanilla,
-        );
+        ) {
+            return false;
+        }
         chunk.stage = StagedChunkEnum::Noise;
+        true
     }
 
     pub(crate) fn run_surface(
@@ -583,7 +612,10 @@ impl HybridChunkGenerator {
             self.phases.surface,
             |p| p.surface,
             |v, c| c.step_to_surface(v, surface_biomes),
-            CustomChunkGenerator::step_to_surface_with_vanilla,
+            |base, chunk, vanilla, run| {
+                base.step_to_surface_with_vanilla(chunk, vanilla, run);
+                true
+            },
         );
         chunk.stage = StagedChunkEnum::Surface;
     }
@@ -594,7 +626,10 @@ impl HybridChunkGenerator {
             self.phases.carvers,
             |p| p.carvers,
             |v, c| c.step_to_carvers(v),
-            CustomChunkGenerator::step_to_carvers_with_vanilla,
+            |base, chunk, vanilla, run| {
+                base.step_to_carvers_with_vanilla(chunk, vanilla, run);
+                true
+            },
         );
         if self.phases.carvers.is_skip() || chunk.flat_surface_wg_height_map[0] == i16::MIN {
             chunk.prime_heightmaps();
@@ -688,10 +723,15 @@ impl WorldGenerator {
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
-            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => hybrid
-                .vanilla
-                .as_deref()
-                .is_none_or(|v| v.can_locate_structure(set_index, key)),
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => {
+                hybrid.vanilla.as_deref().is_none_or(|v| {
+                    if hybrid.biome_base().is_some() {
+                        v.configured_structure_sets.contains(&set_index)
+                    } else {
+                        v.can_locate_structure(set_index, key)
+                    }
+                })
+            }
             Self::Flat(_) | Self::Custom(_) | Self::Hybrid(_) => true,
         }
     }
@@ -705,7 +745,11 @@ impl WorldGenerator {
         match self {
             Self::Noise(noise_gen) => Some(f(StructureContext {
                 generator: noise_gen,
-                starts: noise_gen.global_structure_cache.structure_starts(),
+                starts: noise_gen
+                    .global_structure_cache
+                    .structure_starts()
+                    .lookup(&std::cell::Cell::new(false)),
+                enabled_sets: &noise_gen.enabled_structure_sets,
                 height_sampler: &mut NoiseHeightSampler::new(noise_gen),
                 biome_supplier: &noise_gen.biome_supplier,
             })),
@@ -803,6 +847,7 @@ pub struct VanillaGenerator {
     pub global_structure_cache: crate::generation::structure::placement::GlobalStructureCache,
     pub structure_calculator: StructurePlacementCalculator,
     pub structure_allowed_biomes: FxHashMap<usize, Vec<u16>>,
+    configured_structure_sets: FxHashSet<usize>,
     pub enabled_structure_sets: FxHashSet<usize>,
     pub uniform_carvers: Option<&'static [&'static pumpkin_data::carver::CarverConfig]>,
     pub possible_biomes: FxHashSet<u16>,
@@ -937,6 +982,7 @@ impl VanillaGenerator {
                 .then_some(first)
             })
         };
+        let mut configured_structure_sets = FxHashSet::default();
         let enabled_structure_sets = StructureSet::NAMES
             .iter()
             .enumerate()
@@ -949,6 +995,9 @@ impl VanillaGenerator {
                         .iter()
                         .any(|value| value.strip_prefix("minecraft:").unwrap_or(value) == name)
                 });
+                if selected {
+                    configured_structure_sets.insert(index);
+                }
                 (has_biomes && selected).then_some(index)
             })
             .collect();
@@ -981,6 +1030,7 @@ impl VanillaGenerator {
             global_structure_cache,
             structure_calculator: StructurePlacementCalculator::new(seed.0 as i64),
             structure_allowed_biomes,
+            configured_structure_sets,
             enabled_structure_sets,
             uniform_carvers,
             possible_biomes,
@@ -1038,6 +1088,24 @@ mod tests {
 
     #[test]
     fn vanilla_generator_structure_overrides() {
+        struct Plains;
+        impl CustomChunkGenerator for Plains {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                0
+            }
+            fn structure_biome(
+                &self,
+                _: i32,
+                _: i32,
+                _: i32,
+            ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
+                Ok(Some(&Biome::PLAINS))
+            }
+        }
+
         let seed = Seed(42);
 
         // Default biome source keeps only compatible structure sets.
@@ -1078,6 +1146,16 @@ mod tests {
             Some(&village_overrides),
         );
         assert!(void_gen.enabled_structure_sets.is_empty());
+        let hybrid = WorldGenerator::Hybrid(Box::new(HybridChunkGenerator::new(
+            Some(Arc::new(void_gen)),
+            Some(Arc::new(Plains)),
+            GeneratorPhases {
+                biomes: PhaseMode::Custom,
+                ..GeneratorPhases::default()
+            },
+        )));
+        assert!(hybrid.can_locate_structure(village_idx, StructureKeys::VillagePlains));
+        assert!(!hybrid.can_locate_structure(mineshaft_idx, StructureKeys::Mineshaft));
     }
 
     #[test]
@@ -1238,7 +1316,7 @@ mod tests {
                 chunk: &mut ProtoChunk,
                 _vanilla: Option<&VanillaGenerator>,
                 run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
-            ) {
+            ) -> bool {
                 if let Some(run_vanilla) = run_vanilla {
                     run_vanilla(chunk);
                 }
@@ -1246,6 +1324,7 @@ mod tests {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push((self.id, run_vanilla.is_some()));
+                true
             }
         }
 
@@ -1321,6 +1400,52 @@ mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(original, shared));
+    }
+
+    #[test]
+    fn stronghold_lookup_rejects_rings_in_worker_void_biomes() {
+        struct Void;
+        impl CustomChunkGenerator for Void {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                0
+            }
+            fn structure_biome(
+                &self,
+                _: i32,
+                _: i32,
+                _: i32,
+            ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
+                Ok(Some(&Biome::THE_VOID))
+            }
+        }
+        let vanilla = Arc::new(VanillaGenerator::new(Seed(0), Dimension::OVERWORLD));
+        assert!(
+            !vanilla
+                .global_structure_cache
+                .get_stronghold_chunks()
+                .is_empty()
+        );
+        let generator = WorldGenerator::Hybrid(Box::new(HybridChunkGenerator::new(
+            Some(vanilla),
+            Some(Arc::new(Void)),
+            GeneratorPhases {
+                biomes: PhaseMode::Custom,
+                ..GeneratorPhases::default()
+            },
+        )));
+        let result = structure_finder::find_nearest_structure(
+            pumpkin_util::math::position::BlockPos::new(0, 64, 0),
+            &[&StructureSet::STRONGHOLDS.placement],
+            100,
+            &generator,
+        );
+        assert!(matches!(
+            result,
+            structure_finder::StructureSearch::NotFound
+        ));
     }
 
     #[test]

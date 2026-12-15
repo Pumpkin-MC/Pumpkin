@@ -1,6 +1,6 @@
 use pumpkin_data::structures::{
-    ConcentricRingsStructurePlacement, RandomSpreadStructurePlacement, StructurePlacement,
-    StructurePlacementType, StructureSet,
+    ConcentricRingsStructurePlacement, RandomSpreadStructurePlacement, StructureKeys,
+    StructurePlacement, StructurePlacementType, StructureSet,
 };
 use pumpkin_util::math::{floor_div, position::BlockPos};
 
@@ -9,6 +9,14 @@ use crate::generation::structure::placement::{
 };
 
 use super::WorldGenerator;
+
+/// Returns the index into `StructureSet::ALL`. The sets are constants without stable addresses.
+#[must_use]
+pub fn structure_set_containing(key: StructureKeys) -> Option<usize> {
+    StructureSet::ALL
+        .iter()
+        .position(|set| set.structures.iter().any(|entry| entry.structure == key))
+}
 
 /// Block-level position of a found structure plus squared distance from the
 /// search origin, used internally to track the running nearest candidate.
@@ -33,13 +41,17 @@ pub struct FoundStructure {
 ///
 /// Returns [`StructureSearch::Pending`] while the stronghold positions are still
 /// being computed, so the caller can retry instead of reporting a wrong result.
+#[must_use]
 pub fn find_nearest_structure(
     origin: BlockPos,
     placements: &[&StructurePlacement],
     max_search_radius: i32,
-    world_seed: i64,
-    global_cache: &GlobalStructureCache,
+    generator: &WorldGenerator,
 ) -> StructureSearch {
+    let Some(global_cache) = generator.global_structure_cache() else {
+        return StructureSearch::NotFound;
+    };
+    let world_seed = generator.seed() as i64;
     if placements.is_empty() {
         return StructureSearch::NotFound;
     }
@@ -49,7 +61,7 @@ pub fn find_nearest_structure(
     // ── Pass 1: Concentric-rings (strongholds) ──────────────────────────────
     for p in placements {
         if let StructurePlacementType::ConcentricRings(rings) = &p.placement_type {
-            match find_nearest_concentric(origin, rings, global_cache) {
+            match find_nearest_concentric(origin, rings, global_cache, generator) {
                 ConcentricSearch::Pending => return StructureSearch::Pending,
                 ConcentricSearch::Done(Some(found))
                     if nearest
@@ -121,10 +133,10 @@ pub enum StructureSearch {
 pub fn find_nearest_structure_start(
     origin: BlockPos,
     structure_set: &StructureSet,
-    target_structures: &[pumpkin_data::structures::StructureKeys],
+    target_structures: &[StructureKeys],
     max_search_radius: i32,
     generator: &WorldGenerator,
-) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+) -> Option<(BlockPos, StructureKeys)> {
     search_structure_starts(
         origin,
         &[(structure_set, target_structures)],
@@ -138,20 +150,20 @@ pub fn find_nearest_structure_start(
 #[must_use]
 pub fn find_nearest_structure_start_in_sets(
     origin: BlockPos,
-    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    searches: &[(&StructureSet, &[StructureKeys])],
     max_search_radius: i32,
     generator: &WorldGenerator,
-) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+) -> Option<(BlockPos, StructureKeys)> {
     search_structure_starts(origin, searches, max_search_radius, generator, true)
 }
 
 fn search_structure_starts(
     origin: BlockPos,
-    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    searches: &[(&StructureSet, &[StructureKeys])],
     max_search_radius: i32,
     generator: &WorldGenerator,
     first_in_each_placement: bool,
-) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+) -> Option<(BlockPos, StructureKeys)> {
     generator
         .with_structure_context(|ctx| {
             search_structure_starts_in(
@@ -165,39 +177,78 @@ fn search_structure_starts(
         .flatten()
 }
 
-#[expect(clippy::too_many_lines)]
+impl<'a> super::StructureContext<'a> {
+    fn has_start(
+        &mut self,
+        key: StructureKeys,
+        chunk_x: i32,
+        chunk_z: i32,
+        biome_sampler: &mut Option<
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
+        >,
+    ) -> bool {
+        use crate::generation::{
+            noise::router::multi_noise_sampler::MultiNoiseSampler,
+            structure::{
+                lazily_generate_structure,
+                structures::{StructureGeneratorContext, create_chunk_random},
+            },
+        };
+        use pumpkin_data::structures::Structure;
+        let noise_generator = self.generator;
+        let world_seed = noise_generator.random_config.seed as i64;
+        self.starts
+            .get_or_compute(key, chunk_x, chunk_z, || {
+                let settings = noise_generator.settings;
+                let biome_sampler = biome_sampler.get_or_insert_with(|| {
+                    MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
+                });
+                let context = StructureGeneratorContext {
+                    seed: world_seed,
+                    chunk_x,
+                    chunk_z,
+                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
+                    sea_level: settings.sea_level,
+                    min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
+                    height: settings
+                        .shape
+                        .height
+                        .min(noise_generator.dimension.height as u16),
+                    height_sampler: Some(&mut *self.height_sampler),
+                    structure_key: Some(key),
+                };
+                lazily_generate_structure(
+                    &key,
+                    Structure::get(&key),
+                    context,
+                    self.biome_supplier,
+                    biome_sampler,
+                )
+            })
+            .is_some()
+    }
+}
+
 fn search_structure_starts_in(
     ctx: super::StructureContext<'_>,
     origin: BlockPos,
-    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    searches: &[(&StructureSet, &[StructureKeys])],
     max_search_radius: i32,
     first_in_each_placement: bool,
-) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+) -> Option<(BlockPos, StructureKeys)> {
     use crate::generation::{
-        noise::router::multi_noise_sampler::MultiNoiseSampler,
-        proto_chunk::ProtoChunk,
-        structure::{
-            lazily_generate_structure,
-            placement::should_generate_structure,
-            structures::{StructureGeneratorContext, create_chunk_random},
-        },
+        proto_chunk::ProtoChunk, structure::placement::should_generate_structure,
     };
-    use pumpkin_data::structures::Structure;
-
-    let super::StructureContext {
-        generator: noise_generator,
-        starts,
-        height_sampler,
-        biome_supplier,
-    } = ctx;
-    let mut biome_sampler: Option<MultiNoiseSampler<'_>> = None;
+    let mut ctx = ctx;
+    let noise_generator = ctx.generator;
+    let mut biome_sampler = None;
     let chunk_origin_x = origin.0.x >> 4;
     let chunk_origin_z = origin.0.z >> 4;
     let world_seed = noise_generator.random_config.seed as i64;
     let global_cache = &noise_generator.global_structure_cache;
 
     for radius in 0..=max_search_radius {
-        let mut nearest: Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> = None;
+        let mut nearest: Option<(FoundStructure, StructureKeys)> = None;
         'placement: for &(structure_set, target_structures) in searches {
             let StructurePlacementType::RandomSpread(placement) =
                 &structure_set.placement.placement_type
@@ -228,41 +279,11 @@ fn search_structure_starts_in(
                         continue;
                     }
 
-                    let mut start_at = |key| {
-                        starts.get_or_compute(key, chunk_x, chunk_z, || {
-                            let settings = noise_generator.settings;
-                            let biome_sampler = biome_sampler.get_or_insert_with(|| {
-                                MultiNoiseSampler::generate(
-                                    &noise_generator.base_router.multi_noise,
-                                )
-                            });
-                            let context = StructureGeneratorContext {
-                                seed: world_seed,
-                                chunk_x,
-                                chunk_z,
-                                random: create_chunk_random(world_seed, chunk_x, chunk_z),
-                                sea_level: settings.sea_level,
-                                min_y: (settings.shape.min_y as i32)
-                                    .max(noise_generator.dimension.min_y),
-                                height: settings
-                                    .shape
-                                    .height
-                                    .min(noise_generator.dimension.height as u16),
-                                height_sampler: Some(&mut *height_sampler),
-                                structure_key: Some(key),
-                            };
-                            lazily_generate_structure(
-                                &key,
-                                Structure::get(&key),
-                                context,
-                                biome_supplier,
-                                biome_sampler,
-                            )
-                        })
-                    };
+                    let mut start_at =
+                        |key| ctx.has_start(key, chunk_x, chunk_z, &mut biome_sampler);
                     // Like vanilla's `StructureCheck`, look further only where a target can
                     // start at all, so most candidates cost one build as before.
-                    if !target_structures.iter().any(|&key| start_at(key).is_some()) {
+                    if !target_structures.iter().any(|&key| start_at(key)) {
                         continue;
                     }
                     // Chunk generation tries the set's structures in this seeded weighted
@@ -276,7 +297,7 @@ fn search_structure_starts_in(
                     )
                     .into_iter()
                     .map(|entry| entry.structure)
-                    .find(|&key| start_at(key).is_some())
+                    .find(|&key| start_at(key))
                     .filter(|key| target_structures.contains(key)) else {
                         continue;
                     };
@@ -312,7 +333,13 @@ fn find_nearest_concentric(
     // Kept for potential future bounds / distance validation.
     _rings: &ConcentricRingsStructurePlacement,
     global_cache: &GlobalStructureCache,
+    generator: &WorldGenerator,
 ) -> ConcentricSearch {
+    if !structure_set_containing(StructureKeys::Stronghold)
+        .is_some_and(|index| generator.can_locate_structure(index, StructureKeys::Stronghold))
+    {
+        return ConcentricSearch::Done(None);
+    }
     // No block, callers run in server tasks and the tick, which shutdown waits on
     let strongholds = match global_cache.try_get_stronghold_chunks() {
         StrongholdLayout::Ready(strongholds) => strongholds,
@@ -323,23 +350,34 @@ fn find_nearest_concentric(
     let ox = origin.0.x as f64;
     let oz = origin.0.z as f64;
 
-    strongholds
-        .iter()
-        .map(|(cx, cz)| {
-            // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
-            let bx = cx << 4;
-            let bz = cz << 4;
-            let dx = bx as f64 - ox;
-            let dz = bz as f64 - oz;
-            FoundStructure {
-                pos: BlockPos::new(bx, 0, bz),
-                distance_sq: dx * dx + dz * dz,
-            }
+    let candidates = strongholds.iter().map(|(cx, cz)| {
+        // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+        let bx = cx << 4;
+        let bz = cz << 4;
+        let dx = bx as f64 - ox;
+        let dz = bz as f64 - oz;
+        FoundStructure {
+            pos: BlockPos::new(bx, 0, bz),
+            distance_sq: dx * dx + dz * dz,
+        }
+    });
+    let compare = |a: &FoundStructure, b: &FoundStructure| a.distance_sq.total_cmp(&b.distance_sq);
+    if !matches!(generator, WorldGenerator::Hybrid(h) if h.biome_base().is_some() || h.terrain_base().is_some())
+    {
+        return ConcentricSearch::Done(candidates.min_by(compare));
+    }
+    let mut candidates: Vec<_> = candidates.collect();
+    candidates.sort_by(compare);
+    let found = generator
+        .with_structure_context(|mut ctx| {
+            let mut sampler = None;
+            candidates.into_iter().find(|candidate| {
+                let pos = candidate.pos.chunk_position();
+                ctx.has_start(StructureKeys::Stronghold, pos.x, pos.y, &mut sampler)
+            })
         })
-        .min_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq))
-        .map_or(ConcentricSearch::Done(None), |found| {
-            ConcentricSearch::Done(Some(found))
-        })
+        .flatten();
+    ConcentricSearch::Done(found)
 }
 
 /// Outcome of a stronghold lookup: the ring positions may still be computing.

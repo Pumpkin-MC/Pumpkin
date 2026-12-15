@@ -2572,9 +2572,12 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         chunk: Resource<WitChunk>,
         pos: WitBlockPos,
     ) -> wasmtime::Result<Option<u8>> {
-        Ok(loaded_chunk_data(self, &chunk)?
-            .section
-            .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize))
+        let (_, data) = self.get(&chunk)?;
+        Ok(data.upgrade().and_then(|chunk| {
+            chunk
+                .section
+                .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
+        }))
     }
 
     fn get_biome(

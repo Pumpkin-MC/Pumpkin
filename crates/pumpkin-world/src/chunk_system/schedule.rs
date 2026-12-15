@@ -60,6 +60,11 @@ impl Ord for TaskHeapNode {
     }
 }
 
+enum BlockedStage {
+    MissingBiome(Box<str>),
+    FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+}
+
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
@@ -77,8 +82,8 @@ pub struct GenerationSchedule {
     /// one or more of their required neighbor chunks haven't been delivered yet.
     /// Parked here and re-queued by `check_waiting_tasks()` as chunk data arrives.
     waiting_for_chunks: HashSetType<NodeKey>,
-    // Saved chunks must stay off the generation queue until their biome names resolve.
-    waiting_for_biomes: HashMapType<NodeKey, Box<str>>,
+    // Retain the last valid stage until the missing biome or failed generator changes.
+    blocked_stages: HashMapType<NodeKey, BlockedStage>,
 
     io_lock: IOLock,
     running_task_count: u16,
@@ -177,7 +182,7 @@ impl GenerationSchedule {
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
-                    waiting_for_biomes: HashMapType::default(),
+                    blocked_stages: HashMapType::default(),
                     io_lock,
                     running_task_count: 0,
                     running_gen_count: 0,
@@ -316,14 +321,14 @@ impl GenerationSchedule {
     }
 
     /// TODO: will remove at some point
-    pub(crate) fn restore_ready_tasks(
+    fn restore_ready_tasks(
         graph: &mut DAG,
         queue: &mut BinaryHeap<TaskHeapNode>,
         chunk_map: &HashMap<ChunkPos, ChunkHolder>,
         last_level: &ChunkLevel,
         last_high_priority: &[ChunkPos],
         waiting_for_chunks: &HashSetType<NodeKey>,
-        waiting_for_biomes: &HashMapType<NodeKey, Box<str>>,
+        blocked_stages: &HashMapType<NodeKey, BlockedStage>,
     ) -> usize {
         debug_assert!(queue.is_empty());
 
@@ -334,7 +339,7 @@ impl GenerationSchedule {
             if node.stage == StagedChunkEnum::None
                 || node.in_flight
                 || waiting_for_chunks.contains(&key)
-                || waiting_for_biomes.contains_key(&key)
+                || blocked_stages.contains_key(&key)
             {
                 continue;
             }
@@ -1073,12 +1078,37 @@ impl GenerationSchedule {
         }
     }
 
-    fn retry_biome_chunk_reads(&mut self) {
-        self.waiting_for_biomes.retain(|&task, name| {
+    fn park_stage(
+        &mut self,
+        pos: ChunkPos,
+        stage: StagedChunkEnum,
+        reason: BlockedStage,
+        chunk: Option<Chunk>,
+    ) {
+        if let Some(holder) = self.chunk_map.get_mut(&pos) {
+            holder.chunk = chunk;
+            let task = holder.tasks[stage as usize];
+            if let Some(node) = self.graph.nodes.get_mut(task) {
+                node.in_flight = false;
+                self.blocked_stages.insert(task, reason);
+            }
+            let occupied = std::mem::replace(&mut holder.occupied, NodeKey::null());
+            self.drop_node(occupied);
+        }
+    }
+
+    fn retry_blocked_stages(&mut self, level: &Level) {
+        self.blocked_stages.retain(|&task, reason| {
             let Some(node) = self.graph.nodes.get_mut(task) else {
                 return false;
             };
-            if crate::biome::custom::id(name).is_none() {
+            let blocked = match reason {
+                BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
+                BlockedStage::FailedNoise(generator) => {
+                    std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
+                }
+            };
+            if blocked {
                 return true;
             }
             if node.in_degree == 0 && !node.in_queue {
@@ -1096,12 +1126,11 @@ impl GenerationSchedule {
             false
         });
 
-        if self.waiting_for_biomes.is_empty() || !self.listener.has_pending_requests() {
+        if self.blocked_stages.is_empty() || !self.listener.has_pending_requests() {
             return;
         }
-        // Keep the saved chunks parked for a later registration. Release requests for
-        // them and their dependants without making the scheduler generate replacements.
-        let mut pending: Vec<_> = self.waiting_for_biomes.keys().copied().collect();
+        // Release requests for blocked chunks and their dependants without generating replacements.
+        let mut pending: Vec<_> = self.blocked_stages.keys().copied().collect();
         let mut seen = HashSetType::default();
         let mut blocked = HashSetType::default();
         while let Some(task) = pending.pop() {
@@ -1122,7 +1151,7 @@ impl GenerationSchedule {
     }
 
     fn drop_node(&mut self, node: NodeKey) {
-        self.waiting_for_biomes.remove(&node);
+        self.blocked_stages.remove(&node);
         let Some(old) = self.graph.nodes.remove(node) else {
             return;
         };
@@ -1134,7 +1163,7 @@ impl GenerationSchedule {
                 node.in_degree -= 1;
                 if node.in_degree == 0
                     && !node.in_queue
-                    && !self.waiting_for_biomes.contains_key(&cur.to)
+                    && !self.blocked_stages.contains_key(&cur.to)
                 {
                     self.queue.push(TaskHeapNode(
                         Self::calc_priority(
@@ -1221,15 +1250,24 @@ impl GenerationSchedule {
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
-                if let Some(holder) = self.chunk_map.get_mut(&pos) {
-                    let task = holder.tasks[StagedChunkEnum::Empty as usize];
-                    if let Some(node) = self.graph.nodes.get_mut(task) {
-                        node.in_flight = false;
-                        self.waiting_for_biomes.insert(task, name);
-                    }
-                    let occupied = std::mem::replace(&mut holder.occupied, NodeKey::null());
-                    self.drop_node(occupied);
-                }
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Empty,
+                    BlockedStage::MissingBiome(name),
+                    None,
+                );
+            }
+            RecvChunk::NoiseFailed(mut cache, generator) => {
+                // Noise owns only the center. Retrying a fuel-exhausted worker immediately
+                // would keep the scheduler busy and never release dependent requests.
+                self.running_gen_count -= 1;
+                warn!("Custom noise failed without a fallback at {pos:?}");
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Noise,
+                    BlockedStage::FailedNoise(generator),
+                    cache.chunks.pop(),
+                );
             }
             RecvChunk::Generation(data) => {
                 let mut dx = 0;
@@ -1461,7 +1499,7 @@ impl GenerationSchedule {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
                 self.check_waiting_tasks();
-                self.retry_biome_chunk_reads();
+                self.retry_blocked_stages(level);
                 self.last_unload = std::time::Instant::now();
             }
 
@@ -1510,7 +1548,7 @@ impl GenerationSchedule {
 
                 if let Some(node) = self.graph.nodes.get_mut(task.1) {
                     node.in_queue = false;
-                    if node.in_degree != 0 || self.waiting_for_biomes.contains_key(&task.1) {
+                    if node.in_degree != 0 || self.blocked_stages.contains_key(&task.1) {
                         continue;
                     }
                     if node.stage != StagedChunkEnum::Empty
@@ -1770,7 +1808,7 @@ impl GenerationSchedule {
                             &self.last_level,
                             &self.last_high_priority,
                             &self.waiting_for_chunks,
-                            &self.waiting_for_biomes,
+                            &self.blocked_stages,
                         )
                     } else {
                         0
@@ -1787,7 +1825,7 @@ impl GenerationSchedule {
                         }
                         continue;
                     }
-                    if self.waiting_for_biomes.is_empty() {
+                    if self.blocked_stages.is_empty() {
                         debug_assert!(self.debug_check());
                     }
                     debug_assert_eq!(self.running_task_count, 0);

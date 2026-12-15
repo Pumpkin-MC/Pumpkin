@@ -137,6 +137,14 @@ impl ChunkStructureBounds {
     }
 }
 
+pub type StructureSpawnCache = arc_swap::ArcSwapOption<StructureSpawnBounds>;
+
+pub struct StructureSpawnBounds {
+    // Generated bounds describe actual pieces. Reconstructed bounds depend on the active generator.
+    pub(crate) source: Option<std::sync::Weak<crate::generation::generator::WorldGenerator>>,
+    pub(crate) bounds: Box<[ChunkStructureBounds]>,
+}
+
 // Clone here cause we want to clone a snapshot of the chunk so we don't block writing for too long
 pub struct ChunkData {
     pub section: ChunkSections,
@@ -162,7 +170,7 @@ pub struct ChunkData {
     /// `carving_mask` and others; writing the chunk back without them loses
     /// map data that nothing here can regenerate.
     pub preserved_tags: std::sync::Mutex<NbtCompound>,
-    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    pub structure_spawn_bounds: StructureSpawnCache,
 }
 
 pub struct ChunkEntityData {
@@ -782,7 +790,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         }
     }
 

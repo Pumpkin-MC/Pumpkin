@@ -90,10 +90,9 @@ impl SectionWriter {
         self.dirty = true;
     }
 
-    /// Clears the section to air (`0`) and resets the dirty flag.
+    /// Marks the entire section for replacement with air.
     pub fn clear(&mut self) {
-        self.blocks.fill(0);
-        self.dirty = false;
+        self.fill(0);
     }
 
     /// Fills a single horizontal slice `local_y` (`0..16`) with `state_id`.
@@ -138,7 +137,7 @@ impl SectionWriter {
         self.dirty = true;
     }
 
-    /// Whether any block in the section was modified since creation or last clear/flush.
+    /// Whether the section has pending edits.
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.dirty
@@ -162,30 +161,19 @@ impl SectionWriter {
         &mut self.blocks
     }
 
-    /// Writes the full section buffer to the host chunk in one FFI call.
-    pub fn flush(&mut self, chunk: &WorldgenChunkBuffer, section_y: i32) {
+    /// Writes a complete section, keeping edits pending if it lies outside the chunk.
+    pub fn flush(&mut self, chunk: &WorldgenChunkBuffer, section_y: i32) -> bool {
+        if !chunk_section_range(chunk).is_some_and(|range| range.contains(&section_y)) {
+            return false;
+        }
         chunk.set_section_blocks(section_y, &self.blocks);
         self.dirty = false;
+        true
     }
 
-    /// Writes the section buffer only if it has been modified and `section_y` lies within `chunk`.
-    /// Returns `true` if flushed.
+    /// Returns true if pending edits were written to the chunk.
     pub fn flush_if_dirty(&mut self, chunk: &WorldgenChunkBuffer, section_y: i32) -> bool {
-        if !self.dirty {
-            return false;
-        }
-        let height = chunk.get_height();
-        if height == 0 {
-            return false;
-        }
-        let min_y = chunk.get_min_y();
-        let min_sec = min_y.div_euclid(16);
-        let max_sec = min_y.saturating_add_unsigned(height - 1).div_euclid(16);
-        if section_y < min_sec || section_y > max_sec {
-            return false;
-        }
-        self.flush(chunk, section_y);
-        true
+        self.dirty && self.flush(chunk, section_y)
     }
 }
 
@@ -214,7 +202,7 @@ impl HeightmapChunkBuilder {
         fluid: u16,
         bedrock: Option<u16>,
     ) -> bool {
-        section.clear();
+        *section = SectionWriter::empty();
         let base_y = section_y.saturating_mul(16);
         let top_y = base_y.saturating_add(15);
 
@@ -297,7 +285,7 @@ impl HeightmapChunkBuilder {
                 fluid,
                 bedrock,
             ) {
-                section.flush(chunk, section_y);
+                chunk.set_section_blocks(section_y, section.as_slice());
             }
         }
     }
@@ -315,7 +303,7 @@ impl HeightmapChunkBuilder {
     where
         F: FnMut(u8, i32, u8, i32) -> u16,
     {
-        section.clear();
+        *section = SectionWriter::empty();
         let base_y = section_y.saturating_mul(16);
         let mut any_non_air = false;
 
@@ -359,7 +347,7 @@ impl HeightmapChunkBuilder {
                 heights,
                 &mut block_at,
             ) {
-                section.flush(chunk, section_y);
+                chunk.set_section_blocks(section_y, section.as_slice());
             }
         }
     }
@@ -400,7 +388,7 @@ impl HeightmapChunkBuilder {
     where
         F: FnMut(u8, i32, u8, f64) -> u16,
     {
-        section.clear();
+        *section = SectionWriter::empty();
         let base_y = section_y.saturating_mul(16);
         let mut any_non_air = false;
 
@@ -459,7 +447,7 @@ impl HeightmapChunkBuilder {
         for section_y in range {
             if Self::fill_section_from_density_3d_with(&mut section, section_y, grid, &mut block_at)
             {
-                section.flush(chunk, section_y);
+                chunk.set_section_blocks(section_y, section.as_slice());
             }
         }
     }
@@ -472,7 +460,10 @@ fn chunk_section_range(chunk: &WorldgenChunkBuffer) -> Option<RangeInclusive<i32
     }
     let min_y = chunk.get_min_y();
     let max_y = min_y.saturating_add_unsigned(height - 1);
-    Some(min_y.div_euclid(16)..=max_y.div_euclid(16))
+    // The host rejects partial sections at either edge.
+    let first = min_y.div_euclid(16) + i32::from(min_y.rem_euclid(16) != 0);
+    let last = max_y.div_euclid(16) - i32::from(max_y.rem_euclid(16) != 15);
+    Some(first..=last)
 }
 
 #[cfg(test)]
@@ -489,6 +480,13 @@ mod tests {
         assert_eq!(writer.get(3, 5, 7), 42);
         assert_eq!(writer.get(16, 0, 0), 0);
         assert!(writer.is_dirty());
+    }
+
+    #[test]
+    fn clearing_a_section_keeps_the_erase_pending() {
+        let mut writer = SectionWriter::new(1);
+        writer.clear();
+        assert!(writer.is_dirty() && writer.is_empty());
     }
 
     #[test]

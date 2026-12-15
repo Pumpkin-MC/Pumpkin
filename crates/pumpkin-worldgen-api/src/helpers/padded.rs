@@ -20,8 +20,8 @@ impl<T> PaddedColumns<T> {
         F: FnMut(i32, i32) -> T,
     {
         let side = 16 + 2 * usize::from(pad);
-        let base_x = i64::from(chunk_x.saturating_mul(16));
-        let base_z = i64::from(chunk_z.saturating_mul(16));
+        let base_x = i64::from(chunk_x) * 16;
+        let base_z = i64::from(chunk_z) * 16;
         let pad_i64 = i64::from(pad);
         let mut values = Vec::with_capacity(side * side);
         for x in 0..side {

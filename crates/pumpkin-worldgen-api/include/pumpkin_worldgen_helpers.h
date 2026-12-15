@@ -17,7 +17,9 @@
 #include "pumpkin_worldgen_math.h"
 
 #if defined(__clang__)
-#pragma STDC FP_CONTRACT OFF
+#define PUMPKIN__NO_FMA _Pragma("STDC FP_CONTRACT OFF")
+#else
+#define PUMPKIN__NO_FMA
 #endif
 
 #ifdef __cplusplus
@@ -71,10 +73,6 @@ static inline double pumpkin__ceil(double v) {
     return -PUMPKIN_FLOOR(-v);
 }
 
-static inline bool pumpkin__vec3_isfinite(pumpkin_vec3 v) {
-    return pumpkin_isfinite(v.x) && pumpkin_isfinite(v.y) && pumpkin_isfinite(v.z);
-}
-
 /* Section buffer: 4096 states ordered local_y * 256 + z * 16 + x, flushed in one call. */
 
 typedef struct {
@@ -117,9 +115,9 @@ static inline void pumpkin_section_writer_fill(pumpkin_section_writer *w, uint16
     w->dirty = true;
 }
 
-/* Clears to air and resets the dirty flag. */
+/* Marks the entire section for replacement with air. */
 static inline void pumpkin_section_writer_clear(pumpkin_section_writer *w) {
-    pumpkin_section_writer_init(w, 0u);
+    pumpkin_section_writer_fill(w, 0u);
 }
 
 static inline void pumpkin_section_writer_fill_layer(pumpkin_section_writer *w, uint8_t local_y,
@@ -162,24 +160,29 @@ static inline void pumpkin_section_writer_load(pumpkin_section_writer *w, int32_
     (void)pumpkin_get_section_blocks(section_y, &w->blocks);
 }
 
-static inline void pumpkin_section_writer_flush(pumpkin_section_writer *w, int32_t section_y) {
-    pumpkin_set_section_blocks(section_y, w->blocks.states, PUMPKIN_SECTION_VOLUME);
-    w->dirty = false;
-}
-
-/* Returns true if it flushed (leaves dirty set if section_y is outside the chunk). */
-static inline bool pumpkin_section_writer_flush_if_dirty(pumpkin_section_writer *w,
-                                                         int32_t section_y) {
-    if (!w->dirty) return false;
+/* The host rejects partial sections at either edge. */
+static inline bool pumpkin__chunk_section_range(int32_t *min_section, int32_t *max_section) {
     uint32_t height = pumpkin_get_height();
     if (height == 0u) return false;
     int32_t min_y = pumpkin_get_min_y();
     int32_t max_y = pumpkin__sat_i32((int64_t)min_y + (int64_t)(height - 1u));
-    if (section_y < pumpkin__div_euclid(min_y, 16) || section_y > pumpkin__div_euclid(max_y, 16)) {
-        return false;
-    }
-    pumpkin_section_writer_flush(w, section_y);
+    *min_section = pumpkin__div_euclid(min_y, 16) + (pumpkin__rem_euclid(min_y, 16) != 0);
+    *max_section = pumpkin__div_euclid(max_y, 16) - (pumpkin__rem_euclid(max_y, 16) != 15);
+    return *min_section <= *max_section;
+}
+
+/* Leaves edits pending if the full section does not fit in the chunk. */
+static inline bool pumpkin_section_writer_flush(pumpkin_section_writer *w, int32_t section_y) {
+    int32_t lo, hi;
+    if (!pumpkin__chunk_section_range(&lo, &hi) || section_y < lo || section_y > hi) return false;
+    pumpkin_set_section_blocks(section_y, w->blocks.states, PUMPKIN_SECTION_VOLUME);
+    w->dirty = false;
     return true;
+}
+
+static inline bool pumpkin_section_writer_flush_if_dirty(pumpkin_section_writer *w,
+                                                         int32_t section_y) {
+    return w->dirty && pumpkin_section_writer_flush(w, section_y);
 }
 
 /* Heightmap and density terrain builders. */
@@ -199,7 +202,7 @@ static inline bool pumpkin_fill_section_from_heightmap(pumpkin_section_writer *s
                                                       int32_t sea_level, uint16_t stone,
                                                       uint16_t fluid, bool has_bedrock,
                                                       uint16_t bedrock) {
-    pumpkin_section_writer_clear(section);
+    pumpkin_section_writer_init(section, 0u);
     int32_t base_y = pumpkin__sat_mul(section_y, 16);
     int32_t top_y = pumpkin__sat_add(base_y, 15);
 
@@ -253,7 +256,7 @@ static inline bool pumpkin_fill_section_from_heightmap_with(pumpkin_section_writ
                                                            const pumpkin_heightmap *heights,
                                                            pumpkin_column_block_fn block_at,
                                                            void *user) {
-    pumpkin_section_writer_clear(section);
+    pumpkin_section_writer_init(section, 0u);
     int32_t base_y = pumpkin__sat_mul(section_y, 16);
     bool any_non_air = false;
     for (int32_t local_y = 0; local_y < 16; ++local_y) {
@@ -279,7 +282,7 @@ static inline bool pumpkin_fill_section_from_heightmap_with(pumpkin_section_writ
  * builders. Returns true if any non-air block was written. */
 static inline bool pumpkin_fill_section_with(pumpkin_section_writer *section, int32_t section_y,
                                             pumpkin_block_fn block_at, void *user) {
-    pumpkin_section_writer_clear(section);
+    pumpkin_section_writer_init(section, 0u);
     int32_t base_y = pumpkin__sat_mul(section_y, 16);
     bool any_non_air = false;
     for (int32_t local_y = 0; local_y < 16; ++local_y) {
@@ -300,17 +303,6 @@ static inline bool pumpkin_fill_section_with(pumpkin_section_writer *section, in
     return any_non_air;
 }
 
-/* First and last section of the current chunk. False for a chunk without height. */
-static inline bool pumpkin__chunk_section_range(int32_t *min_section, int32_t *max_section) {
-    uint32_t height = pumpkin_get_height();
-    if (height == 0u) return false;
-    int32_t min_y = pumpkin_get_min_y();
-    int32_t max_y = pumpkin__sat_i32((int64_t)min_y + (int64_t)(height - 1u));
-    *min_section = pumpkin__div_euclid(min_y, 16);
-    *max_section = pumpkin__div_euclid(max_y, 16);
-    return true;
-}
-
 /* The pumpkin_fill_* chunk builders assume a fresh chunk and skip all-air sections. To
  * overwrite a populated chunk, fill a pumpkin_section_writer and flush every section. */
 
@@ -325,7 +317,7 @@ static inline void pumpkin_fill_from_heightmap(const pumpkin_heightmap *heights,
     for (int64_t s = lo; s <= hi; ++s) {
         if (pumpkin_fill_section_from_heightmap(&section, (int32_t)s, heights, min_y, sea_level,
                                                 stone, fluid, has_bedrock, bedrock)) {
-            pumpkin_section_writer_flush(&section, (int32_t)s);
+            pumpkin_set_section_blocks((int32_t)s, section.blocks.states, PUMPKIN_SECTION_VOLUME);
         }
     }
 }
@@ -340,7 +332,7 @@ static inline void pumpkin_fill_from_heightmap_with(const pumpkin_heightmap *hei
     for (int64_t s = lo; s <= hi; ++s) {
         if (pumpkin_fill_section_from_heightmap_with(&section, (int32_t)s, heights, block_at,
                                                      user)) {
-            pumpkin_section_writer_flush(&section, (int32_t)s);
+            pumpkin_set_section_blocks((int32_t)s, section.blocks.states, PUMPKIN_SECTION_VOLUME);
         }
     }
 }
@@ -352,7 +344,7 @@ static inline void pumpkin_fill_chunk_with(pumpkin_block_fn block_at, void *user
     pumpkin_section_writer section;
     for (int64_t s = lo; s <= hi; ++s) {
         if (pumpkin_fill_section_with(&section, (int32_t)s, block_at, user)) {
-            pumpkin_section_writer_flush(&section, (int32_t)s);
+            pumpkin_set_section_blocks((int32_t)s, section.blocks.states, PUMPKIN_SECTION_VOLUME);
         }
     }
 }
@@ -890,26 +882,25 @@ static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, 
     for (uint32_t x = 0; x < 16u; ++x) {
         for (uint32_t z = 0; z < 16u; ++z) {
             int32_t h = heights->y[(x << 4) | z];
-            if (h >= snow_y && h >= water_y && h >= min_y && h < max_y) {
-                /* One column scan per candidate; a full heightmap read scans all 256. */
-                if (pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
-                                              PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == h) {
-                    entries[n].x = (uint8_t)x;
-                    entries[n].z = (uint8_t)z;
-                    entries[n].state_id = snow_layer;
-                    entries[n].y = pumpkin__sat_add(h, 1);
-                    n += 1u;
-                }
-            } else if (h < water_y && can_freeze) {
+            bool snow = h >= snow_y && h >= min_y && h < max_y;
+            bool freeze = h < water_y && can_freeze;
+            if (!snow && !freeze) continue;
+            int32_t top = pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
+                                                    PUMPKIN_HEIGHTMAP_WORLD_SURFACE);
+            if (snow && top == h) {
+                entries[n].x = (uint8_t)x;
+                entries[n].z = (uint8_t)z;
+                entries[n].state_id = snow_layer;
+                entries[n].y = h + 1;
+                n += 1u;
+            } else if (freeze && top == water_y) {
                 if (!sea_loaded) {
                     pumpkin_section_writer_load(&sea_section, pumpkin__div_euclid(water_y, 16));
                     sea_loaded = true;
                 }
                 uint8_t local_y = (uint8_t)pumpkin__rem_euclid(water_y, 16);
                 if (pumpkin_section_writer_get(&sea_section, (uint8_t)x, local_y, (uint8_t)z) ==
-                        water_state &&
-                    pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
-                                              PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == water_y) {
+                    water_state) {
                     entries[n].x = (uint8_t)x;
                     entries[n].z = (uint8_t)z;
                     entries[n].state_id = ice_state;
@@ -950,8 +941,8 @@ typedef void (*pumpkin_padded_visit_fn)(void *user, size_t index, int32_t world_
 static inline void pumpkin_padded_for_each(int32_t chunk_x, int32_t chunk_z, uint8_t pad,
                                            pumpkin_padded_visit_fn visit, void *user) {
     uint32_t side = PUMPKIN_PADDED_SIDE(pad);
-    int64_t base_x = (int64_t)pumpkin__sat_mul(chunk_x, 16);
-    int64_t base_z = (int64_t)pumpkin__sat_mul(chunk_z, 16);
+    int64_t base_x = (int64_t)chunk_x * 16;
+    int64_t base_z = (int64_t)chunk_z * 16;
     int64_t pad64 = (int64_t)pad;
     size_t index = 0;
     for (uint32_t x = 0; x < side; ++x) {
@@ -1013,13 +1004,16 @@ static inline double pumpkin__kernel_weight_sum(uint8_t radius) {
 static inline bool pumpkin_blend_grid(int32_t chunk_x, int32_t chunk_z, uint8_t radius,
                                      pumpkin_sample_2d_fn sample, void *user,
                                      pumpkin_column_values *out) {
+    PUMPKIN__NO_FMA
     int32_t base_x = pumpkin__sat_mul(chunk_x, 16);
+    uint32_t step_x = (int64_t)chunk_x * 16 == base_x ? 1u : 0u;
     int32_t base_z = pumpkin__sat_mul(chunk_z, 16);
+    uint32_t step_z = (int64_t)chunk_z * 16 == base_z ? 1u : 0u;
     if (radius == 0u) {
         for (int64_t x = 0; x < 16; ++x) {
-            int32_t wx = pumpkin__sat_i32((int64_t)base_x + x);
+            int32_t wx = pumpkin__sat_i32((int64_t)base_x + x * step_x);
             for (int64_t z = 0; z < 16; ++z) {
-                int32_t wz = pumpkin__sat_i32((int64_t)base_z + z);
+                int32_t wz = pumpkin__sat_i32((int64_t)base_z + z * step_z);
                 out->value[(size_t)x * 16u + (size_t)z] = sample(user, wx, wz);
             }
         }
@@ -1047,7 +1041,7 @@ static inline bool pumpkin_blend_grid(int32_t chunk_x, int32_t chunk_z, uint8_t 
         for (uint32_t pz = 0; pz < span; ++pz) {
             double acc = 0.0;
             for (uint32_t k = 0; k < diameter; ++k) {
-                acc += padded[(x + k) * span + pz] * pumpkin__kernel_weight(r, k);
+                acc += padded[(x * step_x + k) * span + pz] * pumpkin__kernel_weight(r, k);
             }
             horiz[x * span + pz] = acc / weight_sum;
         }
@@ -1057,7 +1051,7 @@ static inline bool pumpkin_blend_grid(int32_t chunk_x, int32_t chunk_z, uint8_t 
         for (uint32_t z = 0; z < 16u; ++z) {
             double acc = 0.0;
             for (uint32_t k = 0; k < diameter; ++k) {
-                acc += horiz[x * span + (z + k)] * pumpkin__kernel_weight(r, k);
+                acc += horiz[x * span + (z * step_z + k)] * pumpkin__kernel_weight(r, k);
             }
             out->value[x * 16u + z] = acc / weight_sum;
         }
@@ -1070,6 +1064,7 @@ static inline bool pumpkin_blend_grid(int32_t chunk_x, int32_t chunk_z, uint8_t 
  * given coordinate regardless of call order or count. */
 static inline double pumpkin_blend_value_at(int32_t world_x, int32_t world_z, uint8_t radius,
                                             pumpkin_sample_2d_fn sample, void *user) {
+    PUMPKIN__NO_FMA
     if (radius == 0u) return sample(user, world_x, world_z);
     uint32_t r = radius;
     uint32_t diameter = 2u * r + 1u;
@@ -1184,6 +1179,7 @@ static inline size_t pumpkin_jittered_grid_in_chunk(uint64_t world_seed, int32_t
 static inline size_t pumpkin_poisson_disk_2d(uint64_t world_seed, int32_t chunk_x,
                                              int32_t chunk_z, double min_dist, uint64_t salt,
                                              pumpkin_point2i *out, size_t cap) {
+    PUMPKIN__NO_FMA
     if (!pumpkin_isfinite(min_dist) || min_dist <= 0.0) return 0u;
     double raw_cell = PUMPKIN_FLOOR(min_dist / 1.4142135623730951);
     if (raw_cell > 2147483647.0) return 0u;
@@ -1500,6 +1496,7 @@ typedef struct {
 } pumpkin__boulder;
 
 static inline double pumpkin__boulder_sdf(void *user, pumpkin_vec3 p) {
+    PUMPKIN__NO_FMA
     const pumpkin__boulder *bd = (const pumpkin__boulder *)user;
     double disp = bd->noise(bd->noise_user, p.x * bd->frequency, p.y * bd->frequency,
                             p.z * bd->frequency) *
@@ -1516,6 +1513,7 @@ static inline void pumpkin_stamp_noisy_boulder(pumpkin_stamp_builder *b, pumpkin
                                                void *noise_user, double frequency,
                                                double amplitude, uint16_t state_id,
                                                pumpkin_replace_fn replace, void *replace_user) {
+    PUMPKIN__NO_FMA
     if (!pumpkin__vec3_isfinite(center) || !pumpkin_isfinite(radius) || radius <= 0.0 ||
         !pumpkin_isfinite(frequency) || !pumpkin_isfinite(amplitude)) {
         return;
@@ -1574,8 +1572,6 @@ static inline void pumpkin_stamp_builder_flush(pumpkin_stamp_builder *b) {
 }
 #endif
 
-#if defined(__clang__)
-#pragma STDC FP_CONTRACT DEFAULT
-#endif
+#undef PUMPKIN__NO_FMA
 
 #endif

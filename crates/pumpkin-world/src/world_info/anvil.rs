@@ -450,7 +450,7 @@ fn update_level_dat(
     update: impl FnOnce(&mut NbtCompound),
 ) -> Result<(), WorldInfoError> {
     let path = level_folder.join(LEVEL_DAT_FILE_NAME);
-    let path_new = level_folder.join("level.dat_new");
+
     let path_old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
 
     let mut root = existing_level_dat_root(&path)?;
@@ -464,19 +464,64 @@ fn update_level_dat(
     }
     root.put_compound(LEVEL_DATA_TAG, data_comp);
 
-    write_gzip_compound_tag(root, File::create(&path_new)?)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    replace_compound(&path, root, Some(&path_old))
+}
 
-    if path.exists() {
-        fs::copy(&path, &path_old)?;
+fn replace_compound(
+    path: &Path,
+    root: NbtCompound,
+    backup: Option<&Path>,
+) -> Result<(), WorldInfoError> {
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let file = File::create_new(&temp)?;
+    let result = (|| {
+        write_gzip_compound_tag(root, file)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        if let Some(backup) = backup
+            && path.try_exists()?
+        {
+            fs::copy(path, backup)?;
+        }
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
     }
-    fs::rename(&path_new, &path)?;
-
-    Ok(())
+    result
 }
 
 impl AnvilLevelInfo {
-    /// Preserve imported generator settings and clocks when only the spawn changed.
+    /// Update the seed without rebuilding an imported generator from its modeled fields.
+    pub fn write_seed(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+        let seed = info.world_gen_settings.seed;
+        if let Some(path) = find_overworld_data_file(level_folder, "world_gen_settings.dat") {
+            let mut root = existing_level_dat_root(&path)?;
+            let mut payload = &mut root;
+            while payload.get_long("seed").is_none() {
+                let key = if payload.get_compound("data").is_some() {
+                    "data"
+                } else {
+                    "Data"
+                };
+                let Some(NbtTag::Compound(next)) = payload.child_tags.get_mut(key) else {
+                    return Err(WorldInfoError::MissingWorldSeed);
+                };
+                payload = next;
+            }
+            payload.put_long("seed", seed);
+            replace_compound(&path, root, None)?;
+        }
+        update_level_dat(level_folder, |data| {
+            if data.is_empty() {
+                level_data_to_nbt(info, data);
+            } else {
+                put_world_gen_settings_seed(data, seed);
+            }
+        })
+    }
+
+    /// Persist mutable secondary world data without replacing imported generator settings or clocks.
     pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
         update_level_dat(level_folder, |data| {
             if data.is_empty() {
@@ -484,7 +529,8 @@ impl AnvilLevelInfo {
             } else {
                 put_spawn(info, data);
             }
-        })
+        })?;
+        write_game_rules(level_folder, info, info.data_version)
     }
 }
 

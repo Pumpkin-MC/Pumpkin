@@ -403,8 +403,10 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     ) -> wasmtime::Result<Result<u8, String>> {
         let server = self.require_server()?;
         let id = config.id.trim().to_string();
-        if id.len() > u16::MAX as usize {
-            return Ok(Err("custom biome ID is too long to save".to_string()));
+        if id.len() > i16::MAX as usize {
+            return Ok(Err(
+                "custom biome ID is too long to send to clients".to_string()
+            ));
         }
         let Some((namespace, _)) = id.split_once(':').filter(|(namespace, path)| {
             !namespace.is_empty()
@@ -488,7 +490,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         let server = self.require_server()?;
         Ok(server
             .datapack_manager
-            .get_dynamic_registry_raw_id("minecraft:worldgen/biome", &id)
+            .get_dynamic_registry_raw_id("minecraft:worldgen/biome", id.trim())
             .and_then(|raw| u8::try_from(raw).ok()))
     }
 

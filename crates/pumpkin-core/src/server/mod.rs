@@ -28,7 +28,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
-use pumpkin_world::level::Level;
+use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
@@ -119,6 +119,7 @@ pub struct Server {
     pub worlds: ArcSwap<Vec<Arc<World>>>,
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
+    metadata_save: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -368,6 +369,7 @@ impl Server {
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
+            metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -504,7 +506,7 @@ impl Server {
                 seed,
                 dim.clone(),
                 generator,
-            );
+            )?;
             let world = Arc::new(World::load(
                 level.clone(),
                 server.level_info.clone(),
@@ -554,10 +556,14 @@ impl Server {
     }
 
     pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
+        self.world_for_dimension_name(dimension.minecraft_name)
+    }
+
+    fn world_for_dimension_name(&self, name: &str) -> Arc<World> {
         let worlds = self.worlds.load();
         worlds
             .iter()
-            .find(|w| w.dimension.minecraft_name == dimension.minecraft_name)
+            .find(|w| w.dimension.minecraft_name == name)
             .cloned()
             .or_else(|| worlds.first().cloned())
             .unwrap_or_else(|| {
@@ -576,10 +582,11 @@ impl Server {
         dimension: Dimension,
         seed: Option<i64>,
     ) -> Arc<World> {
-        self.try_create_world_with_seed(name, dimension.clone(), seed)
+        let dimension_name = dimension.minecraft_name;
+        self.try_create_world_with_seed(name, dimension, seed)
             .unwrap_or_else(|err| {
                 error!("Failed to create world: {err}");
-                self.get_world_from_dimension(&dimension)
+                self.world_for_dimension_name(dimension_name)
             })
     }
 
@@ -642,7 +649,8 @@ impl Server {
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
             let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
+                    .map_err(|err| format!("failed to open world storage: {err}"))?;
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -675,6 +683,18 @@ impl Server {
             let seed = seed_override
                 .or_else(|| saved.as_ref().map(|info| info.world_gen_settings.seed))
                 .unwrap_or_else(|| self.level_info.load().world_gen_settings.seed);
+            let changing_seed = saved
+                .as_ref()
+                .is_some_and(|info| info.world_gen_settings.seed != seed);
+            if changing_seed
+                && self
+                    .worlds
+                    .load()
+                    .iter()
+                    .any(|world| same_folder(&world.level.level_folder.root_folder, &path))
+            {
+                return Err("cannot change the seed while another dimension is loaded".into());
+            }
             let generator = saved
                 .as_ref()
                 .and_then(|info| {
@@ -689,26 +709,36 @@ impl Server {
             if world_gen.dimension().minecraft_name != dimension.minecraft_name {
                 return Err("worker generator dimension mismatch".into());
             }
+            let initialize = existing.is_none()
+                && (!path.exists()
+                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
+            let folder = LevelFolder::open(path, &dimension)
+                .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {
+                if changing_seed {
+                    let mut updated = (**info.load()).clone();
+                    updated.world_gen_settings.seed = seed;
+                    AnvilLevelInfo::write_seed(&updated, &folder.root_folder)
+                        .map_err(|err| err.to_string())?;
+                    info.store(Arc::new(updated));
+                }
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
-                if !path.exists()
-                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none())
-                {
+                if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_x = spawn.0.x;
                     info.spawn_y = spawn.0.y;
                     info.spawn_z = spawn.0.z;
                     self.world_info_writer
-                        .write_world_info(&info, &path)
+                        .write_world_info(&info, &folder.root_folder)
                         .map_err(|err| err.to_string())?;
                 }
                 Arc::new(ArcSwap::from_pointee(info))
             };
-            let level = Level::from_root_folder_with_world_generator(
+            let level = Level::from_folder_with_world_generator(
                 &self.advanced_config.world,
-                path,
+                folder,
                 world_gen,
             );
             self.publish_world(level, dimension, info)
@@ -771,7 +801,16 @@ impl Server {
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
-        let world = Arc::new(World::load(level, l_info, dimension, registry, weak));
+        let mut world = World::load(level, l_info, dimension, registry, weak);
+        if let Some(sibling) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
+        {
+            world.metadata_save = sibling.metadata_save.clone();
+        }
+        let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
@@ -793,16 +832,16 @@ impl Server {
     #[must_use]
     pub fn get_world_by_name(&self, name: &str) -> Option<Arc<World>> {
         let worlds = self.worlds.load();
+        if let Some(world) = worlds
+            .iter()
+            .find(|world| world.dimension.minecraft_name == name)
+        {
+            return Some(Arc::clone(world));
+        }
         if let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
             && let Some(world) = worlds
                 .iter()
                 .find(|world| world.level.level_folder.root_folder == path)
-        {
-            return Some(Arc::clone(world));
-        }
-        if let Some(world) = worlds
-            .iter()
-            .find(|world| world.dimension.minecraft_name == name)
         {
             return Some(Arc::clone(world));
         }
@@ -859,6 +898,10 @@ impl Server {
         if Arc::ptr_eq(&world.level_info, &self.level_info) {
             return self.save_world_info();
         }
+        let _save = world
+            .metadata_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnvilLevelInfo::write_spawn(
             &world.level_info.load(),
             &world.level.level_folder.root_folder,
@@ -878,6 +921,10 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
+        let _save = self
+            .metadata_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut level_data = (**self.level_info.load()).clone();
         if let Some(world) = self.worlds.load().iter().find(|world| {
             world.dimension == Dimension::OVERWORLD
@@ -937,14 +984,15 @@ impl Server {
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
+        let mut result = Ok(());
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save world info: {err}");
-            return Err(format!("Failed to save world info: {err}"));
+            result = result.and(Err(format!("Failed to save world info: {err}")));
         }
 
         if let Err(err) = self.player_data_storage.save_all_players(self) {
             error!("Failed to save player data: {err}");
-            return Err(format!("Failed to save player data: {err}"));
+            result = result.and(Err(format!("Failed to save player data: {err}")));
         }
 
         if let Err(err) = self
@@ -953,7 +1001,7 @@ impl Server {
             .await
         {
             error!("Failed to save player advancements: {err}");
-            return Err(format!("Failed to save player advancements: {err}"));
+            result = result.and(Err(format!("Failed to save player advancements: {err}")));
         }
 
         for world in self.worlds.load().iter() {
@@ -962,7 +1010,7 @@ impl Server {
 
         self.management_hub.broadcast_server_saved();
 
-        Ok(())
+        result
     }
 
     /// Adds a new player to the server.
@@ -2011,13 +2059,16 @@ mod worldgen_tests {
                 let alias = "maps/arena/dimensions/minecraft/overworld";
                 let existing = server.create_world(alias.into(), dimension.clone());
                 assert!(Arc::ptr_eq(&existing, &nested));
+                let mut built = false;
                 assert!(
                     server
                         .create_world_with_generator(alias.into(), dimension.clone(), None, |_| {
-                            unreachable!("an alias must be rejected before building a generator")
+                            built = true;
+                            Err("unexpected generator construction".into())
                         })
                         .is_err()
                 );
+                assert!(!built);
                 let top = server.create_world("./arena".into(), dimension.clone());
                 let same = server.create_world("maps/../maps/arena".into(), dimension);
                 assert!(Arc::ptr_eq(&same, &nested));
@@ -2041,6 +2092,81 @@ mod worldgen_tests {
             .ok_or("missing top-level world")?;
         assert!(Arc::ptr_eq(&found, &top));
         assert!(!folder.path().join("bad").exists());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_seed_override_preserves_imported_settings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::generation::generator::WorldGenerator;
+        use pumpkin_world::world_info::{
+            MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings,
+            data_files::{read_world_gen_settings, write_world_gen_settings},
+        };
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let path = folder.path().join("imported");
+        let original = WorldGenSettings::new(Seed(125));
+        write_world_gen_settings(&path, &original, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)?;
+        let reopened = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || {
+                server.create_world_with_generator(
+                    "imported".into(),
+                    Dimension::OVERWORLD,
+                    Some(1234),
+                    |generator| {
+                        let noise = generator.vanilla().ok_or("missing saved noise generator")?;
+                        Ok(Arc::new(WorldGenerator::Noise(noise.clone())))
+                    },
+                )
+            }
+        })
+        .await??;
+        assert_eq!(reopened.level.seed.0, 1234);
+        assert_eq!(reopened.level_info.load().world_gen_settings.seed, 1234);
+        let settings = read_world_gen_settings(&path).ok_or("missing settings")?;
+        assert_eq!(settings.seed, 1234);
+        assert_eq!(settings.dimensions, original.dimensions);
+        let blocked_root = folder.path().join("blocked");
+        write_world_gen_settings(
+            &blocked_root,
+            &original,
+            MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        )?;
+        let blocked = blocked_root.join("dimensions/minecraft/overworld");
+        std::fs::create_dir_all(&blocked)?;
+        std::fs::write(blocked.join("poi"), b"not a directory")?;
+        assert!(
+            server
+                .try_create_world_with_seed("blocked".into(), Dimension::OVERWORLD, None)
+                .is_err()
+        );
+        assert!(
+            server
+                .create_world_with_generator(
+                    "blocked".into(),
+                    Dimension::OVERWORLD,
+                    Some(1234),
+                    |generator| {
+                        let noise = generator.vanilla().ok_or("missing saved noise generator")?;
+                        Ok(Arc::new(WorldGenerator::Noise(noise.clone())))
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(
+            read_world_gen_settings(&blocked_root)
+                .ok_or("missing settings")?
+                .seed,
+            125
+        );
+        assert!(server.get_world_by_name("blocked").is_none());
         server.shutdown().await;
         Ok(())
     }
@@ -2098,8 +2224,26 @@ mod worldgen_tests {
         })
         .await?;
         assert!(Arc::ptr_eq(&nether.level_info, &world.level_info));
+        let conflict = server.create_world_with_generator(
+            "worker".into(),
+            Dimension::THE_END,
+            Some(125),
+            |_| Err("unexpected generator construction".into()),
+        );
+        assert_eq!(
+            conflict.err().as_deref(),
+            Some("cannot change the seed while another dimension is loaded")
+        );
+        assert_eq!(
+            AnvilLevelInfo
+                .read_world_info(&path)?
+                .world_gen_settings
+                .seed,
+            1234
+        );
         let mut changed = (*world.level_info.load_full()).clone();
         changed.spawn_x = 100;
+        changed.game_rules.mob_griefing = false;
         world.level_info.store(Arc::new(changed));
         server.save_all_world_info()?;
         assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
@@ -2107,7 +2251,9 @@ mod worldgen_tests {
         changed.spawn_x = 101;
         world.level_info.store(Arc::new(changed));
         server.unload_world("worker").await?;
-        assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 101);
+        let saved = AnvilLevelInfo.read_world_info(&path)?;
+        assert_eq!(saved.spawn_x, 101);
+        assert!(!saved.game_rules.mob_griefing);
         assert_eq!(server.level_info.load().spawn_x, primary.spawn_x);
         server.shutdown().await;
         Ok(())

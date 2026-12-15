@@ -1,4 +1,4 @@
-use crate::generation::structure::placement::StructureStartCache;
+use crate::generation::structure::placement::StructureStartLookup;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pumpkin_data::block_properties::is_air;
@@ -67,6 +67,7 @@ use crate::{
 };
 use pumpkin_data::tag::get_tag_ids;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 
 use crate::generation::structure::template::BlockPlacer;
 use crate::tick::{ScheduledTick, TickPriority};
@@ -526,6 +527,26 @@ impl ProtoChunk {
         }
     }
 
+    pub(crate) fn store_generation_metadata(&mut self) {
+        // Vanilla groups these stages under Terrain. Both disk formats retain extra root tags.
+        let stage = match self.stage {
+            StagedChunkEnum::Surface => Some("surface"),
+            StagedChunkEnum::Carvers => Some("carvers"),
+            _ => None,
+        };
+        if let Some(stage) = stage {
+            self.preserved_tags
+                .put_string("PumpkinTerrainStage", stage.into());
+        }
+        let entities = self.take_pending_structure_entities();
+        if !entities.is_empty() {
+            self.preserved_tags.put_list(
+                "entities",
+                entities.into_iter().map(NbtTag::Compound).collect(),
+            );
+        }
+    }
+
     #[must_use]
     pub fn from_chunk_data(
         chunk_data: &ChunkData,
@@ -568,7 +589,30 @@ impl ProtoChunk {
 
         proto_chunk.copy_sections_from(&chunk_data.section);
 
-        let saved_stage = StagedChunkEnum::from(chunk_data.status);
+        let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
+        if saved_stage == StagedChunkEnum::Noise {
+            saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
+                Some("surface") => StagedChunkEnum::Surface,
+                Some("carvers") => StagedChunkEnum::Carvers,
+                _ => saved_stage,
+            };
+            proto_chunk
+                .preserved_tags
+                .child_tags
+                .remove("PumpkinTerrainStage");
+        }
+        if saved_stage < StagedChunkEnum::Spawn
+            && let Some(NbtTag::List(entities)) =
+                proto_chunk.preserved_tags.child_tags.remove("entities")
+        {
+            proto_chunk.pending_structure_entities = entities
+                .into_iter()
+                .filter_map(|tag| match tag {
+                    NbtTag::Compound(entity) => Some(entity),
+                    _ => None,
+                })
+                .collect();
+        }
         // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
         // (older builds wrote them transposed), and the light pass reads them as column tops.
         if saved_stage >= StagedChunkEnum::Carvers {
@@ -2017,7 +2061,11 @@ impl ProtoChunk {
     pub fn set_structure_starts(&mut self, generator: &super::generator::VanillaGenerator) {
         self.set_structure_starts_in(StructureContext {
             generator,
-            starts: generator.global_structure_cache.structure_starts(),
+            starts: generator
+                .global_structure_cache
+                .structure_starts()
+                .lookup(&std::cell::Cell::new(false)),
+            enabled_sets: &generator.enabled_structure_sets,
             height_sampler: &mut NoiseHeightSampler::new(generator),
             biome_supplier: &generator.biome_supplier,
         });
@@ -2029,6 +2077,7 @@ impl ProtoChunk {
         let StructureContext {
             generator,
             starts,
+            enabled_sets,
             height_sampler,
             biome_supplier,
         } = ctx;
@@ -2041,7 +2090,7 @@ impl ProtoChunk {
         let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
 
         for (i, set) in StructureSet::ALL.iter().enumerate() {
-            if !generator.enabled_structure_sets.contains(&i) {
+            if !enabled_sets.contains(&i) {
                 continue;
             }
 
@@ -2083,7 +2132,7 @@ impl ProtoChunk {
     /// Attempts to create and store the selected structure start in this chunk.
     fn try_set_structure_start<'a>(
         &mut self,
-        starts: &StructureStartCache,
+        starts: StructureStartLookup<'_>,
         entry: &WeightedEntry,
         generator: &'a super::generator::VanillaGenerator,
         height_sampler: &mut dyn HeightSampler,
@@ -2135,6 +2184,7 @@ impl ProtoChunk {
         let StructureContext {
             generator,
             starts,
+            enabled_sets,
             height_sampler,
             biome_supplier,
         } = ctx;
@@ -2159,7 +2209,7 @@ impl ProtoChunk {
         let mut candidate_chunks = Vec::with_capacity(4);
 
         for (set_index, set) in StructureSet::ALL.iter().enumerate() {
-            if !generator.enabled_structure_sets.contains(&set_index)
+            if !enabled_sets.contains(&set_index)
                 || !set.structures.iter().any(|entry| wanted(entry.structure))
             {
                 continue;
@@ -2285,7 +2335,11 @@ impl ProtoChunk {
     pub fn set_structure_references(&mut self, generator: &super::generator::VanillaGenerator) {
         self.set_structure_references_in(StructureContext {
             generator,
-            starts: generator.global_structure_cache.structure_starts(),
+            starts: generator
+                .global_structure_cache
+                .structure_starts()
+                .lookup(&std::cell::Cell::new(false)),
+            enabled_sets: &generator.enabled_structure_sets,
             height_sampler: &mut NoiseHeightSampler::new(generator),
             biome_supplier: &generator.biome_supplier,
         });

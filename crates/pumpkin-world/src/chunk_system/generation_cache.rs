@@ -631,14 +631,14 @@ impl Cache {
         generator: &generator::WorldGenerator,
         block_registry: &dyn WorldPortalExt,
         lighting_config: &LightingEngineConfig,
-    ) {
+    ) -> bool {
         if stage == StagedChunkEnum::Surface {
             self.prepare_surface_biomes();
         }
         let mid = ((self.size * self.size) >> 1) as usize;
         match &self.chunks[mid] {
-            Chunk::Level(_) => return,
-            Chunk::Proto(chunk) if chunk.stage >= stage => return,
+            Chunk::Level(_) => return true,
+            Chunk::Proto(chunk) if chunk.stage >= stage => return true,
             Chunk::Proto(_) => {}
         }
         match stage {
@@ -709,10 +709,14 @@ impl Cache {
                     flat_gen.step_to_noise(self.chunks[mid].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Custom(custom_gen) => {
-                    custom_gen.step_to_noise(self.chunks[mid].get_proto_chunk_mut());
+                    return custom_gen.step_to_noise_with_vanilla(
+                        self.chunks[mid].get_proto_chunk_mut(),
+                        None,
+                        None,
+                    );
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    hybrid.run_noise(self.chunks[mid].get_proto_chunk_mut());
+                    return hybrid.run_noise(self.chunks[mid].get_proto_chunk_mut());
                 }
             },
             StagedChunkEnum::Surface => match generator {
@@ -803,6 +807,7 @@ impl Cache {
             }
             StagedChunkEnum::None => {}
         }
+        true
     }
 }
 

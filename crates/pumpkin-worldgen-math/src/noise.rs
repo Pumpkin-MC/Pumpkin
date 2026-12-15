@@ -426,27 +426,33 @@ fn octave_axis(x: f64, exponent: i32) -> f64 {
     float::scale_pow2(x, exponent)
 }
 
-impl Noise2D for OctavePerlin {
-    fn sample_2d(&self, x: f64, z: f64) -> f64 {
+impl OctavePerlin {
+    fn sample_2d_with(&self, x: f64, z: f64, axis: impl Fn(f64, i32) -> f64) -> f64 {
         let mut sum = 0.0;
         for (perlin, freq, weight) in &self.octaves {
-            sum += perlin.sample_2d(octave_axis(x, *freq), octave_axis(z, *freq)) * *weight;
+            sum += perlin.sample_2d(axis(x, *freq), axis(z, *freq)) * *weight;
+        }
+        sum
+    }
+
+    fn sample_3d_with(&self, x: f64, y: f64, z: f64, axis: impl Fn(f64, i32) -> f64) -> f64 {
+        let mut sum = 0.0;
+        for (perlin, freq, weight) in &self.octaves {
+            sum += perlin.sample_3d(axis(x, *freq), axis(y, *freq), axis(z, *freq)) * *weight;
         }
         sum
     }
 }
 
+impl Noise2D for OctavePerlin {
+    fn sample_2d(&self, x: f64, z: f64) -> f64 {
+        self.sample_2d_with(x, z, octave_axis)
+    }
+}
+
 impl Noise3D for OctavePerlin {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
-        let mut sum = 0.0;
-        for (perlin, freq, weight) in &self.octaves {
-            sum += perlin.sample_3d(
-                octave_axis(x, *freq),
-                octave_axis(y, *freq),
-                octave_axis(z, *freq),
-            ) * *weight;
-        }
-        sum
+        self.sample_3d_with(x, y, z, octave_axis)
     }
 }
 
@@ -459,6 +465,18 @@ pub struct DoublePerlin {
 }
 
 const DOUBLE_PERLIN_SECOND_SCALE: f64 = 337.0 / 331.0;
+
+fn second_octave_axis(x: f64, exponent: i32) -> f64 {
+    if x.abs() > f64::MAX / DOUBLE_PERLIN_SECOND_SCALE {
+        // Move one factor of two into the octave before applying the frequency.
+        octave_axis(
+            (x * 0.5) * DOUBLE_PERLIN_SECOND_SCALE,
+            exponent.saturating_add(1),
+        )
+    } else {
+        octave_axis(x * DOUBLE_PERLIN_SECOND_SCALE, exponent)
+    }
+}
 
 impl DoublePerlin {
     #[must_use]
@@ -474,10 +492,7 @@ impl Noise2D for DoublePerlin {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
         f64::midpoint(
             self.first.sample_2d(x, z),
-            self.second.sample_2d(
-                x * DOUBLE_PERLIN_SECOND_SCALE,
-                z * DOUBLE_PERLIN_SECOND_SCALE,
-            ),
+            self.second.sample_2d_with(x, z, second_octave_axis),
         )
     }
 }
@@ -486,11 +501,7 @@ impl Noise3D for DoublePerlin {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
         f64::midpoint(
             self.first.sample_3d(x, y, z),
-            self.second.sample_3d(
-                x * DOUBLE_PERLIN_SECOND_SCALE,
-                y * DOUBLE_PERLIN_SECOND_SCALE,
-                z * DOUBLE_PERLIN_SECOND_SCALE,
-            ),
+            self.second.sample_3d_with(x, y, z, second_octave_axis),
         )
     }
 }
@@ -1077,6 +1088,16 @@ mod tests {
             }
         }
         assert!(peak > 0.9, "2D Perlin peak too low: {peak}");
+    }
+
+    #[test]
+    fn double_perlin_preserves_period_at_extreme_coordinates() {
+        let noise = DoublePerlin::new(1, -2, &[1.0]);
+        assert_eq!(noise.sample_2d(f64::MAX, 0.5), noise.sample_2d(0.0, 0.5));
+        assert_eq!(
+            noise.sample_3d(0.5, -f64::MAX, 0.0),
+            noise.sample_3d(0.5, 0.0, 0.0)
+        );
     }
 
     #[test]

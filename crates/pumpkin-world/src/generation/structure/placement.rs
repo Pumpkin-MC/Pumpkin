@@ -24,7 +24,7 @@ use pumpkin_data::structures::StructureKeys;
 use super::structures::StructurePosition;
 
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
-type CachedStructureStart = Arc<OnceLock<Option<StructurePosition>>>;
+type CachedStructureStart = Arc<once_cell::sync::OnceCell<Option<StructurePosition>>>;
 
 /// stronghold lookup.
 pub enum StrongholdLayout<'a> {
@@ -55,7 +55,41 @@ pub struct GlobalStructureCache {
 #[derive(Default)]
 pub struct StructureStartCache(OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>);
 
+#[derive(Clone, Copy)]
+pub(crate) struct StructureStartLookup<'a> {
+    cache: &'a StructureStartCache,
+    failed: &'a std::cell::Cell<bool>,
+}
+
 impl StructureStartCache {
+    pub(crate) const fn lookup<'a>(
+        &'a self,
+        failed: &'a std::cell::Cell<bool>,
+    ) -> StructureStartLookup<'a> {
+        StructureStartLookup {
+            cache: self,
+            failed,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn get_or_compute(
+        &self,
+        key: StructureKeys,
+        x: i32,
+        z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        self.lookup(&std::cell::Cell::new(false))
+            .get_or_compute(key, x, z, compute)
+    }
+}
+
+impl StructureStartLookup<'_> {
+    pub(crate) const fn failed(self) -> bool {
+        self.failed.get()
+    }
+
     /// Returns the cached start, running `compute` on the first request.
     pub fn get_or_compute(
         &self,
@@ -64,13 +98,25 @@ impl StructureStartCache {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.0.get_or_init(DashMap::new);
+        let cache = self.cache.0.get_or_init(DashMap::new);
         let cache_key = (key, chunk_x, chunk_z);
         let start = cache.get(&cache_key).map_or_else(
             || cache.entry(cache_key).or_default().value().clone(),
             |cached| cached.value().clone(),
         );
-        start.get_or_init(compute).clone()
+        // A failed worker query used a substitute sample. Only cache definitive answers,
+        // including a genuine absence. Other starts may reuse samples within this context.
+        start
+            .get_or_try_init(|| {
+                let result = compute();
+                if self.failed.get() {
+                    Err(result)
+                } else {
+                    Ok(result)
+                }
+            })
+            .cloned()
+            .unwrap_or_else(std::convert::identity)
     }
 }
 

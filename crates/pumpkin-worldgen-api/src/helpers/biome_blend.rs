@@ -41,12 +41,15 @@ impl BiomeBlender {
         let base_x = chunk_x.saturating_mul(16);
         let base_z = chunk_z.saturating_mul(16);
 
+        // A chunk outside the coordinate range collapses to one boundary column on that axis.
+        let step_x = usize::from(chunk_x.checked_mul(16).is_some());
+        let step_z = usize::from(chunk_z.checked_mul(16).is_some());
         if radius == 0 {
             let mut out = [0.0; 256];
             for x in 0..16 {
-                let wx = clamp_coord(base_x, x as i64);
+                let wx = clamp_coord(base_x, (x * step_x) as i64);
                 for z in 0..16 {
-                    let wz = clamp_coord(base_z, z as i64);
+                    let wz = clamp_coord(base_z, (z * step_z) as i64);
                     out[x * 16 + z] = sample(wx, wz);
                 }
             }
@@ -74,7 +77,7 @@ impl BiomeBlender {
             for pz in 0..span {
                 let mut acc = 0.0;
                 for k in 0..diameter {
-                    acc += padded[(x + k) * span + pz] * kernel_weight(r, k);
+                    acc += padded[(x * step_x + k) * span + pz] * kernel_weight(r, k);
                 }
                 horiz[x * span + pz] = acc / weight_sum;
             }
@@ -86,7 +89,7 @@ impl BiomeBlender {
             for z in 0..16 {
                 let mut acc = 0.0;
                 for k in 0..diameter {
-                    acc += horiz[x * span + (z + k)] * kernel_weight(r, k);
+                    acc += horiz[x * span + (z * step_z + k)] * kernel_weight(r, k);
                 }
                 out[x * 16 + z] = acc / weight_sum;
             }
@@ -163,6 +166,14 @@ fn kernel_weight_sum(radius: u8) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::BiomeBlender;
+
+    #[test]
+    fn saturated_columns_share_the_boundary_point_kernel() {
+        let sample = |x, z| f64::from(x == i32::MAX - 1 && z == i32::MIN + 1);
+        let grid = BiomeBlender::blend_grid(i32::MAX, i32::MIN, 1, sample);
+        let point = BiomeBlender::blend_value_at(i32::MAX, i32::MIN, 1, sample);
+        assert_eq!(grid, [point; 256]);
+    }
 
     #[test]
     fn blend_grid_matches_point_blend_bit_for_bit_and_preserves_constants() {

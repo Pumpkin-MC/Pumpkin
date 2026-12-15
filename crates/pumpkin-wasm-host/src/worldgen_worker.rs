@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crossbeam::queue::SegQueue;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::compound::NbtCompound;
@@ -16,7 +17,9 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
-use pumpkin_world::generation::generator::{CustomChunkGenerator, VanillaGenerator};
+use pumpkin_world::generation::generator::{
+    CustomChunkGenerator, StructureQueryFailed, VanillaGenerator,
+};
 use pumpkin_world::generation::positions::chunk_pos;
 use pumpkin_world::generation::proto_chunk::{VanillaFeatureEdits, WorldgenPhaseSnapshot};
 use pumpkin_world::generation::structure::template::{BlockStateResolver, StructureTemplate};
@@ -671,13 +674,16 @@ impl HostWorldgenChunkBuffer {
         } else {
             format!("minecraft:{entity_type}")
         };
+        if EntityType::from_name(full_id.strip_prefix("minecraft:").unwrap_or(&full_id)).is_none() {
+            return Err(format!("unknown entity type: {full_id}"));
+        }
         compound.put_string("id", full_id);
         compound.put_list(
             "Pos",
             vec![
-                NbtTag::Double(pos.0),
+                NbtTag::Double(f64::from(chunk_pos::start_block_x(self.x)) + pos.0),
                 NbtTag::Double(pos.1),
-                NbtTag::Double(pos.2),
+                NbtTag::Double(f64::from(chunk_pos::start_block_z(self.z)) + pos.2),
             ],
         );
         self.center_chunk_mut().0.add_structure_entity(compound);
@@ -867,20 +873,20 @@ fn parse_structure_template(nbt_bytes: &[u8]) -> (Result<StructureTemplate, Stri
                     len,
                 );
             }
-            if buf.len() > WORKER_STRUCTURE_NBT_LIMIT_BYTES {
-                return (
-                    Err(format!(
-                        "structure template exceeds {WORKER_STRUCTURE_NBT_LIMIT_BYTES}-byte limit"
-                    )),
-                    buf.len(),
-                );
-            }
             let len = buf.len();
             (std::borrow::Cow::Owned(buf), len)
         } else {
             (std::borrow::Cow::Borrowed(nbt_bytes), 0)
         };
 
+    if raw.len() > WORKER_STRUCTURE_NBT_LIMIT_BYTES {
+        return (
+            Err(format!(
+                "structure template exceeds {WORKER_STRUCTURE_NBT_LIMIT_BYTES}-byte limit"
+            )),
+            decompressed_bytes,
+        );
+    }
     let mut cursor = Cursor::new(raw.as_ref());
     let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
         pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
@@ -1912,7 +1918,7 @@ impl SyncWasmWorldgen {
         proto_chunk: &mut ProtoChunk,
         vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
-    ) {
+    ) -> bool {
         let buffer = HostWorldgenChunkBuffer {
             x: proto_chunk.x,
             z: proto_chunk.z,
@@ -1926,11 +1932,13 @@ impl SyncWasmWorldgen {
             vanilla_heights: rustc_hash::FxHashMap::default(),
         };
         // A broken worker shouldn't leave the chunk without this phase when vanilla can do it.
-        if self.run_with_target(phase, buffer)
-            && let Some(run_vanilla) = run_vanilla
-        {
+        if self.run_with_target(phase, buffer) {
+            let Some(run_vanilla) = run_vanilla else {
+                return false;
+            };
             run_vanilla(proto_chunk);
         }
+        true
     }
 
     fn invoke_features(
@@ -2005,17 +2013,18 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         .flatten()
     }
 
-    fn structure_surface(&self, x: i32, z: i32) -> Option<i32> {
-        self.query("structure_surface", WORKER_QUERY_FUEL_BUDGET, |worker| {
-            worker
-                .exports
-                .structure_surface
-                .as_ref()
-                .map(|surface| surface.call(&mut worker.store, (x, z)))
-                .transpose()
-        })
-        .flatten()
-        .and_then(|y| i32::try_from(y).ok())
+    fn structure_surface(&self, x: i32, z: i32) -> Result<Option<i32>, StructureQueryFailed> {
+        Ok(self
+            .query("structure_surface", WORKER_QUERY_FUEL_BUDGET, |worker| {
+                worker
+                    .exports
+                    .structure_surface
+                    .as_ref()
+                    .map(|surface| surface.call(&mut worker.store, (x, z)))
+                    .transpose()
+            })
+            .ok_or(StructureQueryFailed)?
+            .and_then(|y| i32::try_from(y).ok()))
     }
 
     fn structure_biome(
@@ -2023,25 +2032,26 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         x: i32,
         y: i32,
         z: i32,
-    ) -> Option<&'static pumpkin_data::chunk::Biome> {
-        self.query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
-            worker
-                .exports
-                .structure_biome
-                .as_ref()
-                .map(|biome| biome.call(&mut worker.store, (x, y, z)))
-                .transpose()
-        })
-        .flatten()
-        .and_then(|id| u8::try_from(id).ok())
-        .and_then(|id| {
-            pumpkin_data::biome::Biome::from_id(id).or_else(|| {
-                // No vanilla structure lists a plugin biome or the void, so this keeps them
-                // out instead of checking the vanilla biome there.
-                pumpkin_world::biome::custom::name(id)
-                    .map(|_| &pumpkin_data::biome::Biome::THE_VOID)
+    ) -> Result<Option<&'static pumpkin_data::chunk::Biome>, StructureQueryFailed> {
+        Ok(self
+            .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
+                worker
+                    .exports
+                    .structure_biome
+                    .as_ref()
+                    .map(|biome| biome.call(&mut worker.store, (x, y, z)))
+                    .transpose()
             })
-        })
+            .ok_or(StructureQueryFailed)?
+            .and_then(|id| u8::try_from(id).ok())
+            .and_then(|id| {
+                pumpkin_data::biome::Biome::from_id(id).or_else(|| {
+                    // No vanilla structure lists a plugin biome or the void, so this keeps them
+                    // out instead of checking the vanilla biome there.
+                    pumpkin_world::biome::custom::name(id)
+                        .map(|_| &pumpkin_data::biome::Biome::THE_VOID)
+                })
+            }))
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
@@ -2079,9 +2089,12 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         chunk: &mut ProtoChunk,
         vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
-    ) {
-        self.invoke_phase(WorldgenPhase::Noise, chunk, vanilla, run_vanilla);
+    ) -> bool {
+        if !self.invoke_phase(WorldgenPhase::Noise, chunk, vanilla, run_vanilla) {
+            return false;
+        }
         chunk.stage = StagedChunkEnum::Noise;
+        true
     }
 
     fn step_to_surface_with_vanilla(
@@ -2237,14 +2250,53 @@ mod tests {
         assert_eq!(chunk.get_block_state_raw(0, y, 0).as_u16(), stone());
 
         assert_eq!(worker.find_spawn_position(), Some(BlockPos::new(1, 2, 3)));
-        assert_eq!(worker.structure_surface(2, 5), Some(7));
-        assert_eq!(worker.structure_biome(0, -1, 0), None);
+        assert_eq!(worker.structure_surface(2, 5), Ok(Some(7)));
+        assert_eq!(worker.structure_biome(0, -1, 0), Ok(None));
         assert_eq!(
-            worker.structure_biome(0, 1, 0).map(|biome| biome.id),
+            worker
+                .structure_biome(0, 1, 0)
+                .ok()
+                .flatten()
+                .map(|biome| biome.id),
             Some(3)
         );
         assert!(!worker.disabled.load(Ordering::Relaxed));
         assert_eq!(worker.workers_created(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn initial_entity_uses_chunk_local_coordinates() -> wasmtime::Result<()> {
+        let guest = br#"(module
+            (import "pumpkin" "spawn_initial_entity"
+              (func $spawn (param i32 i32 f64 f64 f64 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "sheep")
+            (func (export "wg_generate_phase") (param i32)
+              (drop (call $spawn (i32.const 0) (i32.const 5) (f64.const 8.5) (f64.const 64)
+                (f64.const 8) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)))))"#;
+        let worker = Arc::new(SyncWasmWorldgen::with_engine(
+            Engine::new(&SyncWasmWorldgen::engine_config())?,
+            guest,
+            Dimension::OVERWORLD,
+            0,
+            Vec::new(),
+        )?);
+        let mut chunk = ProtoChunk::new(2, -1, &WorldGenerator::Custom(worker.clone()));
+        worker.step_to_noise(&mut chunk);
+        let entities = chunk.take_pending_structure_entities();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(
+            entities[0].get_list("Pos"),
+            Some(
+                [
+                    NbtTag::Double(40.5),
+                    NbtTag::Double(64.0),
+                    NbtTag::Double(-8.0)
+                ]
+                .as_slice()
+            )
+        );
         Ok(())
     }
 
@@ -2254,7 +2306,7 @@ mod tests {
         let mut chunk = chunk(&worker);
         worker.step_to_surface(&mut chunk);
         assert!(worker.disabled.load(Ordering::Relaxed));
-        assert_eq!(worker.structure_surface(2, 5), None);
+        assert_eq!(worker.structure_surface(2, 5), Err(StructureQueryFailed));
         Ok(())
     }
 
@@ -2304,6 +2356,16 @@ mod tests {
     }
 
     #[test]
+    fn failed_noise_without_fallback_keeps_the_previous_stage() -> wasmtime::Result<()> {
+        let worker = trapping_worker()?;
+        let mut chunk = chunk(&worker);
+        chunk.stage = StagedChunkEnum::StructureReferences;
+        assert!(!worker.step_to_noise_with_vanilla(&mut chunk, None, None));
+        assert_eq!(chunk.stage, StagedChunkEnum::StructureReferences);
+        Ok(())
+    }
+
+    #[test]
     fn trap_replays_vanilla_noise_from_a_clean_chunk() -> wasmtime::Result<()> {
         let worker = trapping_worker()?;
         let mut chunk = chunk(&worker);
@@ -2316,7 +2378,7 @@ mod tests {
             chunk.set_block_state(1, 64, 0, stone);
         };
 
-        worker.step_to_noise_with_vanilla(&mut chunk, None, Some(&vanilla));
+        assert!(worker.step_to_noise_with_vanilla(&mut chunk, None, Some(&vanilla)));
 
         assert_eq!(initial_block_seen.get(), stone.id);
         assert_eq!(chunk.get_block_state_raw(0, y, 0), stone.id);

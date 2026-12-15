@@ -223,7 +223,7 @@ impl HermitePoint {
         if self.derivative == 0.0 || x == self.x {
             self.value
         } else {
-            self.derivative * (x - self.x) + self.value
+            scaled_offset_term(self.derivative, x, self.x) + self.value
         }
     }
 }
@@ -353,6 +353,12 @@ impl CatmullRomSpline {
 
     #[must_use]
     pub fn sample(&self, x: f64) -> f64 {
+        // Two knots define a line even when its slope is too steep to represent.
+        if let [a, b] = self.inner.points.as_slice()
+            && a.derivative.is_infinite()
+        {
+            return remap(x, a.x, b.x, a.value, b.value);
+        }
         self.inner.sample(x)
     }
 }
@@ -479,6 +485,19 @@ mod tests {
         assert!((bias(0.37, 0.5) - 0.37).abs() < 1e-12);
         assert!((gain(0.37, 0.5) - 0.37).abs() < 1e-12);
         assert_eq!(gain(0.5, 0.8), 0.5);
+    }
+
+    #[test]
+    fn splines_avoid_overflow_in_intermediate_slopes_and_offsets() {
+        let end = f64::MIN_POSITIVE / 8.0;
+        let curve = CatmullRomSpline::new(vec![(0.0, 0.0), (end, 1.0)]);
+        assert_eq!(curve.sample(end / 2.0), 0.5);
+        let line = CubicHermiteSpline::new(vec![HermitePoint {
+            x: -f64::MAX,
+            value: 0.0,
+            derivative: 0.25,
+        }]);
+        assert_eq!(line.sample(f64::MAX), f64::MAX / 2.0);
     }
 
     #[test]

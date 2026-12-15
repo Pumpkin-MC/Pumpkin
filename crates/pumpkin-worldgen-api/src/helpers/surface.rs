@@ -500,7 +500,6 @@ impl SurfacePainter {
 
         // Sky exposure is checked per candidate column: the host scans one column per
         // `get_top_y_by_kind` call but all 256 for a full heightmap read.
-        let sky_exposed = |x, z, y| chunk.get_top_y_by_kind(x, z, HeightmapKind::WorldSurface) == y;
         let water_y = sea_level.saturating_sub(1);
         let can_freeze = water_y >= snow_y && water_y >= min_y && water_y <= max_y;
         let mut sea_section: Option<SectionWriter> = None;
@@ -510,16 +509,19 @@ impl SurfacePainter {
             for z in 0u8..16 {
                 let idx = (x as usize) * 16 + (z as usize);
                 let h = heights[idx];
-                if h >= snow_y && h >= water_y && h >= min_y && h < max_y {
-                    if sky_exposed(x, z, h) {
-                        entries.push(BlockEntry::new(x, h.saturating_add(1), z, snow_layer));
-                    }
-                } else if h < water_y && can_freeze {
+                let snow = h >= snow_y && h >= min_y && h < max_y;
+                let freeze = h < water_y && can_freeze;
+                if !snow && !freeze {
+                    continue;
+                }
+                let top = chunk.get_top_y_by_kind(x, z, HeightmapKind::WorldSurface);
+                if snow && top == h {
+                    entries.push(BlockEntry::new(x, h + 1, z, snow_layer));
+                } else if freeze && top == water_y {
                     let sec = sea_section.get_or_insert_with(|| {
                         SectionWriter::from_chunk(chunk, water_y.div_euclid(16))
                     });
-                    if sec.get(x, local_y(water_y), z) == water_state && sky_exposed(x, z, water_y)
-                    {
+                    if sec.get(x, local_y(water_y), z) == water_state {
                         entries.push(BlockEntry::new(x, water_y, z, ice_state));
                     }
                 }

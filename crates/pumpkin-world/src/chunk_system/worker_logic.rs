@@ -19,6 +19,10 @@ pub enum RecvChunk {
     IO(Chunk),
     MissingCustomBiome(Box<str>),
     Generation(Cache),
+    NoiseFailed(
+        Cache,
+        std::sync::Weak<crate::generation::generator::WorldGenerator>,
+    ),
     GenerationFailure {
         pos: ChunkPos,
         stage: StagedChunkEnum,
@@ -321,17 +325,16 @@ pub fn run_generation(
     };
     // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cache.advance(
-            stage,
-            &level.world_gen.load(),
-            portal_ref,
-            &level.lighting_config,
-        );
-        cache // Return cache on success
+        let generator = level.world_gen.load();
+        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
+            RecvChunk::Generation(cache)
+        } else {
+            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
+        }
     }));
 
     match result {
-        Ok(cache) => RecvChunk::Generation(cache),
+        Ok(result) => result,
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<&str>()
@@ -398,7 +401,8 @@ mod tests {
             dir.path().to_path_buf(),
             42,
             pumpkin_data::dimension::Dimension::OVERWORLD,
-        );
+        )
+        .expect("open test level");
         (level, dir)
     }
 

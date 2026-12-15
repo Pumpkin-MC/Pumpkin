@@ -107,6 +107,16 @@ int main(void) {
         pumpkin_paint_sections_with(expected, SECTIONS, MIN_SECTION, &heights, layer_at, &i);
         if (!compare("apply_layers_from_heightmap", i)) return 1;
     }
+    pumpkin_section_writer writer;
+    chunk[0].states[0] = 1u;
+    pumpkin_section_writer_load(&writer, MIN_SECTION);
+    pumpkin_section_writer_clear(&writer);
+    pumpkin_section_writer_flush(&writer, MIN_SECTION - 1);
+    if (!pumpkin_section_writer_flush_if_dirty(&writer, MIN_SECTION) || chunk[0].states[0] != 0u) {
+        fprintf(stderr, "section erase lost after an out-of-bounds flush\n");
+        return 1;
+    }
+
     int exp = 0;
     double mant = pumpkin_frexp(-3.0, &exp);
     if (mant != -0.75 || exp != 2) {

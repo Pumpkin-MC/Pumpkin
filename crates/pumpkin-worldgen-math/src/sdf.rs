@@ -62,6 +62,10 @@ impl Vec3 {
         float::hypot(float::hypot(self.x, self.y), self.z)
     }
 
+    const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+
     #[inline]
     #[must_use]
     pub const fn abs(self) -> Self {
@@ -154,28 +158,9 @@ fn segment_parameter(offset: Vec3, segment: Vec3) -> f64 {
 pub fn sd_capsule(p: Vec3, a: Vec3, b: Vec3, radius: f64) -> f64 {
     let pa = p - a;
     let ba = b - a;
-    if !(ba.x.is_finite() && ba.y.is_finite() && ba.z.is_finite())
-        && a.x.is_finite()
-        && a.y.is_finite()
-        && a.z.is_finite()
-        && b.x.is_finite()
-        && b.y.is_finite()
-        && b.z.is_finite()
-        && p.x.is_finite()
-        && p.y.is_finite()
-        && p.z.is_finite()
-    {
-        let a2 = a.scale(0.5);
-        let b2 = b.scale(0.5);
-        let p2 = p.scale(0.5);
-        let pa2 = p2 - a2;
-        let ba2 = b2 - a2;
-        let h = segment_parameter(pa2, ba2);
-        return if h == 1.0 {
-            2.0 * (p2 - b2).length() - radius
-        } else {
-            2.0 * (pa2 - ba2.scale(h)).length() - radius
-        };
+    if (!pa.is_finite() || !ba.is_finite()) && a.is_finite() && b.is_finite() && p.is_finite() {
+        // Subtract the radius at the same scale so the unsigned distance need not fit.
+        return 2.0 * sd_capsule(p.scale(0.5), a.scale(0.5), b.scale(0.5), radius * 0.5);
     }
     let h = segment_parameter(pa, ba);
     if h == 1.0 {
@@ -198,6 +183,12 @@ pub fn sd_cylinder(p: Vec3, radius: f64, half_height: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn sd_cone(p: Vec3, r_bottom: f64, r_top: f64, half_height: f64) -> f64 {
+    if (half_height.abs() > f64::MAX / 2.0 || !(half_height - p.y).is_finite())
+        && half_height.is_finite()
+        && p.y.is_finite()
+    {
+        return 2.0 * sd_cone(p.scale(0.5), r_bottom * 0.5, r_top * 0.5, half_height * 0.5);
+    }
     let qx = float::hypot(p.x, p.z);
     let qy = p.y;
     let k1x = r_top;
@@ -307,6 +298,17 @@ pub fn op_smooth_intersect(d1: f64, d2: f64, k: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_projections_preserve_representable_distances() {
+        let a = Vec3::new(-1e308, 0.0, 0.0);
+        let b = Vec3::new(-5e307, 0.0, 0.0);
+        assert_eq!(sd_capsule(Vec3::new(1e308, 0.0, 0.0), a, b, 1.0), 1.5e308);
+        let r = 1.3e308;
+        let d = sd_capsule(Vec3::new(0.0, r, r), a, a.scale(-1.0), r);
+        assert!((d / r - (core::f64::consts::SQRT_2 - 1.0)).abs() < 1e-15);
+        assert_eq!(sd_cone(Vec3::default(), 2.0, 1.0, 1e308), -1.5);
+    }
 
     #[test]
     fn sdf_primitives_and_booleans_match_analytic_properties() {

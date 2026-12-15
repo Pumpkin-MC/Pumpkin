@@ -146,14 +146,51 @@ pub struct LevelFolder {
     pub poi_folder: PathBuf,
 }
 
+impl LevelFolder {
+    pub fn open(root_folder: PathBuf, dimension: &Dimension) -> std::io::Result<Self> {
+        let dim_folder = Level::dimension_folder(&root_folder, dimension);
+        let region_folder = dim_folder.join("region");
+        let entities_folder = dim_folder.join("entities");
+        let poi_folder = dim_folder.join("poi");
+
+        std::fs::create_dir_all(&region_folder)?;
+        std::fs::create_dir_all(&entities_folder)?;
+        std::fs::create_dir_all(&poi_folder)?;
+
+        Ok(Self {
+            root_folder,
+            dim_folder,
+            region_folder,
+            entities_folder,
+            poi_folder,
+        })
+    }
+}
+
+struct FetchTicket<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl Drop for FetchTicket<'_> {
+    fn drop(&mut self) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.remove_force_ticket(self.pos);
+        loading.send_change();
+    }
+}
+
 impl Level {
-    #[must_use]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
-    ) -> Arc<Self> {
+    ) -> std::io::Result<Arc<Self>> {
         let settings = read_world_gen_settings(&root_folder);
         let generator = settings
             .as_ref()
@@ -163,16 +200,20 @@ impl Level {
     }
 
     /// Opens a level with the generator selected by the caller.
-    #[must_use]
     pub fn from_root_folder_with_generator(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
         generator: Option<&Generator>,
-    ) -> Arc<Self> {
+    ) -> std::io::Result<Arc<Self>> {
         let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
-        Self::from_root_folder_with_world_generator(level_config, root_folder, world_gen)
+        let folder = LevelFolder::open(root_folder, world_gen.dimension())?;
+        Ok(Self::from_folder_with_world_generator(
+            level_config,
+            folder,
+            world_gen,
+        ))
     }
 
     /// Resolves vanilla generation settings without opening or converting world storage.
@@ -257,33 +298,16 @@ impl Level {
         }
     }
 
-    /// Opens world storage and starts its chunk scheduler with the resolved generator.
+    /// Starts the chunk scheduler with the resolved generator and storage.
     #[must_use]
-    #[expect(clippy::too_many_lines)]
-    pub fn from_root_folder_with_world_generator(
+    pub fn from_folder_with_world_generator(
         level_config: &LevelConfig,
-        root_folder: PathBuf,
+        folder: LevelFolder,
         world_gen: Arc<WorldGenerator>,
     ) -> Arc<Self> {
-        let dimension = world_gen.dimension();
         let seed = Seed(world_gen.seed());
         crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
-        let dim_folder = Self::dimension_folder(&root_folder, dimension);
-        let region_folder = dim_folder.join("region");
-        let entities_folder = dim_folder.join("entities");
-        let poi_folder = dim_folder.join("poi");
-
-        let _ = std::fs::create_dir_all(&region_folder);
-        let _ = std::fs::create_dir_all(&entities_folder);
-        let _ = std::fs::create_dir_all(&poi_folder);
-
-        let level_folder = Arc::new(LevelFolder {
-            root_folder,
-            dim_folder,
-            region_folder,
-            entities_folder,
-            poi_folder,
-        });
+        let level_folder = Arc::new(folder);
 
         if let Some(cache) = world_gen.global_structure_cache() {
             cache.ensure_strongholds_generated();
@@ -853,18 +877,8 @@ impl Level {
             lock.send_change();
         };
 
-        let chunk = recv.await.ok();
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.remove_force_ticket(pos);
-            lock.send_change();
-        };
-
-        chunk
+        let _ticket = FetchTicket { level: self, pos };
+        recv.await.ok()
     }
 
     async fn load_single_entity_chunk(
@@ -1122,31 +1136,47 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
-        let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
-            let world_gen = self.world_gen.load();
-            world_gen
-                .with_structure_context(|ctx| {
-                    let references = crate::ProtoChunk::structure_references_in_chunk(
-                        ctx,
-                        chunk.x,
-                        chunk.z,
-                        chunk.section.min_y,
-                        (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                        |key| {
-                            !pumpkin_data::structures::Structure::get(&key)
-                                .spawn_overrides
-                                .is_empty()
-                        },
-                    );
-                    crate::chunk::ChunkStructureBounds::from_collectors(
-                        chunk.x,
-                        chunk.z,
-                        references.iter().map(|(k, col)| (*k, col.as_ref())),
-                    )
-                })
-                .unwrap_or_else(|| Box::new([]))
+        let world_gen = self.world_gen.load();
+        if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
+            && cached
+                .source
+                .as_ref()
+                .is_none_or(|source| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&world_gen)))
+        {
+            return Some(f(&cached.bounds));
+        }
+        let mut failed = false;
+        let bounds = world_gen
+            .with_structure_context(|ctx| {
+                let lookup = ctx.starts;
+                let references = crate::ProtoChunk::structure_references_in_chunk(
+                    ctx,
+                    chunk.x,
+                    chunk.z,
+                    chunk.section.min_y,
+                    (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
+                    |key| {
+                        !pumpkin_data::structures::Structure::get(&key)
+                            .spawn_overrides
+                            .is_empty()
+                    },
+                );
+                failed = lookup.failed();
+                crate::chunk::ChunkStructureBounds::from_collectors(
+                    chunk.x,
+                    chunk.z,
+                    references.iter().map(|(k, col)| (*k, col.as_ref())),
+                )
+            })
+            .unwrap_or_else(|| Box::new([]));
+        let cached = Arc::new(crate::chunk::StructureSpawnBounds {
+            source: Some(Arc::downgrade(&world_gen)),
+            bounds,
         });
-        Some(f(bounds))
+        if !failed {
+            chunk.structure_spawn_bounds.store(Some(cached.clone()));
+        }
+        Some(f(&cached.bounds))
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
@@ -1277,7 +1307,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let pos = Vector2::new(0, 0);
         level.spawn_entity_generation(pos);
         let chunk = level.get_entity_chunk(pos).await;
@@ -1294,7 +1325,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
@@ -1308,7 +1340,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let pos = Vector2::new(0, 0);
 
         level.spawn_entity_generation(pos);
@@ -1333,7 +1366,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let old_id = 243;
         let new_id = 244;
         let name = "pumpkin_test:late_pump_biome";
@@ -1380,7 +1414,7 @@ mod tests {
         let config = LevelConfig::default();
 
         let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
         assert_eq!(
             overworld_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("overworld")
@@ -1393,13 +1427,15 @@ mod tests {
                 .join("region")
         );
 
-        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        let nether_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
         assert_eq!(
             nether_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_nether")
         );
 
-        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        let end_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
         assert_eq!(
             end_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_end")
@@ -1418,13 +1454,15 @@ mod tests {
         std::fs::create_dir_all(root.join("DIM1").join("region")).unwrap();
 
         let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
         assert_eq!(overworld_level.level_folder.dim_folder, root);
 
-        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        let nether_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
         assert_eq!(nether_level.level_folder.dim_folder, root.join("DIM-1"));
 
-        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        let end_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
         assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
     }
 }

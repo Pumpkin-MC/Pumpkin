@@ -159,7 +159,7 @@ impl DynamicRegistryManager {
         &self,
         custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
         publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
-    ) {
+    ) -> Result<(), RegisterEntryError> {
         let mut reg_guard = self
             .registries
             .write()
@@ -167,7 +167,7 @@ impl DynamicRegistryManager {
         if self.sent_to_client.load(Ordering::SeqCst)
             || self.has_runtime_entries.load(Ordering::Relaxed)
         {
-            return;
+            return Ok(());
         }
 
         let mut order_guard = self
@@ -175,8 +175,8 @@ impl DynamicRegistryManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        (*reg_guard).clone_from(&self.base_registries);
-        (*order_guard).clone_from(&self.base_synced_order);
+        let mut merged_registries = self.base_registries.clone();
+        let mut order = self.base_synced_order.clone();
 
         for (raw_reg_id, custom_entries) in &custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
@@ -185,7 +185,7 @@ impl DynamicRegistryManager {
                 format!("minecraft:{raw_reg_id}")
             };
 
-            if let Some(existing) = reg_guard.get_mut(&reg_id) {
+            if let Some(existing) = merged_registries.get_mut(&reg_id) {
                 let merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
                     &existing.entries,
                     custom_entries,
@@ -201,12 +201,15 @@ impl DynamicRegistryManager {
                     .collect();
                 entries.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
                 let dyn_reg = DynamicRegistry::new(reg_id.clone(), entries);
-                reg_guard.insert(reg_id.clone(), dyn_reg);
-                order_guard.push(reg_id);
+                merged_registries.insert(reg_id.clone(), dyn_reg);
+                order.push(reg_id);
             }
         }
 
-        if let Some(biomes) = reg_guard.get("minecraft:worldgen/biome") {
+        if let Some(biomes) = merged_registries.get("minecraft:worldgen/biome") {
+            if biomes.len() > usize::from(u8::MAX) + 1 {
+                return Err(RegisterEntryError::RawIdLimit);
+            }
             pumpkin_world::biome::custom::replace(biomes.entries.iter().enumerate().filter_map(
                 |(index, entry)| {
                     let id = u8::try_from(index).ok()?;
@@ -216,7 +219,10 @@ impl DynamicRegistryManager {
                 },
             ));
         }
+        *reg_guard = merged_registries;
+        *order_guard = order;
         publish(custom_registries);
+        Ok(())
     }
 
     /// Registers or updates a single entry in a synced dynamic registry (e.g.
@@ -480,6 +486,33 @@ mod tests {
     }
 
     #[test]
+    fn oversized_biome_datapack_leaves_the_current_registry_intact() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let initial = manager.get_registry_entries(registry).len();
+        let entries = (initial..=256)
+            .map(|i| {
+                let entry_id = format!("test:biome_{i}");
+                (
+                    entry_id.clone(),
+                    RegistryEntryData {
+                        entry_id,
+                        data: None,
+                    },
+                )
+            })
+            .collect();
+        let mut published = false;
+        let result =
+            manager.apply_custom_registries(HashMap::from([(registry.into(), entries)]), |_| {
+                published = true;
+            });
+        assert_eq!(result, Err(RegisterEntryError::RawIdLimit));
+        assert!(!published);
+        assert_eq!(manager.get_registry_entries(registry).len(), initial);
+    }
+
+    #[test]
     fn runtime_registration_freezes_datapack_raw_ids() {
         let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
         let registry = "minecraft:worldgen/biome";
@@ -496,7 +529,10 @@ mod tests {
                 },
             )]),
         )]);
-        manager.apply_custom_registries(custom, |_| published = true);
+        assert_eq!(
+            manager.apply_custom_registries(custom, |_| published = true),
+            Ok(())
+        );
 
         assert!(!published);
         assert!(!manager.contains_entry(registry, "test:datapack"));
@@ -536,7 +572,7 @@ mod tests {
         );
         custom.insert("minecraft:painting_variant".to_string(), custom_paintings);
 
-        manager.apply_custom_registries(custom, |_| {});
+        assert_eq!(manager.apply_custom_registries(custom, |_| {}), Ok(()));
 
         let new_entries = manager.get_registry_entries("minecraft:painting_variant");
         assert_eq!(new_entries.len(), base_count + 1);
@@ -566,7 +602,7 @@ mod tests {
         );
         custom.insert("custom:spells".to_string(), custom_magic);
 
-        manager.apply_custom_registries(custom, |_| {});
+        assert_eq!(manager.apply_custom_registries(custom, |_| {}), Ok(()));
 
         let spell_id = manager.get_raw_id("custom:spells", "custom:fire_spell");
         assert_eq!(spell_id, Some(0));
