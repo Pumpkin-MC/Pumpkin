@@ -9,6 +9,9 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+wasi-preview2 = ["wasmtime-wasi/p2"]
+
 [dependencies]
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true

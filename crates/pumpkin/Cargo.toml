@@ -37,6 +37,7 @@ libc.workspace = true
 
 [features]
 console-subscriber = ["dep:console-subscriber"]
+wasi-preview2 = ["pumpkin-wasm-host/wasi-preview2"]
 
 [lints]
 workspace = true

@@ -36,6 +36,20 @@ Or grab a prebuilt binary from the [Download page](https://pumpkinmc.org/downloa
 
 Prebuilt Linux binaries require glibc. Alpine Linux uses musl, so the binaries do not run on a standard Alpine installation. On an Alpine host with Docker, use the [official Pumpkin container image](https://docs.pumpkinmc.org/#docker), which includes a glibc-based userspace.
 
+### WASI Preview 2 for plugins
+
+The default build supports WASI Preview 3. To run plugins that use Pumpkin's
+v0.2 WIT API and import WASI Preview 2, such as plugins built with the
+TypeScript SDK's QuickJS build tool, opt in when building the server:
+
+```sh
+cargo build --locked --release -p pumpkin --features wasi-preview2
+```
+
+The feature adds the standard WASI Preview 2 interfaces alongside Preview 3.
+Pumpkin's v0.2 plugin API is still required, and the existing WASI permissions
+apply to both versions.
+
 ## Goals
 
 - **Performance**: Leveraging multi-threading for maximum speed and efficiency.
