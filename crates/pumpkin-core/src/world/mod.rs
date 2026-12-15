@@ -4644,21 +4644,6 @@ impl World {
             .await;
         client.login_sent.store(true, Ordering::Relaxed);
 
-        // A rule change can land between reading the rule above and queuing the
-        // login packet, so send the current value once the client is in play.
-        let current_immediate_respawn = matches!(
-            self.get_game_rule(&GameRule::ImmediateRespawn),
-            GameRuleValue::Bool(true)
-        );
-        if immediate_respawn != current_immediate_respawn {
-            player
-                .send_client_packet(&CGameEvent::new(
-                    GameEvent::EnabledRespawnScreen,
-                    if current_immediate_respawn { 1.0 } else { 0.0 },
-                ))
-                .await;
-        }
-
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
         // so this must precede entity tracking and the first chunks.
@@ -5002,6 +4987,26 @@ impl World {
 
         // Sends initial scoreboard state
         server.initialize_scoreboard(player);
+
+        // The player is now in the server-wide list, so later rule changes reach
+        // them. Catch up on any change that happened while they were joining.
+        let mut sent = immediate_respawn;
+        loop {
+            let current = matches!(
+                self.get_game_rule(&GameRule::ImmediateRespawn),
+                GameRuleValue::Bool(true)
+            );
+            if sent == current {
+                break;
+            }
+            player
+                .send_client_packet(&CGameEvent::new(
+                    GameEvent::EnabledRespawnScreen,
+                    if current { 1.0 } else { 0.0 },
+                ))
+                .await;
+            sent = current;
+        }
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
