@@ -238,6 +238,26 @@ fn serialize_consume_effect(
     Ok(())
 }
 
+/// Components registered with only a persistent codec are sent as that codec's NBT
+/// (vanilla `ByteBufCodecs.fromCodecWithRegistries`).
+fn serialize_persistent_nbt(
+    value: &impl DataComponentImpl,
+    seq: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    seq.write_nbt(value.write_data())
+}
+
+fn deserialize_persistent_nbt<Impl>(
+    seq: &mut impl NetworkReadExt,
+    read_data: fn(&NbtTag) -> Option<Impl>,
+    name: &str,
+) -> Result<Impl, ReadingError> {
+    let tag = seq
+        .get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
+        .ok_or_else(|| ReadingError::Message(format!("Missing {name}")))?;
+    read_data(&tag).ok_or_else(|| ReadingError::Message(format!("Invalid {name}")))
+}
+
 pub(crate) trait DataComponentCodec<Impl: DataComponentImpl> {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError>;
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Impl, ReadingError>;
@@ -2517,12 +2537,12 @@ impl DataComponentCodec<Self> for DyeImpl {
 }
 
 impl DataComponentCodec<Self> for MapDecorationsImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        serialize_persistent_nbt(self, seq)
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self)
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        deserialize_persistent_nbt(seq, Self::read_data, "map_decorations")
     }
 }
 
@@ -2692,14 +2712,12 @@ impl DataComponentCodec<Self> for TrimImpl {
 }
 
 impl DataComponentCodec<Self> for DebugStickStateImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        serialize_persistent_nbt(self, seq)
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            properties: Vec::new(),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        deserialize_persistent_nbt(seq, Self::read_data, "debug_stick_state")
     }
 }
 
@@ -2914,14 +2932,12 @@ impl DataComponentCodec<Self> for ProvidesBannerPatternsImpl {
 }
 
 impl DataComponentCodec<Self> for RecipesImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        serialize_persistent_nbt(self, seq)
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            recipes: Cow::Borrowed(&[]),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        deserialize_persistent_nbt(seq, Self::read_data, "recipes")
     }
 }
 
@@ -3308,27 +3324,22 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
 }
 
 impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        serialize_persistent_nbt(self, seq)
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            predicate: pumpkin_nbt::compound::NbtCompound::new(),
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        deserialize_persistent_nbt(seq, Self::read_data, "lock")
     }
 }
 
 impl DataComponentCodec<Self> for ContainerLootImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        serialize_persistent_nbt(self, seq)
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            loot_table: String::new(),
-            seed: 0,
-        })
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        deserialize_persistent_nbt(seq, Self::read_data, "container_loot")
     }
 }
 
@@ -4192,5 +4203,71 @@ mod tests {
         banner_patterns.serialize(&mut banner_bytes).unwrap();
         // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
         assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
+    }
+
+    /// Components with only a persistent codec go on the wire as nameless NBT in vanilla.
+    #[test]
+    fn persistent_only_components_are_sent_as_nbt() {
+        fn bytes_of<T: DataComponentImpl + DataComponentCodec<T>>(component: &T) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            component.serialize(&mut bytes).unwrap();
+            bytes
+        }
+        fn decoded<T: DataComponentImpl + DataComponentCodec<T>>(bytes: &[u8]) -> T {
+            let mut slice = bytes;
+            let decoded = T::deserialize(&mut slice).unwrap();
+            assert!(slice.is_empty());
+            decoded
+        }
+
+        let recipes = RecipesImpl {
+            recipes: Cow::Owned(vec![Cow::Borrowed("minecraft:stick")]),
+        };
+        let mut expected = vec![9, 8, 0, 0, 0, 1, 0, 15]; // list of one string
+        expected.extend_from_slice(b"minecraft:stick");
+        assert_eq!(bytes_of(&recipes), expected);
+        assert_eq!(decoded::<RecipesImpl>(&expected), recipes);
+
+        let debug_stick = DebugStickStateImpl {
+            properties: vec![("minecraft:oak_stairs".to_string(), "facing".to_string())],
+        };
+        let mut expected = vec![10, 8, 0, 20]; // compound, string entry, 20 byte key
+        expected.extend_from_slice(b"minecraft:oak_stairs");
+        expected.extend_from_slice(&[0, 6]);
+        expected.extend_from_slice(b"facing");
+        expected.push(0);
+        assert_eq!(bytes_of(&debug_stick), expected);
+        assert_eq!(decoded::<DebugStickStateImpl>(&expected), debug_stick);
+
+        let mut marker = pumpkin_nbt::compound::NbtCompound::new();
+        marker.put_string("type", "minecraft:mansion".to_string());
+        marker.put_double("x", 128.0);
+        marker.put_double("z", -64.0);
+        marker.put_float("rotation", 0.0);
+        let mut decorations = pumpkin_nbt::compound::NbtCompound::new();
+        decorations.put_compound("+", marker);
+        assert_eq!(bytes_of(&MapDecorationsImpl), [10, 0]);
+        assert_eq!(decoded::<MapDecorationsImpl>(&[10, 0]), MapDecorationsImpl);
+        let map_decorations = MapDecorationsImpl {
+            decorations: Some(decorations),
+        };
+        let bytes = bytes_of(&map_decorations);
+        assert_eq!(bytes[0], 10);
+        assert_eq!(decoded::<MapDecorationsImpl>(&bytes), map_decorations);
+
+        let container_loot = ContainerLootImpl {
+            loot_table: "minecraft:chests/simple_dungeon".to_string(),
+            seed: 7,
+        };
+        let bytes = bytes_of(&container_loot);
+        assert_eq!(bytes[0], 10);
+        assert_eq!(decoded::<ContainerLootImpl>(&bytes), container_loot);
+
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_string("items", "minecraft:tripwire_hook".to_string());
+        let lock = LockImpl { predicate };
+        let bytes = bytes_of(&lock);
+        assert_eq!(bytes[0], 10);
+        assert_eq!(decoded::<LockImpl>(&bytes), lock);
     }
 }

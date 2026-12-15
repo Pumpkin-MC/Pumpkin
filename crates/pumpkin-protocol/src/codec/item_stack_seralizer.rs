@@ -1050,6 +1050,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn recipe_component_keeps_following_component_in_sync() {
+        use pumpkin_data::data_component_impl::RecipesImpl;
+
+        let recipes = RecipesImpl {
+            recipes: Cow::Owned(vec![Cow::Borrowed("minecraft:stick")]),
+        };
+        let stack = ItemStack::new_with_component(
+            1,
+            &Item::KNOWLEDGE_BOOK,
+            vec![
+                (DataComponent::Recipes, Some(recipes.clone().to_dyn())),
+                (
+                    DataComponent::RepairCost,
+                    Some(RepairCostImpl { cost: 3 }.to_dyn()),
+                ),
+            ],
+        );
+        for version in COMPONENT_VERSIONS {
+            let mut bytes = Vec::new();
+            ItemStackSerializer::from(stack.clone())
+                .write_with_version(&mut bytes, &version)
+                .unwrap();
+            let mut rest = bytes.as_slice();
+            let decoded = ItemStackSerializer::read_with_version(&mut rest, &version).unwrap();
+            assert!(rest.is_empty(), "{version}");
+            assert_eq!(
+                decoded.0.get_data_component::<RecipesImpl>(),
+                Some(&recipes),
+                "{version}"
+            );
+            assert_eq!(
+                decoded
+                    .0
+                    .get_data_component::<RepairCostImpl>()
+                    .unwrap()
+                    .cost,
+                3,
+                "{version}"
+            );
+        }
+    }
+
     /// The lowest byte value the component enum does not use. It moves as the
     /// generated enum grows, so no test may spell it out.
     fn unknown_component_id() -> i32 {
