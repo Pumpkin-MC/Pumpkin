@@ -506,6 +506,49 @@ async fn load_player_regions(
 }
 
 #[tokio::test]
+async fn chunk_updates_sum_region_counts_and_keep_unrouted_updates_together()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::regional_server;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let [a, b, c, d] = [0, 1, 256, 257].map(|x| Vector2::new(x, 0));
+    load_player_regions(&world, &[a, b, c, d]).await?;
+    let total = world
+        .run_counted_chunk_updates(
+            vec![a, c, b, d, a],
+            |pos| *pos,
+            move |_, chunks| {
+                if chunks == [a, b, a] {
+                    7
+                } else {
+                    assert_eq!(chunks, [c, d]);
+                    11
+                }
+            },
+        )
+        .await?;
+    assert_eq!(total, 18);
+
+    let updates = [a, Vector2::new(128, 0), c];
+    let total = world
+        .run_counted_chunk_updates(
+            updates.to_vec(),
+            |pos| *pos,
+            move |_, chunks| {
+                assert_eq!(chunks, updates);
+                9
+            },
+        )
+        .await?;
+    assert_eq!(total, 9);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn waiting_player_tick_follows_a_move_and_locks_the_mining_target()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
