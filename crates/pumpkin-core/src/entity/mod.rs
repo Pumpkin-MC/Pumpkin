@@ -2408,9 +2408,24 @@ impl Entity {
         if previous.uuid != current.uuid {
             previous.detach_region_member(self.region_member());
         }
-        current
-            .regions()
-            .move_member(self.region_member(), || self.chunk_pos.load());
+        self.update_region_membership(&current);
+    }
+
+    fn update_region_membership(&self, world: &World) {
+        // Bounds stores take a read lock from the transfer check through
+        // publication. A move must see the complete update or precede it.
+        let index = self
+            .bounding_box
+            .index
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if index.as_ptr() == Arc::as_ptr(&world.entity_index) {
+            world
+                .regions()
+                .move_member_with_bounds(self.region_member(), || {
+                    (self.chunk_pos.load(), Some(self.bounding_box.load()))
+                });
+        }
     }
 
     pub fn region_member(&self) -> pumpkin_world::region::RegionMember {
@@ -2849,9 +2864,7 @@ impl Entity {
                         get_section_cord(new_block_pos.x),
                         get_section_cord(new_block_pos.z),
                     ));
-                    world
-                        .regions()
-                        .move_member(self.region_member(), || self.chunk_pos.load());
+                    self.update_region_membership(&world);
                 }
             }
             if let Some(behavior) = &self.behavior {

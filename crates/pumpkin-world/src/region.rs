@@ -35,7 +35,7 @@
 
 use std::sync::{
     Arc, Mutex, RwLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -43,7 +43,7 @@ use pumpkin_scheduler::{
     RegionContext, RegionDomainId, RegionOwner, RegionRoute, RegionScheduler, SchedulerConfig,
     SchedulerError,
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) const REGION_CHUNKS: i32 = 32;
@@ -114,7 +114,98 @@ struct Changes {
     chunks: FxHashSet<ChunkPos>,
     members: FxHashMap<RegionMember, CellPos>,
     dirty_members: FxHashSet<RegionMember>,
-    moving: FxHashSet<RegionMember>,
+    moving: Transfers,
+}
+
+/// Transfers stay indexed by destination until their new regions take over.
+/// A body that extends beyond the neighboring cells must be considered by
+/// every query, even when the entity's position is outside the search area.
+#[derive(Default)]
+struct Transfers {
+    destinations: FxHashMap<CellPos, FxHashSet<RegionMember>>,
+    unbounded: FxHashSet<RegionMember>,
+}
+
+impl Transfers {
+    fn clear(&mut self) {
+        self.destinations.clear();
+        self.unbounded.clear();
+    }
+
+    fn remove(&mut self, member: RegionMember, cell: CellPos) {
+        self.unbounded.remove(&member);
+        if let Some(members) = self.destinations.get_mut(&cell) {
+            members.remove(&member);
+            if members.is_empty() {
+                self.destinations.remove(&cell);
+            }
+        }
+    }
+
+    fn check_bounds(&mut self, member: RegionMember, cell: CellPos, bounds: Option<&BoundingBox>) {
+        if self
+            .destinations
+            .get(&cell)
+            .is_some_and(|members| members.contains(&member))
+            && !bounds.is_some_and(|bounds| Self::near(cell, bounds))
+        {
+            self.remove(member, cell);
+            self.unbounded.insert(member);
+        }
+    }
+
+    fn near(cell: CellPos, bounds: &BoundingBox) -> bool {
+        let within = |x: f64, z: f64| {
+            if !x.is_finite() || !z.is_finite() {
+                return false;
+            }
+            let body = cell_at(Vector2::new(
+                (x.floor() as i32) >> 4,
+                (z.floor() as i32) >> 4,
+            ));
+            cell.x.abs_diff(body.x) <= 1 && cell.y.abs_diff(body.y) <= 1
+        };
+        within(bounds.min.x, bounds.min.z) && within(bounds.max.x, bounds.max.z)
+    }
+
+    fn in_area(
+        &self,
+        min: CellPos,
+        max: CellPos,
+        margin: i32,
+        mut visit: impl FnMut(RegionMember),
+    ) {
+        if self.destinations.is_empty() {
+            return;
+        }
+        let min = Vector2::new(min.x - margin, min.y - margin);
+        let max = Vector2::new(max.x + margin, max.y + margin);
+        let count = i64::from(max.x - min.x + 1) * i64::from(max.y - min.y + 1);
+        if count <= self.destinations.len() as i64 {
+            for x in min.x..=max.x {
+                for z in min.y..=max.y {
+                    if let Some(members) = self.destinations.get(&Vector2::new(x, z)) {
+                        members.iter().copied().for_each(&mut visit);
+                    }
+                }
+            }
+        } else {
+            for (cell, members) in &self.destinations {
+                if (min.x..=max.x).contains(&cell.x) && (min.y..=max.y).contains(&cell.y) {
+                    members.iter().copied().for_each(&mut visit);
+                }
+            }
+        }
+    }
+}
+
+impl RegionMember {
+    // A shared bit only causes an extra lookup. Clear bits after publication,
+    // when no transfer can still need a bounds update.
+    const fn bit(self) -> u64 {
+        let (Self::Player(id) | Self::Entity(id)) = self;
+        1 << (id & 63)
+    }
 }
 
 #[derive(Default)]
@@ -258,7 +349,7 @@ struct TopologyUpdate {
 #[derive(Default)]
 pub struct RegionDirectory {
     revision: AtomicU64,
-    moved_members: AtomicBool,
+    moved_members: AtomicU64,
     changes: Mutex<Changes>,
     maintenance: futures::lock::Mutex<Option<TopologyUpdate>>,
     directory: RwLock<Directory>,
@@ -580,33 +671,74 @@ impl RegionDirectory {
             return;
         }
         let cell = cell_at(position());
-        if changes.members.insert(member, cell) != Some(cell) {
+        let previous = changes.members.insert(member, cell);
+        if previous != Some(cell) {
             // A remove and re-add can move a member before the old cell is published.
-            changes.moving.insert(member);
-            self.moved_members.store(true, Ordering::Release);
+            if let Some(previous) = previous {
+                changes.moving.remove(member, previous);
+            }
+            changes.moving.unbounded.insert(member);
+            self.moved_members.fetch_or(member.bit(), Ordering::Release);
             changes.dirty_members.insert(member);
         }
     }
 
-    /// Updates an existing registration. Movement cannot register a removed entity again.
-    ///
-    /// The position callback must only read the member's current chunk.
+    /// Updates a registration when only the position is known.
+    /// Movement cannot register a removed entity again.
     pub fn move_member(&self, member: RegionMember, position: impl FnOnce() -> ChunkPos) {
+        self.move_member_with_bounds(member, || (position(), None));
+    }
+
+    /// Reads the position and bounds together under the membership lock.
+    /// Callers supplying bounds must serialize this snapshot with bounds
+    /// changes and call [`Self::update_member_bounds`] before each change.
+    pub fn move_member_with_bounds(
+        &self,
+        member: RegionMember,
+        position: impl FnOnce() -> (ChunkPos, Option<BoundingBox>),
+    ) {
         let mut changes = self
             .changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if changes.closed {
+        let Some(previous) = changes.members.get(&member).copied() else {
+            return;
+        };
+        let (chunk, bounds) = position();
+        let cell = cell_at(chunk);
+        if cell != previous {
+            changes.members.insert(member, cell);
+            changes.dirty_members.insert(member);
+            changes.moving.remove(member, previous);
+            if bounds.is_some_and(|bounds| Transfers::near(cell, &bounds)) {
+                changes
+                    .moving
+                    .destinations
+                    .entry(cell)
+                    .or_default()
+                    .insert(member);
+            } else {
+                changes.moving.unbounded.insert(member);
+            }
+            self.moved_members.fetch_or(member.bit(), Ordering::Release);
+        } else if self.moved_members.load(Ordering::Relaxed) & member.bit() != 0 {
+            // A second move can change the bounds without leaving the destination cell.
+            changes.moving.check_bounds(member, cell, bounds.as_ref());
+        }
+    }
+
+    /// A pose or size change can extend the body without changing its chunk.
+    /// Widen the search before the spatial index publishes the new bounds.
+    pub fn update_member_bounds(&self, member: RegionMember, bounds: &BoundingBox) {
+        if self.moved_members.load(Ordering::Acquire) & member.bit() == 0 {
             return;
         }
-        let cell = cell_at(position());
-        if let Some(previous) = changes.members.get_mut(&member)
-            && *previous != cell
-        {
-            *previous = cell;
-            changes.dirty_members.insert(member);
-            changes.moving.insert(member);
-            self.moved_members.store(true, Ordering::Release);
+        let mut changes = self
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cell) = changes.members.get(&member).copied() {
+            changes.moving.check_bounds(member, cell, Some(bounds));
         }
     }
 
@@ -615,7 +747,8 @@ impl RegionDirectory {
             .changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if changes.members.remove(&member).is_some() {
+        if let Some(cell) = changes.members.remove(&member) {
+            changes.moving.remove(member, cell);
             changes.dirty_members.insert(member);
         }
     }
@@ -675,6 +808,14 @@ impl RegionDirectory {
         directory.route_at(*directory.members.get(&member)?)
     }
 
+    fn pending_transfers(&self) -> Option<std::sync::MutexGuard<'_, Changes>> {
+        (self.moved_members.load(Ordering::Acquire) != 0).then(|| {
+            self.changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
     /// Checks whether the member's region covers all occupied cells in reach.
     ///
     /// A `false` result means the caller must check the full set of routes.
@@ -688,8 +829,18 @@ impl RegionDirectory {
         min: ChunkPos,
         max: ChunkPos,
     ) -> bool {
-        if self.moved_members.load(Ordering::Acquire) {
-            return false;
+        let min = cell_at(min);
+        let max = cell_at(max);
+        let changes = self.pending_transfers();
+        if let Some(changes) = changes.as_deref() {
+            if !changes.moving.unbounded.is_empty() {
+                return false;
+            }
+            let mut nearby = false;
+            changes.moving.in_area(min, max, 1, |_| nearby = true);
+            if nearby {
+                return false;
+            }
         }
         let directory = self
             .directory
@@ -698,8 +849,12 @@ impl RegionDirectory {
         let Some(&origin) = directory.members.get(&member) else {
             return false;
         };
-        let min = cell_at(min);
-        let max = cell_at(max);
+        if changes
+            .as_deref()
+            .is_some_and(|changes| changes.members.get(&member) != Some(&origin))
+        {
+            return false;
+        }
         // Occupied adjacent cells, including the diagonals, share an owner.
         let adjacent =
             |cell: CellPos| cell.x.abs_diff(origin.x) <= 1 && cell.y.abs_diff(origin.y) <= 1;
@@ -709,17 +864,13 @@ impl RegionDirectory {
     /// Lists the regions that may be needed for an inclusive rectangle of chunks.
     ///
     /// An entity's bounding box can extend outside the cell it moved into.
-    /// Until the directory applies pending transfers, the result also includes
-    /// their source regions, even if those regions lie outside the rectangle.
+    /// Include the source regions of nearby transfers until the new regions
+    /// take over. If the bounds are unknown, always include the source.
     #[must_use]
     pub fn routes_in_area(&self, min: ChunkPos, max: ChunkPos) -> Vec<RegionRoute> {
         let min = cell_at(min);
         let max = cell_at(max);
-        let changes = self.moved_members.load(Ordering::Acquire).then(|| {
-            self.changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
+        let changes = self.pending_transfers();
         let directory = self
             .directory
             .read()
@@ -750,7 +901,11 @@ impl RegionDirectory {
                 }
             }
         }
-        directory.include_moving_members(changes.as_deref(), &mut ids);
+        if let Some(changes) = changes.as_deref() {
+            let mut include = |member| directory.include_source(changes, member, &mut ids);
+            changes.moving.in_area(min, max, 1, &mut include);
+            changes.moving.unbounded.iter().copied().for_each(include);
+        }
         directory.routes_for_ids(ids)
     }
 
@@ -760,21 +915,34 @@ impl RegionDirectory {
         &self,
         chunks: impl IntoIterator<Item = ChunkPos>,
     ) -> Option<Vec<RegionRoute>> {
-        let changes = self.moved_members.load(Ordering::Acquire).then(|| {
-            self.changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
+        let changes = self.pending_transfers();
         let directory = self
             .directory
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids = FxHashSet::default();
+        let mut previous = None;
         for chunk in chunks {
-            ids.insert(directory.route_at(cell_at(chunk))?.id);
+            let cell = cell_at(chunk);
+            if previous == Some(cell) {
+                continue;
+            }
+            previous = Some(cell);
+            ids.insert(directory.route_at(cell)?.id);
+            if let Some(changes) = changes.as_deref() {
+                // Spawning can reach the next cell. A moving body can overlap
+                // that cell from one cell farther away.
+                changes.moving.in_area(cell, cell, 2, |member| {
+                    directory.include_source(changes, member, &mut ids);
+                });
+            }
         }
-        if !ids.is_empty() {
-            directory.include_moving_members(changes.as_deref(), &mut ids);
+        if !ids.is_empty()
+            && let Some(changes) = changes.as_deref()
+        {
+            for &member in &changes.moving.unbounded {
+                directory.include_source(changes, member, &mut ids);
+            }
         }
         Some(directory.routes_for_ids(ids))
     }
@@ -916,7 +1084,7 @@ impl RegionDirectory {
             }
             if changes.chunks.is_empty() && changes.dirty_members.is_empty() {
                 changes.moving.clear();
-                self.moved_members.store(false, Ordering::Release);
+                self.moved_members.store(0, Ordering::Release);
                 return Ok(());
             }
             let chunks: Vec<_> = changes.chunks.drain().collect();
@@ -960,7 +1128,7 @@ impl RegionDirectory {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if changes.dirty_members.is_empty() {
                 changes.moving.clear();
-                self.moved_members.store(false, Ordering::Release);
+                self.moved_members.store(0, Ordering::Release);
             }
             return Ok(());
         }
@@ -1093,7 +1261,7 @@ impl RegionDirectory {
         }
         if changes.dirty_members.is_empty() {
             changes.moving.clear();
-            self.moved_members.store(false, Ordering::Release);
+            self.moved_members.store(0, Ordering::Release);
         }
         Ok(())
     }
@@ -1121,6 +1289,8 @@ impl RegionDirectory {
         changes.chunks.clear();
         changes.members.clear();
         changes.dirty_members.clear();
+        changes.moving.clear();
+        self.moved_members.store(0, Ordering::Release);
         let owners = {
             let mut directory = self
                 .directory
@@ -1173,23 +1343,19 @@ impl Directory {
         }
     }
 
-    fn include_moving_members(
+    fn include_source(
         &self,
-        changes: Option<&Changes>,
+        changes: &Changes,
+        member: RegionMember,
         ids: &mut FxHashSet<RegionDomainId>,
     ) {
-        if let Some(changes) = changes {
-            for member in &changes.moving {
-                if let Some(cell) = changes.members.get(member)
-                    && let Some(previous) = self.members.get(member)
-                    && *previous != *cell
-                    && let Some(route) = self.route_at(*previous)
-                    && self.route_at(*cell) != Some(route)
-                {
-                    // Until handoff, even a body extending outside its new cell belongs to the source.
-                    ids.insert(route.id);
-                }
-            }
+        if let Some(cell) = changes.members.get(&member)
+            && let Some(previous) = self.members.get(&member)
+            && previous != cell
+            && let Some(route) = self.route_at(*previous)
+            && self.route_at(*cell) != Some(route)
+        {
+            ids.insert(route.id);
         }
     }
 

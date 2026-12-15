@@ -738,13 +738,13 @@ impl World {
 
         Self {
             uuid: Uuid::new_v4(),
+            entity_index: Arc::new(EntityIndex::new(level.regions().clone())),
             level,
             level_info,
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
-            entity_index: Arc::default(),
             entity_registration: std::sync::Mutex::new(()),
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),

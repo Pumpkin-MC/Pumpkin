@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_world::region::{RegionDirectory, RegionMember};
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -319,15 +320,24 @@ impl Drop for PendingUuidGuard<'_> {
     }
 }
 
-/// Live broad phase for the world's non-player entity queries.
-#[derive(Default)]
+/// Spatial index for the world's players and other entities.
 pub struct EntityIndex {
+    regions: Arc<RegionDirectory>,
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
     pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
+    pub fn new(regions: Arc<RegionDirectory>) -> Self {
+        Self {
+            regions,
+            inner: RwLock::default(),
+            players: RwLock::default(),
+            pending_uuids: Mutex::default(),
+        }
+    }
+
     /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
     pub fn try_claim_entity_uuid(
         &self,
@@ -492,6 +502,8 @@ impl EntityIndex {
     }
 
     pub fn set_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
+        self.regions
+            .update_member_bounds(RegionMember::Entity(entity_id), &area);
         let index = self
             .inner
             .read()
@@ -524,6 +536,8 @@ impl EntityIndex {
         bounds: &AtomicCell<BoundingBox>,
         area: BoundingBox,
     ) {
+        self.regions
+            .update_member_bounds(RegionMember::Player(entity_id), &area);
         let index = self
             .players
             .read()
