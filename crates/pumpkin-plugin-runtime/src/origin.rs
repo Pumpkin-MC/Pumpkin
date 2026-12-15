@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    thread::{self, ThreadId},
 };
 
 use pumpkin_scheduler::RegionContext;
@@ -28,7 +29,8 @@ pub enum TaskOrigin {
 #[derive(Default)]
 struct GroupContexts {
     groups: HashMap<TaskGroupId, TaskOrigin>,
-    active: Option<TaskGroupId>,
+    // A Store handle can be queried from other threads while Wasmtime polls a host import.
+    active: Option<(TaskGroupId, ThreadId)>,
 }
 
 #[derive(Default)]
@@ -54,7 +56,8 @@ impl InvocationOrigins {
             .contexts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        groups.active.map(|id| {
+        let (id, worker) = groups.active?;
+        (worker == thread::current().id()).then(|| {
             groups
                 .groups
                 .get(&id)
@@ -96,7 +99,7 @@ impl TaskGroupHook for InvocationOrigins {
             .contexts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active = Some(id);
+            .active = Some((id, thread::current().id()));
         Ok(())
     }
 
@@ -109,7 +112,7 @@ impl TaskGroupHook for InvocationOrigins {
             .contexts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if groups.active == Some(id) {
+        if groups.active.is_some_and(|(active, _)| active == id) {
             groups.active = None;
         }
         Ok(())
@@ -125,7 +128,7 @@ impl TaskGroupHook for InvocationOrigins {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         groups.groups.remove(&id);
-        if groups.active == Some(id) {
+        if groups.active.is_some_and(|(active, _)| active == id) {
             groups.active = None;
         }
         Ok(())

@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use pumpkin_scheduler::RegionContext;
+use pumpkin_scheduler::{RegionContext, RegionInvocationGuard};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use wasmtime::{
     Store,
@@ -164,6 +164,7 @@ where
 
 struct BlockingAccessorCall<F, R> {
     call: F,
+    origin: Option<InvocationContext>,
     result: std::sync::mpsc::SyncSender<wasmtime::Result<R>>,
 }
 
@@ -174,9 +175,22 @@ where
     R: Send + 'static,
 {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
+        let Self {
+            call,
+            result,
+            origin,
+        } = *self;
         Box::pin(async move {
-            let output = call(accessor).await;
+            let output = match origin {
+                Some(origin) => {
+                    RegionContext::scope_optional(
+                        origin.region,
+                        scope(origin.reentry, async move { call(accessor).await }),
+                    )
+                    .await
+                }
+                None => call(accessor).await,
+            };
             let _ = result.send(output);
             Ok(())
         })
@@ -265,6 +279,7 @@ struct GuestStoreCall<F, R> {
     reentry: Arc<ReentryState>,
     guest_call_failure: Arc<GuestCallFailure>,
     root_admission: Option<RootAdmissionGuard>,
+    region_guard: Option<RegionInvocationGuard>,
     region: Option<RegionContext>,
 }
 
@@ -303,6 +318,7 @@ where
             guest_call_failure,
             root_admission,
             region,
+            region_guard,
         } = self;
         let failure_for_scope = Arc::clone(&guest_call_failure);
         let active_region = region.clone();
@@ -315,6 +331,7 @@ where
         )
         .await;
         let guest_call_failure = guest_call_failure.message();
+        drop(region_guard);
         drop(root_admission);
         if let Some(message) = guest_call_failure {
             let output = match output {
@@ -428,11 +445,16 @@ where
         }
         let result = {
             let context = ReentryContext::current();
+            let region = RegionContext::current();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
-                let outcome = catch_unwind(AssertUnwindSafe(move || match context {
-                    Some(ctx) => sync_scope(ctx, call),
-                    None => call(),
+                // The native export waits for host imports on the Store thread. Carry the
+                // region identity here and let each import lock it while it runs.
+                let outcome = catch_unwind(AssertUnwindSafe(move || {
+                    RegionContext::with_optional(region, || match context {
+                        Some(ctx) => sync_scope(ctx, call),
+                        None => call(),
+                    })
                 }))
                 .unwrap_or_else(|payload| {
                     Err(wasmtime::Error::msg(format!(
@@ -544,10 +566,13 @@ impl ReentryState {
         if grouped.is_some() {
             return None;
         }
+        // A suspended guest can share the Store with unrelated callers. Only an
+        // explicit call chain or Wasmtime task group can grant region access.
         self.active_contexts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .last()
+            .filter(|(_, context)| context.region.is_none())
             .map(|(_, context)| context.clone())
     }
 
@@ -686,11 +711,19 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
+        let origin = ReentryContext::current().map(|reentry| InvocationContext {
+            reentry,
+            region: RegionContext::current(),
+        });
         self.shared
             .accessor_sender
-            .send(Box::new(BlockingAccessorCall { call, result }))
+            .send(Box::new(BlockingAccessorCall {
+                call,
+                origin,
+                result,
+            }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
-        receiver.recv().unwrap_or_else(|_| {
+        RegionContext::suspend_execution(|| receiver.recv()).unwrap_or_else(|_| {
             Err(self.terminal_error("Wasm plugin accessor operation did not complete"))
         })
     }
@@ -743,7 +776,8 @@ where
     T: Send + 'static,
 {
     /// Queues a guest call or uses the active host frame if this Store is already part of
-    /// the current call chain.
+    /// the current call chain. A call from a region must have a live reservation.
+    /// Once accepted, the call keeps that reservation until the guest returns.
     pub async fn call_guest<R, F>(&self, call: F) -> wasmtime::Result<R>
     where
         F: for<'a> FnOnce(GuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
@@ -792,6 +826,8 @@ where
             reentry: Arc::clone(&self.shared.reentry),
             guest_call_failure: Arc::clone(&self.shared.guest_call_failure),
             root_admission,
+            // The Store finishes accepted calls even if the caller drops its future.
+            region_guard: region.as_ref().map(RegionContext::retain).transpose()?,
             region,
         });
 

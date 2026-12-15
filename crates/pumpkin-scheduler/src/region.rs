@@ -4,11 +4,17 @@ use std::{
     marker::PhantomData,
     num::NonZeroUsize,
     rc::Rc,
-    sync::{Arc, Condvar, Mutex, OnceLock, Weak},
-    task::Poll,
+    sync::{Arc, Mutex, OnceLock, Weak, mpsc},
+    task::{Context, Poll, ready},
 };
 
-use futures::{FutureExt, channel::oneshot, future::Shared, lock::OwnedMutexGuard};
+use futures::{
+    FutureExt,
+    channel::oneshot,
+    future::Shared,
+    lock::{Mutex as AsyncMutex, OwnedMutexGuard},
+    task::{ArcWake, waker_ref},
+};
 
 use crate::{
     CpuExecutor, ExecutionDomain, GlobalScheduler, RegionDomainId, SchedulerConfig, SchedulerError,
@@ -194,7 +200,7 @@ struct RegionContextInner {
     task: Option<TaskContext>,
     parent: Option<RegionContext>,
     owners: Arc<[RegionContext]>,
-    execution: Arc<ExecutionGate>,
+    execution: Arc<AsyncMutex<()>>,
     depth: u8,
 }
 
@@ -204,42 +210,34 @@ thread_local! {
 }
 
 struct ExecutionStep {
-    execution: Arc<ExecutionGate>,
-    permit: RefCell<Option<ExecutionPermit>>,
+    execution: Arc<AsyncMutex<()>>,
+    permit: RefCell<Option<OwnedMutexGuard<()>>>,
 }
 
-/// Makes synchronous callbacks from the same operation take turns across workers.
-#[derive(Debug, Default)]
-struct ExecutionGate {
-    held: Mutex<bool>,
-    ready: Condvar,
-}
+/// A synchronous caller can wait for the same lock as an async callback.
+/// Only allocate a wakeup channel if another worker holds the lock.
+fn lock_execution(execution: &Arc<AsyncMutex<()>>) -> OwnedMutexGuard<()> {
+    struct Waiter(mpsc::SyncSender<()>);
 
-impl ExecutionGate {
-    fn acquire(self: &Arc<Self>) -> ExecutionPermit {
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut held = self
-            .ready
-            .wait_while(held, |held| *held)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *held = true;
-        ExecutionPermit(self.clone())
+    impl ArcWake for Waiter {
+        fn wake_by_ref(waiter: &Arc<Self>) {
+            let _ = waiter.0.try_send(());
+        }
     }
-}
 
-struct ExecutionPermit(Arc<ExecutionGate>);
-
-impl Drop for ExecutionPermit {
-    fn drop(&mut self) {
-        *self
-            .0
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
-        self.0.ready.notify_one();
+    if let Some(permit) = execution.try_lock_owned() {
+        return permit;
+    }
+    let (send, receive) = mpsc::sync_channel(1);
+    let waiter = Arc::new(Waiter(send));
+    let waker = waker_ref(&waiter);
+    let mut cx = Context::from_waker(&waker);
+    let mut lock = execution.clone().lock_owned();
+    loop {
+        if let Poll::Ready(permit) = lock.poll_unpin(&mut cx) {
+            return permit;
+        }
+        let _ = receive.recv();
     }
 }
 
@@ -255,7 +253,7 @@ struct ResumeExecution(Rc<ExecutionStep>);
 
 impl Drop for ResumeExecution {
     fn drop(&mut self) {
-        let permit = self.0.execution.acquire();
+        let permit = lock_execution(&self.0.execution);
         self.0.permit.replace(Some(permit));
     }
 }
@@ -424,17 +422,24 @@ impl RegionContext {
     /// This prevents related callbacks on different workers from mutating live state
     /// concurrently even though they share the same ownership reservation.
     pub fn execute<R>(&self, operation: impl FnOnce() -> R) -> R {
-        let nested = EXECUTION_STEP.with(|step| {
+        if self.is_executing() {
+            return self.with(operation);
+        }
+        self.execute_with(lock_execution(&self.inner.execution), operation)
+    }
+
+    fn is_executing(&self) -> bool {
+        EXECUTION_STEP.with(|step| {
             step.borrow()
                 .as_ref()
                 .is_some_and(|step| Arc::ptr_eq(&step.execution, &self.inner.execution))
-        });
-        if nested {
-            return self.with(operation);
-        }
+        })
+    }
+
+    fn execute_with<R>(&self, permit: OwnedMutexGuard<()>, operation: impl FnOnce() -> R) -> R {
         let step = Rc::new(ExecutionStep {
             execution: self.inner.execution.clone(),
-            permit: RefCell::new(Some(self.inner.execution.acquire())),
+            permit: RefCell::new(Some(permit)),
         });
         let _guard = ExecutionGuard(EXECUTION_STEP.with(|current| current.replace(Some(step))));
         self.with(operation)
@@ -469,12 +474,24 @@ impl RegionContext {
         Self::scope_optional(Some(self), future).await
     }
 
-    /// Applies the invocation context for each poll without leaving it on the worker.
+    /// Applies the invocation context for one poll at a time. A suspended callback
+    /// keeps its region reserved but lets other callbacks in the operation run.
+    // ASYNC: Yield the worker while another callback is using the region.
     pub async fn scope_optional<F: Future>(context: Option<Self>, future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
-        poll_fn(move |cx| match &context {
-            Some(context) => context.execute(|| future.as_mut().poll(cx)),
-            None => Self::with_optional(None, || future.as_mut().poll(cx)),
+        let mut waiting = None;
+        poll_fn(move |cx| {
+            let Some(context) = &context else {
+                return Self::with_optional(None, || future.as_mut().poll(cx));
+            };
+            if context.is_executing() {
+                waiting = None;
+                return context.with(|| future.as_mut().poll(cx));
+            }
+            let lock = waiting.get_or_insert_with(|| context.inner.execution.clone().lock_owned());
+            let permit = ready!(lock.poll_unpin(cx));
+            waiting = None;
+            context.execute_with(permit, || future.as_mut().poll(cx))
         })
         .await
     }
@@ -567,7 +584,7 @@ pub struct RegionOwner<S> {
     route: RegionRoute,
     state: Arc<Mutex<RegionState<S>>>,
     identity: Arc<()>,
-    operation_lock: Arc<futures::lock::Mutex<()>>,
+    operation_lock: Arc<AsyncMutex<()>>,
     stopped: Shared<oneshot::Receiver<()>>,
 }
 
@@ -640,7 +657,7 @@ impl<S: Send + 'static> RegionOwner<S> {
                 idle_waiters: Vec::new(),
             })),
             identity: Arc::new(()),
-            operation_lock: Arc::new(futures::lock::Mutex::new(())),
+            operation_lock: Arc::new(AsyncMutex::new(())),
             stopped: stopped.shared(),
         }
     }
@@ -793,8 +810,10 @@ impl<S: Send + 'static> RegionOwner<S> {
     {
         let operation = self.acquire_operation(route).await?;
         let context = operation.context.clone();
-        let future = context.execute(|| work(context.clone()));
-        context.scope(future).await
+        context
+            .clone()
+            .scope(async move { work(context).await })
+            .await
     }
 
     /// Waits for the region to become available, then runs synchronous work on a CPU worker.
@@ -841,8 +860,10 @@ impl<S: Send + 'static> RegionOwner<S> {
             .map(|operation| operation.context.clone())
             .collect();
         let context = RegionContext::group(&contexts).ok_or(SchedulerError::EmptyRegionGroup)?;
-        let result = context.execute(|| work(context.clone()));
-        context.scope(result).await
+        context
+            .clone()
+            .scope(async move { work(context).await })
+            .await
     }
 
     async fn acquire_owners(
@@ -1253,14 +1274,17 @@ impl<S: Send + 'static> RegionScheduler<S> {
                 session.context.set_parent(origin)?;
                 Arc::make_mut(&mut session.context.inner).task = Some(task);
                 let context = session.context();
-                let future = context.execute(|| work(context.clone()));
-                context.scope(future).await
+                context
+                    .clone()
+                    .scope(async move { work(context).await })
+                    .await
             })
             .with_retained_bytes(retained_bytes),
         )
     }
 
     /// Schedules a callback on a live operation without acquiring another root reservation.
+    /// Returns `ForeignContext` if the caller is running an unrelated operation.
     pub fn submit_callback<T, F, Fut>(
         &self,
         context: &RegionContext,
@@ -1278,16 +1302,25 @@ impl<S: Send + 'static> RegionScheduler<S> {
             .task
             .as_ref()
             .ok_or(SchedulerError::ForeignContext)?;
+        let parent = RegionContext::current().unwrap_or_else(|| context.clone());
+        // A different operation has its own lock and could run alongside this callback.
+        if !Arc::ptr_eq(&parent.inner.execution, &context.inner.execution) {
+            return Err(SchedulerError::ForeignContext);
+        }
         let mut callback = context.clone();
-        callback.set_parent(RegionContext::current().or_else(|| Some(context.clone())))?;
+        callback.set_parent(Some(parent))?;
         let context = callback;
         let owner = self.owner.clone();
         self.submit(
             self.route,
             TaskRequest::child(task, move |_| async move {
-                owner.validate_context(&context)?;
-                let future = context.execute(|| work(context.clone()));
-                context.scope(future).await
+                context
+                    .clone()
+                    .scope(async move {
+                        owner.validate_context(&context)?;
+                        work(context).await
+                    })
+                    .await
             })
             .with_retained_bytes(retained_bytes),
         )

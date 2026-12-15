@@ -1216,23 +1216,14 @@ mod tests {
                 .unwrap();
             assert_eq!(session.step(None, |state, _| *state).unwrap(), 3);
             drop(session);
-            let callback_owner = owner.clone();
-            context
-                .scope(driver.call_guest(move |_| {
-                    Box::pin(async move {
-                        assert!(matches!(
-                            callback_owner.step_in(
-                                &RegionContext::current().unwrap(),
-                                None,
-                                |_, _| ()
-                            ),
-                            Err(pumpkin_scheduler::SchedulerError::InactiveRegionContext)
-                        ));
-                        Ok(())
-                    })
-                }))
+            let error = context
+                .scope(driver.call_guest::<(), _>(|_| panic!("expired region ran a guest call")))
                 .await
-                .unwrap();
+                .unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<pumpkin_scheduler::SchedulerError>(),
+                Some(pumpkin_scheduler::SchedulerError::InactiveRegionContext)
+            ));
             driver
                 .shutdown(|_| Box::pin(async { Ok(()) }))
                 .await
@@ -1270,6 +1261,9 @@ mod tests {
                         let barrier = barrier.clone();
                         let owner = owner.clone();
                         Box::pin(async move {
+                            std::thread::scope(|threads| {
+                                threads.spawn(|| assert!(driver.active_region_context().is_none()));
+                            });
                             barrier.wait().await;
                             driver
                                 .in_active_context(async {
@@ -1493,5 +1487,111 @@ mod tests {
         })
         .await
         .expect("independent region origins timed out");
+    }
+
+    #[tokio::test]
+    async fn accepted_guest_keeps_its_region_when_the_caller_is_cancelled() {
+        use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+        use tokio::sync::oneshot;
+
+        timeout(Duration::from_secs(5), async {
+            let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+            let owner = RegionOwner::new(
+                RegionRoute {
+                    id: RegionDomainId::new(9202),
+                    generation: 1,
+                },
+                0,
+            );
+            let session = owner.begin(owner.route()).await.unwrap();
+            let (started, running) = oneshot::channel();
+            let (release, resume) = oneshot::channel();
+            let callback = owner.clone();
+            let mut call = Box::pin(session.context().scope(driver.call_guest(move |_| {
+                Box::pin(async move {
+                    started.send(()).unwrap();
+                    resume.await.unwrap();
+                    let context = RegionContext::current().unwrap();
+                    callback.step_in(&context, None, |state, _| *state += 1)?;
+                    Ok(())
+                })
+            })));
+            tokio::select! {
+                result = &mut call => panic!("guest finished before release: {result:?}"),
+                ready = running => ready.unwrap(),
+            }
+            // The Store is busy, but this task is outside the guest's call chain.
+            assert!(driver.active_region_context().is_none());
+            drop(call);
+            drop(session);
+            let mut next = std::pin::pin!(owner.begin(owner.route()));
+            assert!(futures::poll!(&mut next).is_pending());
+            release.send(()).unwrap();
+            let session = next.await.unwrap();
+            assert_eq!(session.step(None, |state, _| *state).unwrap(), 1);
+            driver
+                .shutdown(|_| Box::pin(async { Ok(()) }))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("guest did not release its region");
+    }
+
+    #[tokio::test]
+    async fn concurrent_native_imports_keep_the_callers_region() {
+        use pumpkin_scheduler::{RegionContext, RegionDomainId, RegionOwner, RegionRoute};
+
+        timeout(Duration::from_secs(5), async {
+            let driver = TestStore::with_policy(test_store(), ReentryPolicy::concurrent()).await;
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let calls = (1..=2).map(|id| {
+                let driver = driver.clone();
+                let barrier = barrier.clone();
+                async move {
+                    let route = RegionRoute {
+                        id: RegionDomainId::new(id),
+                        generation: 1,
+                    };
+                    let owner = RegionOwner::new(route, ());
+                    let session = owner.begin(route).await.unwrap();
+                    let handle = driver.handle();
+                    let observed = session
+                        .context()
+                        .scope(driver.call_guest(move |mut guest| {
+                            Box::pin(async move {
+                                guest
+                                    .call_native_concurrent(move || {
+                                        let host = handle.clone();
+                                        handle.run_with_accessor_blocking(move |_| {
+                                            Box::pin(async move {
+                                                barrier.wait().await;
+                                                let active = host
+                                                    .in_active_context(async {
+                                                        RegionContext::current()
+                                                            .map(|context| context.route())
+                                                    })
+                                                    .await?;
+                                                barrier.wait().await;
+                                                Ok(active)
+                                            })
+                                        })
+                                    })
+                                    .await
+                            })
+                        }))
+                        .await
+                        .unwrap();
+                    assert_eq!(observed, Some(route));
+                }
+            });
+            futures::future::join_all(calls).await;
+            driver
+                .shutdown(|_| Box::pin(async { Ok(()) }))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("native calls did not complete");
     }
 }

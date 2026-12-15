@@ -1031,3 +1031,77 @@ async fn cancelling_group_admission_releases_partial_reservations() {
         .unwrap();
     drop(held);
 }
+
+#[tokio::test]
+async fn waiting_callback_yields_the_worker_and_wakes_when_execution_resumes() {
+    use pumpkin_scheduler::RegionContext;
+    let owner = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(9140),
+            generation: 1,
+        },
+        (),
+    );
+    let session = owner.begin(owner.route()).await.unwrap();
+    let context = session.context();
+    let (started, running) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let blocking = context.clone();
+    let thread = std::thread::spawn(move || {
+        blocking.execute(|| {
+            started.send(()).unwrap();
+            // Keep a broken implementation from hanging the test runner.
+            let _ = resume.recv_timeout(Duration::from_secs(3));
+        });
+    });
+    running.await.unwrap();
+
+    let mut cancelled = Box::pin(
+        context
+            .clone()
+            .scope(async { panic!("cancelled callback ran") }),
+    );
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    let route = owner.route();
+    let mut callback = std::pin::pin!(context.scope(async {
+        assert_eq!(RegionContext::current().unwrap().route(), route);
+        owner
+            .run(route, |child| async move { Ok(child.route()) })
+            .await
+    }));
+    assert!(futures::poll!(&mut callback).is_pending());
+    assert!(RegionContext::current().is_none());
+    drop(cancelled);
+    release.send(()).unwrap();
+    let completed = tokio::time::timeout(Duration::from_secs(3), callback)
+        .await
+        .unwrap();
+    assert_eq!(completed.unwrap(), route);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_operation_cannot_adopt_another_regions_callback() {
+    let region = start(1, 1, 0, 4, 8192);
+    let other = RegionOwner::new(
+        RegionRoute {
+            id: RegionDomainId::new(2),
+            generation: 1,
+        },
+        (),
+    );
+    let session = other.begin(other.route()).await.unwrap();
+    let target = region.clone();
+    region
+        .submit_owned(region.route(), 0, move |context| async move {
+            let submitted = session
+                .context()
+                .execute(|| target.submit_callback(&context, 0, |_| async { Ok(()) }));
+            assert!(matches!(submitted, Err(SchedulerError::ForeignContext)));
+            Ok(())
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    region.stop();
+}
