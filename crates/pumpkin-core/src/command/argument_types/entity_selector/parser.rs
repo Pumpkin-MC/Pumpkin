@@ -637,6 +637,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_entity_type_tag() {
+        assert!(parse("@e[type=#minecraft:skeletons]"));
+        assert!(parse("@e[type=#skeletons]"));
+        // Datapack tags are only known at runtime, so any valid id parses.
+        assert!(parse("@e[type=#repro:test,limit=1]"));
+        assert!(parse("@e[type=!#repro:test]"));
+        assert!(parse("@e[type=!#repro:test,type=!#repro:other]"));
+        assert!(parse("@e[type=#repro:test,type=minecraft:pig]"));
+        assert!(!parse("@e[type=!#repro:test,type=#repro:other]"));
+        assert!(!parse("@e[type=#bad/namespace:test]"));
+    }
+
+    #[test]
     fn parse_predicate_option() {
         assert!(parse("@e[predicate=minecraft:tool/can_shear]"));
         assert!(parse("@e[predicate=!minecraft:tool/can_shear]"));
