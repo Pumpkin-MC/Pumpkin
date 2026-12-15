@@ -155,8 +155,8 @@ fn coordinates_to_owned_arg(
                 f64::from(pos.0.z),
             )))
         }
-        JavaClientArgumentType::Vec3 => Some(OwnedArg::Pos3D(coords.resolve(source))),
-        JavaClientArgumentType::Vec2 => {
+        JavaClientArgumentType::Vec3 { .. } => Some(OwnedArg::Pos3D(coords.resolve(source))),
+        JavaClientArgumentType::Vec2 { .. } => {
             let resolved: Vector3<f64> = coords.resolve(source);
             Some(OwnedArg::Pos2D(Vector2::new(resolved.x, resolved.z)))
         }

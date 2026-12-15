@@ -87,7 +87,7 @@ fn set_size(
             );
         }
 
-        let speed = (time_in_ticks > 0).then(|| time_in_ticks * 50); // ticks to milliseconds
+        let speed = (time_in_ticks > 0).then_some(time_in_ticks);
 
         border.set_diameter(&world, distance, speed);
         (current, (distance - current) as i32)

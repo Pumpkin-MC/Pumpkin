@@ -1,9 +1,16 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
-use pumpkin_data::data_component_impl::{CustomNameImpl, EquipmentSlot};
+use pumpkin_data::banner_pattern::BannerPattern;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{
+    BannerPatternLayer, BannerPatternsImpl, EquipmentSlot, ItemNameImpl, Rarity, RarityImpl,
+    TooltipDisplayImpl,
+};
+use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -12,7 +19,6 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 use crate::entity::EntityBase;
@@ -51,31 +57,60 @@ pub const fn flee_creaking(priority: u8, walk_speed: f64, sprint_speed: f64) -> 
 
 #[must_use]
 pub fn create_ominous_banner() -> ItemStack {
-    use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::DataComponentImpl;
     let mut stack = ItemStack::new(1, &Item::WHITE_BANNER);
-    stack.patch.push((
-        DataComponent::CustomName,
-        Some(
-            CustomNameImpl {
-                name: TextComponent::translate("block.minecraft.ominous_banner", []),
-            }
-            .to_dyn(),
-        ),
-    ));
+    stack.set_data_component(BannerPatternsImpl {
+        layers: vec![
+            BannerPatternLayer {
+                pattern: BannerPattern::Rhombus.asset_id().to_string(),
+                color: DyeColor::Cyan,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::StripeBottom.asset_id().to_string(),
+                color: DyeColor::LightGray,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::StripeCenter.asset_id().to_string(),
+                color: DyeColor::Gray,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::Border.asset_id().to_string(),
+                color: DyeColor::LightGray,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::StripeMiddle.asset_id().to_string(),
+                color: DyeColor::Black,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::HalfHorizontal.asset_id().to_string(),
+                color: DyeColor::LightGray,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::Circle.asset_id().to_string(),
+                color: DyeColor::LightGray,
+            },
+            BannerPatternLayer {
+                pattern: BannerPattern::Border.asset_id().to_string(),
+                color: DyeColor::Black,
+            },
+        ],
+    });
+    stack.set_data_component(TooltipDisplayImpl {
+        split_lines: true,
+        hide_tooltip: false,
+        hidden_components: Cow::Borrowed(&[DataComponent::BannerPatterns]),
+    });
+    stack.set_data_component(ItemNameImpl {
+        name: Cow::Borrowed("block.minecraft.ominous_banner"),
+    });
+    stack.set_data_component(RarityImpl {
+        rarity: Rarity::Uncommon,
+    });
     stack
 }
 
 #[must_use]
 pub fn is_ominous_banner(stack: &ItemStack) -> bool {
-    // The custom name is saved as plain text, so compare text rather than whole components.
-    let name = |stack: &ItemStack| {
-        stack
-            .get_data_component::<CustomNameImpl>()
-            .map(|custom| custom.name.clone().get_text())
-    };
-    let banner = create_ominous_banner();
-    stack.item.id == banner.item.id && stack.item_count == 1 && name(stack) == name(&banner)
+    stack.are_equal(&create_ominous_banner())
 }
 
 /// Vanilla `Raider.ALLOWED_ITEMS`.

@@ -22,6 +22,7 @@ use crate::{
     generation::section_coords,
     level::LevelFolder,
     tick::{ScheduledTick, TickPriority, scheduler::ChunkTickScheduler},
+    world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -344,6 +345,16 @@ fn read_pump_light(
     }
 }
 
+fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
+    if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
+        .contains(&data_version)
+    {
+        Ok(())
+    } else {
+        Err(ChunkParsingError::UnsupportedDataVersion(data_version))
+    }
+}
+
 impl ChunkData {
     #[allow(clippy::too_many_lines)]
     pub fn internal_from_bytes(
@@ -369,6 +380,11 @@ impl ChunkData {
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
         let root_tag = nbt.root_tag;
+
+        let data_version = root_tag.get_int("DataVersion").ok_or_else(|| {
+            ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
+        })?;
+        check_chunk_data_version(data_version)?;
 
         let x_pos = root_tag.get_int("xPos").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing xPos".to_string())
@@ -588,6 +604,7 @@ impl ChunkData {
         let status = match status_str {
             "minecraft:structure_starts" => ChunkStatus::StructureStarts,
             "minecraft:structure_references" => ChunkStatus::StructureReferences,
+            "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
             "minecraft:biomes" => ChunkStatus::Biomes,
             "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
                 ChunkStatus::Terrain
@@ -698,6 +715,7 @@ impl ChunkData {
             ChunkStatus::Empty => "minecraft:empty",
             ChunkStatus::StructureStarts => "minecraft:structure_starts",
             ChunkStatus::StructureReferences => "minecraft:structure_references",
+            ChunkStatus::NoiseBiomes => "minecraft:noise_biomes",
             ChunkStatus::Biomes => "minecraft:biomes",
             ChunkStatus::Terrain => "minecraft:terrain",
             ChunkStatus::Features => "minecraft:features",
@@ -945,6 +963,8 @@ impl ChunkData {
             ChunkStatus::Light => 7,
             ChunkStatus::Spawn => 8,
             ChunkStatus::Full => 9,
+            // Appended so existing files keep their ids.
+            ChunkStatus::NoiseBiomes => 10,
         };
 
         let mut out = Vec::with_capacity(16 * 1024);
@@ -1061,7 +1081,8 @@ impl ChunkData {
             )));
         }
 
-        let _data_version = buf.get_i32();
+        let data_version = buf.get_i32();
+        check_chunk_data_version(data_version)?;
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
@@ -1080,6 +1101,7 @@ impl ChunkData {
             1 => ChunkStatus::StructureStarts,
             2 => ChunkStatus::StructureReferences,
             3 => ChunkStatus::Biomes,
+            10 => ChunkStatus::NoiseBiomes,
             4 => ChunkStatus::Terrain,
             5 => ChunkStatus::Features,
             6 => ChunkStatus::InitializeLight,
@@ -1467,6 +1489,11 @@ impl ChunkEntityData {
         }
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
+        let data_version = nbt.get_int("DataVersion").ok_or_else(|| {
+            ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
+        })?;
+        check_chunk_data_version(data_version)?;
+
         let pos_array = match (nbt.get_int("Position-X"), nbt.get_int("Position-Z")) {
             (Some(x), Some(z)) => [x, z],
             _ => {
@@ -1703,7 +1730,7 @@ mod tests {
 
     fn test_chunk(sections: Vec<NbtCompound>) -> pumpkin_nbt::Nbt {
         let mut root = NbtCompound::new();
-        root.put_int("DataVersion", 5023);
+        root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put_int("xPos", 0);
         root.put_int("zPos", 0);
         root.put_string("Status", "minecraft:full".to_string());
@@ -2121,5 +2148,47 @@ mod tests {
             reloaded.root_tag.get_int("DataVersion"),
             Some(WORLD_DATA_VERSION)
         );
+    }
+
+    #[test]
+    fn chunk_rejects_older_data_version() {
+        use crate::chunk::{ChunkData, ChunkEntityData};
+        use pumpkin_util::math::vector2::Vector2;
+
+        let mut old_anvil = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        old_anvil
+            .root_tag
+            .put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        assert!(matches!(
+            ChunkData::from_bytes(&old_anvil.write(), Vector2::new(0, 0)),
+            Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+            ))
+        ));
+
+        let valid = ChunkData::from_bytes(
+            &test_chunk(vec![test_section(-4, "minecraft:stone", true)]).write(),
+            Vector2::new(0, 0),
+        )
+        .expect("current version chunk parses");
+        let mut pump_bytes = valid.to_pump_bytes().expect("pump serializes").to_vec();
+        pump_bytes[5..9].copy_from_slice(&(WORLD_DATA_VERSION - 1).to_be_bytes());
+        assert!(matches!(
+            ChunkData::from_bytes(&pump_bytes.into(), Vector2::new(0, 0)),
+            Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+            ))
+        ));
+
+        let mut old_entity = NbtCompound::new();
+        old_entity.put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        old_entity.put("Position", NbtTag::IntArray(vec![0, 0]));
+        let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity).write();
+        assert!(matches!(
+            ChunkEntityData::from_bytes(&old_entity_bytes, Vector2::new(0, 0)),
+            Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnsupportedDataVersion(_)
+            ))
+        ));
     }
 }

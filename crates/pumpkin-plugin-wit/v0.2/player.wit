@@ -472,6 +472,7 @@ interface player {
         v-26-1,
         v-26-2,
         v-26-3,
+        v-26-4,
         unknown,
     }
 

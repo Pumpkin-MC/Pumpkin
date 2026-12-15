@@ -79,6 +79,8 @@ pub enum JavaMinecraftVersion {
     V_26_2,
     /// 26.3: Wilderness Bound
     V_26_3,
+    /// 26.4
+    V_26_4,
 }
 
 impl JavaMinecraftVersion {
@@ -140,6 +142,7 @@ impl JavaMinecraftVersion {
             Self::V_26_1 => format_ident!("v26_1"),
             Self::V_26_2 => format_ident!("v26_2"),
             Self::V_26_3 => format_ident!("v26_3"),
+            Self::V_26_4 => format_ident!("v26_4"),
         }
     }
 }
@@ -200,6 +203,7 @@ impl ToTokens for JavaMinecraftVersion {
             Self::V_26_1 => quote! { pumpkin_util::version::JavaMinecraftVersion::V_26_1 },
             Self::V_26_2 => quote! { pumpkin_util::version::JavaMinecraftVersion::V_26_2 },
             Self::V_26_3 => quote! { pumpkin_util::version::JavaMinecraftVersion::V_26_3 },
+            Self::V_26_4 => quote! { pumpkin_util::version::JavaMinecraftVersion::V_26_4 },
         });
     }
 }

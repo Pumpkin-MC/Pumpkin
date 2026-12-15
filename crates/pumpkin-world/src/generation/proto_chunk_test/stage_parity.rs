@@ -172,10 +172,9 @@ impl crate::world::WorldPortalExt for TestBlockRegistry {
             return block_below.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SUPPORTS_NETHER_WART);
         }
         if block == &Block::BROWN_MUSHROOM || block == &Block::RED_MUSHROOM {
-            let below_state = block_accessor.get_block_state(&block_pos.down());
-            return block_below.has_tag(
-                &pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
-            ) || below_state.is_solid_render();
+            return block_accessor
+                .get_block_state(&block_pos.down())
+                .is_center_solid(pumpkin_data::BlockDirection::Up);
         }
         if block == &Block::SMALL_DRIPLEAF {
             if block_below.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SUPPORTS_SMALL_DRIPLEAF) {
@@ -325,10 +324,10 @@ pub(crate) struct TestGridCache {
 
 impl crate::generation::height_limit::HeightLimitView for TestGridCache {
     fn height(&self) -> u16 {
-        384
+        self.chunks[&self.center_pos].height()
     }
     fn bottom_y(&self) -> i8 {
-        -64
+        self.chunks[&self.center_pos].bottom_y()
     }
 }
 
@@ -687,6 +686,10 @@ fn verify_stage_parity(seed: u64, stage_dumps: &[ChunkStageDump]) {
         if let Some(expected) = chunk_dump.stages.get("minecraft:carvers") {
             let (actual_hash, actual_sections) = compute_chunk_stage_hashes(center);
             assert_stage_hashes("carvers", cx, cz, &actual_hash, &actual_sections, expected);
+        }
+        if let Some(expected) = chunk_dump.stages.get("minecraft:terrain") {
+            let (actual_hash, actual_sections) = compute_chunk_stage_hashes(center);
+            assert_stage_hashes("terrain", cx, cz, &actual_hash, &actual_sections, expected);
         }
 
         // Stage 4: Features

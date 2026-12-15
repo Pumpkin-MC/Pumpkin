@@ -69,7 +69,9 @@ impl From<ChunkStatus> for StagedChunkEnum {
         match status {
             ChunkStatus::Empty => Self::Empty,
             ChunkStatus::StructureStarts => Self::StructureStart,
-            ChunkStatus::StructureReferences => Self::StructureReferences,
+            ChunkStatus::StructureReferences | ChunkStatus::NoiseBiomes => {
+                Self::StructureReferences
+            }
             ChunkStatus::Biomes => Self::Biomes,
             ChunkStatus::Terrain => Self::Noise,
             ChunkStatus::Features => Self::Features,

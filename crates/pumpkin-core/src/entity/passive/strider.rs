@@ -237,7 +237,7 @@ impl StriderEntity {
         let world = entity.world.load();
         let block_pos = entity.block_pos.load();
         let (inside_block, _) = world.get_block_and_state(&block_pos);
-        let on_pos = entity.get_pos_with_y_offset(0.2).0;
+        let on_pos = entity.get_on_pos_legacy();
         let (on_block, _) = world.get_block_and_state(&on_pos);
         let in_warm_blocks = inside_block.has_tag(&tag::Block::MINECRAFT_STRIDER_WARM_BLOCKS)
             || on_block.has_tag(&tag::Block::MINECRAFT_STRIDER_WARM_BLOCKS)
@@ -378,7 +378,7 @@ impl Mob for StriderEntity {
                 .set_rotation(yaw, entity.pitch.load() * 0.5);
             self.get_entity().body_yaw.store(yaw);
             self.get_entity().head_yaw.store(yaw);
-            self.steering.tick_boost();
+            self.steering.tick_boost(self.get_entity());
         }
     }
 
@@ -531,12 +531,14 @@ impl Mob for StriderEntity {
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_ageable_nbt(nbt);
+        self.steering.save(nbt);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.read_ageable_nbt(nbt);
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
+        self.steering.load(self.get_entity(), nbt);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
