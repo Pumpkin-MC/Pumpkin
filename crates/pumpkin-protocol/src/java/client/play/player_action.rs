@@ -1,11 +1,13 @@
 use pumpkin_util::text::TextComponent;
 
-use crate::{Property, VarInt};
+// Aliased so the WIT generator does not mix the profile property up with the
+// attribute `Property` of `CUpdateAttributes`.
+use crate::{Property as ProfileProperty, VarInt};
 
 pub enum PlayerAction<'a> {
     AddPlayer {
         name: &'a str,
-        properties: &'a [Property],
+        properties: &'a [ProfileProperty],
     },
     InitializeChat(Option<InitChat>),
     UpdateGameMode(VarInt),

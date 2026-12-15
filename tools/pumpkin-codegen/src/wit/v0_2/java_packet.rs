@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use syn::{Fields, Item};
 use wit_encoder::{
-    Interface, Package, PackageName, Record, Type as WitType, TypeDef, TypeDefKind, Variant,
+    Field, Interface, Package, PackageName, Record, Type as WitType, TypeDef, TypeDefKind, Variant,
     VariantCase,
 };
 
@@ -82,7 +82,7 @@ pub fn build() -> String {
         })
         .collect::<Vec<_>>();
 
-    let defined_types = syn_items
+    let mut defined_types = syn_items
         .iter()
         .map(|(item, state, _)| match item {
             Item::Struct(s) if has_java_packet_attr(&s.attrs) => {
@@ -94,6 +94,13 @@ pub fn build() -> String {
             _ => unreachable!(),
         })
         .collect::<HashSet<_>>();
+
+    // `Property` of `pumpkin_protocol` lives outside the scanned packet modules and shares its
+    // name with the attribute `Property` of `CUpdateAttributes`. Packets that carry a game profile
+    // import it as `ProfileProperty`, which maps to this record.
+    defined_types.insert(PROFILE_PROPERTY.to_string());
+    processed_types.insert(PROFILE_PROPERTY.to_string());
+    interface.type_def(profile_property());
 
     for (item, state, direction) in syn_items {
         let variant = match direction {
@@ -146,6 +153,26 @@ pub fn build() -> String {
 
     package.interface(interface);
     package.to_string()
+}
+
+const PROFILE_PROPERTY: &str = "profile-property";
+
+fn profile_property() -> TypeDef {
+    let mut name = Field::new("name", WitType::String);
+    name.set_docs(Some("The property name, for example `textures`."));
+    let mut value = Field::new("value", WitType::String);
+    value.set_docs(Some("The property value."));
+    let mut signature = Field::new("signature", WitType::option(WitType::String));
+    signature.set_docs(Some("The Mojang signature of the value, if it is signed."));
+
+    let mut def = TypeDef::new(
+        PROFILE_PROPERTY,
+        TypeDefKind::Record(Record::new(vec![name, value, signature])),
+    );
+    def.set_docs(Some(
+        "A property of a game profile, such as the skin textures.",
+    ));
+    def
 }
 
 #[inline]
@@ -226,4 +253,21 @@ fn process_enum(
         interface.type_def(def);
     }
     interface.type_def(main_def);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build;
+
+    #[test]
+    fn game_profile_properties_do_not_use_the_attribute_property() {
+        let wit = build().replace("\r\n", "\n");
+
+        assert!(wit.contains("record profile-property {"));
+        assert!(wit.contains("record c-login-success {"));
+        assert!(wit.contains("record player-action-add-player {"));
+        assert_eq!(wit.matches("properties: list<profile-property>").count(), 2);
+        // `c-update-attributes` keeps the attribute shaped record.
+        assert_eq!(wit.matches("properties: list<property>").count(), 1);
+    }
 }
