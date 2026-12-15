@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::effects::strength;
+use crate::entity::effects::{bedrock_remove_effect_packet, strength};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -341,10 +341,10 @@ use pumpkin_protocol::java::client::play::{
     CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
     CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
     CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    CPlayerSpawnPosition, CRemoveMobEffect, CRespawn, CSetCamera, CSetContainerContent,
+    CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+    CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage,
+    CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
     PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
@@ -7384,7 +7384,17 @@ impl Player {
     }
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
-        self.living_entity.remove_effect(effect_type, cause)
+        if self.living_entity.has_effect(effect_type) {
+            return self.living_entity.remove_effect(effect_type, cause);
+        }
+        // Clears an effect shown only through `send_effect`, which the server does not track.
+        let je_packet =
+            CRemoveMobEffect::new(self.entity_id().into(), VarInt(i32::from(effect_type.id)));
+        match bedrock_remove_effect_packet(self.entity_id(), effect_type) {
+            Some(be_packet) => self.try_enqueue_packet_editioned(&je_packet, &be_packet),
+            None => self.try_send_client_packet(&je_packet),
+        }
+        false
     }
 
     pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
