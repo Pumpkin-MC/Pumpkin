@@ -510,7 +510,7 @@ impl World {
     /// Runs each region's batch in order, then waits for all batches before returning.
     pub(crate) async fn run_region_batches<T, F, P>(
         self: &Arc<Self>,
-        items: Vec<T>,
+        items: impl IntoIterator<Item = T>,
         chunk: P,
         work: F,
     ) -> Result<(), RegionAccessError>
@@ -525,7 +525,7 @@ impl World {
 
     async fn run_batches<T, F, P>(
         self: &Arc<Self>,
-        items: Vec<T>,
+        items: impl IntoIterator<Item = T>,
         chunk: P,
         skip_stale: bool,
         work: F,

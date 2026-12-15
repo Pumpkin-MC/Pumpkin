@@ -4,21 +4,96 @@
 //! before running on CPU workers. Batches using the same region are combined. Their required
 //! regions are checked again after waiting because entities may have moved in the meantime.
 //!
-//! The world waits for every batch in a phase before starting the next phase. Player input
-//! and block-entity batches currently use their location to select a region. Phases whose
-//! effects have no known bounds lock the whole world. Regions do not yet tick independently.
+//! In regional mode, each region runs scheduled block ticks, scheduled fluid ticks and
+//! random ticks in that order. A region can start its fluid ticks while another is still
+//! ticking blocks. Weather and spawning wait for every region to finish.
+//!
+//! Player input and block entities use their current positions to select a region.
+//! When a phase can affect the whole world, it locks all regions. The world still
+//! advances one tick at a time.
 
 use super::{
     World, dragon_fight, entity_islands, order, pickup_body, tick_entity, tick_passengers,
     touch_entities,
 };
-use crate::{block::entities::BlockEntity, entity::EntityBase, server::Server};
+use crate::{
+    block::{OnScheduledTickArgs, RandomTickArgs, entities::BlockEntity},
+    entity::EntityBase,
+    server::Server,
+};
 use pumpkin_data::entity::EntityType;
-use pumpkin_util::{Difficulty, math::vector2::Vector2};
+use pumpkin_util::{
+    Difficulty,
+    math::{position::BlockPos, vector2::Vector2},
+};
+use pumpkin_world::level::{RandomTickSample, TickData};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::{sync::Arc, sync::atomic::Ordering::Relaxed};
 use tracing::debug;
+
+#[derive(Clone, Copy)]
+enum ChunkTick {
+    Block(BlockPos),
+    Fluid(BlockPos),
+    Random(RandomTickSample),
+}
+
+impl ChunkTick {
+    const fn chunk(&self) -> Vector2<i32> {
+        match self {
+            Self::Block(pos) | Self::Fluid(pos) => pos.chunk_position(),
+            Self::Random(tick) => tick.position.chunk_position(),
+        }
+    }
+
+    fn apply(world: &Arc<World>, tick: Self) {
+        match tick {
+            Self::Block(pos) => {
+                let block = world.get_block(&pos);
+                if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
+                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                        world,
+                        block,
+                        position: &pos,
+                    });
+                }
+            }
+            Self::Fluid(pos) => {
+                let fluid = world.get_fluid(&pos);
+                if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
+                    pumpkin_fluid.on_scheduled_tick(world, fluid, &pos);
+                }
+            }
+            Self::Random(tick) => {
+                let pos = tick.position;
+                let (block, fluid) = match (tick.tick_block, tick.tick_fluid) {
+                    (true, true) => {
+                        let (b, f) = world.get_block_and_fluid(&pos);
+                        (Some(b), Some(f))
+                    }
+                    (true, false) => (Some(world.get_block(&pos)), None),
+                    (false, true) => (None, Some(world.get_fluid(&pos))),
+                    (false, false) => (None, None),
+                };
+                if let Some(block) = block
+                    && let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id)
+                {
+                    pumpkin_block.random_tick(RandomTickArgs {
+                        world,
+                        block,
+                        position: &pos,
+                    });
+                }
+                if let Some(fluid) = fluid
+                    && let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id)
+                {
+                    pumpkin_fluid.random_tick(fluid, world, &pos);
+                }
+            }
+        }
+    }
+}
 
 /// Keeps one entity list and access plan while waiting for regions and running their jobs.
 struct EntityTicks {
@@ -54,6 +129,42 @@ impl Drop for EntityTickScope {
 }
 
 impl World {
+    /// Runs chunk callbacks in the order supplied by the level. In regional mode,
+    /// each region takes its lock once for all three lists.
+    pub(super) async fn apply_chunk_ticks(
+        self: &Arc<Self>,
+        ticks: TickData,
+    ) -> Result<(), super::region::RegionAccessError> {
+        let blocks = ticks
+            .block_ticks
+            .into_iter()
+            .map(|tick| ChunkTick::Block(tick.position));
+        let fluids = ticks
+            .fluid_ticks
+            .into_iter()
+            .map(|tick| ChunkTick::Fluid(tick.position));
+        let random = ticks.random_ticks.into_iter().map(ChunkTick::Random);
+        if self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+        {
+            self.run_region_batches(
+                blocks.chain(fluids).chain(random),
+                ChunkTick::chunk,
+                ChunkTick::apply,
+            )
+            .await
+        } else {
+            self.run_region_batches(blocks, ChunkTick::chunk, ChunkTick::apply)
+                .await?;
+            self.run_region_batches(fluids, ChunkTick::chunk, ChunkTick::apply)
+                .await?;
+            self.run_region_batches(random, ChunkTick::chunk, ChunkTick::apply)
+                .await
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "tick phases keep their ordering across executor boundaries"
@@ -869,6 +980,60 @@ mod tests {
     use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
     use pumpkin_world::chunk::ChunkData;
     use std::sync::{Arc, atomic::Ordering};
+
+    #[tokio::test]
+    async fn chunk_ticks_take_one_turn_per_connected_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, fluid::Fluid};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{
+            level::{RandomTickSample, TickData},
+            tick::OrderedTick,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // The two adjacent cells share a region. The distant cell has its own.
+        let chunks = [
+            Vector2::new(-32, 0),
+            Vector2::new(0, 0),
+            Vector2::new(256, 0),
+        ];
+        let mut ticks = TickData::default();
+        for chunk in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let position = BlockPos::new(chunk.x * 16, 64, 0);
+            ticks
+                .block_ticks
+                .push(OrderedTick::new(position, &Block::STONE));
+            ticks
+                .fluid_ticks
+                .push(OrderedTick::new(position, &Fluid::WATER));
+            ticks.random_ticks.push(RandomTickSample {
+                position,
+                tick_block: true,
+                tick_fluid: true,
+            });
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let routes = world.regions().routes();
+        assert_eq!(routes.len(), 2);
+        let mut owners = Vec::new();
+        for route in routes {
+            let owner = world.regions().owner(route)?;
+            owners.push((owner.completed_operations(), owner));
+        }
+        world.apply_chunk_ticks(ticks).await?;
+        for (before, owner) in owners {
+            assert_eq!(owner.completed_operations(), before + 1);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn regional_entity_ticks_visit_each_entity_once() -> Result<(), Box<dyn std::error::Error>>

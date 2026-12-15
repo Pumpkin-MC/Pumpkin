@@ -17,7 +17,6 @@ use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::region::{RegionDirectory, RegionMember};
-use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
@@ -51,14 +50,10 @@ pub mod time;
 pub mod village_siege;
 pub mod wandering_trader_spawner;
 
-use crate::block::RandomTickArgs;
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
-    block::{
-        registry::BlockRegistry,
-        {OnNeighborUpdateArgs, OnScheduledTickArgs},
-    },
+    block::{OnNeighborUpdateArgs, registry::BlockRegistry},
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
@@ -2461,7 +2456,6 @@ impl World {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     pub async fn tick_chunks(self: &Arc<Self>) -> Result<(), region::RegionAccessError> {
         let (active_chunks, tick_data, random_tick_speed) = self
             .run_simulation(|world| {
@@ -2476,71 +2470,9 @@ impl World {
             })
             .await?;
 
-        self.run_region_batches(
-            tick_data.block_ticks,
-            |tick| tick.position.chunk_and_chunk_relative_position().0,
-            |world, tick| {
-                let pos = tick.position;
-                let block = world.get_block(&pos);
-                if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
-                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                        world,
-                        block,
-                        position: &pos,
-                    });
-                }
-            },
-        )
-        .await?;
-
-        self.run_region_batches(
-            tick_data.fluid_ticks,
-            |tick| tick.position.chunk_and_chunk_relative_position().0,
-            |world, tick| {
-                let pos = tick.position;
-                let fluid = world.get_fluid(&pos);
-                if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
-                    pumpkin_fluid.on_scheduled_tick(world, fluid, &pos);
-                }
-            },
-        )
-        .await?;
-
-        self.run_region_batches(
-            tick_data.random_ticks,
-            |tick| tick.position.chunk_and_chunk_relative_position().0,
-            |world, tick| {
-                let pos = tick.position;
-                let (block, fluid) = match (tick.tick_block, tick.tick_fluid) {
-                    (true, true) => {
-                        let (b, f) = world.get_block_and_fluid(&pos);
-                        (Some(b), Some(f))
-                    }
-                    (true, false) => (Some(world.get_block(&pos)), None),
-                    (false, true) => (None, Some(world.get_fluid(&pos))),
-                    (false, false) => (None, None),
-                };
-                if let Some(block) = block
-                    && let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id)
-                {
-                    pumpkin_block.random_tick(RandomTickArgs {
-                        world,
-                        block,
-                        position: &pos,
-                    });
-                }
-                if let Some(fluid) = fluid
-                    && let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id)
-                {
-                    pumpkin_fluid.random_tick(fluid, world, &pos);
-                }
-            },
-        )
-        .await?;
+        self.apply_chunk_ticks(tick_data).await?;
 
         self.run_shared_gameplay(move |world| {
-            const INHABITED_TIME_BATCH_SIZE: usize = 1024;
-            // 4. Calculate Spawn List (Sequential setup)
             let spawn_state = world.spawn_state.load();
             let (spawn_mobs, spawn_monsters, peaceful) = {
                 let lock = world.level_info.load();
@@ -2553,12 +2485,11 @@ impl World {
             let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
             let spawn_list = spawn_list_for_tick(&world, &spawn_state, spawn_mobs, spawn_enemies);
 
-            // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
             for &chunk_pos in active_chunks.iter() {
                 world.tick_chunk_weather(chunk_pos, random_tick_speed);
             }
 
-            // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
+            // Vanilla shuffles spawning chunks before checking them in order.
             if !spawn_list.is_empty() {
                 let mut spawning_chunks = Vec::new();
                 for pos in active_chunks.iter() {
@@ -2582,18 +2513,11 @@ impl World {
                 world.wandering_trader_spawner.tick(&world);
             }
 
-            // Batch these cheap lookups and atomic increments to avoid waking Rayon
-            // workers for tiny tasks every tick, while retaining parallelism for large sets.
-            let loaded_chunks = world.level.loaded_chunks.clone();
-            let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-            active_chunks_vec
-                .par_iter()
-                .with_min_len(INHABITED_TIME_BATCH_SIZE)
-                .for_each(|pos| {
-                    if let Some(chunk) = loaded_chunks.get(pos) {
-                        chunk.inhabited_time.fetch_add(1, Relaxed);
-                    }
-                });
+            for pos in active_chunks.iter() {
+                if let Some(chunk) = world.level.loaded_chunks.get(pos) {
+                    chunk.inhabited_time.fetch_add(1, Relaxed);
+                }
+            }
         })
         .await?;
         Ok(())
