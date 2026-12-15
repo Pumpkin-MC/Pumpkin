@@ -193,6 +193,7 @@ interface event {
         clicked-pos: option<block-pos>,
         clicked-face: option<block-direction>,
         hand: hand,
+        /// Registry name of the block without the `minecraft:` namespace (e.g. `"tnt"`).
         block: string,
         cancelled: bool
     }
@@ -251,6 +252,7 @@ interface event {
     record block-break-event {
         target-world: %world,
         player: option<player>,
+        /// Registry name of the block with the `minecraft:` namespace (e.g. `"minecraft:dirt"`).
         block: string,
         block-pos: block-pos,
         exp: u32,
@@ -1078,6 +1080,7 @@ interface event {
         target-world: %world,
         player: player,
         block-pos: block-pos,
+        /// Registry key of the emptied bucket item without the `minecraft:` namespace (e.g. `"water_bucket"`).
         bucket: string,
         cancelled: bool
     }
@@ -1086,6 +1089,7 @@ interface event {
         target-world: %world,
         player: player,
         block-pos: block-pos,
+        /// Registry key of the filled bucket item without the `minecraft:` namespace (e.g. `"water_bucket"`).
         bucket: string,
         cancelled: bool
     }
