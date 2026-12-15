@@ -33,10 +33,13 @@ mod plants_and_support_blocks;
 mod polar_bear;
 mod rails;
 mod rails_and_fluids_extended;
+mod redstone_computers;
+mod redstone_contraptions;
 mod redstone_gates;
 mod redstone_inputs;
 mod redstone_lamps_and_bulbs;
 mod redstone_logic_circuits;
+mod redstone_parity;
 mod redstone_wire_and_power;
 mod scaffolding;
 mod sheep_shearing;
@@ -377,5 +380,43 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:piglin_parity", piglin::test_piglin_parity);
         register_test_function("pumpkin:piglin_brute_attacks_wither_skeleton", piglin::test_piglin_brute_attacks_wither_skeleton);
         register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
+
+        // redstone_parity
+        register_test_function("pumpkin:redstone_parity_qc_piston_bud_extend_and_retract", redstone_parity::test_redstone_qc_piston_bud_extend_and_retract);
+        register_test_function("pumpkin:redstone_parity_qc_dropper_and_dispenser_bud", redstone_parity::test_redstone_qc_dropper_and_dispenser_bud);
+        register_test_function("pumpkin:redstone_parity_transparent_block_one_way_dust_diode", redstone_parity::test_redstone_transparent_block_one_way_dust_diode);
+        register_test_function("pumpkin:redstone_parity_non_conductor_blocks_do_not_transmit_power", redstone_parity::test_redstone_non_conductor_blocks_do_not_transmit_power);
+        register_test_function("pumpkin:redstone_parity_dust_dot_and_cross_toggle", redstone_parity::test_redstone_dust_dot_and_cross_toggle);
+        register_test_function("pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block", redstone_parity::test_redstone_sticky_piston_1_tick_pulse_spits_block);
+        register_test_function("pumpkin:redstone_parity_piston_12_block_push_limit", redstone_parity::test_redstone_piston_12_block_push_limit);
+        register_test_function("pumpkin:redstone_parity_piston_slime_and_honey_separation", redstone_parity::test_redstone_piston_slime_and_honey_separation);
+        register_test_function("pumpkin:redstone_parity_piston_glazed_terracotta_push_only", redstone_parity::test_redstone_piston_glazed_terracotta_push_only);
+        register_test_function("pumpkin:redstone_parity_double_piston_extender", redstone_parity::test_redstone_double_piston_extender);
+        register_test_function("pumpkin:redstone_parity_torch_burnout", redstone_parity::test_redstone_torch_burnout);
+        register_test_function("pumpkin:redstone_parity_comparator_reads_through_solid_block", redstone_parity::test_redstone_comparator_reads_through_solid_block);
+        register_test_function("pumpkin:redstone_parity_observer_pulses_when_moved_by_piston", redstone_parity::test_redstone_observer_pulses_when_moved_by_piston);
+        register_test_function("pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion", redstone_parity::test_redstone_sculk_sensor_vibration_and_wool_occlusion);
+        register_test_function("pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter", redstone_parity::test_redstone_calibrated_sculk_sensor_frequency_filter);
+
+        // redstone_contraptions
+        register_test_function("pumpkin:redstone_parity_repeater_extends_short_pulse", redstone_contraptions::test_redstone_repeater_extends_short_pulse);
+        register_test_function("pumpkin:redstone_parity_analog_comparator_memory_loop", redstone_contraptions::test_redstone_analog_comparator_memory_loop);
+        register_test_function("pumpkin:redstone_parity_t_flip_flop_dropper_hopper", redstone_contraptions::test_redstone_t_flip_flop_dropper_hopper);
+        register_test_function("pumpkin:redstone_parity_impulse_sv_item_sorter", redstone_contraptions::test_redstone_impulse_sv_item_sorter);
+        register_test_function("pumpkin:redstone_parity_flying_machine", redstone_contraptions::test_redstone_flying_machine);
+        register_test_function("pumpkin:redstone_parity_droppervator_item_elevator", redstone_contraptions::test_redstone_droppervator_item_elevator);
+        register_test_function("pumpkin:redstone_parity_observer_sugarcane_harvester", redstone_contraptions::test_redstone_observer_sugarcane_harvester);
+        register_test_function("pumpkin:redstone_parity_conductor_matrix", redstone_contraptions::test_redstone_conductor_matrix);
+        register_test_function("pumpkin:redstone_parity_half_adder_truth_table", redstone_contraptions::test_redstone_full_adder_truth_table);
+        register_test_function("pumpkin:redstone_parity_copper_bulb_binary_counter", redstone_contraptions::test_redstone_copper_bulb_binary_counter);
+
+        // redstone_computers
+        register_test_function("pumpkin:redstone_parity_comparator_rejects_observer_pulse", redstone_computers::test_redstone_comparator_rejects_observer_pulse);
+        register_test_function("pumpkin:redstone_parity_diode_priority_lock_beats_data", redstone_computers::test_redstone_diode_priority_lock_beats_data);
+        register_test_function("pumpkin:redstone_parity_d_flip_flop_repeater_lock", redstone_computers::test_redstone_d_flip_flop_repeater_lock);
+        register_test_function("pumpkin:redstone_parity_4bit_shift_register", redstone_computers::test_redstone_4bit_shift_register);
+        register_test_function("pumpkin:redstone_parity_hex_analog_adder", redstone_computers::test_redstone_hex_analog_adder);
+        register_test_function("pumpkin:redstone_parity_2to4_binary_decoder", redstone_computers::test_redstone_2to4_binary_decoder);
+        register_test_function("pumpkin:redstone_parity_zero_tick_piston_pulse", redstone_computers::test_redstone_zero_tick_piston_pulse);
     });
 }
