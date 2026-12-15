@@ -11,9 +11,6 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::OnLandedUponArgs;
-use crate::block::UpdateEntityMovementAfterFallOnArgs;
-use crate::block::bounce_entity_after_fall;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
@@ -80,16 +77,6 @@ impl BlockBehaviour for StrawBedBlock {
                     .replaceable();
         }
         true
-    }
-
-    fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
-            living.handle_fall_damage(args.entity, args.fall_distance * 0.5, 1.0);
-        }
-    }
-
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        bounce_entity_after_fall(args.entity, 0.66);
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
@@ -203,38 +190,16 @@ impl BlockBehaviour for StrawBedBlock {
 }
 
 impl StrawBedBlock {
-    pub fn destroy_after_use(world: &Arc<World>, bed_head_pos: BlockPos) {
-        let (block, state) = world.get_block_and_state_id(&bed_head_pos);
-        if block != &Block::STRAW_BED {
+    pub fn destroy_after_use(world: &Arc<World>, bed_pos: BlockPos) {
+        if world.get_block(&bed_pos) != &Block::STRAW_BED {
             return;
         }
-        let bed_props = BedProperties::from_state_id(state);
-        let (head_pos, foot_pos) = if bed_props.part == BedPart::Head {
-            (
-                bed_head_pos,
-                bed_head_pos.offset(bed_props.facing.opposite().to_offset()),
-            )
-        } else {
-            (
-                bed_head_pos.offset(bed_props.facing.to_offset()),
-                bed_head_pos,
-            )
-        };
         world.play_block_sound(
             Sound::BlockStrawBedBreakLeave,
             SoundCategory::Blocks,
-            head_pos,
+            bed_pos,
         );
-        world.break_block(
-            &head_pos,
-            None,
-            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
-        );
-        world.break_block(
-            &foot_pos,
-            None,
-            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
-        );
+        world.set_block_state(&bed_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
     }
 
     /// Returns the message to show the player when they cannot sleep here, or
@@ -335,7 +300,7 @@ impl StrawBedBlock {
                     player.clone(),
                     bed_head_pos,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return BlockActionResult::SuccessServer;
             }

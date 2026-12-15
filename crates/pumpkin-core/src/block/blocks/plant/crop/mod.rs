@@ -20,6 +20,8 @@ use crate::{
 type CropProperties = WheatLikeProperties;
 type FarmlandProperties = FarmlandLikeProperties;
 
+pub const MAX_AGE: u8 = 7;
+
 /// Raw brightness `CropBlock` and `StemBlock` need at the plant to grow on a random tick.
 const MIN_GROWTH_LIGHT: u8 = 9;
 /// Minimum raw brightness `CropBlock` and `PitcherCropBlock` need at the plant to survive.
@@ -83,7 +85,7 @@ trait CropBlockBase: PlantBlockBase {
     }
 
     fn max_age(&self) -> i32 {
-        7
+        i32::from(MAX_AGE)
     }
 
     fn get_age(&self, state: BlockStateId, _block: &Block) -> i32 {
@@ -128,24 +130,18 @@ trait CropBlockBase: PlantBlockBase {
             let f = get_available_moisture(world, pos, block);
             if rand::rng().random_range(0..=(25.0 / f).floor() as i64) == 0 {
                 let new_state_id = self.state_with_age(block, state, age + 1);
-                if let Some(server) = world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
-                            world.clone(),
-                            block,
-                            state,
-                            block,
-                            new_state_id,
-                            *pos,
-                        );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
-                    if event.cancelled {
-                        return;
-                    }
-                    world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
-                } else {
-                    world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
-                }
+                let event = crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
+                    world.clone(),
+                    block,
+                    state,
+                    block,
+                    new_state_id,
+                    *pos,
+                );
+                let Some(event) = world.fire_block_event(pos, block, event) else {
+                    return;
+                };
+                world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
             }
         }
     }

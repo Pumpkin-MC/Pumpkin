@@ -2,8 +2,11 @@ use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
+use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
+use crate::entity::player::CustomScoreboard;
+use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -14,6 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -25,8 +29,8 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
-use pumpkin_world::dimension::into_level;
 use pumpkin_world::generation::generator::GeneratorInit;
+use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
 use tracing::{debug, error, info, warn};
 
@@ -34,14 +38,18 @@ use pumpkin_protocol::java::client::login::CEncryptionRequest;
 use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
 use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
+use pumpkin_util::GameMode;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
-use pumpkin_world::world_info::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
+use pumpkin_world::world_info::{
+    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+};
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
-use rsa::RsaPublicKey;
+use rsa::PublicKey as RsaPublicKey;
 use std::fs;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -52,19 +60,25 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-pub mod builtin_game_tests;
+pub mod builtin_test_functions;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
 mod key_store;
+pub mod perf_profiler;
 pub mod recipe;
 pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
+pub mod session_key_exchange;
+pub mod structure_editor;
+mod test_environment;
 pub mod tick_rate_manager;
 pub mod ticker;
 
+pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::RecipeManager;
+pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
 
@@ -74,6 +88,8 @@ pub struct Server {
     pub basic_config: BasicConfiguration,
     pub advanced_config: AdvancedConfiguration,
     pub telemetry_config: TelemetryConfig,
+    /// Tracks active and completed player session durations for anonymous telemetry.
+    pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
     pub data: VanillaData,
 
@@ -106,6 +122,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    game_test_state: server_test_manager::GameTestServerState,
+    game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
     /// Assigns unique IDs to maps.
     map_id: AtomicI32,
@@ -114,6 +132,12 @@ pub struct Server {
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
+    /// The scoreboard of the whole server. Every world holds this one.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
+    /// neither world's list for a moment, and scoreboard packets must still reach it, as
+    /// vanilla sends them to every player of its `PlayerList`.
+    pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: MapManager,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -141,6 +165,8 @@ pub struct Server {
     pub tick_count: AtomicI32,
     /// Owns the server-wide tick profiling session used by `/debug`.
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
+    /// The metrics recording session driven by `/perf`
+    pub perf_profiler: perf_profiler::PerfProfiler,
     /// Random unique Server ID used by Bedrock Edition
     pub server_guid: u64,
     /// Player idle timeout in minutes (0 = disabled)
@@ -161,6 +187,8 @@ pub struct Server {
     pub stop_token: CancellationToken,
     /// Set once shutdown closes admission, so the shutdown kick pass sees every admitted player.
     admission_closed: std::sync::RwLock<bool>,
+    /// Stores the latest available Pumpkin release if the startup update checker found a newer version.
+    pub available_update: std::sync::OnceLock<crate::update_checker::GitHubRelease>,
 
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
@@ -192,7 +220,8 @@ impl Server {
         let block_registry = super::block::registry::default_registry();
 
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
-            Ok(level_info) => {
+            Ok(mut level_info) => {
+                DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
                 if dat_path.exists() {
                     let backup_path = world_path.join(LEVEL_DAT_BACKUP_FILE_NAME);
@@ -212,8 +241,17 @@ impl Server {
                     basic_config.seed,
                     Dimension::OVERWORLD,
                 );
-                let default_data =
+                let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                if basic_config.hardcore {
+                    default_data.difficulty = Difficulty::Hard;
+                    default_data.difficulty_locked = true;
+                }
+                default_data.data_packs = DataPacks {
+                    enabled: basic_config.initial_enabled_packs.clone(),
+                    disabled: basic_config.initial_disabled_packs.clone(),
+                };
+                DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
                 AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
                 default_data
             }
@@ -237,6 +275,15 @@ impl Server {
             }
         };
 
+        let mut level_info = level_info;
+        if basic_config.hardcore {
+            level_info.difficulty = Difficulty::Hard;
+            level_info.difficulty_locked = true;
+            if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
+                error!("Failed to persist hardcore difficulty fix: {err}");
+            }
+        }
+
         let seed = level_info.world_gen_settings.seed;
         let level_info = Arc::new(ArcSwap::new(Arc::new(level_info)));
 
@@ -256,6 +303,7 @@ impl Server {
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
             players_dir.clone(),
+            advanced_config.advancement.enabled,
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
@@ -310,12 +358,15 @@ impl Server {
             basic_config,
             advanced_config,
             telemetry_config,
+            telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
             permission_manager,
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            game_test_state: server_test_manager::GameTestServerState::default(),
+            game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
@@ -328,6 +379,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            scoreboard: Arc::default(),
+            players: ArcSwap::default(),
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
@@ -343,6 +396,7 @@ impl Server {
             aggregated_tick_times_nanos: AtomicI64::new(0),
             tick_count: AtomicI32::new(0),
             debug_profiler: debug_profiler::DebugProfiler::new(),
+            perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
@@ -356,6 +410,7 @@ impl Server {
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
             management_hub,
+            available_update: std::sync::OnceLock::new(),
         };
         let server = Arc::new(server);
 
@@ -418,6 +473,20 @@ impl Server {
             });
         }
 
+        let level_data = server.level_info.load_full();
+        let mut dimension_definitions = std::collections::HashMap::new();
+        server.datapack_manager.load_all_with_dimensions(
+            &world_path,
+            &level_data.data_packs.enabled,
+            &server.recipe_manager,
+            Some(&mut dimension_definitions),
+        );
+        let dimensions = DatapackManager::resolve_dimensions(
+            level_data.world_gen_settings.dimensions.clone(),
+            dimension_definitions,
+            &server.dimensions,
+        )?;
+
         let mut worlds_vec = Vec::new();
         for dim in &server.dimensions {
             info!(
@@ -427,43 +496,56 @@ impl Server {
                     .to_pretty_console()
             );
             let config = Arc::new(server.advanced_config.world.clone());
-            let level = into_level(dim.clone(), &config, world_path.clone(), seed);
+            let dim = server
+                .datapack_manager
+                .with_dimension_type_attributes(dim.clone());
+            let generator = dimensions
+                .get(dim.minecraft_name)
+                .map(|definition| &definition.generator);
+            let level = Level::try_from_root_folder_with_generator(
+                &config,
+                world_path.clone(),
+                seed,
+                dim.clone(),
+                generator,
+            )
+            .map_err(|err| match err {
+                pumpkin_world::chunk::io::converter::ChunkConversionError::Read(
+                    pumpkin_world::chunk::ChunkReadingError::ParsingError(
+                        pumpkin_world::chunk::ChunkParsingError::UnsupportedDataVersion(version),
+                    ),
+                ) => WorldInfoError::UnsupportedDataVersion(version),
+                other => WorldInfoError::DeserializationError(other.to_string()),
+            })?;
             let world = Arc::new(World::load(
                 level.clone(),
                 server.level_info.clone(),
-                dim.clone(),
+                dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
+            world.attach_level_hooks();
             worlds_vec.push(world);
         }
 
+        // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
+        // while keeping world publication after them. Until then, Nether and End callbacks can
+        // see the saved generator's flatness when a datapack overrides the Overworld.
         for world in &worlds_vec {
             let mut world_init_event =
                 crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
-            server
-                .plugin_manager
-                .fire(&server, &mut world_init_event)
-                .await;
+            world_init_event = server.plugin_manager.fire(&server, world_init_event).await;
 
             let mut world_load_event =
                 crate::plugin::api::events::world::world_load::WorldLoadEvent::new(world.clone());
-            server
-                .plugin_manager
-                .fire(&server, &mut world_load_event)
-                .await;
+            world_load_event = server.plugin_manager.fire(&server, world_load_event).await;
         }
 
         server.worlds.store(Arc::new(worlds_vec));
 
         info!("All worlds loaded successfully.");
-
-        let enabled_packs = server.level_info.load().data_packs.enabled.clone();
-        server
-            .datapack_manager
-            .load_all(&world_path, &enabled_packs, &server.recipe_manager);
 
         let source = crate::command::CommandSender::Console.into_source(&server);
         let _ = server
@@ -496,7 +578,27 @@ impl Server {
             })
     }
 
+    /// Returns the world holding the shared world spawn, falling back to the overworld.
+    pub fn find_respawn_dimension(&self) -> Arc<World> {
+        let level_info = self.level_info.load();
+        self.worlds
+            .load()
+            .iter()
+            .find(|w| w.dimension.minecraft_name == level_info.spawn_dimension)
+            .cloned()
+            .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
+    }
+
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
+        self.create_world_with_seed(name, dimension, None)
+    }
+
+    pub fn create_world_with_seed(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+    ) -> Arc<World> {
         {
             let worlds = self.worlds.load();
             let world = worlds
@@ -508,27 +610,75 @@ impl Server {
             }
         }
 
+        let has_sibling_dimension = self
+            .worlds
+            .load()
+            .iter()
+            .any(|w| w.get_world_name() == name);
         let world_path = self.basic_config.get_world_path().join(name);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
         let config = Arc::new(self.advanced_config.world.clone());
-        let seed = self.level_info.load().world_gen_settings.seed;
+        let level_info = self.level_info.load();
+        let existing_settings =
+            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
+        let seed = if let Some(custom_seed) = seed {
+            if let Some(settings) = existing_settings {
+                if settings.seed != custom_seed {
+                    warn!(
+                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                        world_path.display(),
+                        settings.seed
+                    );
+                }
+                settings.seed
+            } else if has_sibling_dimension
+                || std::fs::read_dir(&world_path).is_ok_and(|mut entries| entries.next().is_some())
+            {
+                warn!(
+                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                    world_path.display(),
+                    level_info.world_gen_settings.seed
+                );
+                level_info.world_gen_settings.seed
+            } else {
+                let mut settings = level_info.world_gen_settings.clone();
+                settings.seed = custom_seed;
+                if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
+                    &world_path,
+                    &settings,
+                    level_info.data_version,
+                ) {
+                    error!(
+                        "Failed to persist custom seed for world at {}: {err}",
+                        world_path.display()
+                    );
+                }
+                custom_seed
+            }
+        } else {
+            existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+        };
 
+        let dimension = self
+            .datapack_manager
+            .with_dimension_type_attributes(dimension);
         let level =
             pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
             new_worlds
         });
-        let mut event =
+        let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
-        self.plugin_manager.fire_blocking(self, &mut event);
+        self.plugin_manager.fire_blocking(self, event);
         world
     }
 
@@ -555,6 +705,10 @@ impl Server {
 
         world_to_unload.shutdown().await;
         world_to_unload.unload().await;
+        // Unload handlers can reopen regions after shutdown flushed them.
+        world_to_unload.level.flush_all_regions().await;
+        // Break the Level-to-World reference after the last unload callback.
+        world_to_unload.level.world_portal.store(Arc::new(None));
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
@@ -566,7 +720,15 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
-        let level_data = self.level_info.load();
+        let mut level_data = (**self.level_info.load()).clone();
+        if let Some(world) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.dimension == Dimension::OVERWORLD)
+        {
+            level_data.day_time = world.get_time_of_day();
+        }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -608,12 +770,12 @@ impl Server {
 
     #[must_use]
     pub fn get_enabled_features(&self) -> Vec<&'static str> {
-        self.datapack_manager.get_enabled_features(self)
+        DatapackManager::get_enabled_features(self)
     }
 
     #[must_use]
     pub fn is_feature_enabled(&self, feature: &str) -> bool {
-        self.datapack_manager.is_feature_enabled(self, feature)
+        DatapackManager::is_feature_enabled(self, feature)
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
@@ -672,6 +834,27 @@ impl Server {
     /// # Note
     ///
     /// You still have to spawn the `Player` in a `World` to let them join and make them visible.
+    fn load_player_world(
+        &self,
+        id: &uuid::Uuid,
+    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
+        if self.worlds.load().is_empty() {
+            return None;
+        }
+        let respawn_world = self.find_respawn_dimension();
+        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+            return Some((respawn_world, None));
+        };
+        let Some(dimension_key) = data.get_string("Dimension") else {
+            return Some((respawn_world, Some(data)));
+        };
+        let Some(dimension) = Dimension::from_name(dimension_key) else {
+            warn!("Invalid dimension key in player data: {dimension_key}");
+            return Some((respawn_world, Some(data)));
+        };
+        Some((self.get_world_from_dimension(dimension), Some(data)))
+    }
+
     pub fn add_player(
         self: &Arc<Self>,
         client: Arc<ClientPlatform>,
@@ -684,25 +867,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let first_world = self.worlds.load().first().cloned()?;
-
-        let (world, nbt) = if let Ok(Some(data)) = self.player_data_storage.load_data(&profile.id) {
-            if let Some(dimension_key) = data.get_string("Dimension") {
-                if let Some(dimension) = Dimension::from_name(dimension_key) {
-                    let world = self.get_world_from_dimension(dimension);
-                    (world, Some(data))
-                } else {
-                    warn!("Invalid dimension key in player data: {dimension_key}");
-                    (first_world, Some(data))
-                }
-            } else {
-                // Player data exists but doesn't have a "Dimension" key.
-                (first_world, Some(data))
-            }
-        } else {
-            // No player data found or an error occurred, default to the Overworld.
-            (first_world, None)
-        };
+        let (world, nbt) = self.load_player_world(&profile.id)?;
 
         let mut player = Player::new(
             client,
@@ -721,6 +886,8 @@ impl Server {
 
         // Wrap in Arc after data is loaded
         let player = Arc::new(player);
+        // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
+        player.client.set_player(player.clone());
         let player_clone = player.clone();
         self.spawn_task(async move {
             let properties = player_clone.gameprofile.properties.load().clone();
@@ -744,6 +911,15 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
+        self.admit_new_player(player, world, config)
+    }
+
+    fn admit_new_player(
+        self: &Arc<Self>,
+        player: Arc<Player>,
+        world: Arc<World>,
+        config: Option<PlayerConfig>,
+    ) -> Option<(Arc<Player>, Arc<World>)> {
         send_cancellable_blocking! {{
             self;
             &mut PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
@@ -751,17 +927,18 @@ impl Server {
                 player.screen_handler_sync_handler.store_player(player.clone());
                 if !self.admit_player(&world, &player) {
                     player.kick(DisconnectReason::Shutdown, &TextComponent::text("Server stopped"));
+                    player.client.clear_player();
                     return None;
                 }
                 Some({
-                    {
+                    if player.client.should_persist_player_data() {
                         let mut user_cache = self
                             .data
                             .user_cache
                             .write()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         user_cache.upsert(player.gameprofile.id, player.gameprofile.name.clone());
-                    };
+                    }
 
                     // TODO: Config if we want increase online
                     if let Some(config) = config {
@@ -779,6 +956,11 @@ impl Server {
                         Some(player.gameprofile.name.clone()),
                     );
                     self.management_hub.broadcast_player_joined(&player_dto);
+                    if self.telemetry_config.enabled
+                        && !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                    {
+                        self.telemetry_sessions.record_join(player.gameprofile.id);
+                    }
 
                     (player, world)
                 })
@@ -786,12 +968,122 @@ impl Server {
 
             'cancelled: {
                 player.kick(DisconnectReason::Kicked, &event.kick_message);
+                player.client.clear_player();
                 None
             }
         }}
     }
 
+    /// Admits a simulated player whose profile and state are discarded on disconnect.
+    pub async fn spawn_simulated_player(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        self.spawn_simulated_player_with_persistence(world, name, position, gamemode, false)
+            .await
+    }
+
+    /// Admits a simulated player with optional persistence.
+    ///
+    /// Persistent players use a stable UUID based on their name and restore saved data, subject
+    /// to the server's save settings. The supplied world and position are used on each spawn.
+    pub async fn spawn_simulated_player_with_persistence(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        persistent: bool,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
+            return Err("Invalid simulated player name".to_string());
+        }
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
+            return Err("Invalid simulated player position".to_string());
+        }
+        if !self
+            .worlds
+            .load()
+            .iter()
+            .any(|candidate| Arc::ptr_eq(candidate, world))
+        {
+            return Err("Simulated player world is not loaded by this server".to_string());
+        }
+        let id = if persistent {
+            uuid::Uuid::new_v3(
+                &uuid::Uuid::NAMESPACE_OID,
+                format!("pumpkin:simulated_player:{}", name.to_ascii_lowercase()).as_bytes(),
+            )
+        } else {
+            uuid::Uuid::new_v4()
+        };
+        let profile = GameProfile {
+            id,
+            name: name.to_string(),
+            properties: ArcSwap::new(Arc::new(Vec::new())),
+            profile_actions: None,
+        };
+        let config = PlayerConfig {
+            server_listing: false,
+            ..PlayerConfig::default()
+        };
+        let mut player = Player::new(
+            Arc::new(ClientPlatform::simulated_player(persistent)),
+            profile,
+            config.clone(),
+            world,
+            gamemode,
+        );
+        if persistent {
+            let server = self.clone();
+            player = self
+                .runtime
+                .spawn_blocking(move || {
+                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                        player.read_nbt(&mut data);
+                    }
+                    let mut advancements = player
+                        .advancements
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Err(error) = advancements.load() {
+                        warn!("Error loading player {id}: {error}");
+                    }
+                    drop(advancements);
+                    player
+                })
+                .await
+                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+        }
+        if self.get_player_by_name(name).is_some() {
+            return Err(format!("Player '{name}' is already online"));
+        }
+        let player = Arc::new(player);
+        player.tab_list_listed.store(false, Ordering::Relaxed);
+        player.living_entity.entity.set_pos(position);
+        player.has_played_before.store(true, Ordering::Relaxed);
+        player.on_screen_handler_opened(&player.player_screen_handler);
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .player = Arc::downgrade(&player);
+
+        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
+        else {
+            return Err("Simulated player login was cancelled".to_string());
+        };
+        world.announce_player_join(&player, self).await;
+        Ok(Arc::new(SimulatedPlayer::new(player, Arc::downgrade(self))))
+    }
+
     pub fn remove_player(&self, player: &Player) {
+        if self.telemetry_config.enabled {
+            self.telemetry_sessions.record_leave(player);
+        }
         let player_dto = crate::net::management::dto::PlayerDto::new(
             Some(player.gameprofile.id),
             Some(player.gameprofile.name.clone()),
@@ -808,15 +1100,73 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        self.forget_player(player);
+        // Break the Arc cycle between the player and its client.
+        player.client.clear_player();
     }
 
-    /// Adds player to `world` unless shutdown already closed admission.
-    fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+    /// Adds the player to `world` unless shutdown already closed admission.
+    pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         !*closed && world.add_player(player).is_ok()
+    }
+
+    pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
+        self.players
+            .load()
+            .iter()
+            .any(|other| std::ptr::eq(other.as_ref(), player))
+    }
+
+    /// Enqueues the first scoreboard snapshot once the client can receive play packets.
+    pub(crate) fn initialize_scoreboard(&self, player: &Arc<Player>) {
+        let shared = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let custom = player
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player.client.closed() || self.has_scoreboard_recipient(player) {
+            return;
+        }
+
+        match (player.client.as_ref(), custom.as_ref()) {
+            (ClientPlatform::Java(_), Some(CustomScoreboard::Java(board))) => {
+                board.send_to_player(player);
+            }
+            (ClientPlatform::Bedrock(_), Some(CustomScoreboard::Bedrock(board))) => {
+                board.send_to_player(player);
+            }
+            _ => shared.send_to_player(player),
+        }
+        // Subscribe before releasing either lock, so a change is in the snapshot or follows it.
+        self.track_scoreboard_player(player);
+    }
+
+    fn track_scoreboard_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|players| {
+            let mut players = (**players).clone();
+            if !player.client.closed() {
+                players.push(player.clone());
+            }
+            players
+        });
+    }
+
+    /// Takes `player` out of the server's players.
+    fn forget_player(&self, player: &Player) {
+        self.players.rcu(|players| {
+            players
+                .iter()
+                .filter(|other| !std::ptr::eq(other.as_ref(), player))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world
@@ -836,6 +1186,9 @@ impl Server {
     pub async fn shutdown(&self) {
         self.management_hub.broadcast_server_stopping();
 
+        server_test_manager::stop_game_tests(self);
+        self.game_test_driver.shutdown().await;
+
         self.tasks.close();
         debug!("Awaiting tasks for server");
         self.tasks.wait().await;
@@ -845,13 +1198,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        let level_data = self.level_info.load();
-        // then lets save the world info
-
-        if let Err(err) = self
-            .world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
-        {
+        if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
@@ -893,20 +1240,26 @@ impl Server {
         }
     }
 
+    /// Broadcasts a message to all worlds.
+    ///
+    /// Returns the message and sender that plugins accepted, or [`None`] if a
+    /// plugin cancelled the broadcast through [`ServerBroadcastEvent`].
     pub fn broadcast_message(
         self: &Arc<Self>,
         message: &TextComponent,
         sender_name: &TextComponent,
         chat_type: u8,
         target_name: Option<&TextComponent>,
-    ) {
+    ) -> Option<(TextComponent, TextComponent)> {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
-        self.plugin_manager.fire_blocking(self, &mut event);
-        if !event.cancelled {
-            for world in self.worlds.load().iter() {
-                world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
-            }
+        event = self.plugin_manager.fire_blocking(self, event);
+        if event.cancelled {
+            return None;
         }
+        for world in self.worlds.load().iter() {
+            world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
+        }
+        Some((event.message, event.sender))
     }
 
     pub fn broadcast_chat_message(
@@ -1023,7 +1376,7 @@ impl Server {
 
         for world in self.worlds.load().iter() {
             for player in world.players.load().iter() {
-                if player.client.address().ip() == ip {
+                if player.client.remote_ip() == Some(ip) {
                     players.push(player.clone());
                 }
             }
@@ -1084,17 +1437,24 @@ impl Server {
         None
     }
 
-    /// Counts the total number of players across all worlds.
+    /// Counts connected players across all worlds, excluding simulated players.
     ///
-    /// This function iterates through each world and sums up the number of players currently connected to that world.
+    /// This function iterates through each world and counts connected network players.
     ///
     /// # Returns
     ///
-    /// The total number of players connected to the server.
+    /// The number of connected network players.
     pub fn get_player_count(&self) -> usize {
         let mut count = 0;
         for world in self.worlds.load().iter() {
-            count += world.players.load().len();
+            count += world
+                .players
+                .load()
+                .iter()
+                .filter(|player| {
+                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                })
+                .count();
         }
         count
     }
@@ -1103,7 +1463,14 @@ impl Server {
     pub fn has_n_players(&self, n: usize) -> bool {
         let mut count = 0;
         for world in self.worlds.load().iter() {
-            count += world.players.load().len();
+            count += world
+                .players
+                .load()
+                .iter()
+                .filter(|player| {
+                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                })
+                .count();
             if count >= n {
                 return true;
             }
@@ -1120,6 +1487,16 @@ impl Server {
     /// Starts the background telemetry task if enabled in configuration.
     pub fn start_telemetry(self: &Arc<Self>) {
         crate::telemetry::start_telemetry(self.clone());
+    }
+
+    /// Starts the background update checker task if enabled in configuration.
+    pub fn start_update_checker(self: &Arc<Self>) {
+        crate::update_checker::start_update_checker(self);
+    }
+
+    /// Notifies a joining player in chat if they are an operator and a Pumpkin update is available.
+    pub fn notify_update_if_op(&self, player: &Player) {
+        crate::update_checker::notify_update_if_op(self, player);
     }
 
     /// Generates a new container id.
@@ -1216,7 +1593,7 @@ impl Server {
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
-            if self.tick_rate_manager.runs_normally() || self.tick_rate_manager.is_sprinting() {
+            if self.tick_rate_manager.runs_game_elements() {
                 self.tick_worlds();
                 // Always run player and network ticking, even when game is frozen
             } else {
@@ -1244,6 +1621,9 @@ impl Server {
             world.flush_synced_block_events();
 
             let players = world.players.load();
+            players.par_iter().for_each(|player| {
+                player.process_inbound_packets();
+            });
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });
@@ -1366,40 +1746,182 @@ impl Server {
     }
 
     pub async fn register_service(self: &Arc<Self>, service_name: String) {
-        let mut service_event =
+        let service_event =
             crate::plugin::api::events::server::service_register::ServiceRegisterEvent::new(
                 service_name,
             );
-        self.plugin_manager.fire(self, &mut service_event).await;
+        self.plugin_manager.fire(self, service_event).await;
     }
 
     pub async fn unregister_service(self: &Arc<Self>, service_name: String) {
-        let mut service_event =
+        let service_event =
             crate::plugin::api::events::server::service_unregister::ServiceUnregisterEvent::new(
                 service_name,
             );
-        self.plugin_manager.fire(self, &mut service_event).await;
+        self.plugin_manager.fire(self, service_event).await;
     }
 
     pub async fn tab_complete(self: &Arc<Self>, buffer: String, completions: Vec<String>) {
-        let mut tab_event = crate::plugin::api::events::server::tab_complete::TabCompleteEvent::new(
+        let tab_event = crate::plugin::api::events::server::tab_complete::TabCompleteEvent::new(
             buffer,
             completions,
         );
-        self.plugin_manager.fire(self, &mut tab_event).await;
+        self.plugin_manager.fire(self, tab_event).await;
     }
 
     pub async fn enable_plugin(self: &Arc<Self>, plugin_name: String) {
-        let mut enable_event =
+        let enable_event =
             crate::plugin::api::events::server::plugin_enable::PluginEnableEvent::new(plugin_name);
-        self.plugin_manager.fire(self, &mut enable_event).await;
+        self.plugin_manager.fire(self, enable_event).await;
     }
 
     pub async fn disable_plugin(self: &Arc<Self>, plugin_name: String) {
-        let mut disable_event =
+        let disable_event =
             crate::plugin::api::events::server::plugin_disable::PluginDisableEvent::new(
                 plugin_name,
             );
-        self.plugin_manager.fire(self, &mut disable_event).await;
+        self.plugin_manager.fire(self, disable_event).await;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{
+        AdvancedConfiguration, BasicConfiguration, Dimension, Server, TelemetryConfig, VanillaData,
+    };
+    use crate::plugin::{
+        BoxFuture, EventRoHandler,
+        api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+    };
+    use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+    use std::{
+        fs,
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    #[tokio::test]
+    async fn disconnect_releases_player_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let (player, _peer) = java_sound_recipient(&server, &world, "disconnect")?;
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        let weak = Arc::downgrade(&player);
+        let client = player.client.java().ok_or("expected Java client")?;
+        client.close();
+        client.await_tasks().await;
+        player.remove().await;
+        server.remove_player(&player);
+        drop(player);
+        assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await;
+        }
+        Ok(())
+    }
+
+    struct ReopenRegionOnUnload {
+        pos: Vector2<i32>,
+        ran: AtomicBool,
+    }
+
+    impl EventRoHandler<WorldUnloadEvent> for ReopenRegionOnUnload {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a WorldUnloadEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let level = &event.world.level;
+                let root = &level.level_folder.root_folder;
+                assert_eq!(open_regions(root), 0);
+                assert!(!level.is_chunk_loaded(&self.pos));
+                assert!(level.is_chunk_generated(self.pos).await);
+                assert_eq!(open_regions(root), 1);
+                self.ran.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+
+    fn open_regions(world: &Path) -> usize {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|path| {
+                path.starts_with(world) && path.extension().is_some_and(|ext| ext == "mca")
+            })
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unloading_world_closes_anvil_regions() {
+        let folder = tempfile::tempdir().unwrap();
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.world.chunk = ChunkConfig::Anvil(AnvilChunkConfig::default());
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let pos = Vector2::new(64, 64);
+        let reopen = Arc::new(ReopenRegionOnUnload {
+            pos,
+            ran: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                reopen.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        for retain_world in [false, true] {
+            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+            let root = world.level.level_folder.root_folder.clone();
+            let chunk = ChunkData::empty_sync(pos.x, pos.y);
+            chunk.mark_dirty(true);
+            world.level.write_chunks(vec![(pos, chunk)]).await;
+
+            let entities = world.level.get_entity_chunk(pos).await;
+            entities.mark_dirty(true);
+            world.level.write_entity_chunks(vec![(pos, entities)]).await;
+
+            assert_eq!(open_regions(&root), 2);
+            let weak = Arc::downgrade(&world);
+            let retained = retain_world.then_some(world);
+            server.unload_world("arena").await.unwrap();
+
+            assert!(reopen.ran.swap(false, Ordering::Relaxed));
+            assert_eq!(open_regions(&root), 0);
+            drop(retained);
+            assert!(weak.upgrade().is_none());
+            fs::remove_dir_all(&root).unwrap();
+        }
+        server.shutdown().await;
     }
 }

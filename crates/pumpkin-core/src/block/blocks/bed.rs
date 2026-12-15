@@ -1,23 +1,27 @@
 use std::sync::Arc;
 
 use crate::block::entities::bed::BedBlockEntity;
+use crate::entity::passive::villager::VillagerEntity;
+use crate::world::{Explosion, ExplosionInteraction};
 use pumpkin_data::block_properties::BedPart;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::translation;
-use pumpkin_data::{Block, BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::GameMode;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::OnLandedUponArgs;
-use crate::block::UpdateEntityMovementAfterFallOnArgs;
-use crate::block::bounce_entity_after_fall;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
     OnPlaceArgs, OnStateReplacedArgs, PathComputationType, PlacedArgs,
 };
+use crate::entity::dismount_helper;
 use crate::entity::{Entity, EntityBase, player::Player};
 use crate::world::World;
 use pumpkin_data::HorizontalFacingExt;
@@ -79,16 +83,6 @@ impl BlockBehaviour for BedBlock {
                     .replaceable();
         }
         true
-    }
-
-    fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
-            living.handle_fall_damage(args.entity, args.fall_distance * 0.5, 1.0);
-        }
-    }
-
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        bounce_entity_after_fall(args.entity, 0.66);
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
@@ -168,7 +162,7 @@ impl BlockBehaviour for BedBlock {
                 args.world.break_block(
                     &other_half_pos,
                     None,
-                    BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
+                    (args.flags & BlockFlags::SKIP_DROPS) | BlockFlags::NOTIFY_ALL,
                 );
             }
         }
@@ -227,16 +221,18 @@ impl BedBlock {
             (position.offset(bed_props.facing.to_offset()), *position)
         };
 
-        // Explode if bed rule explodes (EnvironmentAttributes.BED_RULE)
-        if world.dimension.bed_rule.explodes {
+        // BedRule.destroyOnUse: BedBlock explodes
+        if world.dimension.bed_rule.destroy_on_use {
             world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
             world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
 
-            world.explode(
-                bed_head_pos.to_centered_f64(),
+            let explosion = Explosion::new(
                 5.0,
-                crate::world::ExplosionInteraction::Block,
-            );
+                bed_head_pos.to_centered_f64(),
+                world.get_block_interaction(ExplosionInteraction::Block),
+            )
+            .with_damage_type(DamageType::BAD_RESPAWN_POINT);
+            world.run_explosion(&explosion);
 
             return BlockActionResult::SuccessServer;
         }
@@ -272,15 +268,29 @@ impl BedBlock {
 
         // Make sure the bed is not occupied
         if bed_props.occupied {
-            // TODO: Wake up villager
-
-            player.send_system_message_raw(
-                &pumpkin_macros::translate_cross!(
-                    translation::java::BLOCK_MINECRAFT_BED_OCCUPIED,
-                    translation::bedrock::TILE_BED_OCCUPIED
-                ),
-                true,
-            );
+            // Mirror `AbstractBedBlock#kickVillagerOutOfBed()` by waking a sleeping
+            // villager from an occupied bed.
+            //
+            // PARITY BUG: wakes the first villager within the registry order inside
+            // the bounding box; even if that village is asleep in an adjacent bed.
+            let bed_box = BoundingBox::from_block(&bed_head_pos);
+            let entities =
+                world.get_entities_of_type_at_box(&bed_box, |e| e == &EntityType::VILLAGER);
+            let villager = entities
+                .iter()
+                .filter_map(|e| e.cast_any().downcast_ref::<VillagerEntity>())
+                .find(|v| v.is_sleeping());
+            if let Some(villager) = villager {
+                villager.wake_up();
+            } else {
+                player.send_system_message_raw(
+                    &pumpkin_macros::translate_cross!(
+                        translation::java::BLOCK_MINECRAFT_BED_OCCUPIED,
+                        translation::bedrock::TILE_BED_OCCUPIED
+                    ),
+                    true,
+                );
+            }
             return BlockActionResult::SuccessServer;
         }
 
@@ -332,7 +342,11 @@ impl BedBlock {
 
         // Make sure there are no monsters nearby
         for entity in world.entities.load().iter() {
-            if !entity_prevents_sleep(entity.get_entity()) {
+            if !entity_prevents_sleep(entity.get_entity())
+                || entity
+                    .get_mob()
+                    .is_some_and(|mob| !mob.is_preventing_player_rest(player.as_ref()))
+            {
                 continue;
             }
 
@@ -357,7 +371,7 @@ impl BedBlock {
                     player.clone(),
                     bed_head_pos,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return BlockActionResult::SuccessServer;
             }
@@ -379,6 +393,30 @@ impl BedBlock {
 }
 
 impl BedBlock {
+    pub fn find_stand_up_position(
+        entity_type: &'static EntityType,
+        world: &World,
+        pos: &BlockPos,
+        forward: BlockDirection,
+        yaw: f32,
+    ) -> Option<Vector3<f64>> {
+        let right = forward.rotate_clockwise();
+        let side = if is_facing_angle(right, yaw) {
+            right.opposite()
+        } else {
+            right
+        };
+
+        if is_bunk_bed(world, pos) {
+            find_bunk_bed_stand_up_position(entity_type, world, pos, forward, side)
+        } else {
+            let offsets = bed_stand_up_offsets(forward, side);
+            find_stand_up_position_at_offset(entity_type, world, pos, &offsets, true).or_else(
+                || find_stand_up_position_at_offset(entity_type, world, pos, &offsets, false),
+            )
+        }
+    }
+
     pub fn set_occupied(
         occupied: bool,
         world: &Arc<World>,
@@ -412,6 +450,136 @@ impl BedBlock {
     }
 }
 
+fn find_bunk_bed_stand_up_position(
+    entity_type: &'static EntityType,
+    world: &World,
+    pos: &BlockPos,
+    forward: BlockDirection,
+    side: BlockDirection,
+) -> Option<Vector3<f64>> {
+    let offsets = bed_surround_stand_up_offsets(forward, side);
+    if let Some(position) =
+        find_stand_up_position_at_offset(entity_type, world, pos, &offsets, true)
+    {
+        return Some(position);
+    }
+
+    let below = pos.down();
+    if let Some(position) =
+        find_stand_up_position_at_offset(entity_type, world, &below, &offsets, true)
+    {
+        return Some(position);
+    }
+
+    let above_offsets = bed_above_stand_up_offsets(forward);
+    if let Some(position) =
+        find_stand_up_position_at_offset(entity_type, world, pos, &above_offsets, true)
+    {
+        return Some(position);
+    }
+
+    if let Some(position) =
+        find_stand_up_position_at_offset(entity_type, world, pos, &offsets, false)
+    {
+        return Some(position);
+    }
+
+    find_stand_up_position_at_offset(entity_type, world, &below, &offsets, false).or_else(|| {
+        find_stand_up_position_at_offset(entity_type, world, pos, &above_offsets, false)
+    })
+}
+
+fn find_stand_up_position_at_offset(
+    entity_type: &'static EntityType,
+    world: &World,
+    pos: &BlockPos,
+    offsets: &[(i32, i32)],
+    check_dangerous: bool,
+) -> Option<Vector3<f64>> {
+    offsets.iter().find_map(|(dx, dz)| {
+        let check_pos = BlockPos(Vector3::new(pos.0.x + dx, pos.0.y, pos.0.z + dz));
+        dismount_helper::find_safe_dismount_location(
+            entity_type,
+            world,
+            &check_pos,
+            check_dangerous,
+        )
+    })
+}
+
+fn is_bunk_bed(world: &World, pos: &BlockPos) -> bool {
+    world
+        .get_block(&pos.down())
+        .has_tag(&BlockTag::MINECRAFT_BEDS)
+}
+
+fn is_facing_angle(direction: BlockDirection, yaw: f32) -> bool {
+    let radians = yaw.to_radians();
+    let dx = -radians.sin();
+    let dz = radians.cos();
+    let offset = direction.to_offset();
+    offset.x as f32 * dx + offset.z as f32 * dz > 0.0
+}
+
+fn bed_stand_up_offsets(forward: BlockDirection, side: BlockDirection) -> Vec<(i32, i32)> {
+    let mut offsets = bed_surround_stand_up_offsets(forward, side);
+    offsets.extend(bed_above_stand_up_offsets(forward));
+    offsets
+}
+
+fn bed_surround_stand_up_offsets(forward: BlockDirection, side: BlockDirection) -> Vec<(i32, i32)> {
+    let (fx, fz) = step(forward);
+    let (sx, sz) = step(side);
+    vec![
+        (sx, sz),
+        (sx - fx, sz - fz),
+        (sx - fx * 2, sz - fz * 2),
+        (-fx * 2, -fz * 2),
+        (-sx - fx * 2, -sz - fz * 2),
+        (-sx - fx, -sz - fz),
+        (-sx, -sz),
+        (-sx + fx, -sz + fz),
+        (fx, fz),
+        (sx + fx, sz + fz),
+    ]
+}
+
+fn bed_above_stand_up_offsets(forward: BlockDirection) -> Vec<(i32, i32)> {
+    let (fx, fz) = step(forward);
+    vec![(0, 0), (-fx, -fz)]
+}
+
+fn step(direction: BlockDirection) -> (i32, i32) {
+    let offset = direction.to_offset();
+    (offset.x, offset.z)
+}
+
 fn entity_prevents_sleep(entity: &Entity) -> bool {
     NO_SLEEP_IDS.contains(&entity.entity_type.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stand_up_offset_order_matches_vanilla() {
+        assert_eq!(
+            bed_stand_up_offsets(BlockDirection::North, BlockDirection::East),
+            vec![
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (0, 2),
+                (-1, 2),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+                (0, 0),
+                (0, 1),
+            ]
+        );
+    }
 }

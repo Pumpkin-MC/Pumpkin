@@ -1,7 +1,9 @@
-use super::{Controls, Goal};
-use crate::entity::mob::Mob;
-use crate::entity::mob::sun_burn;
+use pumpkin_data::data_component_impl::EquipmentSlot;
 
+use super::{Controls, Goal, GoalReach};
+use crate::entity::mob::Mob;
+
+/// Vanilla `RestrictSunGoal`: while it runs, ground paths stop short of sunlit blocks.
 #[derive(Default)]
 pub struct RestrictSunGoal;
 
@@ -10,19 +12,34 @@ impl RestrictSunGoal {
     pub const fn new() -> Self {
         Self
     }
-
-    fn is_exposed(mob: &dyn Mob) -> bool {
-        mob.get_entity().world.load().is_bright_outside() && !sun_burn::is_protected(mob)
-    }
 }
 
 impl Goal for RestrictSunGoal {
-    fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        Self::is_exposed(mob)
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
     }
 
-    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        Self::is_exposed(mob)
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let mob_entity = mob.get_mob_entity();
+        mob.get_entity().world.load().is_bright_outside()
+            && mob_entity.is_slot_empty(&EquipmentSlot::HEAD)
+            && mob_entity.steered().navigator().can_navigate_ground()
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        let steered = mob.get_mob_entity().steered();
+        let mut navigator = steered.navigator();
+        if navigator.can_navigate_ground() {
+            navigator.set_avoid_sun(true);
+        }
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        let steered = mob.get_mob_entity().steered();
+        let mut navigator = steered.navigator();
+        if navigator.can_navigate_ground() {
+            navigator.set_avoid_sun(false);
+        }
     }
 
     fn controls(&self) -> Controls {

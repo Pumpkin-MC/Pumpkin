@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:mining_infested_stone_releases_silverfish",
+  "max_ticks": 400,
+  "setup_ticks": 0
+}

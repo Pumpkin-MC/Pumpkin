@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_protocol::bedrock::client::transfer::CTransfer as BedrockCTransfer;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::CTransfer as JavaCTransfer;
+use indexmap::IndexMap;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -19,7 +17,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
-use crate::entity::player::Player;
+use crate::entity::player::{PendingTransfer, Player};
 
 const DESCRIPTION: &str = "Triggers a transfer of a player to another server.";
 const PERMISSION: &str = "minecraft:command.transfer";
@@ -39,46 +37,89 @@ fn transfer_players(
         return Err(ERROR_NOT_PLAYER.create_without_context());
     }
 
-    for p in players {
-        let bedrock_packet = BedrockCTransfer::new(hostname.to_string(), port as u16, false);
-        let java_packet = JavaCTransfer::new(hostname, VarInt(port));
-        p.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
-
-        info!(
-            "[{}: Transferring {} to {hostname}:{port}]",
-            source.name, p.gameprofile.name
-        );
+    let pending: Vec<_> = players
+        .iter()
+        .filter_map(|player| {
+            player
+                .transfer(hostname, port as u16)
+                .map(|transfer| (player.clone(), transfer))
+        })
+        .collect();
+    // The synchronous command result counts admissions; feedback uses the writer's result.
+    let queued = i32::try_from(pending.len()).unwrap_or(i32::MAX);
+    if pending.iter().any(|(_, transfer)| transfer.is_tracked()) {
+        source
+            .server()
+            .runtime
+            .spawn(report_transfers(source.clone(), pending));
+    } else if !pending.is_empty() {
+        let mut destinations = IndexMap::new();
+        for (player, transfer) in pending {
+            if let Ok(Some((hostname, port))) = transfer.finish_if_ready() {
+                record_transfer(source, &mut destinations, player, hostname, port);
+            }
+        }
+        send_transfer_feedback(source, destinations);
     }
+    Ok(queued)
+}
 
-    if players.len() == 1 {
+async fn report_transfers(source: CommandSource, pending: Vec<(Arc<Player>, PendingTransfer)>) {
+    let mut destinations = IndexMap::new();
+    for (player, transfer) in pending {
+        if let Some((hostname, port)) = transfer.finish().await {
+            record_transfer(&source, &mut destinations, player, hostname, port);
+        }
+    }
+    send_transfer_feedback(&source, destinations);
+}
+
+fn record_transfer(
+    source: &CommandSource,
+    destinations: &mut IndexMap<(String, u16), Vec<Arc<Player>>>,
+    player: Arc<Player>,
+    hostname: String,
+    port: u16,
+) {
+    info!(
+        "[{}: Transferring {} to {hostname}:{port}]",
+        source.name, player.gameprofile.name
+    );
+    destinations
+        .entry((hostname, port))
+        .or_default()
+        .push(player);
+}
+
+fn send_transfer_feedback(
+    source: &CommandSource,
+    destinations: IndexMap<(String, u16), Vec<Arc<Player>>>,
+) {
+    for ((hostname, port), players) in destinations {
+        let (key, target) = if let [player] = players.as_slice() {
+            (
+                "commands.transfer.success.single",
+                player.get_display_name(),
+            )
+        } else {
+            (
+                "commands.transfer.success.multiple",
+                TextComponent::text(players.len().to_string()),
+            )
+        };
         source.send_feedback(
             TextComponent::translate_cross(
-                "commands.transfer.success.single",
-                "commands.transfer.success.single",
+                key,
+                key,
                 [
-                    players[0].as_ref().get_display_name(),
-                    TextComponent::text(hostname.to_string()),
+                    target,
+                    TextComponent::text(hostname),
                     TextComponent::text(port.to_string()),
                 ],
             ),
             true,
         );
-    } else {
-        source.send_feedback(
-            TextComponent::translate_cross(
-                "commands.transfer.success.multiple",
-                "commands.transfer.success.multiple",
-                [
-                    TextComponent::text(players.len().to_string()),
-                    TextComponent::text(hostname.to_string()),
-                    TextComponent::text(port.to_string()),
-                ],
-            ),
-            true,
-        );
     }
-
-    Ok(players.len() as i32)
 }
 
 #[derive(Clone, Copy)]

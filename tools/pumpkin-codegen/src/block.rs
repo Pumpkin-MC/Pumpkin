@@ -1,5 +1,5 @@
-use heck::{ToShoutySnakeCase, ToUpperCamelCase};
-use proc_macro2::{Span, TokenStream};
+use heck::{ToPascalCase, ToShoutySnakeCase, ToUpperCamelCase};
+use proc_macro2::{Literal, Span, TokenStream};
 use pumpkin_nbt::deserializer::{NbtReadHelper, NbtReadHelperBedrock};
 use pumpkin_util::math::{experience::Experience, vector3::Vector3};
 use quote::{ToTokens, format_ident, quote};
@@ -27,22 +27,6 @@ fn fill_array<T: Clone + ToTokens>(array: Vec<(u16, T)>) -> Vec<TokenStream> {
     }
 
     raw_id_from_state_id_ordered
-}
-
-/// Converts a sparse `(block_ident, state_index, state_id)` list into a dense `TokenStream` array.
-///
-/// # Arguments
-/// – `array` – triples of `(block_ident, state_index, state_id)` mapping each state ID to the block constant and local index.
-fn fill_state_array(array: Vec<(Ident, usize, u16)>) -> Vec<TokenStream> {
-    let max_index = array.iter().map(|(_, _, index)| index).max().unwrap();
-    let mut ret = vec![quote! { Missed State }; (max_index + 1) as usize];
-
-    for (block, index, state_id) in array {
-        let index_lit = LitInt::new(&index.to_string(), Span::call_site());
-        ret[state_id as usize] = quote! { &Block::#block.states[#index_lit] };
-    }
-
-    ret
 }
 
 /// Converts a block registry name into the SCREAMING_SNAKE_CASE constant identifier.
@@ -108,6 +92,45 @@ enum PropertyType {
         canonical_enum_name: String,
         shared_none_variants: Vec<(String, String)>,
     },
+}
+
+impl PropertyType {
+    fn variant_count(&self) -> u16 {
+        match self {
+            Self::Bool => 2,
+            Self::Int { min, max } => u16::from(max - min) + 1,
+            Self::Enum { values, .. } => values.len() as u16,
+        }
+    }
+
+    // slot values, same mapping as to_props
+    fn value_tokens(&self, key: &Ident) -> Vec<TokenStream> {
+        match self {
+            Self::Bool => vec![
+                quote! { Property::#key(true) },
+                quote! { Property::#key(false) },
+            ],
+            Self::Int { min, max } => (*min..=*max)
+                .map(|value| quote! { Property::#key(#value) })
+                .collect(),
+            Self::Enum {
+                values,
+                prop_variant_name,
+                canonical_enum_name,
+                ..
+            } => {
+                let variant = Ident::new(prop_variant_name, Span::call_site());
+                let canonical = Ident::new(canonical_enum_name, Span::call_site());
+                values
+                    .iter()
+                    .map(|value| {
+                        let value = Ident::new(&value.to_upper_camel_case(), Span::call_site());
+                        quote! { Property::#variant(#canonical::#value) }
+                    })
+                    .collect()
+            }
+        }
+    }
 }
 
 /// Maps a single block-property field to its Rust type representation.
@@ -271,25 +294,25 @@ impl ToTokens for BlockPropertyStruct {
             Ident::new(&const_block_name_from_block_name(name), Span::call_site())
         });
 
-        let to_index_logic = self.data.variant_mappings.iter().rev().map(|entry| {
+        let mut stride = 1u16;
+        let mut to_index_logic = Vec::new();
+        for entry in self.data.variant_mappings.iter().rev() {
             let field = Ident::new_raw(&entry.original_name, Span::call_site());
-            match &entry.property_type {
-                PropertyType::Bool => quote! { (!self.#field as u16, 2) },
-                PropertyType::Int { min, max } => {
-                    let count = (max - min + 1) as u16;
-
-                    if *min > 0 {
-                        quote! { ((self.#field - #min) as u16, #count) }
-                    } else {
-                        quote! { (self.#field as u16, #count) }
-                    }
+            let value = match &entry.property_type {
+                PropertyType::Bool => quote! { u16::from(!self.#field) },
+                PropertyType::Int { min, .. } if *min > 0 => {
+                    quote! { u16::from(self.#field - #min) }
                 }
-                PropertyType::Enum { name, .. } => {
-                    let ty = Ident::new(name, Span::call_site());
-                    quote! { (self.#field.to_index(), #ty::variant_count()) }
-                }
-            }
-        });
+                PropertyType::Int { .. } => quote! { u16::from(self.#field) },
+                PropertyType::Enum { .. } => quote! { self.#field.to_index() },
+            };
+            to_index_logic.push(if stride == 1 {
+                value
+            } else {
+                quote! { #value * #stride }
+            });
+            stride *= entry.property_type.variant_count();
+        }
 
         let from_index_body = self
             .data
@@ -484,10 +507,7 @@ impl ToTokens for BlockPropertyStruct {
 
             impl BlockProperties for #name {
                fn to_index(&self) -> u16 {
-                    let (index, _) = [#(#to_index_logic),*]
-                        .iter()
-                        .fold((0, 1), |(curr, mul), &(val, count)| (curr + val * mul, mul * count));
-                    index
+                    #(#to_index_logic)+*
                 }
 
                 #[allow(unused_assignments)]
@@ -502,9 +522,10 @@ impl ToTokens for BlockPropertyStruct {
                 }
 
                 fn to_state_id(&self, block: &Block) -> BlockStateId {
-                    if !Self::handles_block_id(block.id) {
-                        panic!("{} is not a valid block for {}", block.name, #struct_name);
-                    }
+                    debug_assert!(
+                        Self::handles_block_id(block.id),
+                        "{} is not a valid block for {}", block.name, #struct_name
+                    );
                     block.states[self.to_index() as usize].id
                 }
 
@@ -529,9 +550,10 @@ impl ToTokens for BlockPropertyStruct {
                 }
 
                 fn default(block: &Block) -> Self {
-                    if !Self::handles_block_id(block.id) {
-                        panic!("{} is not a valid block for {}", block.name, #struct_name);
-                    }
+                    debug_assert!(
+                        Self::handles_block_id(block.id),
+                        "{} is not a valid block for {}", block.name, #struct_name
+                    );
                     Self::from_state_id(block.default_state.id)
                 }
 
@@ -625,26 +647,21 @@ impl ToTokens for BlockStateId {
 pub struct BlockState {
     /// Globally unique numeric ID for this block state.
     pub id: BlockStateId,
-    /// Bitfield encoding boolean state properties (air, random ticks, etc.).
+    /// Bitfield encoding per-state boolean properties (random ticks, liquid, full cube, etc.).
     pub state_flags: u16,
     /// Bitfield encoding which sides of the block are solid.
     pub side_flags: u8,
-    /// Name of the note-block instrument for this state. TODO: make this an enum
-    pub instrument: String,
     /// Light level emitted by this state (0–15).
     pub luminance: u8,
-    /// How pistons interact with this block state.
-    pub piston_behavior: PistonBehavior,
-    /// Mining hardness of this block state.
-    pub hardness: f32,
     /// Indices into the global shapes array for collision shape segments.
     pub collision_shapes: Vec<u16>,
+    pub visual_shapes: Vec<u16>,
     /// Indices into the global shapes array for outline (selection) shape segments.
     pub outline_shapes: Vec<u16>,
     /// Opacity value for light propagation, if non-full.
     pub opacity: Option<u8>,
-    /// Associated block-entity type ID, if any.
-    pub block_entity_type: Option<u16>,
+    /// Per-state override into the global sound type array; inherits `Block::sound_type` when absent.
+    pub sound_type: Option<u8>,
 }
 
 /// Describes how a piston interacts with a block.
@@ -718,64 +735,32 @@ impl ToTokens for SuffocationPredicate {
 }
 
 impl BlockState {
-    /// Bit flag indicating this state is an air block.
+    /// Bit flag indicating this block is an air block (stored in `Block::block_flags`).
     const IS_AIR: u16 = 1 << 0;
-
-    const IS_LIQUID: u16 = 1 << 5;
 
     /// Bit flag indicating this state receives random tick events.
     const HAS_RANDOM_TICKS: u16 = 1 << 9;
 
-    const IS_SOLID_RENDER: u16 = 1 << 10;
-    const CAN_OCCLUDE: u16 = 1 << 11;
-    const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
+    /// Set by codegen, not extractor.
+    const IS_WATERLOGGED: u16 = 1 << 14;
 
     /// Returns `true` if this state receives random tick events.
     const fn has_random_ticks(&self) -> bool {
         self.state_flags & Self::HAS_RANDOM_TICKS != 0
     }
 
-    /// Returns `true` if this state is an air variant.
-    pub const fn is_air(&self) -> bool {
-        self.state_flags & Self::IS_AIR != 0
-    }
-
-    pub const fn is_liquid(&self) -> bool {
-        self.state_flags & Self::IS_LIQUID != 0
-    }
-
-    pub const fn is_solid_render(&self) -> bool {
-        self.state_flags & Self::IS_SOLID_RENDER != 0
-    }
-
-    pub const fn can_occlude(&self) -> bool {
-        self.state_flags & Self::CAN_OCCLUDE != 0
-    }
-
-    pub const fn has_analog_output_signal(&self) -> bool {
-        self.state_flags & Self::HAS_ANALOG_OUTPUT_SIGNAL != 0
-    }
-
     /// Emits the `BlockState { … }` struct literal token stream for code generation.
-    fn to_tokens(&self) -> TokenStream {
+    fn to_tokens(&self, block: &Block, state_flags: u16) -> TokenStream {
         let mut tokens = TokenStream::new();
         let id = self.id;
-        let state_flags = LitInt::new(&self.state_flags.to_string(), Span::call_site());
+        let state_flags = LitInt::new(&state_flags.to_string(), Span::call_site());
         let side_flags = LitInt::new(&self.side_flags.to_string(), Span::call_site());
-        let instrument = format_ident!("{}", self.instrument.to_upper_camel_case());
         let luminance = LitInt::new(&self.luminance.to_string(), Span::call_site());
-        let hardness = self.hardness;
         let opacity = if let Some(opacity) = self.opacity {
             let opacity = LitInt::new(&opacity.to_string(), Span::call_site());
             quote! { #opacity }
         } else {
             quote! { 0 }
-        };
-        let block_entity_type = if let Some(block_entity_type) = self.block_entity_type {
-            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
-            quote! { #block_entity_type }
-        } else {
-            quote! { u16::MAX }
         };
 
         let collision_shapes = self
@@ -786,24 +771,93 @@ impl BlockState {
             .outline_shapes
             .iter()
             .map(|shape_id| LitInt::new(&shape_id.to_string(), Span::call_site()));
-        let piston_behavior = &self.piston_behavior.to_tokens();
+        let sound_type = self.sound_type.unwrap_or(block.sound_type);
+        let sound_type = LitInt::new(&sound_type.to_string(), Span::call_site());
 
         tokens.extend(quote! {
             BlockState {
                 id: #id,
                 state_flags: #state_flags,
                 side_flags: #side_flags,
-                instrument: NoteblockInstrument::#instrument,
                 luminance: #luminance,
-                piston_behavior: #piston_behavior,
-                hardness: #hardness,
                 collision_shapes: &[#(#collision_shapes),*],
                 outline_shapes: &[#(#outline_shapes),*],
                 opacity: #opacity,
-                block_entity_type: #block_entity_type,
+                sound_type: #sound_type,
             }
         });
         tokens
+    }
+}
+
+fn state_id_pattern(ids: &[u16]) -> TokenStream {
+    let mut ranges: Vec<(u16, u16)> = Vec::new();
+    for &id in ids {
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == id => *end = id,
+            _ => ranges.push((id, id)),
+        }
+    }
+    let alternatives = ranges.iter().map(|&(start, end)| {
+        let start = LitInt::new(&start.to_string(), Span::call_site());
+        if start.base10_digits() == end.to_string() {
+            quote! { #start }
+        } else {
+            let end = LitInt::new(&end.to_string(), Span::call_site());
+            quote! { #start..=#end }
+        }
+    });
+    quote! { #(#alternatives)|* }
+}
+
+const fn silent_sound_type() -> u8 {
+    u8::MAX
+}
+
+/// Vanilla `BlockSoundSet` as stored in the `sound_types` table of `blocks.json`.
+#[derive(Deserialize)]
+pub struct SoundType {
+    name: String,
+    volume: f32,
+    pitch: f32,
+    break_sound: Option<String>,
+    step_sound: Option<String>,
+    place_sound: Option<String>,
+    hit_sound: Option<String>,
+    fall_sound: Option<String>,
+}
+
+impl ToTokens for SoundType {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        let name = &self.name;
+        let volume = self.volume;
+        let pitch = self.pitch;
+        let [break_sound, step_sound, place_sound, hit_sound, fall_sound] = [
+            &self.break_sound,
+            &self.step_sound,
+            &self.place_sound,
+            &self.hit_sound,
+            &self.fall_sound,
+        ]
+        .map(|sound| match sound {
+            Some(sound) => {
+                let sound = format_ident!("{}", sound.to_pascal_case());
+                quote! { Some(Sound::#sound) }
+            }
+            None => quote! { None },
+        });
+        tokens.extend(quote! {
+            SoundType {
+                name: #name,
+                volume: #volume,
+                pitch: #pitch,
+                break_sound: #break_sound,
+                step_sound: #step_sound,
+                place_sound: #place_sound,
+                hit_sound: #hit_sound,
+                fall_sound: #fall_sound,
+            }
+        });
     }
 }
 
@@ -841,10 +895,27 @@ pub struct Block {
     pub velocity_multiplier: f32,
     /// Jump velocity multiplier applied when jumping from this block.
     pub jump_velocity_multiplier: f32,
+    /// Vertical bounce restitution (`Block.getBounceRestitution`).
+    #[serde(default)]
+    pub bounce_restitution: f32,
+    /// Fraction of fall distance reduced on landing (`Block.getFallDistanceReduction`).
+    #[serde(default)]
+    pub fall_distance_reduction: f32,
     /// Hash keys referencing the properties defined for this block.
     pub properties: Vec<i32>,
     /// State ID of the default (canonical) block state.
     pub default_state_id: BlockStateId,
+    /// Bitfield encoding block-constant boolean properties (air, burnable, tool required, etc.).
+    pub block_flags: u16,
+    /// Name of the note-block instrument for this block.
+    pub instrument: String,
+    /// How pistons interact with this block.
+    pub piston_behavior: PistonBehavior,
+    /// Index into the global sound type array. Missing for blocks without a sound set.
+    #[serde(default = "silent_sound_type")]
+    pub sound_type: u8,
+    /// Associated block-entity type ID, if any.
+    pub block_entity_type: Option<u16>,
     /// All possible states for this block in state-ID order.
     pub states: Vec<BlockState>,
     /// Experience points dropped when the block is mined, if any.
@@ -857,6 +928,8 @@ pub struct Block {
     spawn_floor_predicate: Option<SpawnFloorPredicate>,
     /// Suffocation predicate for this block, if it differs from the default.
     suffocation_predicate: Option<SuffocationPredicate>,
+    #[serde(skip)]
+    property_slots: Vec<TokenStream>,
 }
 
 impl ToTokens for Block {
@@ -872,6 +945,8 @@ impl ToTokens for Block {
         let slipperiness = &self.slipperiness;
         let velocity_multiplier = &self.velocity_multiplier;
         let jump_velocity_multiplier = &self.jump_velocity_multiplier;
+        let bounce_restitution = &self.bounce_restitution;
+        let fall_distance_reduction = &self.fall_distance_reduction;
         let experience = if let Some(exp) = &self.experience {
             let exp_tokens = exp.to_token_stream();
             quote! { Some(#exp_tokens) }
@@ -884,22 +959,24 @@ impl ToTokens for Block {
         } else {
             quote! { None }
         };
-        // Generate state tokens
-        let states = self.states.iter().map(BlockState::to_tokens);
-
-        let default_state_ref: &BlockState = self
-            .states
-            .iter()
-            .find(|state| state.id == self.default_state_id)
-            .unwrap();
-        let mut default_state = default_state_ref.clone();
-        default_state.id = default_state_ref.id;
-        let default_state = default_state.to_tokens();
+        // flat states
+        let first_state = Literal::usize_unsuffixed(self.states[0].id.0 as usize);
+        let state_count = Literal::usize_unsuffixed(self.states.len());
+        let default_state = Literal::usize_unsuffixed(self.default_state_id.0 as usize);
+        let property_slots = &self.property_slots;
         let flammable = if let Some(flammable) = &self.flammable {
             let flammable_tokens = flammable.to_token_stream();
             quote! { Some(#flammable_tokens) }
         } else {
             quote! { None }
+        };
+        let instrument = format_ident!("{}", self.instrument.to_upper_camel_case());
+        let piston_behavior = self.piston_behavior.to_tokens();
+        let block_entity_type = if let Some(block_entity_type) = self.block_entity_type {
+            let block_entity_type = LitInt::new(&block_entity_type.to_string(), Span::call_site());
+            quote! { #block_entity_type }
+        } else {
+            quote! { u16::MAX }
         };
         tokens.extend(quote! {
             Block {
@@ -911,12 +988,18 @@ impl ToTokens for Block {
                 slipperiness: #slipperiness,
                 velocity_multiplier: #velocity_multiplier,
                 jump_velocity_multiplier: #jump_velocity_multiplier,
+                bounce_restitution: #bounce_restitution,
+                fall_distance_reduction: #fall_distance_reduction,
                 item_id: #item_id,
-                default_state: &#default_state,
-                states: &[#(#states),*],
+                default_state: &mappings::BLOCK_STATES[#default_state],
+                states: block_states(#first_state, #state_count),
+                property_slots: &[#(#property_slots),*],
                 flammable: #flammable,
                 experience: #experience,
                 loot_table: #loot_table,
+                instrument: NoteblockInstrument::#instrument,
+                piston_behavior: #piston_behavior,
+                block_entity_type: #block_entity_type,
             }
         });
     }
@@ -1009,6 +1092,8 @@ pub struct BlockAssets {
     pub blocks: Vec<Block>,
     /// All unique bounding boxes referenced by block states.
     pub shapes: Vec<BoundingBox>,
+    /// All unique sound types referenced by block states.
+    pub sound_types: Vec<SoundType>,
     /// Registry names of all block entity types.
     pub block_entity_types: Vec<String>,
 }
@@ -1276,7 +1361,6 @@ pub fn build() -> TokenStream {
 
     let mut random_tick_states = Vec::new();
     let mut air_states = Vec::new();
-    let mut liquid_states = Vec::new();
 
     let mut constants_list = Vec::new();
     let mut block_id_constants = Vec::new();
@@ -1292,9 +1376,10 @@ pub fn build() -> TokenStream {
     let mut spawn_floor_predicate_arms = Vec::new();
     let mut suffocation_predicate_arms = Vec::new();
 
+    let mut visual_overrides = BTreeMap::<Vec<u16>, Vec<u16>>::new();
     let mut raw_id_from_state_id_array = Vec::new();
     let mut type_from_raw_id_array = Vec::new();
-    let mut state_from_state_id_array = Vec::<(Ident, usize, u16)>::new();
+    let mut flat_states = Vec::new();
 
     let mut property_enums: BTreeMap<String, PropertyStruct> = BTreeMap::new();
     for generated_property in &generated_properties {
@@ -1316,7 +1401,9 @@ pub fn build() -> TokenStream {
     let mut property_collection_map: BTreeMap<Vec<i32>, PropertyCollectionData> = BTreeMap::new();
     let mut existing_item_ids: HashSet<u16> = HashSet::new();
 
-    for block in blocks_assets.blocks {
+    let mut max_block_properties = 0usize;
+    let mut property_value_consts: BTreeMap<String, Vec<TokenStream>> = BTreeMap::new();
+    for mut block in blocks_assets.blocks {
         let mut property_collection = HashSet::new();
         let mut property_mapping = Vec::new();
 
@@ -1365,24 +1452,47 @@ pub fn build() -> TokenStream {
             });
         }
 
-        let mut multiplier = 1;
-        let mut property_descriptors = Vec::new();
-        for hash in block.properties.iter().rev() {
-            let gen_prop = generated_prop_map.get(hash).unwrap();
-            let variant_count = match &gen_prop.property_type {
-                GeneratedPropertyType::Boolean => 2,
-                GeneratedPropertyType::Int { min, max } => (max - min + 1) as u16,
-                GeneratedPropertyType::Enum { values } => values.len() as u16,
-            };
-            property_descriptors.push(quote! {
-                PropertyDescriptor {
-                    hash_key: #hash,
-                    multiplier: #multiplier,
-                    variant_count: #variant_count,
-                }
-            });
-            multiplier *= variant_count;
+        // property slots
+        let mut strides = vec![0u16; property_mapping.len()];
+        let mut multiplier = 1u16;
+        let mut waterlogged_multiplier = None;
+        for (slot, mapping) in property_mapping.iter().enumerate().rev() {
+            strides[slot] = multiplier;
+            if mapping.original_name == "waterlogged" {
+                // waterlogged bool: index 0 = true
+                assert!(
+                    matches!(mapping.property_type, PropertyType::Bool),
+                    "{}: waterlogged is not a boolean",
+                    block.name
+                );
+                waterlogged_multiplier = Some(multiplier);
+            }
+            multiplier *= mapping.property_type.variant_count();
         }
+        assert_eq!(multiplier as usize, block.states.len(), "{}", block.name);
+        max_block_properties = max_block_properties.max(property_mapping.len());
+        block.property_slots = property_mapping
+            .iter()
+            .zip(&strides)
+            .zip(&block.properties)
+            .map(|((mapping, stride), hash)| {
+                let key = Ident::new(
+                    &mapping.original_name.to_upper_camel_case(),
+                    Span::call_site(),
+                );
+                let values_name = format!(
+                    "{}_VALUES",
+                    generated_prop_map[hash].enum_name.to_shouty_snake_case()
+                );
+                let values = format_ident!("{}", values_name);
+                property_value_consts
+                    .entry(values_name)
+                    .or_insert_with(|| mapping.property_type.value_tokens(&key));
+                quote! {
+                    PropertySlot { key: PropertyKey::#key, stride: #stride, values: #values }
+                }
+            })
+            .collect();
 
         let const_ident = format_ident!("{}", const_block_name_from_block_name(&block.name));
         let name_str = &block.name;
@@ -1401,9 +1511,6 @@ pub fn build() -> TokenStream {
             });
         }
 
-        // let mut block_with_descriptors = block.clone();
-        // block_with_descriptors.property_descriptors = property_descriptors;
-
         constants_list.push(quote! {
             pub const #const_ident: Self = #block;
         });
@@ -1412,25 +1519,31 @@ pub fn build() -> TokenStream {
             pub const #const_ident: Self = #block_id;
         });
 
-        type_from_raw_id_array.push((block.id.0, quote! { &Block::#const_ident }));
+        type_from_raw_id_array.push((block.id.0, quote! { Block::#const_ident }));
 
         block_from_name_entries.push(quote! {
-            #name_str => Block::#const_ident,
+            #name_str => BlockId::#const_ident,
         });
 
         for (i, state) in block.states.iter().enumerate() {
+            if state.visual_shapes != state.collision_shapes {
+                visual_overrides
+                    .entry(state.visual_shapes.clone())
+                    .or_default()
+                    .push(state.id.0);
+            }
             if state.has_random_ticks() {
                 let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
                 random_tick_states.push(state_id);
             }
-            if state.is_air() {
-                let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
-                air_states.push(state_id);
+            let mut state_flags = block.block_flags | state.state_flags;
+            if state_flags & BlockState::IS_AIR != 0 {
+                air_states.push(state.id.0);
             }
-            if state.is_liquid() {
-                let state_id = LitInt::new(&state.id.0.to_string(), Span::call_site());
-                liquid_states.push(state_id);
+            if waterlogged_multiplier.is_some_and(|m| (i as u16 / m) % 2 == 0) {
+                state_flags |= BlockState::IS_WATERLOGGED;
             }
+            flat_states.push(state.to_tokens(&block, state_flags));
 
             let mut matched_be_id = air_be_network_id;
 
@@ -1458,7 +1571,6 @@ pub fn build() -> TokenStream {
 
             block_state_to_bedrock.push((state.id.0, matched_be_id));
             raw_id_from_state_id_array.push((state.id.0, quote! { BlockId::#const_ident }));
-            state_from_state_id_array.push((const_ident.clone(), i, state.id.0));
         }
 
         if !property_collection.is_empty() {
@@ -1473,7 +1585,7 @@ pub fn build() -> TokenStream {
 
         if existing_item_ids.insert(item_id) {
             block_from_item_id_arms.push(quote! {
-                #item_id => Some(&Self::#const_ident),
+                #item_id => Some(Self::from_id(BlockId::#const_ident)),
             });
         }
     }
@@ -1527,9 +1639,16 @@ pub fn build() -> TokenStream {
     }
 
     let shapes = blocks_assets.shapes.iter().map(ToTokens::to_token_stream);
+    let sound_types = blocks_assets
+        .sound_types
+        .iter()
+        .map(ToTokens::to_token_stream);
 
-    let air_state_ids = quote! { #(#air_states)|* };
-    let liquid_state_ids = quote! { #(#liquid_states)|* };
+    let air_state_ids = state_id_pattern(&air_states);
+    let property_value_names = property_value_consts
+        .keys()
+        .map(|name| format_ident!("{}", name));
+    let property_value_lists = property_value_consts.values();
 
     let block_props = block_properties.iter().map(ToTokens::to_token_stream);
     let properties = property_enums.values().map(ToTokens::to_token_stream);
@@ -1539,6 +1658,9 @@ pub fn build() -> TokenStream {
         .iter()
         .map(|entity_type| LitStr::new(entity_type, Span::call_site()));
 
+    let visual_arms = visual_overrides.iter().map(|(shapes, states)| {
+        quote! { #(#states)|* => &[#(#shapes),*], }
+    });
     let raw_id_from_state_id_ordered = fill_array(raw_id_from_state_id_array);
     let max_state_id = raw_id_from_state_id_ordered.len();
     let raw_id_from_state_id = quote! { #(#raw_id_from_state_id_ordered),* };
@@ -1559,11 +1681,7 @@ pub fn build() -> TokenStream {
     let max_type_id = type_from_raw_id_vec.len();
     let type_from_raw_id_items = quote! { #(#type_from_raw_id_vec),* };
 
-    let state_from_state_id_vec = fill_state_array(state_from_state_id_array);
-    let max_state_id_2 = state_from_state_id_vec.len();
-    let state_from_state_id = quote! { #(#state_from_state_id_vec),* };
-
-    assert_eq!(max_state_id, max_state_id_2);
+    assert_eq!(max_state_id, flat_states.len());
 
     let Bitset {
         items,
@@ -1583,15 +1701,20 @@ pub fn build() -> TokenStream {
 
         use crate::{
             BlockState, BlockStateId, Block, BlockId,
-            blocks::{Flammable, ShapeOffset, ShapeOffsetType, SpawnFloorPredicate, SuffocationPredicate},
+            blocks::{Flammable, PropertySlot, ShapeOffset, ShapeOffsetType, SpawnFloorPredicate, SuffocationPredicate},
         };
-        use crate::block_state::PistonBehavior;
+        use crate::block_state::{PistonBehavior, SoundType};
+        use crate::sound::Sound;
         use pumpkin_util::math::int_provider::{UniformIntProvider, IntProvider, NormalIntProvider};
         use pumpkin_util::math::experience::Experience;
         use pumpkin_util::math::vector3::Vector3;
         use std::collections::BTreeMap;
 
         #items
+
+        pub const MAX_BLOCK_PROPERTIES: usize = #max_block_properties;
+
+        #(pub const #property_value_names: &[Property] = &[#(#property_value_lists),*];)*
 
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
         pub enum PropertyKey {
@@ -1707,6 +1830,10 @@ pub fn build() -> TokenStream {
             #(#shapes),*
         ];
 
+        pub const SOUND_TYPES: &[SoundType] = &[
+            #(#sound_types),*
+        ];
+
         pub const BLOCK_ENTITY_TYPES: &[&str] = &[
             #(#block_entity_types),*
         ];
@@ -1717,10 +1844,10 @@ pub fn build() -> TokenStream {
             matches!(id.as_u16(), #air_state_ids)
         }
 
-         #[inline(always)]
-         #[must_use]
+        #[inline(always)]
+        #[must_use]
         pub const fn is_liquid(id: BlockStateId) -> bool {
-            matches!(id.as_u16(), #liquid_state_ids)
+            BlockState::from_id(id).is_liquid()
         }
 
         #[inline(always)]
@@ -1735,6 +1862,13 @@ pub fn build() -> TokenStream {
         }
 
         impl BlockState {
+            pub(crate) fn visual_shapes(&self) -> &'static [u16] {
+                match self.id.as_u16() {
+                    #(#visual_arms)*
+                    _ => self.collision_shapes,
+                }
+            }
+
             const STATE_ID_TO_BEDROCK: &[u32] = &[
                 #block_state_to_bedrock_t
             ];
@@ -1744,16 +1878,8 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub const fn from_id(id: BlockStateId) -> &'static Self {
-                // Safety: We always check this condition when creating a BlockStateId.
-                // the u16 field is private and immutable. BlockStateId::STATE_COUNT is a const u16.
-                // If the condition held once, it will always hold.
-                unsafe { std::hint::assert_unchecked(id.as_u16() < BlockStateId::STATE_COUNT) }
-                // This hint guarantees that bound checks can be optimized away in release builds.
-                // Due to debug_assertions forcing -Zub_checks=yes (rust-lang/rust#123499)
-                // bound checks-panics are replaced with ub-checks on profile.dev
-                // https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/ub-checks.html
-
-                mappings::STATE_FROM_STATE_ID[id.as_u16() as usize]
+                // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
+                unsafe { lookup(&mappings::BLOCK_STATES, id.as_u16()) }
             }
 
             #[doc = r" Get a block state from a state id and the corresponding block."]
@@ -1767,30 +1893,35 @@ pub fn build() -> TokenStream {
 
             #[must_use]
             pub const fn to_be_network_id(id: BlockStateId) -> u32 {
-                // Safety: We always check this condition when creating a BlockStateId.
-                // the u16 field is private and immutable. BlockStateId::STATE_COUNT is a const u16.
-                // If the condition held once, it will always hold.
-                unsafe { std::hint::assert_unchecked(id.as_u16() < BlockStateId::STATE_COUNT) }
-                // This hint guarantees that bound checks can be optimized away in release builds.
-                // Due to debug_assertions forcing -Zub_checks=yes (rust-lang/rust#123499)
-                // bound checks-panics are replaced with ub-checks on profile.dev
-                // https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/ub-checks.html
-
-                Self::STATE_ID_TO_BEDROCK[id.as_u16() as usize]
+                // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
+                unsafe { *lookup(Self::STATE_ID_TO_BEDROCK, id.as_u16()) }
             }
         }
 
         impl BlockStateId {
             pub const AIR: Self = Block::AIR.default_state.id;
 
-            pub(crate) const STATE_COUNT: u16 = mappings::STATE_FROM_STATE_ID.len() as u16;
+            pub(crate) const STATE_COUNT: u16 = mappings::BLOCK_STATES.len() as u16;
+        }
+
+        // unchecked lookup
+        #[inline(always)]
+        const unsafe fn lookup<T>(table: &'static [T], index: u16) -> &'static T {
+            unsafe { &*table.as_ptr().add(index as usize) }
+        }
+
+        // block states
+        const fn block_states(first: usize, len: usize) -> &'static [BlockState] {
+            mappings::BLOCK_STATES.split_at(first).1.split_at(len).0
         }
 
         mod mappings {
+            use super::NoteblockInstrument;
+            use crate::block_state::PistonBehavior;
             use crate::{Block, BlockId, BlockState, BlockStateId};
             use phf;
 
-            pub(super) static BLOCK_FROM_NAME_MAP: phf::Map<&'static str, Block> = phf::phf_map!{
+            pub(super) static BLOCK_FROM_NAME_MAP: phf::Map<&'static str, BlockId> = phf::phf_map!{
                 #(#block_from_name_entries)*
             };
 
@@ -1798,13 +1929,38 @@ pub fn build() -> TokenStream {
                 #raw_id_from_state_id
             ];
 
-            pub(super) static TYPE_FROM_RAW_ID: [&Block; #max_type_id] = [
+            // flat blocks
+            pub(super) static BLOCKS: [Block; #max_type_id] = [
                 #type_from_raw_id_items
             ];
 
-            pub(super) static STATE_FROM_STATE_ID: [&BlockState; #max_state_id] = [
-                #state_from_state_id
+            // flat states
+            pub(super) static BLOCK_STATES: [BlockState; #max_state_id] = [
+                #(#flat_states),*
             ];
+
+            // layout asserts
+            const _: () = {
+                let mut state = 0;
+                while state < BLOCK_STATES.len() {
+                    assert!(BLOCK_STATES[state].id.as_u16() as usize == state);
+                    state += 1;
+                }
+                let mut index = 0;
+                while index < BLOCKS.len() {
+                    let block = &BLOCKS[index];
+                    assert!(block.id.as_u16() as usize == index);
+                    let first = block.states[0].id.as_u16() as usize;
+                    let default = block.default_state.id.as_u16() as usize;
+                    assert!(default >= first && default < first + block.states.len());
+                    let mut offset = 0;
+                    while offset < block.states.len() {
+                        assert!(BLOCK_ID_FROM_STATE_ID[first + offset].as_u16() == block.id.as_u16());
+                        offset += 1;
+                    }
+                    index += 1;
+                }
+            };
         }
 
 
@@ -1838,30 +1994,22 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub fn from_registry_key(name: &str) -> Option<&'static Self> {
-                mappings::BLOCK_FROM_NAME_MAP.get(name)
+                mappings::BLOCK_FROM_NAME_MAP.get(name).map(|id| Self::from_id(*id))
             }
 
             #[doc = r" Try to get a block from a namespace prefixed name."]
             #[must_use]
             pub fn from_name(name: &str) -> Option<&'static Self> {
                 let key = name.strip_prefix("minecraft:").unwrap_or(name);
-                mappings::BLOCK_FROM_NAME_MAP.get(key)
+                mappings::BLOCK_FROM_NAME_MAP.get(key).map(|id| Self::from_id(*id))
             }
 
             /// Get a [`Block`] from a [`BlockId`]
             #[inline]
             #[must_use]
             pub const fn from_id(id: BlockId) -> &'static Self {
-                // Safety: We always check this condition when creating a BlockId.
-                // the u16 field is private and immutable. BlockId::BLOCK_COUNT is a const u16.
-                // If the condition held once, it will always hold.
-                unsafe { std::hint::assert_unchecked(id.as_u16() < BlockId::BLOCK_COUNT) }
-                // This hint guarantees that bound checks can be optimized away in release builds.
-                // Due to debug_assertions forcing -Zub_checks=yes (rust-lang/rust#123499)
-                // bound checks-panics are replaced with ub-checks on profile.dev
-                // https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/ub-checks.html
-
-                mappings::TYPE_FROM_RAW_ID[id.as_u16() as usize]
+                // SAFETY: BlockId < BLOCK_COUNT, see layout asserts.
+                unsafe { lookup(&mappings::BLOCKS, id.as_u16()) }
             }
 
             /// Get a [`Block`] from a state id
@@ -1903,22 +2051,14 @@ pub fn build() -> TokenStream {
         impl BlockId {
             #(#block_id_constants)*
 
-            pub(crate) const BLOCK_COUNT: u16 = mappings::TYPE_FROM_RAW_ID.len() as u16;
+            pub(crate) const BLOCK_COUNT: u16 = mappings::BLOCKS.len() as u16;
 
             /// Get a [`BlockId`] from a [`BlockStateId`]
             #[inline]
             #[must_use]
             pub const fn from_state_id(id: BlockStateId) -> BlockId {
-                // Safety: We always check this condition when creating a BlockStateId.
-                // the u16 field is private and immutable. BlockStateId::STATE_COUNT is a const u16.
-                // If the condition held once, it will always hold.
-                unsafe { std::hint::assert_unchecked(id.as_u16() < BlockStateId::STATE_COUNT) }
-                // This hint guarantees that bound checks can be optimized away in release builds.
-                // Due to debug_assertions forcing -Zub_checks=yes (rust-lang/rust#123499)
-                // bound checks-panics are replaced with ub-checks on profile.dev
-                // https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/ub-checks.html
-
-                mappings::BLOCK_ID_FROM_STATE_ID[id.as_u16() as usize]
+                // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
+                unsafe { *lookup(&mappings::BLOCK_ID_FROM_STATE_ID, id.as_u16()) }
             }
         }
 

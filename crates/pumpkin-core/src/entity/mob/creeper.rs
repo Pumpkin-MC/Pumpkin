@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
@@ -15,21 +16,29 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use rand::RngExt;
 
+use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::{
     Entity, EntityBase,
+    ai::behavior::fleeing::{self, Flee},
     ai::goal::{
-        active_target::ActiveTargetGoal, avoid_entity::AvoidEntityGoal,
         creeper_ignite::CreeperIgniteGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, wander_around::WanderAroundGoal,
     },
+    ai::target_match::TargetMatch,
     mob::{Mob, MobEntity},
     player::Player,
 };
-use crate::world::game_event::GameEventContext;
 
 const DEFAULT_FUSE_TIME: i32 = 30;
 const DEFAULT_EXPLOSION_RADIUS: i32 = 3;
+
+const CREEPER_FLEES: &[Flee] = &[
+    Flee::new(3, TargetMatch::Type(&EntityType::OCELOT), 6.0, 1.0, 1.2),
+    Flee::new(3, TargetMatch::Type(&EntityType::CAT), 6.0, 1.0, 1.2),
+];
+
+const CREEPER_HUNTS: &[Hunt] = &[Hunt::new(1, TargetMatch::Type(&EntityType::PLAYER), true)];
 
 pub struct CreeperEntity {
     pub mob_entity: MobEntity,
@@ -66,15 +75,11 @@ impl CreeperEntity {
             let target_selector = &mob_arc.mob_entity.target_selector;
 
             goal_selector.add_goal(1, Box::new(SwimGoal::default()));
-            goal_selector.add_goal(2, Box::new(CreeperIgniteGoal::new(mob_arc.clone())));
             goal_selector.add_goal(
-                3,
-                Box::new(AvoidEntityGoal::new(&EntityType::OCELOT, 6.0, 1.0, 1.2)),
+                2,
+                Box::new(CreeperIgniteGoal::new(Arc::downgrade(&mob_arc))),
             );
-            goal_selector.add_goal(
-                3,
-                Box::new(AvoidEntityGoal::new(&EntityType::CAT, 6.0, 1.0, 1.2)),
-            );
+            fleeing::apply(goal_selector, CREEPER_FLEES);
             goal_selector.add_goal(4, Box::new(MeleeAttackGoal::new(1.0, false)));
             goal_selector.add_goal(5, Box::new(WanderAroundGoal::water_avoiding(0.8)));
 
@@ -84,10 +89,7 @@ impl CreeperEntity {
             );
             goal_selector.add_goal(6, Box::new(RandomLookAroundGoal::default()));
 
-            target_selector.add_goal(
-                1,
-                ActiveTargetGoal::with_default(&mob_arc.mob_entity, &EntityType::PLAYER, true),
-            );
+            hunting::apply(target_selector, &mob_arc.mob_entity, CREEPER_HUNTS);
             target_selector.add_goal(2, Box::new(RevengeGoal::new(true)));
         };
 
@@ -116,7 +118,8 @@ impl CreeperEntity {
             .store(true, Ordering::Relaxed);
         let world = entity.world.load();
         let pos = entity.pos.load();
-        world.explode(
+        world.explode_from(
+            self,
             pos,
             radius * multiplier,
             crate::world::ExplosionInteraction::Mob,
@@ -127,6 +130,26 @@ impl CreeperEntity {
 }
 
 impl Mob for CreeperEntity {
+    fn cause_fall_damage(
+        &self,
+        caller: &dyn EntityBase,
+        fall_distance: f64,
+        damage_modifier: f32,
+        damage_type: DamageType,
+    ) -> bool {
+        let damaged = self.mob_entity.living_entity.cause_fall_damage(
+            caller,
+            fall_distance,
+            damage_modifier,
+            damage_type,
+        );
+        let max_swell = self.fuse_time.load(Ordering::Relaxed) - 5;
+        let swell = self.current_fuse_time.load(Ordering::Relaxed) + (fall_distance * 1.5) as i32;
+        self.current_fuse_time
+            .store(swell.min(max_swell), Ordering::Relaxed);
+        damaged
+    }
+
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_bool("powered", self.charged.load(Ordering::Relaxed));
         nbt.put_short("Fuse", self.fuse_time.load(Ordering::Relaxed) as i16);
@@ -188,10 +211,11 @@ impl Mob for CreeperEntity {
     }
 
     fn mob_tick(&self, caller: &dyn EntityBase) {
-        let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        let living = &self.mob_entity.living_entity;
+        if !living.is_alive() {
             return;
         }
+        let entity = &living.entity;
 
         self.last_fuse_time.store(
             self.current_fuse_time.load(Ordering::Relaxed),
@@ -214,13 +238,7 @@ impl Mob for CreeperEntity {
                 1.0,
                 0.5,
             );
-            world.emit_game_event_with_context(
-                GameEvent::PrimeFuse.name(),
-                entity.pos.load(),
-                &GameEventContext {
-                    source_entity: Some(caller),
-                },
-            );
+            entity.emit_own_game_event(caller, GameEvent::PrimeFuse);
         }
 
         let fuse_time = self.fuse_time.load(Ordering::Relaxed);
@@ -238,9 +256,7 @@ impl Mob for CreeperEntity {
             .item
             .has_tag(&tag::Item::MINECRAFT_CREEPER_IGNITERS)
         {
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         let sound = if item_stack.item.id == Item::FIRE_CHARGE.id {
@@ -272,16 +288,6 @@ impl Mob for CreeperEntity {
     // Creeper.doHurtTarget: a creeper never deals melee damage, it only swells.
     fn do_hurt_target(&self, _target: &dyn EntityBase) -> bool {
         true
-    }
-
-    fn mob_cause_fall_damage(&self, fall_distance: f32) {
-        // Creeper.causeFallDamage: a fall brings it closer to exploding, but never
-        // within 5 ticks of it.
-        let max_swell = self.fuse_time.load(Ordering::Relaxed);
-        let swell = self.current_fuse_time.load(Ordering::Relaxed)
-            + (f64::from(fall_distance) * 1.5) as i32;
-        self.current_fuse_time
-            .store(swell.min(max_swell - 5), Ordering::Relaxed);
     }
 }
 

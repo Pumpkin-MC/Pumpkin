@@ -1,4 +1,6 @@
+use pumpkin_data::biome::{SpawnCosts, Spawner};
 use pumpkin_data::dimension::BedRule;
+use pumpkin_data::entity::{EntityType, MobCategory};
 use pumpkin_data::environment_attribute::{
     Activity, DayTimeline, EarlyGameTimeline, EnvironmentAttribute, MoonPhase, MoonTimeline,
     VillagerScheduleTimeline, sample_activity_track, sample_bool_track, sample_float_track,
@@ -62,6 +64,17 @@ impl<'a> EnvironmentAttributes<'a> {
                     0.0
                 }
             }
+            EnvironmentAttribute::GameplayCatWakingUpGiftChance => {
+                if self.world.dimension.has_skylight && !self.world.dimension.has_fixed_time {
+                    sample_step_float_track(
+                        DayTimeline::CAT_WAKING_UP_GIFT_CHANCE_KEYFRAMES,
+                        DayTimeline::PERIOD_TICKS,
+                        self.world.get_time_of_day(),
+                    )
+                } else {
+                    0.0
+                }
+            }
             EnvironmentAttribute::VisualSunAngle => {
                 super::calculate_celestial_angle(self.world.get_time_of_day()) * 360.0
             }
@@ -69,6 +82,7 @@ impl<'a> EnvironmentAttributes<'a> {
                 (super::calculate_celestial_angle(self.world.get_time_of_day()) * 360.0 + 180.0)
                     .rem_euclid(360.0)
             }
+            EnvironmentAttribute::GameplayCreatureWorldGenSpawnProbability => 0.1,
             _ => 0.0,
         }
     }
@@ -206,15 +220,64 @@ impl<'a> EnvironmentAttributes<'a> {
     }
 
     /// Evaluates a boolean environment attribute at a position.
+    // TODO: biome attribute layer (EnvironmentAttributeSystem), positional values use the dimension only
     #[must_use]
-    pub fn get_value_bool(&self, attribute: EnvironmentAttribute, _pos: &BlockPos) -> bool {
-        self.get_dimension_value_bool(attribute)
+    pub fn get_value_bool(&self, attribute: EnvironmentAttribute, pos: &BlockPos) -> bool {
+        self.world
+            .get_biome(pos)
+            .boolean_attributes
+            .iter()
+            .find_map(|(key, value)| (*key == attribute).then_some(*value))
+            .unwrap_or_else(|| self.get_dimension_value_bool(attribute))
     }
 
     /// Evaluates a float environment attribute at a position.
     #[must_use]
-    pub fn get_value_f32(&self, attribute: EnvironmentAttribute, _pos: &BlockPos) -> f32 {
-        self.get_dimension_value_f32(attribute)
+    pub fn get_value_f32(&self, attribute: EnvironmentAttribute, pos: &BlockPos) -> f32 {
+        match attribute {
+            EnvironmentAttribute::GameplayCreatureWorldGenSpawnProbability => {
+                self.world.get_biome(pos).creature_spawn_probability
+            }
+            _ => self.get_dimension_value_f32(attribute),
+        }
+    }
+
+    /// Evaluates `EnvironmentAttributes.NATURAL_MOB_SPAWNS` spawner entries for `category` at `pos`.
+    #[must_use]
+    pub fn get_natural_mob_spawners(
+        &self,
+        category: &'static MobCategory,
+        pos: &BlockPos,
+    ) -> &'static [Spawner] {
+        let spawners = &self.world.get_biome(pos).spawners;
+        match category.id {
+            id if id == MobCategory::MONSTER.id => spawners.monster,
+            id if id == MobCategory::CREATURE.id => spawners.creature,
+            id if id == MobCategory::AMBIENT.id => spawners.ambient,
+            id if id == MobCategory::AXOLOTLS.id => spawners.axolotls,
+            id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
+                spawners.underground_water_creature
+            }
+            id if id == MobCategory::WATER_CREATURE.id => spawners.water_creature,
+            id if id == MobCategory::WATER_AMBIENT.id => spawners.water_ambient,
+            _ => spawners.misc,
+        }
+    }
+
+    /// Evaluates `EnvironmentAttributes.NATURAL_MOB_SPAWNS` spawn cost for `entity_type` at `pos`.
+    #[must_use]
+    pub fn get_natural_mob_spawn_cost(
+        &self,
+        entity_type: &'static EntityType,
+        pos: &BlockPos,
+    ) -> Option<&'static SpawnCosts> {
+        if !SpawnCosts::applies_to(entity_type) {
+            return None;
+        }
+        self.world
+            .get_biome(pos)
+            .spawn_costs
+            .get(entity_type.resource_name)
     }
 
     /// Evaluates a `BedRule` environment attribute at a position.

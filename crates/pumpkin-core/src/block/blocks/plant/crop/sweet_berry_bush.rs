@@ -44,25 +44,68 @@ impl BlockBehaviour for SweetBerryBushBlock {
         let mut props = NetherWartLikeProperties::from_state_id(state_id);
         match props.age {
             2 | 3 => {
-                let index = props.age;
-                let count: u8 = rand::rng().random_range((index - 1)..=(index));
-                let mut drops = vec![ItemStack::new(count, &Item::SWEET_BERRIES)];
-                if let Some(player_arc) = args.world.get_player_by_uuid(args.player.gameprofile.id)
-                    && let Some(server) = args.world.server.upgrade()
-                {
-                    let mut event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
-                        player: player_arc,
-                        block_pos: *args.position,
-                        harvested_items: drops.clone(),
-                        cancelled: false,
-                    };
-                    server.plugin_manager.fire_blocking(&server, &mut event);
-                    if event.cancelled {
-                        return BlockActionResult::Pass;
-                    }
-                    drops = event.harvested_items;
+                let mut drops = args
+                    .world
+                    .get_loot_table("minecraft:harvest/sweet_berry_bush")
+                    .map_or_else(
+                        || {
+                            let index = props.age;
+                            let count: u8 = rand::rng().random_range((index - 1)..=index);
+                            vec![ItemStack::new(count, &Item::SWEET_BERRIES)]
+                        },
+                        |handle| {
+                            let params = crate::world::loot::LootContextParameters {
+                                world: Some(args.world),
+                                position: Some(args.position.to_centered_f64()),
+                                block_state: Some(pumpkin_data::BlockState::from_id(state_id)),
+                                this_entity: Some(
+                                    args.player.as_ref() as &dyn crate::entity::EntityBase
+                                ),
+                                ..Default::default()
+                            };
+                            crate::world::loot::generate_loot_from_handle(
+                                &handle,
+                                rand::random(),
+                                &params,
+                            )
+                        },
+                    );
+                let Some(player_arc) = args.world.get_player_by_uuid(args.player.gameprofile.id)
+                else {
+                    return BlockActionResult::Pass;
+                };
+                let event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
+                    player: player_arc,
+                    block_pos: *args.position,
+                    harvested_items: drops.clone(),
+                    cancelled: false,
+                };
+                let Some(event) =
+                    args.world
+                        .fire_block_event(args.position, &Block::SWEET_BERRY_BUSH, event)
+                else {
+                    return BlockActionResult::Pass;
+                };
+                // handlers may move the player
+                if !Arc::ptr_eq(&args.player.world(), args.world) {
+                    return BlockActionResult::Pass;
                 }
+                drops = event.harvested_items;
                 props.age = 1;
+                // Vanilla drops first; resetting first keeps a drop listener's change to the
+                // bush.
+                if args
+                    .world
+                    .set_block_state_if(
+                        args.position,
+                        props.to_state_id(&Block::SWEET_BERRY_BUSH),
+                        BlockFlags::NOTIFY_LISTENERS,
+                        |id| id == state_id,
+                    )
+                    .is_none()
+                {
+                    return BlockActionResult::Pass;
+                }
                 for stack in drops {
                     args.world.drop_stack(args.position, stack);
                 }
@@ -73,11 +116,6 @@ impl BlockBehaviour for SweetBerryBushBlock {
                     &args.position.to_centered_f64(),
                     1.0,
                     pitch,
-                );
-                args.world.set_block_state(
-                    args.position,
-                    props.to_state_id(&Block::SWEET_BERRY_BUSH),
-                    BlockFlags::NOTIFY_LISTENERS,
                 );
                 BlockActionResult::SuccessServer
             }

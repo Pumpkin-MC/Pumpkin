@@ -3,6 +3,15 @@
 
 use pumpkin_data::{Block, dimension::Dimension};
 
+/// Embeds a JSON fixture
+#[cfg(test)]
+macro_rules! include_json {
+    ($path:literal) => {
+        serde_json::from_str(include_str!($path))
+            .expect(concat!("Failed to decode JSON fixture: ", $path))
+    };
+}
+
 pub mod biome;
 pub mod block;
 pub mod chunk;
@@ -22,9 +31,10 @@ pub mod world_info;
 
 pub use clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
-pub const CURRENT_MC_VERSION: &str = "26.3";
-pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.51";
-pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2193;
+pub const CURRENT_MC_VERSION: &str = pumpkin_data::game_version::NAME;
+pub const CURRENT_MC_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
+pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.70";
+pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2259;
 
 #[macro_export]
 macro_rules! global_path {

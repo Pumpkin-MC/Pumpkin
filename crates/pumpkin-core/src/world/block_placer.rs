@@ -1,7 +1,9 @@
 use pumpkin_data::{BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::generation::structure::template::BlockPlacer;
 use pumpkin_world::level::Level;
 
@@ -28,6 +30,7 @@ impl World {
 pub struct WorldBlockPlacer<'a> {
     world: &'a World,
     pub block_entity_nbts: Vec<NbtCompound>,
+    pub structure_entity_nbts: Vec<(NbtCompound, bool)>,
     pub changed_positions: Vec<(BlockPos, BlockStateId)>,
 }
 
@@ -37,6 +40,7 @@ impl<'a> WorldBlockPlacer<'a> {
         Self {
             world,
             block_entity_nbts: Vec::new(),
+            structure_entity_nbts: Vec::new(),
             changed_positions: Vec::new(),
         }
     }
@@ -46,6 +50,11 @@ impl<'a> WorldBlockPlacer<'a> {
         for nbt in &self.block_entity_nbts {
             if let Some(block_entity) = crate::block::entities::block_entity_from_nbt(nbt) {
                 self.world.add_block_entity(block_entity);
+            }
+        }
+        if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
+            for (nbt, finalize) in &self.structure_entity_nbts {
+                world.spawn_structure_entity(nbt.clone(), None, *finalize);
             }
         }
     }
@@ -65,5 +74,21 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.block_entity_nbts.push(nbt);
+    }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.structure_entity_nbts.push((nbt, finalize));
+    }
+
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        // Like `GravityProcessor` on a `ServerLevel`, the worldgen heightmaps read their live
+        // counterparts. Loaded chunks keep no ocean floor heightmap.
+        let heightmap = match heightmap {
+            HeightMap::WorldSurfaceWg | HeightMap::WorldSurface => ChunkHeightmapType::WorldSurface,
+            HeightMap::MotionBlocking => ChunkHeightmapType::MotionBlocking,
+            HeightMap::MotionBlockingNoLeaves => ChunkHeightmapType::MotionBlockingNoLeaves,
+            HeightMap::OceanFloorWg | HeightMap::OceanFloor => return None,
+        };
+        Some(self.world.get_heightmap_height(heightmap, x, z) + 1)
     }
 }

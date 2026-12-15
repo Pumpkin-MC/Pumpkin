@@ -1,6 +1,8 @@
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -10,10 +12,23 @@ use std::{array::from_fn, sync::Arc};
 
 use crate::block::entities::BlockEntity;
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
-use crate::world::World;
+use crate::entity::mob::shulker::ShulkerEntity;
+use crate::world::{BlockFlags, World};
+use crossbeam::atomic::AtomicCell;
+use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimationStatus {
+    Closed,
+    Opening,
+    Opened,
+    Closing,
+}
+
 pub struct ShulkerBoxBlockEntity {
+    animation: AtomicCell<AnimationStatus>,
+    progress: AtomicCell<f32>,
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub dirty: AtomicBool,
@@ -21,6 +36,7 @@ pub struct ShulkerBoxBlockEntity {
 
     // Viewer
     pub viewers: ViewerCountTracker,
+    pub metadata: super::ContainerMetadata,
 }
 
 impl BlockEntity for ShulkerBoxBlockEntity {
@@ -41,7 +57,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            animation: AtomicCell::new(AnimationStatus::Closed),
+            progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
+            metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -57,9 +76,11 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
+        self.metadata.write_nbt(nbt);
     }
 
     fn tick(&self, world: &Arc<World>) {
+        self.update_animation(world);
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
     }
@@ -73,6 +94,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
+        self.metadata.collect_item_components(stack);
         let items = self
             .items
             .read()
@@ -90,22 +112,28 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let Some(container) = stack.get_data_component::<ContainerImpl>() else {
-            return;
-        };
+        self.metadata.apply_item_components(stack);
+        if let Some(container) = stack.get_data_component::<ContainerImpl>() {
+            let mut items = self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        for (slot, item) in &container.items {
-            if let Some(target) = items.get_mut(*slot as usize) {
-                *target = item.clone();
+            for (slot, item) in &container.items {
+                if let Some(target) = items.get_mut(*slot as usize) {
+                    *target = item.clone();
+                }
             }
         }
-
         self.mark_dirty();
+    }
+
+    fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
+        self.metadata.get_lock()
+    }
+
+    fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
+        self.metadata.get_custom_name()
     }
 
     fn drops_for_creative_player(&self) -> bool {
@@ -151,11 +179,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
                 pumpkin_data::block_properties::Facing::West => 4,
                 pumpkin_data::block_properties::Facing::East => 5,
             };
-        Some(crate::block::entities::bedrock::build_shulker_box_actor(
-            self.position,
-            facing,
-            None,
-        ))
+        Some(build_shulker_box_actor(self.position, facing, None))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -174,8 +198,13 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
         // TODO: this.world.emitGameEvent(player, GameEvent.CONTAINER_CLOSE, this.pos);
     }
 
-    fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, _old: u16, new: u16) {
-        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, new as u8);
+    fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, old: u16, new: u16) {
+        // Viewer changes are batched per tick. Both sides need the first open event.
+        if old == 0 && new > 1 {
+            world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, 1);
+        }
+        let count = u8::try_from(new).unwrap_or(u8::MAX);
+        world.add_synced_block_event(*position, Self::OPEN_ANIMATION_EVENT_TYPE, count);
     }
 }
 
@@ -191,7 +220,85 @@ impl ShulkerBoxBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            animation: AtomicCell::new(AnimationStatus::Closed),
+            progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
+            metadata: super::ContainerMetadata::default(),
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.animation.load() == AnimationStatus::Closed
+    }
+
+    pub(crate) fn trigger_event(&self, viewers: u8) {
+        match viewers {
+            0 => self.animation.store(AnimationStatus::Closing),
+            1 => self.animation.store(AnimationStatus::Opening),
+            _ => {}
+        }
+    }
+
+    fn update_animation(&self, world: &Arc<World>) {
+        const STEP: f32 = 0.1;
+        const PUSH_MARGIN: f64 = 0.01;
+        let opening = match self.animation.load() {
+            AnimationStatus::Opening => true,
+            AnimationStatus::Closing => false,
+            _ => return,
+        };
+        let old = self.progress.load();
+        let progress = if opening {
+            (old + STEP).min(1.0)
+        } else {
+            (old - STEP).max(0.0)
+        };
+        self.progress.store(progress);
+        let finished = if opening {
+            progress == 1.0
+        } else {
+            progress == 0.0
+        };
+        if finished {
+            self.animation.store(if opening {
+                AnimationStatus::Opened
+            } else {
+                AnimationStatus::Closed
+            });
+        }
+        let (block, state) = world.get_block_and_state(&self.position);
+        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+            return;
+        }
+        if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
+            world
+                .block_registry
+                .update_neighbors(world, &self.position, BlockFlags::NOTIFY_ALL);
+            world.update_neighbors_at(&self.position, block, None);
+        }
+        if opening {
+            let direction = ShulkerBoxProperties::from_state_id(state.id)
+                .facing
+                .to_block_direction();
+            // Vanilla sweeps the full progress delta even though the lid extends only half a block.
+            let area =
+                ShulkerEntity::progress_aabb(1.0, direction, old, progress, self.position.to_f64());
+            let size = area.max - area.min;
+            let motion = direction.to_offset().to_f64().multiply(
+                size.x + PUSH_MARGIN,
+                size.y + PUSH_MARGIN,
+                size.z + PUSH_MARGIN,
+            );
+            for other in world.get_all_at_box(&area) {
+                if other.is_spectator() || other.piston_push_reaction() == PistonBehavior::Ignore {
+                    continue;
+                }
+                if let Some(shulker) = other.cast_any().downcast_ref::<ShulkerEntity>() {
+                    shulker.teleport_somewhere();
+                } else {
+                    other.move_by_shulker(other.as_ref(), motion);
+                }
+            }
         }
     }
 
@@ -210,6 +317,11 @@ impl ShulkerBoxBlockEntity {
         world.play_sound(sound, SoundCategory::Blocks, &position.to_f64());
     }
 }
+
+const SHULKER_SLOTS: [usize; ShulkerBoxBlockEntity::INVENTORY_SIZE] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26,
+];
 
 impl Inventory for ShulkerBoxBlockEntity {
     fn size(&self) -> usize {
@@ -265,6 +377,24 @@ impl Inventory for ShulkerBoxBlockEntity {
         self.mark_dirty();
     }
 
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+    }
+
+    fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
+        !stack
+            .item
+            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+    }
+
+    fn is_sided(&self) -> bool {
+        true
+    }
+
+    fn get_slots_for_face(&self, _direction: pumpkin_data::BlockDirection) -> &'static [usize] {
+        &SHULKER_SLOTS
+    }
+
     fn on_open(&self) {
         self.viewers.open_container();
     }
@@ -291,5 +421,34 @@ impl Clearable for ShulkerBoxBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
         self.mark_dirty();
+    }
+}
+
+/// Builds the Bedrock block-actor NBT for shulker boxes.
+#[must_use]
+pub fn build_shulker_box_actor(
+    position: BlockPos,
+    facing: u8,
+    custom_name: Option<&str>,
+) -> NbtCompound {
+    super::bedrock::BedrockBlockActorBuilder::new("ShulkerBox", position)
+        .movable(false)
+        .custom_name(custom_name)
+        .put_byte("facing", facing as i8)
+        .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shulker_box_actor_builder() {
+        let pos = BlockPos::new(4, 64, 4);
+        let nbt = build_shulker_box_actor(pos, 1, Some("Box"));
+        assert_eq!(nbt.get_string("id"), Some("ShulkerBox"));
+        assert_eq!(nbt.get_byte("facing"), Some(1));
+        assert_eq!(nbt.get_bool("isMovable"), Some(false));
+        assert_eq!(nbt.get_string("CustomName"), Some("Box"));
     }
 }

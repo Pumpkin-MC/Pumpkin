@@ -1,14 +1,25 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
+use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::environment_attribute::EnvironmentAttribute;
+use pumpkin_data::potion::Effect;
+use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use rand::RngExt;
 
+use crate::entity::mob::abstract_piglin::NAUSEA_DURATION_TICKS;
+use crate::entity::mob::conversion::{self, ConversionParams};
+use crate::entity::mob::hoglin_base;
+use crate::entity::mob::spawn::SpawnGroupData;
 use crate::entity::{
     Entity, EntityBase,
+    ageable::{AgeableData, AgeableMob},
     ai::goal::{
         active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
@@ -23,7 +34,7 @@ pub struct HoglinEntity {
     pub immune_to_zombification: AtomicBool,
     pub time_in_overworld: AtomicI32,
     pub cannot_be_hunted: AtomicBool,
-    pub is_baby: AtomicBool,
+    pub ageable_data: AgeableData,
 }
 
 impl HoglinEntity {
@@ -67,7 +78,7 @@ impl HoglinEntity {
             immune_to_zombification: AtomicBool::new(false),
             time_in_overworld: AtomicI32::new(0),
             cannot_be_hunted: AtomicBool::new(false),
-            is_baby: AtomicBool::new(false),
+            ageable_data: AgeableData::default(),
         };
         let mob_arc = Arc::new(hoglin);
         let mob_weak: Weak<dyn Mob> = {
@@ -114,79 +125,100 @@ impl HoglinEntity {
     pub fn is_converting(&self, world: &World) -> bool {
         !self.is_immune_to_zombification()
             && !self.mob_entity.is_no_ai()
-            && world.dimension.piglins_zombify
+            && world.environment_attributes().get_value_bool(
+                EnvironmentAttribute::GameplayPiglinsZombify,
+                &self.mob_entity.living_entity.entity.block_pos.load(),
+            )
+    }
+
+    #[must_use]
+    pub fn can_be_hunted(&self) -> bool {
+        !self.is_baby() && !self.cannot_be_hunted.load(Ordering::Relaxed)
     }
 
     fn convert_to_zoglin(&self) {
-        let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let pos = entity.pos.load();
-
-        if world.level_info.load().difficulty != pumpkin_util::Difficulty::Peaceful {
-            world.play_sound(
-                Sound::EntityHoglinConvertedToZombified,
-                SoundCategory::Hostile,
-                &pos,
-            );
-        }
-
-        let zoglin = crate::entity::r#type::from_type(
+        self.make_sound(Sound::EntityHoglinConvertedToZombified);
+        conversion::convert_to(
+            self,
             &EntityType::ZOGLIN,
-            pos,
-            &world,
-            uuid::Uuid::new_v4(),
+            ConversionParams::single(true, false),
+            |zoglin| {
+                zoglin.get_mob_entity().living_entity.add_effect(Effect {
+                    effect_type: &StatusEffect::NAUSEA,
+                    duration: NAUSEA_DURATION_TICKS,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                });
+            },
         );
-
-        let zoglin_base = zoglin.get_entity();
-        zoglin_base.set_rotation(entity.yaw.load(), entity.pitch.load());
-        zoglin_base.head_yaw.store(entity.head_yaw.load());
-        zoglin_base.velocity.store(entity.velocity.load());
-
-        if let Some(living) = zoglin.get_living_entity() {
-            living.set_health(self.mob_entity.living_entity.health.load());
-        }
-
-        if let Some(custom_name) = &**entity.custom_name.load() {
-            zoglin_base.set_custom_name(custom_name.clone());
-        }
-
-        // Vanilla ConversionType.SINGLE keeps the baby state.
-        if self.is_baby.load(Ordering::Relaxed)
-            && let Some(mob) = zoglin.get_mob()
-        {
-            mob.spawn_as_baby();
-        }
-
-        world.spawn_entity(zoglin);
-        entity.remove();
     }
 }
 
+impl AgeableMob for HoglinEntity {
+    fn get_ageable_data(&self) -> &AgeableData {
+        &self.ageable_data
+    }
+
+    fn age_boundary_reached(&self) {
+        let damage = if self.is_baby() { 0.5 } else { 6.0 };
+        self.mob_entity
+            .living_entity
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, damage);
+    }
+}
+
+// TODO: vanilla hoglins are `Animal`s: crimson fungus breeds adults and grows babies.
 impl Mob for HoglinEntity {
+    fn can_be_leashed(&self) -> bool {
+        true
+    }
+
+    fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
+        self.play_entity_sound(Sound::EntityHoglinStep, 0.15, 1.0);
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
 
-    fn spawn_as_baby(&self) -> bool {
-        self.is_baby.store(true, Ordering::Relaxed);
-        self.mob_entity.set_baby_by_age();
-        true
+    fn as_ageable(&self) -> Option<&dyn AgeableMob> {
+        Some(self)
     }
 
-    fn get_base_experience_reward(&self) -> u32 {
-        if self.mob_entity.living_entity.is_baby() {
-            Self::BABY_XP_REWARD
-        } else {
-            Self::XP_REWARD
+    fn as_hoglin(&self) -> Option<&HoglinEntity> {
+        Some(self)
+    }
+
+    /// Vanilla `Animal.getDismountLocationForPassenger`, until hoglins become [`Mob::as_animal`].
+    fn mob_dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        crate::entity::dismount_helper::animal_dismount_location(self.get_entity(), passenger)
+    }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        _reason: crate::entity::mob::spawn::EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        if self.get_random().random::<f32>() < 0.2 {
+            self.set_baby(true);
         }
-    }
-
-    fn should_drop_loot(&self) -> bool {
-        self.mob_entity.living_entity.should_drop_loot()
+        self.default_finalize_spawn(world, group_data)
     }
 
     fn should_drop_experience(&self) -> bool {
         true
+    }
+
+    fn get_base_experience_reward(&self) -> u32 {
+        if self.is_baby() {
+            Self::BABY_XP_REWARD
+        } else {
+            Self::XP_REWARD
+        }
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
@@ -215,10 +247,10 @@ impl Mob for HoglinEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        if !self.mob_entity.living_entity.is_alive() {
             return;
         }
+        let entity = &self.mob_entity.living_entity.entity;
 
         let world = entity.world.load();
         if self.is_converting(&world) {
@@ -232,21 +264,10 @@ impl Mob for HoglinEntity {
     }
 
     fn on_attack(&self, target: &dyn EntityBase) {
-        throw_target(&self.mob_entity.living_entity.entity, target);
+        // Vanilla HoglinBase.hurtAndThrowTarget: babies don't throw.
+        if self.is_baby() {
+            return;
+        }
+        hoglin_base::throw_target(self, target);
     }
-}
-
-/// Vanilla `HoglinBase.throwTarget`, shared with zoglins.
-pub fn throw_target(attacker: &Entity, target: &dyn EntityBase) {
-    let my_pos = attacker.pos.load();
-    let target_pos = target.get_entity().pos.load();
-    let dx = target_pos.x - my_pos.x;
-    let dz = target_pos.z - my_pos.z;
-    let dist = dx.hypot(dz).max(0.001);
-    let vel = target.get_entity().velocity.load();
-    target.get_entity().velocity.store(Vector3::new(
-        vel.x + (dx / dist) * 0.5,
-        0.5,
-        vel.z + (dz / dist) * 0.5,
-    ));
 }

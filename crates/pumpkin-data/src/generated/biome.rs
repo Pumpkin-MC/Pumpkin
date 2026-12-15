@@ -14,6 +14,7 @@ pub struct Biome {
     pub id: u8,
     pub registry_id: &'static str,
     pub be_network_id: u8,
+    pub boolean_attributes: &'static [(crate::environment_attribute::EnvironmentAttribute, bool)],
     pub weather: Weather,
     pub carvers: &'static [&'static crate::carver::CarverConfig],
     pub features: &'static [&'static [crate::placed_feature::PlacedFeature]],
@@ -47,6 +48,7 @@ pub struct Spawner {
     pub r#type: &'static str,
     pub min_count: i32,
     pub max_count: i32,
+    pub weight: i32,
 }
 impl PartialEq for Biome {
     fn eq(&self, other: &Biome) -> bool {
@@ -83,11 +85,23 @@ impl<'de> Deserialize<'de> for &'static Biome {
         deserializer.deserialize_str(BiomeVisitor)
     }
 }
+impl SpawnCosts {
+    pub fn applies_to(entity_type: &EntityType) -> bool {
+        matches!(
+            entity_type.resource_name,
+            "enderman" | "ghast" | "skeleton" | "strider"
+        )
+    }
+}
 impl Biome {
     pub const BADLANDS: Biome = Biome {
         id: 0,
         registry_id: "badlands",
         be_network_id: 37u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -158,54 +172,63 @@ impl Biome {
             &crate::carver::CAVE_EXTRA_UNDERGROUND,
             &crate::carver::CANYON,
         ],
-        creature_spawn_probability: 0.1f32,
+        creature_spawn_probability: 0.03f32,
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -213,26 +236,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 6i32,
                 },
             ],
             misc: &[],
@@ -240,6 +268,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -250,6 +279,10 @@ impl Biome {
         id: 1,
         registry_id: "bamboo_jungle",
         be_network_id: 48u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, 0.95f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -328,52 +361,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:ocelot",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 2i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -381,36 +424,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:parrot",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 40i32,
                 },
                 Spawner {
                     r#type: "minecraft:panda",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 80i32,
                 },
             ],
             misc: &[],
@@ -418,6 +468,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -428,6 +479,7 @@ impl Biome {
         id: 2,
         registry_id: "basalt_deltas",
         be_network_id: 181u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -467,11 +519,13 @@ impl Biome {
                     r#type: "minecraft:ghast",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 40i32,
                 },
                 Spawner {
                     r#type: "minecraft:magma_cube",
                     min_count: 2i32,
                     max_count: 5i32,
+                    weight: 100i32,
                 },
             ],
             ambient: &[],
@@ -480,6 +534,7 @@ impl Biome {
                 r#type: "minecraft:strider",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 60i32,
             }],
             misc: &[],
             underground_water_creature: &[],
@@ -492,6 +547,7 @@ impl Biome {
         id: 3,
         registry_id: "beach",
         be_network_id: 16u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -566,59 +622,70 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:turtle",
                 min_count: 2i32,
                 max_count: 5i32,
+                weight: 5i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -629,6 +696,7 @@ impl Biome {
         id: 4,
         registry_id: "birch_forest",
         be_network_id: 27u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.6f32, TemperatureModifier::None, 0.6f32),
         features: &[
             &[],
@@ -707,47 +775,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -755,21 +832,25 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -777,6 +858,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -787,6 +869,7 @@ impl Biome {
         id: 5,
         registry_id: "cherry_grove",
         be_network_id: 192u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -859,47 +942,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -907,16 +999,19 @@ impl Biome {
                     r#type: "minecraft:pig",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 2i32,
                 },
                 Spawner {
                     r#type: "minecraft:sheep",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 2i32,
                 },
             ],
             misc: &[],
@@ -924,6 +1019,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -934,6 +1030,7 @@ impl Biome {
         id: 6,
         registry_id: "cold_ocean",
         be_network_id: 44u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -1011,52 +1108,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -1065,17 +1172,20 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[
                 Spawner {
                     r#type: "minecraft:cod",
                     min_count: 3i32,
                     max_count: 6i32,
+                    weight: 15i32,
                 },
                 Spawner {
                     r#type: "minecraft:salmon",
                     min_count: 1i32,
                     max_count: 5i32,
+                    weight: 15i32,
                 },
             ],
             water_creature: &[
@@ -1083,11 +1193,13 @@ impl Biome {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 3i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 2i32,
                 },
             ],
         },
@@ -1097,6 +1209,7 @@ impl Biome {
         id: 7,
         registry_id: "crimson_forest",
         be_network_id: 179u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -1138,16 +1251,19 @@ impl Biome {
                     r#type: "minecraft:zombified_piglin",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:hoglin",
                     min_count: 3i32,
                     max_count: 4i32,
+                    weight: 9i32,
                 },
                 Spawner {
                     r#type: "minecraft:piglin",
                     min_count: 3i32,
                     max_count: 4i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[],
@@ -1156,6 +1272,7 @@ impl Biome {
                 r#type: "minecraft:strider",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 60i32,
             }],
             misc: &[],
             underground_water_creature: &[],
@@ -1168,6 +1285,7 @@ impl Biome {
         id: 8,
         registry_id: "dappled_forest",
         be_network_id: 195u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.6f32, TemperatureModifier::None, 0.6f32),
         features: &[
             &[],
@@ -1239,47 +1357,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -1287,31 +1414,37 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 4i32,
                 },
             ],
             misc: &[],
@@ -1319,6 +1452,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -1329,6 +1463,7 @@ impl Biome {
         id: 9,
         registry_id: "dark_forest",
         be_network_id: 29u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.7f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -1406,47 +1541,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -1454,21 +1598,25 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -1476,6 +1624,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -1486,6 +1635,7 @@ impl Biome {
         id: 10,
         registry_id: "deep_cold_ocean",
         be_network_id: 45u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -1563,52 +1713,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -1617,17 +1777,20 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[
                 Spawner {
                     r#type: "minecraft:cod",
                     min_count: 3i32,
                     max_count: 6i32,
+                    weight: 15i32,
                 },
                 Spawner {
                     r#type: "minecraft:salmon",
                     min_count: 1i32,
                     max_count: 5i32,
+                    weight: 15i32,
                 },
             ],
             water_creature: &[
@@ -1635,11 +1798,13 @@ impl Biome {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 3i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 2i32,
                 },
             ],
         },
@@ -1649,6 +1814,7 @@ impl Biome {
         id: 11,
         registry_id: "deep_dark",
         be_network_id: 190u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -1730,6 +1896,7 @@ impl Biome {
         id: 12,
         registry_id: "deep_frozen_ocean",
         be_network_id: 47u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::Frozen, 0.5f32),
         features: &[
             &[],
@@ -1809,80 +1976,107 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 25i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:polar_bear",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 1i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:salmon",
                 min_count: 1i32,
                 max_count: 5i32,
+                weight: 15i32,
             }],
             water_creature: &[
                 Spawner {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 2i32,
                 },
             ],
         },
@@ -1892,6 +2086,7 @@ impl Biome {
         id: 13,
         registry_id: "deep_lukewarm_ocean",
         be_network_id: 43u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -1969,52 +2164,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -2023,22 +2228,26 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[
                 Spawner {
                     r#type: "minecraft:cod",
                     min_count: 3i32,
                     max_count: 6i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:pufferfish",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:tropical_fish",
                     min_count: 8i32,
                     max_count: 8i32,
+                    weight: 25i32,
                 },
             ],
             water_creature: &[
@@ -2046,16 +2255,19 @@ impl Biome {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:dolphin",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 2i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
         },
@@ -2065,6 +2277,7 @@ impl Biome {
         id: 14,
         registry_id: "deep_ocean",
         be_network_id: 24u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -2142,52 +2355,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -2196,27 +2419,32 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:cod",
                 min_count: 3i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_creature: &[
                 Spawner {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:dolphin",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
         },
@@ -2226,6 +2454,10 @@ impl Biome {
         id: 15,
         registry_id: "desert",
         be_network_id: 2u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -2304,57 +2536,68 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 19i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:husk",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 80i32,
                 },
                 Spawner {
                     r#type: "minecraft:parched",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 50i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -2362,11 +2605,13 @@ impl Biome {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:camel",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -2374,6 +2619,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -2384,6 +2630,7 @@ impl Biome {
         id: 16,
         registry_id: "dripstone_caves",
         be_network_id: 188u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -2464,52 +2711,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -2518,6 +2775,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -2528,6 +2786,7 @@ impl Biome {
         id: 17,
         registry_id: "end_barrens",
         be_network_id: 9u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[],
         carvers: &[],
@@ -2537,6 +2796,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 10i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -2552,6 +2812,7 @@ impl Biome {
         id: 18,
         registry_id: "end_highlands",
         be_network_id: 9u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -2572,6 +2833,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 10i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -2587,6 +2849,7 @@ impl Biome {
         id: 19,
         registry_id: "end_midlands",
         be_network_id: 9u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[],
         carvers: &[],
@@ -2596,6 +2859,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 10i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -2611,6 +2875,10 @@ impl Biome {
         id: 20,
         registry_id: "eroded_badlands",
         be_network_id: 165u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -2681,54 +2949,63 @@ impl Biome {
             &crate::carver::CAVE_EXTRA_UNDERGROUND,
             &crate::carver::CANYON,
         ],
-        creature_spawn_probability: 0.1f32,
+        creature_spawn_probability: 0.03f32,
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -2736,26 +3013,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 6i32,
                 },
             ],
             misc: &[],
@@ -2763,6 +3045,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -2773,6 +3056,7 @@ impl Biome {
         id: 21,
         registry_id: "flower_forest",
         be_network_id: 132u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.7f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -2849,47 +3133,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -2897,26 +3190,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
             ],
             misc: &[],
@@ -2924,6 +3222,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -2934,6 +3233,7 @@ impl Biome {
         id: 22,
         registry_id: "forest",
         be_network_id: 4u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.7f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -3011,47 +3311,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -3059,26 +3368,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 5i32,
                 },
             ],
             misc: &[],
@@ -3086,6 +3400,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -3096,6 +3411,7 @@ impl Biome {
         id: 23,
         registry_id: "frozen_ocean",
         be_network_id: 46u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0f32, TemperatureModifier::Frozen, 0.5f32),
         features: &[
             &[],
@@ -3175,80 +3491,107 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 25i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:polar_bear",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 1i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:salmon",
                 min_count: 1i32,
                 max_count: 5i32,
+                weight: 15i32,
             }],
             water_creature: &[
                 Spawner {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 2i32,
                 },
             ],
         },
@@ -3258,6 +3601,10 @@ impl Biome {
         id: 24,
         registry_id: "frozen_peaks",
         be_network_id: 183u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, -0.7f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -3322,62 +3669,85 @@ impl Biome {
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 25i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
+                },
+                Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:goat",
                 min_count: 1i32,
                 max_count: 3i32,
+                weight: 5i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -3388,6 +3758,7 @@ impl Biome {
         id: 25,
         registry_id: "frozen_river",
         be_network_id: 11u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -3464,52 +3835,74 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 25i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -3518,16 +3911,19 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:salmon",
                 min_count: 1i32,
                 max_count: 5i32,
+                weight: 5i32,
             }],
             water_creature: &[Spawner {
                 r#type: "minecraft:squid",
                 min_count: 1i32,
                 max_count: 4i32,
+                weight: 2i32,
             }],
         },
         spawn_costs: phf::phf_map! {},
@@ -3536,6 +3932,7 @@ impl Biome {
         id: 26,
         registry_id: "grove",
         be_network_id: 185u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, -0.2f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -3607,47 +4004,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -3655,16 +4061,19 @@ impl Biome {
                     r#type: "minecraft:wolf",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 4i32,
                 },
             ],
             misc: &[],
@@ -3672,6 +4081,158 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
+            }],
+            water_ambient: &[],
+            water_creature: &[],
+        },
+        spawn_costs: phf::phf_map! {},
+    };
+    pub const ICE_CAVES: Biome = Biome {
+        id: 27,
+        registry_id: "ice_caves",
+        be_network_id: 196u8,
+        boolean_attributes: &[],
+        weather: Weather::new(true, 0f32, TemperatureModifier::None, 0f32),
+        features: &[
+            &[],
+            &[
+                crate::placed_feature::PlacedFeature::LakeLavaUnderground,
+                crate::placed_feature::PlacedFeature::LakeLavaSurface,
+            ],
+            &[
+                crate::placed_feature::PlacedFeature::AmethystGeode,
+                crate::placed_feature::PlacedFeature::LargeIcicle,
+            ],
+            &[
+                crate::placed_feature::PlacedFeature::MonsterRoom,
+                crate::placed_feature::PlacedFeature::MonsterRoomDeep,
+            ],
+            &[],
+            &[],
+            &[
+                crate::placed_feature::PlacedFeature::OreTuff,
+                crate::placed_feature::PlacedFeature::IceCaveOreCoalUpper,
+                crate::placed_feature::PlacedFeature::IceCaveOreCoalLower,
+                crate::placed_feature::PlacedFeature::IceCaveOreIronUpper,
+                crate::placed_feature::PlacedFeature::IceCaveOreIronMiddle,
+                crate::placed_feature::PlacedFeature::IceCaveOreIronSmall,
+                crate::placed_feature::PlacedFeature::IceCaveOreGold,
+                crate::placed_feature::PlacedFeature::IceCaveOreGoldLower,
+                crate::placed_feature::PlacedFeature::IceCaveOreRedstone,
+                crate::placed_feature::PlacedFeature::IceCaveOreRedstoneLower,
+                crate::placed_feature::PlacedFeature::IceCaveOreDiamond,
+                crate::placed_feature::PlacedFeature::IceCaveOreDiamondMedium,
+                crate::placed_feature::PlacedFeature::IceCaveOreDiamondLarge,
+                crate::placed_feature::PlacedFeature::IceCaveOreDiamondBuried,
+                crate::placed_feature::PlacedFeature::IceCaveOreLapis,
+                crate::placed_feature::PlacedFeature::IceCaveOreLapisBuried,
+                crate::placed_feature::PlacedFeature::IceCaveOreCopper,
+                crate::placed_feature::PlacedFeature::IceCaveOreGravel,
+                crate::placed_feature::PlacedFeature::IceCaveOreDioriteUpper,
+                crate::placed_feature::PlacedFeature::IceCaveOreDioriteLower,
+                crate::placed_feature::PlacedFeature::IceCaveOreAndesiteUpper,
+                crate::placed_feature::PlacedFeature::IceCaveOreAndesiteLower,
+                crate::placed_feature::PlacedFeature::DiskSand,
+                crate::placed_feature::PlacedFeature::DiskClay,
+                crate::placed_feature::PlacedFeature::DiskGravel,
+            ],
+            &[
+                crate::placed_feature::PlacedFeature::SnowLayers,
+                crate::placed_feature::PlacedFeature::IceCrystals,
+                crate::placed_feature::PlacedFeature::IcicleCluster,
+                crate::placed_feature::PlacedFeature::IceCrevasse,
+            ],
+            &[
+                crate::placed_feature::PlacedFeature::SpringWater,
+                crate::placed_feature::PlacedFeature::SpringLava,
+            ],
+            &[],
+            &[crate::placed_feature::PlacedFeature::FreezeTopLayer],
+        ],
+        carvers: &[
+            &crate::carver::CAVE,
+            &crate::carver::CAVE_EXTRA_UNDERGROUND,
+            &crate::carver::CANYON,
+        ],
+        creature_spawn_probability: 0.1f32,
+        spawners: SpawnGroups {
+            monster: &[
+                Spawner {
+                    r#type: "minecraft:creeper",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 100i32,
+                },
+                Spawner {
+                    r#type: "minecraft:skeleton",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 90i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 10i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 50i32,
+                },
+                Spawner {
+                    r#type: "minecraft:slime",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 100i32,
+                },
+                Spawner {
+                    r#type: "minecraft:spider",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 100i32,
+                },
+                Spawner {
+                    r#type: "minecraft:zombie",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 50i32,
+                },
+                Spawner {
+                    r#type: "minecraft:enderman",
+                    min_count: 1i32,
+                    max_count: 4i32,
+                    weight: 10i32,
+                },
+                Spawner {
+                    r#type: "minecraft:witch",
+                    min_count: 1i32,
+                    max_count: 1i32,
+                    weight: 5i32,
+                },
+                Spawner {
+                    r#type: "minecraft:zombie_villager",
+                    min_count: 1i32,
+                    max_count: 1i32,
+                    weight: 5i32,
+                },
+            ],
+            ambient: &[Spawner {
+                r#type: "minecraft:bat",
+                min_count: 8i32,
+                max_count: 8i32,
+                weight: 10i32,
+            }],
+            axolotls: &[],
+            creature: &[],
+            misc: &[],
+            underground_water_creature: &[Spawner {
+                r#type: "minecraft:glow_squid",
+                min_count: 2i32,
+                max_count: 4i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -3679,9 +4240,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const ICE_SPIKES: Biome = Biome {
-        id: 27,
+        id: 28,
         registry_id: "ice_spikes",
         be_network_id: 140u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -3753,59 +4315,75 @@ impl Biome {
             &crate::carver::CAVE_EXTRA_UNDERGROUND,
             &crate::carver::CANYON,
         ],
-        creature_spawn_probability: 0.1f32,
+        creature_spawn_probability: 0.07f32,
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 20i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:stray",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 80i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 25i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -3813,11 +4391,13 @@ impl Biome {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:polar_bear",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -3825,6 +4405,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -3832,9 +4413,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const JAGGED_PEAKS: Biome = Biome {
-        id: 28,
+        id: 29,
         registry_id: "jagged_peaks",
         be_network_id: 182u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, -0.7f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -3899,62 +4484,85 @@ impl Biome {
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 10i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
+                },
+                Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:goat",
                 min_count: 1i32,
                 max_count: 3i32,
+                weight: 5i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -3962,9 +4570,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const JUNGLE: Biome = Biome {
-        id: 29,
+        id: 30,
         registry_id: "jungle",
         be_network_id: 21u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, 0.95f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -4043,52 +4655,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:ocelot",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 2i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -4096,36 +4718,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:parrot",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 40i32,
                 },
                 Spawner {
                     r#type: "minecraft:panda",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -4133,6 +4762,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -4140,9 +4770,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const LUKEWARM_OCEAN: Biome = Biome {
-        id: 30,
+        id: 31,
         registry_id: "lukewarm_ocean",
         be_network_id: 42u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -4220,52 +4851,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -4274,22 +4915,26 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[
                 Spawner {
                     r#type: "minecraft:cod",
                     min_count: 3i32,
                     max_count: 6i32,
+                    weight: 15i32,
                 },
                 Spawner {
                     r#type: "minecraft:pufferfish",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:tropical_fish",
                     min_count: 8i32,
                     max_count: 8i32,
+                    weight: 25i32,
                 },
             ],
             water_creature: &[
@@ -4297,25 +4942,29 @@ impl Biome {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:dolphin",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 2i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const LUSH_CAVES: Biome = Biome {
-        id: 31,
+        id: 32,
         registry_id: "lush_caves",
         be_network_id: 187u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -4392,52 +5041,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[Spawner {
                 r#type: "minecraft:axolotl",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             creature: &[],
             misc: &[],
@@ -4445,20 +5104,26 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:tropical_fish",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 25i32,
             }],
             water_creature: &[],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const MANGROVE_SWAMP: Biome = Biome {
-        id: 32,
+        id: 33,
         registry_id: "mangrove_swamp",
         be_network_id: 191u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -4533,83 +5198,98 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 70i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:bogged",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 30i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:frog",
                 min_count: 2i32,
                 max_count: 5i32,
+                weight: 10i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:tropical_fish",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 25i32,
             }],
             water_creature: &[],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const MEADOW: Biome = Biome {
-        id: 33,
+        id: 34,
         registry_id: "meadow",
         be_network_id: 186u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -4683,47 +5363,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -4731,16 +5420,19 @@ impl Biome {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 2i32,
                 },
                 Spawner {
                     r#type: "minecraft:sheep",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 2i32,
                 },
             ],
             misc: &[],
@@ -4748,6 +5440,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -4755,9 +5448,19 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const MUSHROOM_FIELDS: Biome = Biome {
-        id: 34,
+        id: 35,
         registry_id: "mushroom_fields",
         be_network_id: 14u8,
+        boolean_attributes: &[
+            (
+                crate::environment_attribute::EnvironmentAttribute::GameplayCanPillagerPatrolSpawn,
+                false,
+            ),
+            (
+                crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+                true,
+            ),
+        ],
         weather: Weather::new(true, 0.9f32, TemperatureModifier::None, 1f32),
         features: &[
             &[],
@@ -4830,18 +5533,21 @@ impl Biome {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[Spawner {
                 r#type: "minecraft:mooshroom",
                 min_count: 4i32,
                 max_count: 8i32,
+                weight: 8i32,
             }],
             misc: &[],
             underground_water_creature: &[Spawner {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -4849,9 +5555,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const NETHER_WASTES: Biome = Biome {
-        id: 35,
+        id: 36,
         registry_id: "nether_wastes",
         be_network_id: 8u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -4893,26 +5600,31 @@ impl Biome {
                     r#type: "minecraft:ghast",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombified_piglin",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:magma_cube",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 2i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:piglin",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 15i32,
                 },
             ],
             ambient: &[],
@@ -4921,6 +5633,7 @@ impl Biome {
                 r#type: "minecraft:strider",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 60i32,
             }],
             misc: &[],
             underground_water_creature: &[],
@@ -4930,9 +5643,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const OCEAN: Biome = Biome {
-        id: 36,
+        id: 37,
         registry_id: "ocean",
         be_network_id: 0u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -5010,52 +5724,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -5064,36 +5788,42 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:cod",
                 min_count: 3i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_creature: &[
                 Spawner {
                     r#type: "minecraft:squid",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:dolphin",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const OLD_GROWTH_BIRCH_FOREST: Biome = Biome {
-        id: 37,
+        id: 38,
         registry_id: "old_growth_birch_forest",
         be_network_id: 155u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.6f32, TemperatureModifier::None, 0.6f32),
         features: &[
             &[],
@@ -5172,47 +5902,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -5220,21 +5959,25 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -5242,6 +5985,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -5249,9 +5993,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const OLD_GROWTH_PINE_TAIGA: Biome = Biome {
-        id: 38,
+        id: 39,
         registry_id: "old_growth_pine_taiga",
         be_network_id: 32u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.3f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -5335,47 +6080,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 25i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -5383,36 +6137,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -5420,6 +6181,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -5427,9 +6189,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const OLD_GROWTH_SPRUCE_TAIGA: Biome = Biome {
-        id: 39,
+        id: 40,
         registry_id: "old_growth_spruce_taiga",
         be_network_id: 160u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.25f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -5513,47 +6276,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -5561,36 +6333,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -5598,6 +6377,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -5605,9 +6385,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const PALE_GARDEN: Biome = Biome {
-        id: 40,
+        id: 41,
         registry_id: "pale_garden",
         be_network_id: 193u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.7f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -5683,47 +6464,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -5732,6 +6522,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -5739,9 +6530,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const PLAINS: Biome = Biome {
-        id: 41,
+        id: 42,
         registry_id: "plains",
         be_network_id: 1u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -5819,52 +6611,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -5872,31 +6674,37 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:horse",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -5904,6 +6712,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -5911,9 +6720,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const RIVER: Biome = Biome {
-        id: 42,
+        id: 43,
         registry_id: "river",
         be_network_id: 7u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -5991,52 +6801,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 100i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -6045,24 +6865,31 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[Spawner {
                 r#type: "minecraft:salmon",
                 min_count: 1i32,
                 max_count: 5i32,
+                weight: 5i32,
             }],
             water_creature: &[Spawner {
                 r#type: "minecraft:squid",
                 min_count: 1i32,
                 max_count: 4i32,
+                weight: 2i32,
             }],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const SAVANNA: Biome = Biome {
-        id: 43,
+        id: 44,
         registry_id: "savanna",
         be_network_id: 35u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -6139,52 +6966,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -6192,36 +7029,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:horse",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 10i32,
                 },
             ],
             misc: &[],
@@ -6229,6 +7073,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -6236,9 +7081,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SAVANNA_PLATEAU: Biome = Biome {
-        id: 44,
+        id: 45,
         registry_id: "savanna_plateau",
         be_network_id: 36u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -6315,52 +7164,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -6368,46 +7227,55 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:horse",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:llama",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 8i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -6415,6 +7283,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -6422,9 +7291,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SMALL_END_ISLANDS: Biome = Biome {
-        id: 45,
+        id: 46,
         registry_id: "small_end_islands",
         be_network_id: 9u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[&[crate::placed_feature::PlacedFeature::EndIslandDecorated]],
         carvers: &[],
@@ -6434,6 +7304,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 10i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -6446,9 +7317,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SNOWY_BEACH: Biome = Biome {
-        id: 46,
+        id: 47,
         registry_id: "snowy_beach",
         be_network_id: 26u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.05f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -6523,47 +7395,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -6572,6 +7453,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -6579,9 +7461,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SNOWY_PLAINS: Biome = Biome {
-        id: 47,
+        id: 48,
         registry_id: "snowy_plains",
         be_network_id: 12u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -6650,64 +7533,81 @@ impl Biome {
             &crate::carver::CAVE_EXTRA_UNDERGROUND,
             &crate::carver::CANYON,
         ],
-        creature_spawn_probability: 0.1f32,
+        creature_spawn_probability: 0.07f32,
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 20i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:stray",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 80i32,
+                },
+                Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 10i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -6715,11 +7615,13 @@ impl Biome {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:polar_bear",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -6727,6 +7629,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -6734,9 +7637,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SNOWY_SLOPES: Biome = Biome {
-        id: 48,
+        id: 49,
         registry_id: "snowy_slopes",
         be_network_id: 184u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, -0.3f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -6804,50 +7711,71 @@ impl Biome {
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
+                    r#type: "minecraft:frostbite",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 10i32,
+                },
+                Spawner {
+                    r#type: "minecraft:stray",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 95i32,
+                },
+                Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -6855,11 +7783,13 @@ impl Biome {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:goat",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 5i32,
                 },
             ],
             misc: &[],
@@ -6867,6 +7797,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -6874,9 +7805,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SNOWY_TAIGA: Biome = Biome {
-        id: 49,
+        id: 50,
         registry_id: "snowy_taiga",
         be_network_id: 30u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, -0.5f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -6954,47 +7886,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -7002,36 +7943,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -7039,6 +7987,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -7046,9 +7995,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SOUL_SAND_VALLEY: Biome = Biome {
-        id: 50,
+        id: 51,
         registry_id: "soul_sand_valley",
         be_network_id: 178u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -7086,16 +8036,19 @@ impl Biome {
                     r#type: "minecraft:skeleton",
                     min_count: 5i32,
                     max_count: 5i32,
+                    weight: 20i32,
                 },
                 Spawner {
                     r#type: "minecraft:ghast",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 1i32,
                 },
             ],
             ambient: &[],
@@ -7104,6 +8057,7 @@ impl Biome {
                 r#type: "minecraft:strider",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 60i32,
             }],
             misc: &[],
             underground_water_creature: &[],
@@ -7113,9 +8067,10 @@ impl Biome {
         spawn_costs: phf::phf_map! { "enderman" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "ghast" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "skeleton" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } , "strider" => SpawnCosts { energy_budget : 0.15f64 , charge : 0.7f64 , } },
     };
     pub const SPARSE_JUNGLE: Biome = Biome {
-        id: 51,
+        id: 52,
         registry_id: "sparse_jungle",
         be_network_id: 23u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.95f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -7193,47 +8148,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -7241,31 +8205,37 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -7273,6 +8243,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -7280,9 +8251,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const STONY_PEAKS: Biome = Biome {
-        id: 52,
+        id: 53,
         registry_id: "stony_peaks",
         be_network_id: 189u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 1f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -7349,47 +8321,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -7398,6 +8379,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -7405,9 +8387,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const STONY_SHORE: Biome = Biome {
-        id: 53,
+        id: 54,
         registry_id: "stony_shore",
         be_network_id: 25u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.2f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -7482,47 +8465,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -7531,6 +8523,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -7538,9 +8531,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SULFUR_CAVES: Biome = Biome {
-        id: 54,
+        id: 55,
         registry_id: "sulfur_caves",
         be_network_id: 194u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -7614,52 +8608,62 @@ impl Biome {
                     r#type: "minecraft:sulfur_cube",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 2i32,
                     max_count: 2i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 2i32,
                     max_count: 2i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 25i32,
                 },
                 Spawner {
                     r#type: "minecraft:cave_spider",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 20i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 2i32,
                     max_count: 2i32,
+                    weight: 50i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -7671,9 +8675,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SUNFLOWER_PLAINS: Biome = Biome {
-        id: 55,
+        id: 56,
         registry_id: "sunflower_plains",
         be_network_id: 129u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.4f32),
         features: &[
             &[],
@@ -7751,52 +8756,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -7804,31 +8819,37 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:horse",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 1i32,
                 },
             ],
             misc: &[],
@@ -7836,6 +8857,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -7843,9 +8865,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const SWAMP: Biome = Biome {
-        id: 56,
+        id: 57,
         registry_id: "swamp",
         be_network_id: 6u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplayIncreasedFireBurnout,
+            true,
+        )],
         weather: Weather::new(true, 0.8f32, TemperatureModifier::None, 0.9f32),
         features: &[
             &[],
@@ -7927,57 +8953,68 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 70i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:bogged",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 30i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -7985,26 +9022,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:frog",
                     min_count: 2i32,
                     max_count: 5i32,
+                    weight: 10i32,
                 },
             ],
             misc: &[],
@@ -8012,6 +9054,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -8019,9 +9062,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const TAIGA: Biome = Biome {
-        id: 57,
+        id: 58,
         registry_id: "taiga",
         be_network_id: 5u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.25f32, TemperatureModifier::None, 0.8f32),
         features: &[
             &[],
@@ -8099,47 +9143,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -8147,36 +9200,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:rabbit",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 4i32,
                 },
                 Spawner {
                     r#type: "minecraft:fox",
                     min_count: 2i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
             ],
             misc: &[],
@@ -8184,6 +9244,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -8191,9 +9252,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const THE_END: Biome = Biome {
-        id: 58,
+        id: 59,
         registry_id: "the_end",
         be_network_id: 9u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -8215,6 +9277,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 10i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -8227,9 +9290,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const THE_VOID: Biome = Biome {
-        id: 59,
+        id: 60,
         registry_id: "the_void",
         be_network_id: 7u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -8259,9 +9323,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const WARM_OCEAN: Biome = Biome {
-        id: 60,
+        id: 61,
         registry_id: "warm_ocean",
         be_network_id: 40u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.5f32, TemperatureModifier::None, 0.5f32),
         features: &[
             &[],
@@ -8340,52 +9405,62 @@ impl Biome {
                     r#type: "minecraft:drowned",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[],
@@ -8394,17 +9469,20 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[
                 Spawner {
                     r#type: "minecraft:pufferfish",
                     min_count: 1i32,
                     max_count: 3i32,
+                    weight: 15i32,
                 },
                 Spawner {
                     r#type: "minecraft:tropical_fish",
                     min_count: 8i32,
                     max_count: 8i32,
+                    weight: 25i32,
                 },
             ],
             water_creature: &[
@@ -8412,25 +9490,29 @@ impl Biome {
                     r#type: "minecraft:nautilus",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:squid",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:dolphin",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 2i32,
                 },
             ],
         },
         spawn_costs: phf::phf_map! {},
     };
     pub const WARPED_FOREST: Biome = Biome {
-        id: 61,
+        id: 62,
         registry_id: "warped_forest",
         be_network_id: 180u8,
+        boolean_attributes: &[],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -8473,6 +9555,7 @@ impl Biome {
                 r#type: "minecraft:enderman",
                 min_count: 4i32,
                 max_count: 4i32,
+                weight: 1i32,
             }],
             ambient: &[],
             axolotls: &[],
@@ -8480,6 +9563,7 @@ impl Biome {
                 r#type: "minecraft:strider",
                 min_count: 1i32,
                 max_count: 2i32,
+                weight: 60i32,
             }],
             misc: &[],
             underground_water_creature: &[],
@@ -8489,9 +9573,10 @@ impl Biome {
         spawn_costs: phf::phf_map! { "enderman" => SpawnCosts { energy_budget : 0.12f64 , charge : 1f64 , } },
     };
     pub const WINDSWEPT_FOREST: Biome = Biome {
-        id: 62,
+        id: 63,
         registry_id: "windswept_forest",
         be_network_id: 34u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.2f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -8569,47 +9654,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -8617,26 +9711,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:llama",
                     min_count: 4i32,
                     max_count: 6i32,
+                    weight: 5i32,
                 },
             ],
             misc: &[],
@@ -8644,6 +9743,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -8651,9 +9751,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const WINDSWEPT_GRAVELLY_HILLS: Biome = Biome {
-        id: 63,
+        id: 64,
         registry_id: "windswept_gravelly_hills",
         be_network_id: 131u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.2f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -8731,47 +9832,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -8779,26 +9889,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:llama",
                     min_count: 4i32,
                     max_count: 6i32,
+                    weight: 5i32,
                 },
             ],
             misc: &[],
@@ -8806,6 +9921,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -8813,9 +9929,10 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const WINDSWEPT_HILLS: Biome = Biome {
-        id: 64,
+        id: 65,
         registry_id: "windswept_hills",
         be_network_id: 3u8,
+        boolean_attributes: &[],
         weather: Weather::new(true, 0.2f32, TemperatureModifier::None, 0.3f32),
         features: &[
             &[],
@@ -8893,47 +10010,56 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -8941,26 +10067,31 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:llama",
                     min_count: 4i32,
                     max_count: 6i32,
+                    weight: 5i32,
                 },
             ],
             misc: &[],
@@ -8968,6 +10099,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -8975,9 +10107,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const WINDSWEPT_SAVANNA: Biome = Biome {
-        id: 65,
+        id: 66,
         registry_id: "windswept_savanna",
         be_network_id: 163u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -9053,52 +10189,62 @@ impl Biome {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 90i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_horse",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -9106,36 +10252,43 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:horse",
                     min_count: 2i32,
                     max_count: 6i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:donkey",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 1i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 2i32,
                     max_count: 3i32,
+                    weight: 10i32,
                 },
             ],
             misc: &[],
@@ -9143,6 +10296,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -9150,9 +10304,13 @@ impl Biome {
         spawn_costs: phf::phf_map! {},
     };
     pub const WOODED_BADLANDS: Biome = Biome {
-        id: 66,
+        id: 67,
         registry_id: "wooded_badlands",
         be_network_id: 38u8,
+        boolean_attributes: &[(
+            crate::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            true,
+        )],
         weather: Weather::new(false, 2f32, TemperatureModifier::None, 0f32),
         features: &[
             &[],
@@ -9224,54 +10382,63 @@ impl Biome {
             &crate::carver::CAVE_EXTRA_UNDERGROUND,
             &crate::carver::CANYON,
         ],
-        creature_spawn_probability: 0.1f32,
+        creature_spawn_probability: 0.04f32,
         spawners: SpawnGroups {
             monster: &[
                 Spawner {
                     r#type: "minecraft:spider",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 95i32,
                 },
                 Spawner {
                     r#type: "minecraft:zombie_villager",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
                 Spawner {
                     r#type: "minecraft:skeleton",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:creeper",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:slime",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 100i32,
                 },
                 Spawner {
                     r#type: "minecraft:enderman",
                     min_count: 1i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:witch",
                     min_count: 1i32,
                     max_count: 1i32,
+                    weight: 5i32,
                 },
             ],
             ambient: &[Spawner {
                 r#type: "minecraft:bat",
                 min_count: 8i32,
                 max_count: 8i32,
+                weight: 10i32,
             }],
             axolotls: &[],
             creature: &[
@@ -9279,31 +10446,37 @@ impl Biome {
                     r#type: "minecraft:sheep",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 12i32,
                 },
                 Spawner {
                     r#type: "minecraft:pig",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:chicken",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 10i32,
                 },
                 Spawner {
                     r#type: "minecraft:cow",
                     min_count: 4i32,
                     max_count: 4i32,
+                    weight: 8i32,
                 },
                 Spawner {
                     r#type: "minecraft:armadillo",
                     min_count: 1i32,
                     max_count: 2i32,
+                    weight: 6i32,
                 },
                 Spawner {
                     r#type: "minecraft:wolf",
                     min_count: 4i32,
                     max_count: 8i32,
+                    weight: 2i32,
                 },
             ],
             misc: &[],
@@ -9311,6 +10484,7 @@ impl Biome {
                 r#type: "minecraft:glow_squid",
                 min_count: 4i32,
                 max_count: 6i32,
+                weight: 10i32,
             }],
             water_ambient: &[],
             water_creature: &[],
@@ -9345,6 +10519,7 @@ impl Biome {
         &Self::FROZEN_PEAKS,
         &Self::FROZEN_RIVER,
         &Self::GROVE,
+        &Self::ICE_CAVES,
         &Self::ICE_SPIKES,
         &Self::JAGGED_PEAKS,
         &Self::JUNGLE,
@@ -9415,6 +10590,7 @@ impl Biome {
             "frozen_peaks" => Some(&Self::FROZEN_PEAKS),
             "frozen_river" => Some(&Self::FROZEN_RIVER),
             "grove" => Some(&Self::GROVE),
+            "ice_caves" => Some(&Self::ICE_CAVES),
             "ice_spikes" => Some(&Self::ICE_SPIKES),
             "jagged_peaks" => Some(&Self::JAGGED_PEAKS),
             "jungle" => Some(&Self::JUNGLE),
@@ -9487,46 +10663,47 @@ impl Biome {
             24 => Some(&Self::FROZEN_PEAKS),
             25 => Some(&Self::FROZEN_RIVER),
             26 => Some(&Self::GROVE),
-            27 => Some(&Self::ICE_SPIKES),
-            28 => Some(&Self::JAGGED_PEAKS),
-            29 => Some(&Self::JUNGLE),
-            30 => Some(&Self::LUKEWARM_OCEAN),
-            31 => Some(&Self::LUSH_CAVES),
-            32 => Some(&Self::MANGROVE_SWAMP),
-            33 => Some(&Self::MEADOW),
-            34 => Some(&Self::MUSHROOM_FIELDS),
-            35 => Some(&Self::NETHER_WASTES),
-            36 => Some(&Self::OCEAN),
-            37 => Some(&Self::OLD_GROWTH_BIRCH_FOREST),
-            38 => Some(&Self::OLD_GROWTH_PINE_TAIGA),
-            39 => Some(&Self::OLD_GROWTH_SPRUCE_TAIGA),
-            40 => Some(&Self::PALE_GARDEN),
-            41 => Some(&Self::PLAINS),
-            42 => Some(&Self::RIVER),
-            43 => Some(&Self::SAVANNA),
-            44 => Some(&Self::SAVANNA_PLATEAU),
-            45 => Some(&Self::SMALL_END_ISLANDS),
-            46 => Some(&Self::SNOWY_BEACH),
-            47 => Some(&Self::SNOWY_PLAINS),
-            48 => Some(&Self::SNOWY_SLOPES),
-            49 => Some(&Self::SNOWY_TAIGA),
-            50 => Some(&Self::SOUL_SAND_VALLEY),
-            51 => Some(&Self::SPARSE_JUNGLE),
-            52 => Some(&Self::STONY_PEAKS),
-            53 => Some(&Self::STONY_SHORE),
-            54 => Some(&Self::SULFUR_CAVES),
-            55 => Some(&Self::SUNFLOWER_PLAINS),
-            56 => Some(&Self::SWAMP),
-            57 => Some(&Self::TAIGA),
-            58 => Some(&Self::THE_END),
-            59 => Some(&Self::THE_VOID),
-            60 => Some(&Self::WARM_OCEAN),
-            61 => Some(&Self::WARPED_FOREST),
-            62 => Some(&Self::WINDSWEPT_FOREST),
-            63 => Some(&Self::WINDSWEPT_GRAVELLY_HILLS),
-            64 => Some(&Self::WINDSWEPT_HILLS),
-            65 => Some(&Self::WINDSWEPT_SAVANNA),
-            66 => Some(&Self::WOODED_BADLANDS),
+            27 => Some(&Self::ICE_CAVES),
+            28 => Some(&Self::ICE_SPIKES),
+            29 => Some(&Self::JAGGED_PEAKS),
+            30 => Some(&Self::JUNGLE),
+            31 => Some(&Self::LUKEWARM_OCEAN),
+            32 => Some(&Self::LUSH_CAVES),
+            33 => Some(&Self::MANGROVE_SWAMP),
+            34 => Some(&Self::MEADOW),
+            35 => Some(&Self::MUSHROOM_FIELDS),
+            36 => Some(&Self::NETHER_WASTES),
+            37 => Some(&Self::OCEAN),
+            38 => Some(&Self::OLD_GROWTH_BIRCH_FOREST),
+            39 => Some(&Self::OLD_GROWTH_PINE_TAIGA),
+            40 => Some(&Self::OLD_GROWTH_SPRUCE_TAIGA),
+            41 => Some(&Self::PALE_GARDEN),
+            42 => Some(&Self::PLAINS),
+            43 => Some(&Self::RIVER),
+            44 => Some(&Self::SAVANNA),
+            45 => Some(&Self::SAVANNA_PLATEAU),
+            46 => Some(&Self::SMALL_END_ISLANDS),
+            47 => Some(&Self::SNOWY_BEACH),
+            48 => Some(&Self::SNOWY_PLAINS),
+            49 => Some(&Self::SNOWY_SLOPES),
+            50 => Some(&Self::SNOWY_TAIGA),
+            51 => Some(&Self::SOUL_SAND_VALLEY),
+            52 => Some(&Self::SPARSE_JUNGLE),
+            53 => Some(&Self::STONY_PEAKS),
+            54 => Some(&Self::STONY_SHORE),
+            55 => Some(&Self::SULFUR_CAVES),
+            56 => Some(&Self::SUNFLOWER_PLAINS),
+            57 => Some(&Self::SWAMP),
+            58 => Some(&Self::TAIGA),
+            59 => Some(&Self::THE_END),
+            60 => Some(&Self::THE_VOID),
+            61 => Some(&Self::WARM_OCEAN),
+            62 => Some(&Self::WARPED_FOREST),
+            63 => Some(&Self::WINDSWEPT_FOREST),
+            64 => Some(&Self::WINDSWEPT_GRAVELLY_HILLS),
+            65 => Some(&Self::WINDSWEPT_HILLS),
+            66 => Some(&Self::WINDSWEPT_SAVANNA),
+            67 => Some(&Self::WOODED_BADLANDS),
             _ => None,
         }
     }
@@ -9592,7 +10769,7 @@ impl Parameter {
     #[inline]
     #[must_use]
     pub const fn distance(&self, target: i64) -> i64 {
-        let above = target - self.max;
+        let above = target - self.max + 1;
         let below = self.min - target;
         if above > 0 {
             above
@@ -9824,10 +11001,9 @@ impl BiomeTree {
         best_dist: &mut i64,
         best_node: &mut &'static BiomeTree,
     ) {
-        let dist = self.get_squared_distance(point);
-        if dist >= *best_dist {
+        let Some(dist) = self.get_squared_distance_below(point, *best_dist) else {
             return;
-        }
+        };
         match self {
             Self::Leaf { .. } => {
                 *best_dist = dist;
@@ -9842,18 +11018,24 @@ impl BiomeTree {
     }
     #[inline(always)]
     fn get_squared_distance(&self, p: &[i64; 7]) -> i64 {
+        self.get_squared_distance_below(p, i64::MAX)
+            .unwrap_or(i64::MAX)
+    }
+    #[inline(always)]
+    fn get_squared_distance_below(&self, p: &[i64; 7], upper_bound: i64) -> Option<i64> {
         let params = match self {
             Self::Leaf { parameters, .. } => parameters,
             Self::Branch { parameters, .. } => parameters,
         };
-        let d0 = params[0].calc_distance(p[0]);
-        let d1 = params[1].calc_distance(p[1]);
-        let d2 = params[2].calc_distance(p[2]);
-        let d3 = params[3].calc_distance(p[3]);
-        let d4 = params[4].calc_distance(p[4]);
-        let d5 = params[5].calc_distance(p[5]);
-        let d6 = params[6].calc_distance(p[6]);
-        d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+        let mut squared_distance = 0;
+        for (parameter, value) in params.iter().zip(p) {
+            let distance = parameter.calc_distance(*value);
+            squared_distance += distance * distance;
+            if squared_distance >= upper_bound {
+                return None;
+            }
+        }
+        Some(squared_distance)
     }
 }
 pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
@@ -9880,7 +11062,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
         },
         ParameterRange {
             min: -11000i64,
-            max: 10000i64,
+            max: 11000i64,
         },
         ParameterRange {
             min: 0i64,
@@ -9912,7 +11094,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                 },
                 ParameterRange {
                     min: -11000i64,
-                    max: 10000i64,
+                    max: 11000i64,
                 },
                 ParameterRange {
                     min: 0i64,
@@ -111069,6 +112251,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 1000i64,
                                         },
                                         ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -7799i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::GROVE,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
                                             min: 300i64,
                                             max: 10000i64,
                                         },
@@ -111222,39 +112437,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::FOREST,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -7799i64,
-                                            max: -3750i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::GROVE,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -111660,39 +112842,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 2000i64,
                                         },
                                         ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -7799i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::GROVE,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
                                             min: -3500i64,
                                             max: -1000i64,
                                         },
@@ -111934,6 +113083,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -2225i64,
                                             max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::CHERRY_GROVE,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -3500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3750i64,
+                                            max: -2225i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -112259,39 +113441,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -3500i64,
                                         },
                                         ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3750i64,
-                                            max: -2225i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::CHERRY_GROVE,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3500i64,
-                                        },
-                                        ParameterRange {
                                             min: -1900i64,
                                             max: -1100i64,
                                         },
@@ -112313,6 +113462,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::SUNFLOWER_PLAINS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -4500i64,
+                                            max: -1500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -7799i64,
+                                            max: -3750i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::OLD_GROWTH_PINE_TAIGA,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -112982,6 +114164,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 2000i64,
                                         },
                                         ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -7799i64,
+                                            max: -3750i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::GROVE,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
                                             min: 3000i64,
                                             max: 10000i64,
                                         },
@@ -113139,39 +114354,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::GROVE,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3500i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WINDSWEPT_SAVANNA,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -116419,39 +117601,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1500i64,
                                         },
                                         ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -7799i64,
-                                            max: -3750i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::OLD_GROWTH_PINE_TAIGA,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -4500i64,
-                                            max: -1500i64,
-                                        },
-                                        ParameterRange {
                                             min: 1000i64,
                                             max: 3000i64,
                                         },
@@ -116477,6 +117626,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::GROVE,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -4500i64,
+                                            max: -1500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WINDSWEPT_FOREST,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -116742,39 +117924,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::PLAINS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3750i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::SPARSE_JUNGLE,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -117280,6 +118429,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -1000i64,
                                             max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -7799i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::STONY_PEAKS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3500i64,
+                                            max: -1000i64,
                                         },
                                         ParameterRange {
                                             min: 300i64,
@@ -117613,6 +118795,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -3500i64,
                                         },
                                         ParameterRange {
+                                            min: -1900i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WINDSWEPT_SAVANNA,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -3500i64,
+                                        },
+                                        ParameterRange {
                                             min: -1100i64,
                                             max: 300i64,
                                         },
@@ -117807,39 +119022,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 5500i64,
                                         },
                                         ParameterRange {
-                                            min: -3500i64,
-                                            max: -1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -7799i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::STONY_PEAKS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
                                             min: -10000i64,
                                             max: -3500i64,
                                         },
@@ -117999,6 +119181,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 },
                             ],
                             nodes: &[
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3750i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::SPARSE_JUNGLE,
+                                },
                                 BiomeTree::Leaf {
                                     parameters: [
                                         ParameterRange {
@@ -118592,39 +119807,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::STONY_PEAKS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::BAMBOO_JUNGLE,
                                 },
                             ],
                         },
@@ -119423,39 +120605,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 BiomeTree::Leaf {
                                     parameters: [
                                         ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3500i64,
-                                            max: -1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3750i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
                                             min: 2000i64,
                                             max: 5500i64,
                                         },
@@ -119683,6 +120832,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::ERODED_BADLANDS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::BAMBOO_JUNGLE,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -122831,39 +124013,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
                                             min: -3500i64,
                                             max: -1000i64,
                                         },
@@ -123099,6 +124248,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1000i64,
                                         },
                                         ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -3750i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3500i64,
+                                            max: -1000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1100i64,
                                             max: 300i64,
                                         },
@@ -123268,7 +124450,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                             max: 10000i64,
                         },
                         ParameterRange {
-                            min: -10000i64,
+                            min: -10500i64,
                             max: 10000i64,
                         },
                         ParameterRange {
@@ -123281,7 +124463,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                         },
                         ParameterRange {
                             min: -11000i64,
-                            max: 10000i64,
+                            max: 11000i64,
                         },
                         ParameterRange {
                             min: 0i64,
@@ -123592,39 +124774,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1500i64,
                                         },
                                         ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WINDSWEPT_FOREST,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -4500i64,
-                                            max: -1500i64,
-                                        },
-                                        ParameterRange {
                                             min: 3000i64,
                                             max: 10000i64,
                                         },
@@ -123749,6 +124898,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::OLD_GROWTH_PINE_TAIGA,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -3500i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::SUNFLOWER_PLAINS,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -123958,7 +125140,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 },
                                 ParameterRange {
                                     min: -3500i64,
-                                    max: 1000i64,
+                                    max: 3000i64,
                                 },
                                 ParameterRange {
                                     min: -1900i64,
@@ -124286,16 +125468,16 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 2000i64,
                                         },
                                         ParameterRange {
-                                            min: -3500i64,
-                                            max: -1000i64,
+                                            min: 1000i64,
+                                            max: 3000i64,
                                         },
                                         ParameterRange {
                                             min: -1900i64,
-                                            max: 10000i64,
+                                            max: -1100i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
+                                            min: 4500i64,
+                                            max: 5500i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -124310,7 +125492,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 0i64,
                                         },
                                     ],
-                                    biome: &Biome::PLAINS,
+                                    biome: &Biome::WINDSWEPT_SAVANNA,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -124852,6 +126034,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1000i64,
                                         },
                                         ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::PLAINS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3500i64,
+                                            max: -1000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1100i64,
                                             max: 3000i64,
                                         },
@@ -125089,39 +126304,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -7799i64,
                                             max: -3750i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::SUNFLOWER_PLAINS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3500i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -125514,39 +126696,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                         ParameterRange {
                                             min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WINDSWEPT_SAVANNA,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
@@ -125614,6 +126763,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -1100i64,
                                             max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3750i64,
+                                            max: -2225i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DARK_FOREST,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -1500i64,
+                                            max: 2000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 3000i64,
                                         },
                                         ParameterRange {
                                             min: -3750i64,
@@ -125968,39 +127150,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 BiomeTree::Leaf {
                                     parameters: [
                                         ParameterRange {
-                                            min: -1500i64,
-                                            max: 2000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3750i64,
-                                            max: -2225i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DARK_FOREST,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
                                             min: 2000i64,
                                             max: 5500i64,
                                         },
@@ -126459,6 +127608,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::SAVANNA,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -3500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3750i64,
+                                            max: -2225i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::SAVANNA_PLATEAU,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -126831,39 +128013,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 5500i64,
                                         },
                                         ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -7799i64,
-                                            max: -3750i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::PLAINS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
                                             min: 1000i64,
                                             max: 3000i64,
                                         },
@@ -127231,6 +128380,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 3000i64,
                                         },
                                         ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -7799i64,
+                                            max: -3750i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::FOREST,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1100i64,
                                             max: 10000i64,
                                         },
@@ -127262,7 +128444,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                     max: 5500i64,
                                 },
                                 ParameterRange {
-                                    min: -10000i64,
+                                    min: -3500i64,
                                     max: 1000i64,
                                 },
                                 ParameterRange {
@@ -127492,6 +128674,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 5500i64,
                                         },
                                         ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -7799i64,
+                                            max: -3750i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::PLAINS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
                                             min: -3500i64,
                                             max: -1000i64,
                                         },
@@ -127865,39 +129080,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -10000i64,
                                             max: -7799i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::SAVANNA_PLATEAU,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3750i64,
-                                            max: -2225i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -128281,20 +129463,20 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 BiomeTree::Leaf {
                                     parameters: [
                                         ParameterRange {
-                                            min: 2000i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
+                                            min: 5500i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: -7799i64,
-                                            max: -3750i64,
+                                            min: -10000i64,
+                                            max: -3500i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3750i64,
+                                            max: -2225i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -128309,7 +129491,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 0i64,
                                         },
                                     ],
-                                    biome: &Biome::FOREST,
+                                    biome: &Biome::DESERT,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -128752,6 +129934,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1000i64,
                                         },
                                         ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::ERODED_BADLANDS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -3500i64,
+                                            max: -1000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1900i64,
                                             max: -1100i64,
                                         },
@@ -128839,39 +130054,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::ERODED_BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -3500i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3750i64,
-                                            max: -2225i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -129249,7 +130431,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                     max: 10000i64,
                                 },
                                 ParameterRange {
-                                    min: -10000i64,
+                                    min: -10500i64,
                                     max: 10000i64,
                                 },
                                 ParameterRange {
@@ -129262,7 +130444,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 },
                                 ParameterRange {
                                     min: -11000i64,
-                                    max: 10000i64,
+                                    max: 11000i64,
                                 },
                                 ParameterRange {
                                     min: 0i64,
@@ -129311,7 +130493,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                         ParameterRange {
                                             min: -10000i64,
-                                            max: 10000i64,
+                                            max: 7000i64,
                                         },
                                         ParameterRange {
                                             min: 8000i64,
@@ -129542,7 +130724,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                         ParameterRange {
                                             min: -10000i64,
-                                            max: 10000i64,
+                                            max: 7000i64,
                                         },
                                         ParameterRange {
                                             min: -1900i64,
@@ -129566,39 +130748,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::SULFUR_CAVES,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -3500i64,
-                                            max: -1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::ERODED_BADLANDS,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -129698,6 +130847,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -8000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: 7000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10500i64,
+                                            max: -1900i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2000i64,
+                                            max: 9000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 5000i64,
+                                            max: 11000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::ICE_CAVES,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -253390,6 +254572,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
                                             min: 1000i64,
                                             max: 3000i64,
                                         },
@@ -253547,39 +254762,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::WINDSWEPT_SAVANNA,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 7666i64,
-                                            max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -254022,6 +255204,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 3000i64,
                                         },
                                         ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 7666i64,
+                                            max: 9333i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1100i64,
                                             max: 300i64,
                                         },
@@ -254366,39 +255581,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: 7666i64,
                                             max: 9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                        ParameterRange {
-                                            min: 9333i64,
-                                            max: 10000i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -255307,6 +256489,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                        ParameterRange {
+                                            min: 9333i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
                                             min: 3000i64,
                                             max: 10000i64,
                                         },
@@ -255746,39 +256961,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: 4500i64,
                                             max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -10000i64,
-                                            max: -9333i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
                                         },
                                         ParameterRange {
                                             min: 10000i64,
@@ -256166,15 +257348,15 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
+                                            min: 3000i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
                                             max: 4500i64,
                                         },
                                         ParameterRange {
@@ -256182,8 +257364,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -2666i64,
+                                            max: -500i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -256199,16 +257381,16 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 3000i64,
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 4500i64,
+                                            min: 4500i64,
+                                            max: 5500i64,
                                         },
                                         ParameterRange {
                                             min: 10000i64,
@@ -256514,6 +257696,667 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -2666i64,
                                             max: -500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                            ],
+                        },
+                        BiomeTree::Branch {
+                            parameters: [
+                                ParameterRange {
+                                    min: 5500i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: -1000i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: -1900i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: -2225i64,
+                                    max: 5500i64,
+                                },
+                                ParameterRange {
+                                    min: 10000i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: 500i64,
+                                    max: 4000i64,
+                                },
+                                ParameterRange {
+                                    min: 0i64,
+                                    max: 0i64,
+                                },
+                            ],
+                            nodes: &[
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::BADLANDS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WINDSWEPT_SAVANNA,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WOODED_BADLANDS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WINDSWEPT_SAVANNA,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1000i64,
+                                            max: 1000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 300i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 1000i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 2666i64,
+                                            max: 4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -256662,601 +258505,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WOODED_BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2666i64,
-                                            max: -500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WOODED_BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1100i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                            ],
-                        },
-                        BiomeTree::Branch {
-                            parameters: [
-                                ParameterRange {
-                                    min: 5500i64,
-                                    max: 10000i64,
-                                },
-                                ParameterRange {
-                                    min: -1000i64,
-                                    max: 10000i64,
-                                },
-                                ParameterRange {
-                                    min: -1900i64,
-                                    max: 10000i64,
-                                },
-                                ParameterRange {
-                                    min: -2225i64,
-                                    max: 10000i64,
-                                },
-                                ParameterRange {
-                                    min: 10000i64,
-                                    max: 10000i64,
-                                },
-                                ParameterRange {
-                                    min: 500i64,
-                                    max: 4000i64,
-                                },
-                                ParameterRange {
-                                    min: 0i64,
-                                    max: 0i64,
-                                },
-                            ],
-                            nodes: &[
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 300i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
                                             min: -1000i64,
                                             max: 1000i64,
                                         },
@@ -257273,8 +258521,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257290,72 +258538,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: -1100i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
                                             min: 1000i64,
                                             max: 3000i64,
                                         },
@@ -257372,15 +258554,15 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
                                             max: 0i64,
                                         },
                                     ],
-                                    biome: &Biome::WINDSWEPT_SAVANNA,
+                                    biome: &Biome::DESERT,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -257405,8 +258587,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257438,8 +258620,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257471,41 +258653,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WINDSWEPT_SAVANNA,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1900i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257521,24 +258670,24 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
+                                            min: 1000i64,
+                                            max: 3000i64,
                                         },
                                         ParameterRange {
                                             min: -1100i64,
-                                            max: 300i64,
+                                            max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
+                                            min: 500i64,
+                                            max: 4500i64,
                                         },
                                         ParameterRange {
                                             min: 10000i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257570,41 +258719,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 1000i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257628,16 +258744,16 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: -1100i64,
                                         },
                                         ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
+                                            min: 500i64,
+                                            max: 4500i64,
                                         },
                                         ParameterRange {
                                             min: 10000i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257653,24 +258769,24 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
+                                            min: 1000i64,
+                                            max: 3000i64,
                                         },
                                         ParameterRange {
-                                            min: -1100i64,
-                                            max: 10000i64,
+                                            min: -1900i64,
+                                            max: -1100i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 4500i64,
+                                            min: 5500i64,
+                                            max: 10000i64,
                                         },
                                         ParameterRange {
                                             min: 10000i64,
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257702,8 +258818,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257735,8 +258851,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257744,6 +258860,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -4000i64,
+                                            max: -2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WOODED_BADLANDS,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -257768,8 +258917,41 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 2666i64,
-                                            max: 4000i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1100i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257801,8 +258983,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -257834,8 +259016,8 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 500i64,
-                                            max: 2666i64,
+                                            min: -4000i64,
+                                            max: -2666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -258583,39 +259765,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 1000i64,
                                         },
                                         ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -4000i64,
-                                            max: -2666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -1000i64,
-                                            max: 1000i64,
-                                        },
-                                        ParameterRange {
                                             min: -1100i64,
                                             max: 10000i64,
                                         },
@@ -259158,6 +260307,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -5666i64,
                                             max: -4000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 4500i64,
+                                            max: 5500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -7666i64,
+                                            max: -5666i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -260132,6 +261314,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 300i64,
+                                            max: 3000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -2225i64,
+                                            max: 500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -9333i64,
+                                            max: -7666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::WOODED_BADLANDS,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
                                             min: -1000i64,
                                             max: 1000i64,
                                         },
@@ -260355,39 +261570,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         },
                                     ],
                                     biome: &Biome::WOODED_BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 300i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 4500i64,
-                                            max: 5500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -7666i64,
-                                            max: -5666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::DESERT,
                                 },
                                 BiomeTree::Leaf {
                                     parameters: [
@@ -261359,39 +262541,6 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                             max: 10000i64,
                                         },
                                         ParameterRange {
-                                            min: 300i64,
-                                            max: 3000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -2225i64,
-                                            max: 500i64,
-                                        },
-                                        ParameterRange {
-                                            min: 10000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: -9333i64,
-                                            max: -7666i64,
-                                        },
-                                        ParameterRange {
-                                            min: 0i64,
-                                            max: 0i64,
-                                        },
-                                    ],
-                                    biome: &Biome::WOODED_BADLANDS,
-                                },
-                                BiomeTree::Leaf {
-                                    parameters: [
-                                        ParameterRange {
-                                            min: 5500i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
-                                            min: 3000i64,
-                                            max: 10000i64,
-                                        },
-                                        ParameterRange {
                                             min: -1900i64,
                                             max: 300i64,
                                         },
@@ -261472,6 +262621,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                         ParameterRange {
                                             min: -9333i64,
                                             max: -7666i64,
+                                        },
+                                        ParameterRange {
+                                            min: 0i64,
+                                            max: 0i64,
+                                        },
+                                    ],
+                                    biome: &Biome::DESERT,
+                                },
+                                BiomeTree::Leaf {
+                                    parameters: [
+                                        ParameterRange {
+                                            min: 5500i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: 3000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -1900i64,
+                                            max: -1100i64,
+                                        },
+                                        ParameterRange {
+                                            min: 500i64,
+                                            max: 4500i64,
+                                        },
+                                        ParameterRange {
+                                            min: 10000i64,
+                                            max: 10000i64,
+                                        },
+                                        ParameterRange {
+                                            min: -10000i64,
+                                            max: -9333i64,
                                         },
                                         ParameterRange {
                                             min: 0i64,
@@ -274430,7 +275612,7 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                             max: 10000i64,
                         },
                         ParameterRange {
-                            min: 2666i64,
+                            min: 500i64,
                             max: 10000i64,
                         },
                         ParameterRange {
@@ -274497,6 +275679,39 @@ pub const OVERWORLD_BIOME_SOURCE: BiomeTree = BiomeTree::Branch {
                                 ParameterRange {
                                     min: 4000i64,
                                     max: 5666i64,
+                                },
+                                ParameterRange {
+                                    min: 0i64,
+                                    max: 0i64,
+                                },
+                            ],
+                            biome: &Biome::DESERT,
+                        },
+                        BiomeTree::Leaf {
+                            parameters: [
+                                ParameterRange {
+                                    min: 5500i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: 3000i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: -1900i64,
+                                    max: -1100i64,
+                                },
+                                ParameterRange {
+                                    min: 5500i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: 10000i64,
+                                    max: 10000i64,
+                                },
+                                ParameterRange {
+                                    min: 500i64,
+                                    max: 2666i64,
                                 },
                                 ParameterRange {
                                     min: 0i64,

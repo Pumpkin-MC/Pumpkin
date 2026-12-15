@@ -8,7 +8,7 @@ pub struct DoublePerlinNoiseParameters {
     pub string_hash: i32,
 }
 impl DoublePerlinNoiseParameters {
-    pub const COUNT: usize = 64usize;
+    pub const COUNT: usize = 65usize;
     pub const fn new(
         id: usize,
         first_octave: i32,
@@ -51,6 +51,7 @@ impl DoublePerlinNoiseParameters {
             "gravel" => &Self::GRAVEL,
             "gravel_layer" => &Self::GRAVEL_LAYER,
             "ice" => &Self::ICE,
+            "ice_cave_gradient" => &Self::ICE_CAVE_GRADIENT,
             "iceberg_pillar" => &Self::ICEBERG_PILLAR,
             "iceberg_pillar_roof" => &Self::ICEBERG_PILLAR_ROOF,
             "iceberg_surface" => &Self::ICEBERG_SURFACE,
@@ -263,8 +264,16 @@ impl DoublePerlinNoiseParameters {
         16301997149661018038u64,
         1768640318i32,
     );
-    pub const ICEBERG_PILLAR: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+    pub const ICE_CAVE_GRADIENT: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
         19usize,
+        -4i32,
+        &[1f64, 0f64, 1f64],
+        18031194586941138607u64,
+        13092078931842518709u64,
+        -1870464927i32,
+    );
+    pub const ICEBERG_PILLAR: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
+        20usize,
         -6i32,
         &[1f64, 1f64, 1f64, 1f64],
         15167922125944621777u64,
@@ -272,7 +281,7 @@ impl DoublePerlinNoiseParameters {
         1575291283i32,
     );
     pub const ICEBERG_PILLAR_ROOF: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        20usize,
+        21usize,
         -3i32,
         &[1f64],
         6714001469876891169u64,
@@ -280,7 +289,7 @@ impl DoublePerlinNoiseParameters {
         -450808832i32,
     );
     pub const ICEBERG_SURFACE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        21usize,
+        22usize,
         -6i32,
         &[1f64, 1f64, 1f64],
         13536647331807014343u64,
@@ -288,7 +297,7 @@ impl DoublePerlinNoiseParameters {
         305845092i32,
     );
     pub const JAGGED: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        22usize,
+        23usize,
         -16i32,
         &[
             1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64, 1f64,
@@ -299,7 +308,7 @@ impl DoublePerlinNoiseParameters {
         -1068129885i32,
     );
     pub const NETHER_TEMPERATURE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        23usize,
+        24usize,
         -7i32,
         &[1f64, 1f64],
         4494007131265727292u64,
@@ -307,7 +316,7 @@ impl DoublePerlinNoiseParameters {
         -662671062i32,
     );
     pub const NETHER_VEGETATION: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        24usize,
+        25usize,
         -7i32,
         &[1f64, 1f64],
         10190642735749408132u64,
@@ -315,7 +324,7 @@ impl DoublePerlinNoiseParameters {
         1393870488i32,
     );
     pub const NETHER_STATE_SELECTOR: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        25usize,
+        26usize,
         -4i32,
         &[1f64],
         5940456273400029989u64,
@@ -323,7 +332,7 @@ impl DoublePerlinNoiseParameters {
         -1772810105i32,
     );
     pub const NETHER_WART: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        26usize,
+        27usize,
         -3i32,
         &[1f64, 0f64, 0f64, 0.9f64],
         17703200590926175663u64,
@@ -331,7 +340,7 @@ impl DoublePerlinNoiseParameters {
         815165382i32,
     );
     pub const NETHERRACK: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        27usize,
+        28usize,
         -3i32,
         &[1f64, 0f64, 0f64, 0.35f64],
         10355412640456601864u64,
@@ -339,7 +348,7 @@ impl DoublePerlinNoiseParameters {
         303935260i32,
     );
     pub const NOODLE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        28usize,
+        29usize,
         -8i32,
         &[1f64],
         15149230821572338763u64,
@@ -347,7 +356,7 @@ impl DoublePerlinNoiseParameters {
         -940448324i32,
     );
     pub const NOODLE_RIDGE_A: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        29usize,
+        30usize,
         -7i32,
         &[1f64],
         9662238534792077350u64,
@@ -355,7 +364,7 @@ impl DoublePerlinNoiseParameters {
         879940682i32,
     );
     pub const NOODLE_RIDGE_B: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        30usize,
+        31usize,
         -7i32,
         &[1f64],
         16943433826535595665u64,
@@ -363,7 +372,7 @@ impl DoublePerlinNoiseParameters {
         879940683i32,
     );
     pub const NOODLE_THICKNESS: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        31usize,
+        32usize,
         -8i32,
         &[1f64],
         3433040058802586130u64,
@@ -371,7 +380,7 @@ impl DoublePerlinNoiseParameters {
         -1514283855i32,
     );
     pub const OFFSET: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        32usize,
+        33usize,
         -3i32,
         &[1f64, 1f64, 1f64, 0f64],
         577895406318539652u64,
@@ -379,7 +388,7 @@ impl DoublePerlinNoiseParameters {
         -920384768i32,
     );
     pub const ORE_GAP: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        33usize,
+        34usize,
         -5i32,
         &[1f64],
         11262595240165106875u64,
@@ -387,7 +396,7 @@ impl DoublePerlinNoiseParameters {
         1874875180i32,
     );
     pub const ORE_VEIN_A: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        34usize,
+        35usize,
         -7i32,
         &[1f64],
         5537411705652647497u64,
@@ -395,7 +404,7 @@ impl DoublePerlinNoiseParameters {
         -1210165536i32,
     );
     pub const ORE_VEIN_B: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        35usize,
+        36usize,
         -7i32,
         &[1f64],
         7720896042651600585u64,
@@ -403,7 +412,7 @@ impl DoublePerlinNoiseParameters {
         -1210165535i32,
     );
     pub const ORE_VEININESS: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        36usize,
+        37usize,
         -8i32,
         &[1f64],
         7748099570268139889u64,
@@ -411,7 +420,7 @@ impl DoublePerlinNoiseParameters {
         -76277118i32,
     );
     pub const PACKED_ICE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        37usize,
+        38usize,
         -7i32,
         &[1f64, 1f64, 1f64, 1f64],
         6678935034624176163u64,
@@ -419,7 +428,7 @@ impl DoublePerlinNoiseParameters {
         1636810289i32,
     );
     pub const PATCH: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        38usize,
+        39usize,
         -5i32,
         &[1f64, 0f64, 0f64, 0f64, 0f64, 0.013333333333333334f64],
         17102750654369557799u64,
@@ -427,7 +436,7 @@ impl DoublePerlinNoiseParameters {
         -1137280965i32,
     );
     pub const PILLAR: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        39usize,
+        40usize,
         -7i32,
         &[1f64, 1f64],
         15338975643228066631u64,
@@ -435,7 +444,7 @@ impl DoublePerlinNoiseParameters {
         -888813161i32,
     );
     pub const PILLAR_RARENESS: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        40usize,
+        41usize,
         -8i32,
         &[1f64],
         10222445372526765264u64,
@@ -443,7 +452,7 @@ impl DoublePerlinNoiseParameters {
         -1494157407i32,
     );
     pub const PILLAR_THICKNESS: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        41usize,
+        42usize,
         -8i32,
         &[1f64],
         1884979804952342669u64,
@@ -451,7 +460,7 @@ impl DoublePerlinNoiseParameters {
         1463216844i32,
     );
     pub const POWDER_SNOW: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        42usize,
+        43usize,
         -6i32,
         &[1f64, 1f64, 1f64, 1f64],
         8439957600881366575u64,
@@ -459,7 +468,7 @@ impl DoublePerlinNoiseParameters {
         42285308i32,
     );
     pub const RIDGE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        43usize,
+        44usize,
         -7i32,
         &[1f64, 2f64, 1f64, 0f64, 0f64, 0f64],
         17278323085305457460u64,
@@ -467,7 +476,7 @@ impl DoublePerlinNoiseParameters {
         -1135210850i32,
     );
     pub const SMALL_PATCH: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        44usize,
+        45usize,
         -3i32,
         &[3f64],
         6193992084354502257u64,
@@ -475,7 +484,7 @@ impl DoublePerlinNoiseParameters {
         -1399894845i32,
     );
     pub const SOUL_SAND_LAYER: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        45usize,
+        46usize,
         -8i32,
         &[
             1f64,
@@ -493,7 +502,7 @@ impl DoublePerlinNoiseParameters {
         880346069i32,
     );
     pub const SPAGHETTI_2D: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        46usize,
+        47usize,
         -7i32,
         &[1f64],
         3779800575929599095u64,
@@ -502,7 +511,7 @@ impl DoublePerlinNoiseParameters {
     );
     pub const SPAGHETTI_2D_ELEVATION: DoublePerlinNoiseParameters =
         DoublePerlinNoiseParameters::new(
-            47usize,
+            48usize,
             -8i32,
             &[1f64],
             3016672669024775629u64,
@@ -511,7 +520,7 @@ impl DoublePerlinNoiseParameters {
         );
     pub const SPAGHETTI_2D_MODULATOR: DoublePerlinNoiseParameters =
         DoublePerlinNoiseParameters::new(
-            48usize,
+            49usize,
             -11i32,
             &[1f64],
             10799755704108864802u64,
@@ -520,7 +529,7 @@ impl DoublePerlinNoiseParameters {
         );
     pub const SPAGHETTI_2D_THICKNESS: DoublePerlinNoiseParameters =
         DoublePerlinNoiseParameters::new(
-            49usize,
+            50usize,
             -11i32,
             &[1f64],
             4027848931106223304u64,
@@ -528,7 +537,7 @@ impl DoublePerlinNoiseParameters {
             2024884330i32,
         );
     pub const SPAGHETTI_3D_1: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        50usize,
+        51usize,
         -7i32,
         &[1f64],
         11890980020316756032u64,
@@ -536,7 +545,7 @@ impl DoublePerlinNoiseParameters {
         -50127994i32,
     );
     pub const SPAGHETTI_3D_2: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        51usize,
+        52usize,
         -7i32,
         &[1f64],
         13377439611599507183u64,
@@ -544,7 +553,7 @@ impl DoublePerlinNoiseParameters {
         -50127993i32,
     );
     pub const SPAGHETTI_3D_RARITY: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        52usize,
+        53usize,
         -11i32,
         &[1f64],
         17169833707525350457u64,
@@ -553,7 +562,7 @@ impl DoublePerlinNoiseParameters {
     );
     pub const SPAGHETTI_3D_THICKNESS: DoublePerlinNoiseParameters =
         DoublePerlinNoiseParameters::new(
-            53usize,
+            54usize,
             -8i32,
             &[1f64],
             9907390455466502951u64,
@@ -561,7 +570,7 @@ impl DoublePerlinNoiseParameters {
             -2141000247i32,
         );
     pub const SPAGHETTI_ROUGHNESS: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        54usize,
+        55usize,
         -5i32,
         &[1f64],
         8857832787093054865u64,
@@ -570,7 +579,7 @@ impl DoublePerlinNoiseParameters {
     );
     pub const SPAGHETTI_ROUGHNESS_MODULATOR: DoublePerlinNoiseParameters =
         DoublePerlinNoiseParameters::new(
-            55usize,
+            56usize,
             -8i32,
             &[1f64],
             16254484819590729386u64,
@@ -578,7 +587,7 @@ impl DoublePerlinNoiseParameters {
             1314250525i32,
         );
     pub const SULFUR_CAVE_GRADIENT: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        56usize,
+        57usize,
         -5i32,
         &[1f64, 0f64, 1f64],
         18337577454901213776u64,
@@ -586,7 +595,7 @@ impl DoublePerlinNoiseParameters {
         13900937i32,
     );
     pub const SURFACE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        57usize,
+        58usize,
         -6i32,
         &[1f64, 1f64, 1f64],
         5417997184927261100u64,
@@ -594,7 +603,7 @@ impl DoublePerlinNoiseParameters {
         1228018656i32,
     );
     pub const SURFACE_SECONDARY: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        58usize,
+        59usize,
         -6i32,
         &[1f64, 1f64, 0f64, 1f64],
         2051559389371867033u64,
@@ -602,7 +611,7 @@ impl DoublePerlinNoiseParameters {
         -1432868907i32,
     );
     pub const SURFACE_SWAMP: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        59usize,
+        60usize,
         -2i32,
         &[1f64],
         14388971182144335831u64,
@@ -610,7 +619,7 @@ impl DoublePerlinNoiseParameters {
         607399873i32,
     );
     pub const TEMPERATURE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        60usize,
+        61usize,
         -10i32,
         &[1.5f64, 0f64, 1f64, 0f64, 0f64, 0f64],
         6664882324328353151u64,
@@ -618,7 +627,7 @@ impl DoublePerlinNoiseParameters {
         -549971161i32,
     );
     pub const TEMPERATURE_LARGE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        61usize,
+        62usize,
         -12i32,
         &[1.5f64, 0f64, 1f64, 0f64, 0f64, 0f64],
         10685635038780148187u64,
@@ -626,7 +635,7 @@ impl DoublePerlinNoiseParameters {
         -1798897629i32,
     );
     pub const VEGETATION: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        62usize,
+        63usize,
         -8i32,
         &[1f64, 1f64, 0f64, 0f64, 0f64, 0f64],
         9348150263868561038u64,
@@ -634,7 +643,7 @@ impl DoublePerlinNoiseParameters {
         -403609349i32,
     );
     pub const VEGETATION_LARGE: DoublePerlinNoiseParameters = DoublePerlinNoiseParameters::new(
-        63usize,
+        64usize,
         -10i32,
         &[1f64, 1f64, 0f64, 0f64, 0f64, 0f64],
         8194488175179944705u64,

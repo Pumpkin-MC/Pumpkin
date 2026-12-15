@@ -45,31 +45,6 @@ pub trait FluidMetadata {
     fn ids() -> Box<[u16]>;
 }
 
-pub(crate) fn stop_vertical_movement_after_fall(entity: &dyn EntityBase) {
-    let entity = entity.get_entity();
-    let mut velocity = entity.velocity.load();
-    velocity.y = 0.0;
-    entity.velocity.store(velocity);
-}
-
-pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplier: f64) {
-    let base_entity = entity.get_entity();
-    let mut velocity = base_entity.velocity.load();
-
-    if base_entity.is_sneaking() {
-        velocity.y = 0.0;
-    } else if velocity.y < 0.0 {
-        let entity_factor = if entity.get_living_entity().is_some() {
-            1.0
-        } else {
-            0.8
-        };
-        velocity.y = -velocity.y * bounce_multiplier * entity_factor;
-    }
-
-    base_entity.velocity.store(velocity);
-}
-
 pub trait BlockBehaviour: Send + Sync {
     fn is_valid_bonemeal_target(&self, _args: BonemealArgs<'_>) -> bool {
         false
@@ -107,6 +82,16 @@ pub trait BlockBehaviour: Send + Sync {
         true
     }
 
+    /// Called before loot callbacks on destructive explosions. A block can commit
+    /// its own removal here if teardown depends on the outgoing block entity.
+    fn remove_on_explosion(
+        &self,
+        _args: &ExplodeArgs<'_>,
+        _state: BlockStateId,
+    ) -> ExplosionRemoval {
+        ExplosionRemoval::Default
+    }
+
     fn explode(&self, _args: ExplodeArgs<'_>) {}
 
     /// Handles the block event, which is an event specific to a block with an integer ID and data.
@@ -137,13 +122,35 @@ pub trait BlockBehaviour: Send + Sync {
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
-            living.handle_fall_damage(args.entity, args.fall_distance, 1.0);
-        }
+        let reduced_fall_distance =
+            args.fall_distance * f64::from(1.0 - args.block.fall_distance_reduction);
+        args.entity
+            .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
     }
 
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        stop_vertical_movement_after_fall(args.entity);
+    /// Vanilla `bounceOn`: after an entity bounced off this block. The bounce itself comes from
+    /// the block's `bounce_restitution`.
+    fn bounce_on(&self, _args: BounceOnArgs<'_>) {}
+
+    /// Vanilla `PistonStructureResolver.isSticky`: pulls its neighbours along when moved.
+    fn is_sticky(&self) -> bool {
+        false
+    }
+
+    /// This block's side of vanilla `PistonStructureResolver.canStickToEachOther`.
+    fn can_stick_to(&self, _other: &Block) -> bool {
+        true
+    }
+
+    /// Vanilla `PistonMovingBlockEntity.moveCollidedEntities`: launches the entities a piston
+    /// pushes it into.
+    fn launches_entities_when_moved(&self) -> bool {
+        false
+    }
+
+    /// Vanilla `PistonMovingBlockEntity.isStickyForEntities`: drags the entities on top along.
+    fn is_sticky_for_entities(&self) -> bool {
+        false
     }
 
     /// Called when a player starts digging this block, except in creative.
@@ -207,9 +214,8 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
         match computation_type {
-            PathComputationType::Water => {
-                World::get_fluid_from_state_id(state.id).has_tag(&tag::Fluid::MINECRAFT_WATER)
-            }
+            PathComputationType::Water => pumpkin_data::fluid::Fluid::of_block_state(state.id)
+                .has_tag(&tag::Fluid::MINECRAFT_WATER),
             PathComputationType::Land | PathComputationType::Air => !state.is_full_cube(),
         }
     }
@@ -257,6 +263,40 @@ pub struct BlockHitResult<'a> {
     pub cursor_pos: &'a Vector3<f32>,
 }
 
+impl BlockHitResult<'_> {
+    /// Vanilla `SelectableSlotContainer.getHitSlot`.
+    #[must_use]
+    pub fn get_hit_slot(
+        &self,
+        block_facing: pumpkin_data::block_properties::HorizontalFacing,
+        rows: usize,
+        columns: usize,
+    ) -> Option<usize> {
+        use pumpkin_data::block_properties::HorizontalFacing;
+
+        let hit_direction = self.face.to_horizontal_facing()?;
+        if block_facing != hit_direction {
+            return None;
+        }
+        let (rel_x, rel_y) = match hit_direction {
+            HorizontalFacing::North => (1.0 - self.cursor_pos.x, self.cursor_pos.y),
+            HorizontalFacing::South => (self.cursor_pos.x, self.cursor_pos.y),
+            HorizontalFacing::West => (self.cursor_pos.z, self.cursor_pos.y),
+            HorizontalFacing::East => (1.0 - self.cursor_pos.z, self.cursor_pos.y),
+        };
+        let row = Self::selectable_slot_section(1.0 - rel_y, rows);
+        let column = Self::selectable_slot_section(rel_x, columns);
+        Some(column + row * columns)
+    }
+
+    fn selectable_slot_section(relative_coordinate: f32, max_sections: usize) -> usize {
+        let targeted_pixel = relative_coordinate * 16.0;
+        let section_size = 16.0 / (max_sections as f32);
+        ((targeted_pixel / section_size).floor() as isize).clamp(0, max_sections as isize - 1)
+            as usize
+    }
+}
+
 pub struct OnEntityCollisionArgs<'a> {
     pub server: &'a Server,
     pub world: &'a Arc<World>,
@@ -282,13 +322,22 @@ pub struct OnEntityStepArgs<'a> {
     pub state: &'a BlockState,
     pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
-    pub below_supporting_block: bool,
+}
+
+pub enum ExplosionRemoval {
+    /// Let the explosion remove the block after computing its drops.
+    Default,
+    /// The original block is gone. Keep its drops and any replacement.
+    Removed,
+    /// The original block changed before removal. Discard its drops.
+    Skip,
 }
 
 pub struct ExplodeArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
     pub position: &'a BlockPos,
+    pub explosion: &'a crate::world::Explosion<'a>,
 }
 
 pub struct OnSyncedBlockEventArgs<'a> {
@@ -358,12 +407,18 @@ pub struct PlayerPlacedArgs<'a> {
 
 pub struct OnLandedUponArgs<'a> {
     pub world: &'a Arc<World>,
-    pub fall_distance: f32,
+    pub block: &'a Block,
+    pub fall_distance: f64,
     pub entity: &'a dyn EntityBase,
 }
 
-pub struct UpdateEntityMovementAfterFallOnArgs<'a> {
+pub struct BounceOnArgs<'a> {
+    pub world: &'a Arc<World>,
+    pub block: &'a Block,
+    pub state: &'a BlockState,
+    pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
+    pub fall_distance: f64,
 }
 
 pub struct AttackArgs<'a> {
@@ -421,6 +476,8 @@ pub struct OnStateReplacedArgs<'a> {
     pub old_state_id: BlockStateId,
     pub position: &'a BlockPos,
     pub moved: bool,
+    /// The flags of the change that removed the block.
+    pub flags: BlockFlags,
 }
 
 pub struct EmitsRedstonePowerArgs<'a> {
@@ -460,6 +517,76 @@ pub struct BlockEvent {
     pub data: u8,
 }
 
+/// Rolls the block's loot table and fires `BlockDropItemEvent`, without spawning anything.
+pub fn collect_loot(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    params: &LootContextParameters,
+) -> Vec<ItemStack> {
+    finish_loot(world, block, pos, roll_loot(world, block, params))
+}
+
+/// Evaluate predicates against the live block without firing drop callbacks.
+pub(crate) fn roll_loot(
+    world: &Arc<World>,
+    block: &Block,
+    params: &LootContextParameters,
+) -> Vec<ItemStack> {
+    let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
+        return Vec::new();
+    };
+    // TODO: vanilla rolls from the loot table's `random_sequence`, which is seeded per world.
+    let seed: i64 = rand::random();
+    let params = LootContextParameters {
+        world: Some(world),
+        tool: Some(
+            params
+                .tool
+                .clone()
+                .unwrap_or_else(|| ItemStack::EMPTY.clone()),
+        ),
+        ..params.clone()
+    };
+    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
+}
+
+pub(crate) fn finish_loot(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    if items.is_empty() {
+        return items;
+    }
+
+    let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
+        block_pos: *pos,
+        world: world.clone(),
+        player: None,
+        items,
+        cancelled: false,
+    };
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.cancelled {
+        return Vec::new();
+    }
+
+    let block_entity = world.get_block_entity(pos);
+    let mut items = event.items;
+    if let Some(block_entity) = &block_entity {
+        for stack in &mut items {
+            if Block::from_item_id(stack.item.id) == Some(block) {
+                block_entity.collect_item_components(stack);
+            }
+        }
+    }
+    items
+}
+
 pub fn drop_loot(
     world: &Arc<World>,
     block: &Block,
@@ -467,42 +594,20 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    if let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) {
-        let seed: i64 = rand::random();
-        let params = LootContextParameters {
-            world: Some(world),
-            tool: Some(
-                params
-                    .tool
-                    .clone()
-                    .unwrap_or_else(|| ItemStack::EMPTY.clone()),
-            ),
-            ..params.clone()
-        };
-        let items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
-        if !items.is_empty() {
-            let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                player: None,
-                items,
-                cancelled: false,
-            };
-            if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
-            }
-            if !event.cancelled {
-                let block_entity = world.get_block_entity(pos);
-                for mut stack in event.items {
-                    if let Some(block_entity) = &block_entity
-                        && Block::from_item_id(stack.item.id) == Some(block)
-                    {
-                        block_entity.collect_item_components(&mut stack);
-                    }
-                    world.drop_stack(pos, stack);
-                }
-            }
-        }
+    let items = roll_loot(world, block, params);
+    drop_rolled_loot(world, block, pos, experience, params, items);
+}
+
+pub(crate) fn drop_rolled_loot(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    experience: bool,
+    params: &LootContextParameters,
+    items: Vec<ItemStack>,
+) {
+    for stack in finish_loot(world, block, pos, items) {
+        world.drop_stack(pos, stack);
     }
 
     let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -523,7 +628,7 @@ pub fn drop_loot(
                 exp: amount,
             };
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.exp > 0 {
                 ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
@@ -533,7 +638,7 @@ pub fn drop_loot(
 }
 
 pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
-    let hardness = state.hardness;
+    let hardness = block.hardness;
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable
@@ -629,4 +734,76 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
     let percentage = fill_sum / (size as f32);
     let output = 1.0 + percentage * 14.0;
     output.floor() as u8
+}
+
+pub fn push_entities_up(
+    world: &World,
+    old_state: &BlockState,
+    new_state: &BlockState,
+    pos: &BlockPos,
+) {
+    // Shapes.join(old, new, ONLY_SECOND). Block shapes are boxes, so an old box under a new
+    // box's whole footprint only raises that box's floor.
+    let origin = pos.0.to_f64();
+    let added: Vec<BoundingBox> = new_state
+        .get_block_collision_shapes()
+        .filter_map(|mut shape| {
+            for old in old_state.get_block_collision_shapes() {
+                if old.min.x <= shape.min.x
+                    && old.max.x >= shape.max.x
+                    && old.min.z <= shape.min.z
+                    && old.max.z >= shape.max.z
+                    && old.min.y <= shape.min.y
+                    && old.max.y > shape.min.y
+                {
+                    shape.min.y = old.max.y;
+                }
+            }
+            (shape.max.y > shape.min.y).then(|| shape.shift(origin))
+        })
+        .collect();
+    let Some(bounds) = added.iter().copied().reduce(|a, b| {
+        BoundingBox::new(
+            Vector3::new(
+                a.min.x.min(b.min.x),
+                a.min.y.min(b.min.y),
+                a.min.z.min(b.min.z),
+            ),
+            Vector3::new(
+                a.max.x.max(b.max.x),
+                a.max.y.max(b.max.y),
+                a.max.z.max(b.max.z),
+            ),
+        )
+    }) else {
+        return;
+    };
+
+    let entities = world.get_entities_at_box(&bounds).into_iter().chain(
+        world
+            .get_players_at_box(&bounds)
+            .into_iter()
+            .map(|player| player as Arc<dyn EntityBase>),
+    );
+    for entity in entities {
+        let raised = entity
+            .get_entity()
+            .bounding_box
+            .load()
+            .shift(Vector3::new(0.0, 1.0, 0.0));
+        let offset = added
+            .iter()
+            .filter(|shape| {
+                shape.min.x < raised.max.x
+                    && shape.max.x > raised.min.x
+                    && shape.min.z < raised.max.z
+                    && shape.max.z > raised.min.z
+                    && shape.max.y <= raised.min.y
+            })
+            .map(|shape| shape.max.y - raised.min.y)
+            .fold(-1.0f64, f64::max);
+        let target = entity.get_entity().pos.load() + Vector3::new(0.0, 1.0 + offset, 0.0);
+        let entity_world = entity.get_entity().world.load_full();
+        entity.teleport(target, None, None, entity_world);
+    }
 }

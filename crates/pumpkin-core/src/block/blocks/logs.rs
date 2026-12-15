@@ -24,6 +24,7 @@ impl BlockMetadata for LogBlock {
             BlockId::QUARTZ_PILLAR,
             BlockId::PURPUR_PILLAR,
             BlockId::BONE_BLOCK,
+            BlockId::CALCITE_PILLAR,
             BlockId::DEEPSLATE,
             BlockId::OCHRE_FROGLIGHT,
             BlockId::VERDANT_FROGLIGHT,

@@ -118,7 +118,6 @@ pub enum StructureSearch {
 /// and `/locate structure` use this instead of pointing at a placement-only
 /// candidate whose biome may reject the requested structure.
 #[must_use]
-#[expect(clippy::too_many_lines)]
 pub fn find_nearest_structure_start(
     origin: BlockPos,
     structure_set: &StructureSet,
@@ -126,16 +125,41 @@ pub fn find_nearest_structure_start(
     max_search_radius: i32,
     generator: &WorldGenerator,
 ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+    search_structure_starts(
+        origin,
+        &[(structure_set, target_structures)],
+        max_search_radius,
+        generator,
+        false,
+    )
+}
+
+/// Searches every placement at each radius before advancing to the next ring.
+#[must_use]
+pub fn find_nearest_structure_start_in_sets(
+    origin: BlockPos,
+    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    max_search_radius: i32,
+    generator: &WorldGenerator,
+) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+    search_structure_starts(origin, searches, max_search_radius, generator, true)
+}
+
+#[expect(clippy::too_many_lines)]
+fn search_structure_starts(
+    origin: BlockPos,
+    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    max_search_radius: i32,
+    generator: &WorldGenerator,
+    first_in_each_placement: bool,
+) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
     use crate::{
-        biome::{BiomeSupplier, MultiNoiseBiomeSupplier},
+        biome::BiomeSupplier,
         generation::{
-            noise::router::{
-                multi_noise_sampler::MultiNoiseSampler,
-                surface_height_sampler::{
-                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
-                },
-            },
+            noise::router::multi_noise_sampler::MultiNoiseSampler,
+            proto_chunk::ProtoChunk,
             structure::{
+                height_sampler::NoiseHeightSampler,
                 lazily_generate_structure,
                 placement::should_generate_structure,
                 structures::{StructureGeneratorContext, create_chunk_random},
@@ -147,61 +171,52 @@ pub fn find_nearest_structure_start(
     let WorldGenerator::Noise(noise_generator) = generator else {
         return None;
     };
-    let StructurePlacementType::RandomSpread(placement) = &structure_set.placement.placement_type
-    else {
-        return None;
-    };
-
     let chunk_origin_x = origin.0.x >> 4;
     let chunk_origin_z = origin.0.z >> 4;
-    let region_origin_x = floor_div(chunk_origin_x, placement.spacing);
-    let region_origin_z = floor_div(chunk_origin_z, placement.spacing);
     let world_seed = noise_generator.random_config.seed as i64;
     let global_cache = &noise_generator.global_structure_cache;
 
     for radius in 0..=max_search_radius {
         let mut nearest: Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> = None;
-        for region_x_offset in -radius..=radius {
-            for region_z_offset in -radius..=radius {
-                if region_x_offset.abs() != radius && region_z_offset.abs() != radius {
-                    continue;
-                }
-                let (chunk_x, chunk_z) = get_structure_chunk_in_region(
-                    placement,
-                    world_seed,
-                    region_origin_x + region_x_offset,
-                    region_origin_z + region_z_offset,
-                    structure_set.placement.salt,
-                );
-                if !should_generate_structure(
-                    &structure_set.placement,
-                    &noise_generator.structure_calculator,
-                    chunk_x,
-                    chunk_z,
-                    global_cache,
-                ) {
-                    continue;
-                }
+        'placement: for &(structure_set, target_structures) in searches {
+            let StructurePlacementType::RandomSpread(placement) =
+                &structure_set.placement.placement_type
+            else {
+                continue;
+            };
+            let region_origin_x = floor_div(chunk_origin_x, placement.spacing);
+            let region_origin_z = floor_div(chunk_origin_z, placement.spacing);
+            for region_x_offset in -radius..=radius {
+                for region_z_offset in -radius..=radius {
+                    if region_x_offset.abs() != radius && region_z_offset.abs() != radius {
+                        continue;
+                    }
+                    let (chunk_x, chunk_z) = get_structure_chunk_in_region(
+                        placement,
+                        world_seed,
+                        region_origin_x + region_x_offset,
+                        region_origin_z + region_z_offset,
+                        structure_set.placement.salt,
+                    );
+                    if !should_generate_structure(
+                        &structure_set.placement,
+                        &noise_generator.structure_calculator,
+                        chunk_x,
+                        chunk_z,
+                        global_cache,
+                    ) {
+                        continue;
+                    }
 
-                for &key in target_structures {
-                    let start =
+                    let start_at = |key| {
                         global_cache.get_or_compute_structure_start(key, chunk_x, chunk_z, || {
                             let settings = noise_generator.settings;
-                            let mut height_sampler = SurfaceHeightEstimateSampler::generate(
-                                &noise_generator.base_router.surface_estimator,
-                                &SurfaceHeightSamplerBuilderOptions::new(
-                                    settings.shape.min_y as i32,
-                                    settings.shape.height as i32,
-                                    (settings.shape.height
-                                        / settings.shape.vertical_cell_block_count() as u16)
-                                        as usize,
-                                ),
-                            );
+                            let mut height_sampler = NoiseHeightSampler::new(noise_generator);
                             let mut biome_sampler = MultiNoiseSampler::generate(
                                 &noise_generator.base_router.multi_noise,
                             );
                             let biome_supplier: &dyn BiomeSupplier =
-                                &MultiNoiseBiomeSupplier::OVERWORLD;
+                                &noise_generator.biome_supplier;
                             let context = StructureGeneratorContext {
                                 seed: world_seed,
                                 chunk_x,
@@ -224,14 +239,30 @@ pub fn find_nearest_structure_start(
                                 biome_supplier,
                                 &mut biome_sampler,
                             )
-                        });
-                    let Some(_start) = start else {
+                        })
+                    };
+                    // Like vanilla's `StructureCheck`, look further only where a target can
+                    // start at all, so most candidates cost one build as before.
+                    if !target_structures.iter().any(|&key| start_at(key).is_some()) {
+                        continue;
+                    }
+                    // Chunk generation tries the set's structures in this seeded weighted
+                    // order and keeps the first that can start, so that is the only one
+                    // here. Fortresses and bastions share `nether_complexes`.
+                    let Some(key) = ProtoChunk::weighted_structure_order(
+                        structure_set.structures,
+                        noise_generator.random_config.seed,
+                        chunk_x,
+                        chunk_z,
+                    )
+                    .into_iter()
+                    .map(|entry| entry.structure)
+                    .find(|&key| start_at(key).is_some())
+                    .filter(|key| target_structures.contains(key)) else {
                         continue;
                     };
                     // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
-                    let locate_x = chunk_x << 4;
-                    let locate_z = chunk_z << 4;
-                    let position = BlockPos::new(locate_x, 0, locate_z);
+                    let position = BlockPos::new(chunk_x << 4, 0, chunk_z << 4);
                     let dx = f64::from(position.0.x - origin.0.x);
                     let dz = f64::from(position.0.z - origin.0.z);
                     let found = FoundStructure {
@@ -243,6 +274,9 @@ pub fn find_nearest_structure_start(
                         .is_none_or(|(current, _)| found.distance_sq < current.distance_sq)
                     {
                         nearest = Some((found, key));
+                    }
+                    if first_in_each_placement {
+                        continue 'placement;
                     }
                 }
             }
@@ -339,4 +373,54 @@ fn find_nearest_random_spread_at_radius(
     }
 
     best
+}
+
+#[cfg(test)]
+mod test {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::structures::{StructureKeys, StructureSet};
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::world_seed::Seed;
+
+    use super::super::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use super::find_nearest_structure_start;
+    use crate::generation::proto_chunk::ProtoChunk;
+
+    /// Fortresses share `nether_complexes` with bastions, so a hit has to be a
+    /// chunk where chunk generation really starts a fortress. The search starts
+    /// on a bastion (chunk 11, -14 with seed 0) that a fortress could also have
+    /// claimed. The chunk is built with a second generator so locate's cached
+    /// starts can't answer for it.
+    #[test]
+    fn nether_fortress_is_where_chunk_generation_starts_one() {
+        let nether = || {
+            WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+                Seed(0),
+                Dimension::THE_NETHER,
+            )))
+        };
+        let locate_gen = nether();
+        let chunk_gen = nether();
+        let WorldGenerator::Noise(generator) = &chunk_gen else {
+            unreachable!()
+        };
+
+        let (pos, key) = find_nearest_structure_start(
+            BlockPos::new(11 * 16, 64, -14 * 16),
+            &StructureSet::NETHER_COMPLEXES,
+            &[StructureKeys::Fortress],
+            100,
+            &locate_gen,
+        )
+        .expect("a fortress should be within range");
+        assert_eq!(key, StructureKeys::Fortress);
+
+        let mut chunk = ProtoChunk::new(pos.0.x >> 4, pos.0.z >> 4, &chunk_gen);
+        chunk.step_to_biomes(generator);
+        chunk.set_structure_starts(generator);
+        assert!(
+            chunk.has_structure(StructureKeys::Fortress),
+            "no fortress starts in the chunk at {pos:?}"
+        );
+    }
 }

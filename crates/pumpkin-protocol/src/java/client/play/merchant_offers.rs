@@ -61,7 +61,7 @@ impl MerchantOffer {
                 write.write_bool(false)?;
             }
         }
-        write.write_bool(self.reward_exp)?;
+        write.write_bool(self.is_out_of_stock())?;
         write.write_i32_be(self.uses)?;
         write.write_i32_be(self.max_uses)?;
         write.write_i32_be(self.xp)?;
@@ -183,7 +183,7 @@ impl<'a> crate::ServerPacket<'a> for CMerchantOffers {
                 (base_cost_a, output, cost_b)
             };
 
-            let reward_exp = bytebuf.get_bool()?;
+            let out_of_stock = bytebuf.get_bool()?;
             let uses = bytebuf.get_i32_be()?;
             let max_uses = bytebuf.get_i32_be()?;
             let xp = bytebuf.get_i32_be()?;
@@ -195,8 +195,8 @@ impl<'a> crate::ServerPacket<'a> for CMerchantOffers {
                 base_cost_a,
                 output,
                 cost_b,
-                reward_exp,
-                uses,
+                reward_exp: true,
+                uses: if out_of_stock { max_uses } else { uses },
                 max_uses,
                 xp,
                 special_price,
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn merchant_inputs_use_item_cost_encoding() {
-        let version = JavaMinecraftVersion::V_26_2;
+        let version = JavaMinecraftVersion::V_26_4;
         let packet =
             CMerchantOffers::new(VarInt(1), vec![offer()], VarInt(1), VarInt(0), true, true);
         let mut bytes = Vec::new();
@@ -342,7 +342,7 @@ mod tests {
                 true,
             );
             packet
-                .write_packet_data(&mut Vec::new(), &JavaMinecraftVersion::V_26_2)
+                .write_packet_data(&mut Vec::new(), &JavaMinecraftVersion::V_26_4)
                 .unwrap();
         }
     }

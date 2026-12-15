@@ -1,5 +1,5 @@
 use crate::{
-    plugin::{PluginMetadata, api::Plugin},
+    plugin::{PluginMetadata, api::Plugin, cache::calculate_hash_for_bytes},
     server::Server,
 };
 use std::{any::Any, path::Path, pin::Pin, sync::Arc};
@@ -22,8 +22,26 @@ pub type PluginLoadFuture<'a> = Pin<
 pub type PluginUnloadFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), LoaderError>> + Send + 'a>>;
 
+/// Wrap loader data with the identity of the artifact actually used to instantiate the plugin.
+/// The manager passes the original data back to the loader; unwrapped data opts out of caching.
+pub struct HashedPluginData {
+    pub(super) hash: String,
+    pub(super) data: Box<dyn Any + Send + Sync>,
+}
+
+impl HashedPluginData {
+    #[must_use]
+    pub fn new(loaded_bytes: &[u8], data: Box<dyn Any + Send + Sync>) -> Self {
+        Self {
+            hash: calculate_hash_for_bytes(loaded_bytes),
+            data,
+        }
+    }
+}
+
 pub trait PluginLoader: Send + Sync {
-    /// Load a plugin from the specified path
+    /// Load a plugin from the specified path. Only return [`HashedPluginData`] if the
+    /// loader can identify the exact bytes it loaded without reopening the path.
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a>;
 
     /// Check if this loader can handle the given file
@@ -41,6 +59,11 @@ pub trait PluginLoader: Send + Sync {
 
     /// Called once per server tick for loaders that run work of their own, like scheduled plugin tasks.
     fn on_tick(&self, _server: &Arc<Server>) {}
+
+    /// Returns the guest binding language or runtime for a loaded plugin, if known.
+    fn binding_language(&self, _data: &(dyn Any + Send + Sync)) -> Option<String> {
+        None
+    }
 }
 
 /// Unified loader error type
@@ -60,6 +83,16 @@ pub enum LoaderError {
 
     #[error("Runtime error: {0}")]
     RuntimeError(String),
+
+    #[error(
+        "Event handlers, services or IPC calls of the plugin are still in use, its library stays loaded until restart"
+    )]
+    LibraryInUse,
+
+    #[error(
+        "Commands of the plugin stay in the command tree, its library stays loaded until restart"
+    )]
+    CommandsResident,
 
     #[error("Invalid loader data")]
     InvalidLoaderData,

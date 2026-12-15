@@ -30,16 +30,14 @@ fn entity_predicates_do_not_match_a_missing_entity() {
 use crate::entity::{
     Entity,
     ai::test_support::world,
-    mob::magma_cube::MagmaCubeEntity,
+    mob::{Mob, cube_mob::CubeMob, magma_cube::MagmaCubeEntity},
     passive::{
-        chicken::ChickenEntity,
-        frog::FrogEntity,
-        mooshroom::{MooshroomEntity, MooshroomVariant},
-        sheep::SheepEntity,
+        chicken::ChickenEntity, frog::FrogEntity, mooshroom::MooshroomEntity, sheep::SheepEntity,
     },
 };
 use pumpkin_data::{
-    chicken_variant::ChickenVariant, entity::EntityType, frog_variant::FrogVariant,
+    chicken_variant::ChickenVariant, entity::EntityType, entity_variant::MooshroomVariant,
+    frog_variant::FrogVariant,
 };
 use pumpkin_util::loot_table::parser::parse_loot_table;
 use pumpkin_util::math::vector3::Vector3;
@@ -122,6 +120,33 @@ async fn component_predicates_select_chicken_and_mooshroom_variants() {
 }
 
 #[tokio::test]
+async fn chicken_variant_set_and_nbt_roundtrip() {
+    let folder = tempfile::tempdir().unwrap();
+    let world = world(&folder);
+    let chicken = ChickenEntity::new(Entity::new(
+        world.clone(),
+        Vector3::default(),
+        &EntityType::CHICKEN,
+    ));
+    chicken.mob_set_variant_name("warm");
+    assert_eq!(
+        chicken.variant.load(std::sync::atomic::Ordering::Relaxed),
+        ChickenVariant::Warm.id()
+    );
+
+    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+    chicken.mob_write_nbt(&mut nbt);
+    assert_eq!(nbt.get_string("variant"), Some("minecraft:warm"));
+
+    let chicken2 = ChickenEntity::new(Entity::new(world, Vector3::default(), &EntityType::CHICKEN));
+    chicken2.mob_read_nbt(&nbt);
+    assert_eq!(
+        chicken2.variant.load(std::sync::atomic::Ordering::Relaxed),
+        ChickenVariant::Warm.id()
+    );
+}
+
+#[tokio::test]
 async fn component_predicates_use_the_current_entity_color() {
     let folder = tempfile::tempdir().unwrap();
     let world = world(&folder);
@@ -191,7 +216,7 @@ async fn damage_source_predicates_use_the_attackers_components() {
         "../../../../../assets/datapack/data/minecraft/loot_table/entities/magma_cube.json"
     );
     for size in [1, 2] {
-        cube.slime.set_size(size, true);
+        cube.set_size(size, true);
         for (variant, light) in [
             (FrogVariant::Temperate, &Item::OCHRE_FROGLIGHT),
             (FrogVariant::Warm, &Item::PEARLESCENT_FROGLIGHT),
@@ -833,7 +858,7 @@ async fn entity_properties_evaluates_flags_distance_and_type_specific() {
         Vector3::new(10.0, 0.0, 0.0),
         &EntityType::MAGMA_CUBE,
     ));
-    cube.slime.set_size(4, false);
+    cube.set_size(4, false);
 
     // Test flags: is_sneaking
     sheep
@@ -882,7 +907,7 @@ async fn entity_properties_evaluates_flags_distance_and_type_specific() {
         1
     );
 
-    cube.slime.set_size(1, false);
+    cube.set_size(1, false);
     assert!(generate_dynamic_loot_with_context(&table_size, 0, &params_cube).is_empty());
 }
 
@@ -954,4 +979,61 @@ fn time_check_and_predicate_reference_evaluation() {
         "minecraft:tool/can_shear",
         &params_stick
     ));
+}
+
+#[test]
+fn loot_fill_skips_occupied_slots() {
+    let mut slots = vec![
+        ItemStack::new(8, &Item::DIAMOND),
+        ItemStack::EMPTY.clone(),
+        ItemStack::EMPTY.clone(),
+    ];
+    place_items_in_slots(&mut slots, vec![ItemStack::new(1, &Item::STONE)], 1);
+    assert_eq!(slots[0].item.id, Item::DIAMOND.id);
+    assert_eq!(slots[0].item_count, 8);
+    let placed = slots
+        .iter()
+        .filter(|stack| stack.item.id == Item::STONE.id)
+        .count();
+    assert_eq!(placed, 1);
+}
+
+#[test]
+fn unpack_loot_into_slots_preserves_concurrent_inserts() {
+    use std::sync::{Mutex, RwLock};
+
+    let loot_table = Mutex::new(Some("minecraft:chests/simple_dungeon".to_string()));
+    let items = RwLock::new([
+        ItemStack::new(8, &Item::DIAMOND),
+        ItemStack::EMPTY.clone(),
+        ItemStack::EMPTY.clone(),
+    ]);
+    let key = unpack_loot_into_slots(&loot_table, 1, &items, |key, _seed| {
+        assert_eq!(key, "minecraft:chests/simple_dungeon");
+        vec![ItemStack::new(1, &Item::STONE)]
+    });
+    assert_eq!(key.as_deref(), Some("minecraft:chests/simple_dungeon"));
+    assert!(loot_table.lock().unwrap().is_none());
+    let slots = items.read().unwrap();
+    assert_eq!(slots[0].item.id, Item::DIAMOND.id);
+    assert_eq!(
+        slots
+            .iter()
+            .filter(|stack| stack.item.id == Item::STONE.id)
+            .count(),
+        1
+    );
+    assert!(
+        unpack_loot_into_slots(&loot_table, 1, &items, |_, _| {
+            vec![ItemStack::new(1, &Item::GOLD_INGOT)]
+        })
+        .is_none()
+    );
+    assert!(
+        items
+            .read()
+            .unwrap()
+            .iter()
+            .all(|stack| stack.item.id != Item::GOLD_INGOT.id)
+    );
 }

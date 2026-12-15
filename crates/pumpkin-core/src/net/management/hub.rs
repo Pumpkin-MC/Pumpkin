@@ -50,7 +50,7 @@ impl ManagementSettings {
             enforce_allowlist: AtomicBool::new(basic.enforce_whitelist),
             max_players: AtomicU32::new(advanced.networking.java.max_players),
             pause_when_empty_seconds: AtomicI32::new(60),
-            allow_flight: AtomicBool::new(false),
+            allow_flight: AtomicBool::new(basic.allow_flight),
             motd: ArcSwap::from_pointee(advanced.networking.java.motd.clone()),
             spawn_protection_radius: AtomicU32::new(basic.spawn_protection),
             force_game_mode: AtomicBool::new(basic.force_gamemode),

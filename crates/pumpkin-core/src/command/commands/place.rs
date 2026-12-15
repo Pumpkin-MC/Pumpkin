@@ -13,12 +13,11 @@ use pumpkin_world::generation::proto_chunk::ProtoChunk;
 use pumpkin_world::world::{BlockAccessor, WorldPortalExt};
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+use crate::command::argument_types::argument_type::JavaClientArgumentType;
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::identifier::IdentifierArgumentType;
-use crate::command::argument_types::placed_feature::PlacedFeatureNameArgumentType;
-use crate::command::argument_types::pool::PoolNameArgumentType;
-use crate::command::argument_types::structure::StructureNameArgumentType;
+use crate::command::argument_types::registry_id::RegistryIdArgumentType;
 use crate::command::argument_types::template::TemplateNameArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
@@ -482,6 +481,13 @@ impl CommandExecutor for PlaceStructureExecutor {
                             ));
 
                             for piece in &mut collector.pieces {
+                                if piece
+                                    .as_any()
+                                    .downcast_ref::<PoolElementStructurePiece>()
+                                    .is_some()
+                                {
+                                    continue;
+                                }
                                 if piece.bounding_box().intersects(&chunk_box) {
                                     piece.place(
                                         &mut chunk,
@@ -505,6 +511,12 @@ impl CommandExecutor for PlaceStructureExecutor {
 
                             for nbt in chunk.pending_block_entities.drain(..) {
                                 placer.block_entity_nbts.push(nbt);
+                            }
+                            for nbt in chunk.take_pending_structure_entities() {
+                                placer.structure_entity_nbts.push((nbt, true));
+                            }
+                            for (nbt, finalize) in chunk.take_pending_template_entities() {
+                                placer.structure_entity_nbts.push((nbt, finalize));
                             }
                         }
                     }
@@ -711,7 +723,22 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(
                 literal("jigsaw").then(
-                    argument("pool", PoolNameArgumentType).then(
+                    argument(
+                        "pool",
+                        RegistryIdArgumentType::with_names(
+                            JavaClientArgumentType::ResourceKey {
+                                identifier: Identifier::vanilla_static("worldgen/template_pool"),
+                            },
+                            || {
+                                pumpkin_world::generation::structure::template::all_pool_names()
+                                    .iter()
+                                    .map(|name| format!("minecraft:{name}"))
+                                    .collect()
+                            },
+                            &["minecraft:village/plains/houses"],
+                        ),
+                    )
+                    .then(
                         argument("target", IdentifierArgumentType).then(
                             argument("max_depth", IntegerArgumentType::new(1, 20))
                                 .executes(PlaceJigsawExecutor)
@@ -725,7 +752,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(
                 literal("structure").then(
-                    argument("structure", StructureNameArgumentType)
+                    argument("structure", RegistryIdArgumentType::structure())
                         .executes(PlaceStructureExecutor)
                         .then(
                             argument("pos", BlockPosArgumentType).executes(PlaceStructureExecutor),
@@ -734,7 +761,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(
                 literal("feature").then(
-                    argument("feature", PlacedFeatureNameArgumentType)
+                    argument("feature", RegistryIdArgumentType::placed_feature())
                         .executes(PlaceFeatureExecutor)
                         .then(argument("pos", BlockPosArgumentType).executes(PlaceFeatureExecutor)),
                 ),

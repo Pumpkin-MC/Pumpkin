@@ -2,406 +2,23 @@ use heck::ToPascalCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
+#[derive(serde::Deserialize)]
 struct AttributeDef {
     id: u8,
-    name: &'static str,
-    attr_type: &'static str,
+    name: String,
+    #[serde(rename = "type")]
+    attr_type: String,
     syncable: bool,
     positional: bool,
     spatially_interpolated: bool,
 }
 
-const STATIC_ATTRIBUTES: &[AttributeDef] = &[
-    AttributeDef {
-        id: 0,
-        name: "visual/fog_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 1,
-        name: "visual/fog_start_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 2,
-        name: "visual/fog_end_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 3,
-        name: "visual/sky_fog_end_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 4,
-        name: "visual/cloud_fog_end_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 5,
-        name: "visual/water_fog_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 6,
-        name: "visual/water_fog_start_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 7,
-        name: "visual/water_fog_end_distance",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 8,
-        name: "visual/sky_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 9,
-        name: "visual/sunrise_sunset_color",
-        attr_type: "ArgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 10,
-        name: "visual/cloud_color",
-        attr_type: "ArgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 11,
-        name: "visual/cloud_height",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 12,
-        name: "visual/sun_angle",
-        attr_type: "AngleDegrees",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 13,
-        name: "visual/moon_angle",
-        attr_type: "AngleDegrees",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 14,
-        name: "visual/star_angle",
-        attr_type: "AngleDegrees",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 15,
-        name: "visual/moon_phase",
-        attr_type: "MoonPhase",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 16,
-        name: "visual/star_brightness",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 17,
-        name: "visual/block_light_tint",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 18,
-        name: "visual/sky_light_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 19,
-        name: "visual/sky_light_factor",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 20,
-        name: "visual/night_vision_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 21,
-        name: "visual/ambient_light_color",
-        attr_type: "RgbColor",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: true,
-    },
-    AttributeDef {
-        id: 22,
-        name: "visual/default_dripstone_particle",
-        attr_type: "Particle",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 23,
-        name: "visual/ambient_particles",
-        attr_type: "AmbientParticles",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 24,
-        name: "audio/background_music",
-        attr_type: "BackgroundMusic",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 25,
-        name: "audio/music_volume",
-        attr_type: "Float",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 26,
-        name: "audio/ambient_sounds",
-        attr_type: "AmbientSounds",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 27,
-        name: "audio/firefly_bush_sounds",
-        attr_type: "Boolean",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 28,
-        name: "gameplay/sky_light_level",
-        attr_type: "Float",
-        syncable: true,
-        positional: false,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 29,
-        name: "gameplay/can_start_raid",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 30,
-        name: "gameplay/water_evaporates",
-        attr_type: "Boolean",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 31,
-        name: "gameplay/bed_rule",
-        attr_type: "BedRule",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 32,
-        name: "gameplay/respawn_anchor_works",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 33,
-        name: "gameplay/nether_portal_spawns_piglin",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 34,
-        name: "gameplay/fast_lava",
-        attr_type: "Boolean",
-        syncable: true,
-        positional: false,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 35,
-        name: "gameplay/increased_fire_burnout",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 36,
-        name: "gameplay/eyeblossom_open",
-        attr_type: "TriState",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 37,
-        name: "gameplay/turtle_egg_hatch_chance",
-        attr_type: "Float",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 38,
-        name: "gameplay/piglins_zombify",
-        attr_type: "Boolean",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 39,
-        name: "gameplay/snow_golem_melts",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 40,
-        name: "gameplay/creaking_active",
-        attr_type: "Boolean",
-        syncable: true,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 41,
-        name: "gameplay/surface_slime_spawn_chance",
-        attr_type: "Float",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 42,
-        name: "gameplay/cat_waking_up_gift_chance",
-        attr_type: "Float",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 43,
-        name: "gameplay/bees_stay_in_hive",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 44,
-        name: "gameplay/monsters_burn",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 45,
-        name: "gameplay/can_pillager_patrol_spawn",
-        attr_type: "Boolean",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 46,
-        name: "gameplay/villager_activity",
-        attr_type: "Activity",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-    AttributeDef {
-        id: 47,
-        name: "gameplay/baby_villager_activity",
-        attr_type: "Activity",
-        syncable: false,
-        positional: true,
-        spatially_interpolated: false,
-    },
-];
-
 #[derive(serde::Deserialize)]
 struct TimelineJson {
     #[serde(default)]
     period_ticks: Option<i32>,
+    #[serde(default)]
+    time_markers: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     tracks: std::collections::BTreeMap<String, TimelineTrackJson>,
 }
@@ -418,9 +35,36 @@ struct KeyframeJson {
     value: serde_json::Value,
 }
 
+/// `NAME_TIME_MARKER` constants for each time marker of a timeline. A marker is either its
+/// tick or an object with `ticks`.
+fn time_marker_consts(timeline: &TimelineJson) -> Vec<TokenStream> {
+    timeline
+        .time_markers
+        .iter()
+        .filter_map(|(name, marker)| {
+            let ticks = marker
+                .as_i64()
+                .or_else(|| marker.get("ticks")?.as_i64())
+                .and_then(|ticks| i32::try_from(ticks).ok())?;
+            let ident = format_ident!(
+                "{}_TIME_MARKER",
+                name.strip_prefix("minecraft:")
+                    .unwrap_or(name)
+                    .to_uppercase()
+            );
+            Some(quote! { pub const #ident: i32 = #ticks; })
+        })
+        .collect()
+}
+
 pub fn build() -> TokenStream {
     let timeline_path =
         std::path::Path::new("../../assets/datapack/data/minecraft/timeline/day.json");
+    let day_time_markers = std::fs::read_to_string(timeline_path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<TimelineJson>(&content).ok())
+        .map(|timeline| time_marker_consts(&timeline))
+        .unwrap_or_default();
     let (
         period_ticks,
         sky_light_level_keyframes,
@@ -428,6 +72,7 @@ pub fn build() -> TokenStream {
         bees_stay_in_hive_keyframes,
         creaking_active_keyframes,
         eyeblossom_open_keyframes,
+        cat_waking_up_gift_chance_keyframes,
     ) = if let Ok(content) = std::fs::read_to_string(timeline_path) {
         if let Ok(timeline) = serde_json::from_str::<TimelineJson>(&content) {
             let period = timeline.period_ticks.unwrap_or(24000);
@@ -436,6 +81,7 @@ pub fn build() -> TokenStream {
             let mut bees_kfs = Vec::new();
             let mut creaking_kfs = Vec::new();
             let mut eyeblossom_kfs = Vec::new();
+            let mut cat_gift_kfs = Vec::new();
 
             if let Some(track) = timeline.tracks.get("minecraft:gameplay/sky_light_level") {
                 for kf in &track.keyframes {
@@ -472,6 +118,16 @@ pub fn build() -> TokenStream {
                     eyeblossom_kfs.push(quote! { BoolKeyframe::new(#ticks, #val) });
                 }
             }
+            if let Some(track) = timeline
+                .tracks
+                .get("minecraft:gameplay/cat_waking_up_gift_chance")
+            {
+                for kf in &track.keyframes {
+                    let ticks = kf.ticks;
+                    let val = kf.value.as_f64().unwrap_or(0.0) as f32;
+                    cat_gift_kfs.push(quote! { FloatKeyframe::new(#ticks, #val) });
+                }
+            }
             (
                 period,
                 sky_kfs,
@@ -479,10 +135,12 @@ pub fn build() -> TokenStream {
                 bees_kfs,
                 creaking_kfs,
                 eyeblossom_kfs,
+                cat_gift_kfs,
             )
         } else {
             (
                 24000,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -493,6 +151,7 @@ pub fn build() -> TokenStream {
     } else {
         (
             24000,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -612,12 +271,16 @@ pub fn build() -> TokenStream {
     let mut positional_match = TokenStream::new();
     let mut spatially_interpolated_match = TokenStream::new();
 
-    for def in STATIC_ATTRIBUTES {
+    let attributes: Vec<AttributeDef> = serde_json::from_str(
+        &std::fs::read_to_string("../../assets/environment_attributes.json").unwrap(),
+    )
+    .expect("Failed to parse environment_attributes.json");
+    for def in attributes {
         let ident = format_ident!("{}", def.name.to_pascal_case());
         let id_lit = def.id;
         let name_str = def.name;
         let resource_str = format!("minecraft:{name_str}");
-        let type_ident = format_ident!("{}", def.attr_type);
+        let type_ident = format_ident!("{}", def.attr_type.to_pascal_case());
         let syncable = def.syncable;
         let positional = def.positional;
         let spatially_interpolated = def.spatially_interpolated;
@@ -679,6 +342,7 @@ pub fn build() -> TokenStream {
             AmbientParticles,
             BackgroundMusic,
             AmbientSounds,
+            MobSpawnSettings,
             Integer,
         }
 
@@ -782,6 +446,7 @@ pub fn build() -> TokenStream {
 
         impl DayTimeline {
             pub const PERIOD_TICKS: i32 = #period_ticks;
+            #(#day_time_markers)*
             pub const SKY_LIGHT_LEVEL_KEYFRAMES: &'static [FloatKeyframe] = &[
                 #(#sky_light_level_keyframes),*
             ];
@@ -796,6 +461,9 @@ pub fn build() -> TokenStream {
             ];
             pub const EYEBLOSSOM_OPEN_KEYFRAMES: &'static [BoolKeyframe] = &[
                 #(#eyeblossom_open_keyframes),*
+            ];
+            pub const CAT_WAKING_UP_GIFT_CHANCE_KEYFRAMES: &'static [FloatKeyframe] = &[
+                #(#cat_waking_up_gift_chance_keyframes),*
             ];
         }
 

@@ -12,12 +12,13 @@ use uuid::Uuid;
 /// Manages player advancements, including data creation and saving.
 pub struct AdvancementManager {
     pub advancement_path: PathBuf,
+    pub enabled: bool,
     pub save_enabled: bool,
 }
 
 impl AdvancementManager {
     /// Creates a new instance of `AdvancementManager` using the player data path.
-    pub fn new(player_data_path: impl Into<PathBuf>, save_enabled: bool) -> Self {
+    pub fn new(player_data_path: impl Into<PathBuf>, enabled: bool, save_enabled: bool) -> Self {
         let path = player_data_path.into().join("advancements");
         if !path.exists()
             && let Err(e) = create_dir_all(&path)
@@ -29,7 +30,8 @@ impl AdvancementManager {
         }
         Self {
             advancement_path: path,
-            save_enabled,
+            enabled,
+            save_enabled: enabled && save_enabled,
         }
     }
 
@@ -56,13 +58,19 @@ impl AdvancementManager {
             return Ok(());
         }
         let mut to_write = Vec::with_capacity(players.len());
-        for player in players {
+        for player in players
+            .iter()
+            .filter(|player| player.client.should_persist_player_data())
+        {
             let guard = player
                 .advancements
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let json = serde_json::to_string_pretty(&*guard).map_err(AdvancementDataError::Json)?;
             to_write.push((guard.path.clone(), json));
+        }
+        if to_write.is_empty() {
+            return Ok(());
         }
 
         if let Err(e) = tokio::fs::create_dir_all(&self.advancement_path).await {
@@ -91,7 +99,7 @@ mod tests {
     #[test]
     fn advancement_manager_new() {
         let path = PathBuf::from("test_data");
-        let manager = AdvancementManager::new(path, true);
+        let manager = AdvancementManager::new(path, true, true);
         assert_eq!(
             manager.advancement_path,
             PathBuf::from("test_data/advancements")
@@ -101,7 +109,7 @@ mod tests {
     #[test]
     fn get_advancement_path() {
         let path = PathBuf::from("world/playerdata");
-        let manager = AdvancementManager::new(path, true);
+        let manager = AdvancementManager::new(path, true, true);
         let advancement_path = manager.advancement_path;
         assert!(advancement_path.ends_with("advancements"));
     }

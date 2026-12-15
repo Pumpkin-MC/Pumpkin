@@ -15,13 +15,22 @@ Things worth knowing before you start:
 
 ## Layout
 
-Crates live in `crates/` and are named after what they do (`pumpkin-world` for chunks and generation, `pumpkin-protocol` for packets, and so on). `crates/pumpkin-core` is the server itself, `crates/pumpkin-wasm-host` (with `-common`, `-v0_1` and `-v0_2`) is the Wasm plugin host, and `crates/pumpkin` is the binary that wires them together. `assets/` holds the extracted vanilla data and `tools/pumpkin-codegen` turns it into `pumpkin-data`. The server is GPL-3.0; the plugin crates have their own licenses (see Plugin API below).
+Crates live in `crates/` and are named after what they do (`pumpkin-world` for chunks and generation, `pumpkin-protocol` for packets, and so on). `crates/pumpkin-core` is the server itself, `crates/pumpkin-wasm-host` is the Wasm plugin host, and `crates/pumpkin` is the binary that wires them together. `assets/` holds the extracted vanilla data and `tools/pumpkin-codegen` turns it into `pumpkin-data`. The server is GPL-3.0; the plugin crates have their own licenses (see Plugin API below).
 
 Some directories have their own `AGENTS.md` with details for that area. Read it when you work there:
 
 - `crates/pumpkin-protocol/AGENTS.md`: adding and changing packets.
 - `crates/pumpkin-world/AGENTS.md`: chunk loading, world generation and how to check it against vanilla.
 - `tools/pumpkin-codegen/AGENTS.md`: generators, regenerating and generated-file churn.
+
+## Skills
+
+Task-specific skills live in `.agents/skills/`. Always read `.agents/skills/pumpkin-contributing/SKILL.md` first for any task in this repo, no exceptions, then read any domain skill that applies before changing code:
+
+- `.agents/skills/pumpkin-contributing/SKILL.md` (**always required**): common pitfalls, API caveats, self-review passes and handover checks for any Pumpkin task.
+- `.agents/skills/pumpkin-mob-parity/SKILL.md`: mob parity workflow, trackers (`references/tracker-format.md`), Brain/Goal AI, mounts and entity islands.
+- `.agents/skills/pumpkin-block-parity/SKILL.md`: block placement, survival, shape/neighbour updates, redstone, block entities and drops.
+- `.agents/skills/pumpkin-item-parity/SKILL.md`: item use paths, data components, hands, durability, dispensers and projectiles.
 
 ## Vanilla parity
 
@@ -98,7 +107,7 @@ This section covers changes to the plugin API inside this repo. How to write a p
 
 - **Mind the licenses.** The server is GPL-3.0, but `pumpkin-plugin-api`, `pumpkin-plugin-wit` and `pumpkin-plugin-utils` are MIT OR Apache-2.0. Don't move or copy server code into those crates. Plugin authors depend on them under the permissive license.
 - **The WIT is public.** `crates/pumpkin-plugin-wit` is mirrored to its own repository on every push to `master`, and bindings for other languages are generated from it. A breaking change there breaks SDKs outside this repo too. Prefer additive changes, and call out anything breaking in the PR.
-- **Change the layers together.** A WIT change also needs the host implementation for that API version (`crates/pumpkin-wasm-host-v0_1/` or `crates/pumpkin-wasm-host-v0_2/`, which each generate their own bindings; shared code is in `crates/pumpkin-wasm-host-common/`), the SDK (`pumpkin-plugin-api`) and sometimes the runtime (`pumpkin-plugin-runtime`). Run `cargo run --locked -p pumpkin-codegen -- wit` afterwards, because WIT data and packet mappings are generated. The v0.2 host is behind the `plugin-v0_2` feature of `pumpkin`, which stays off until the v0.2 ABI is finished; pass `--features plugin-v0_2` to build, run or test the server with it. Breaking changes to the native plugin API bump `PLUGIN_API_VERSION` in `plugin/mod.rs`.
+- **Change the layers together.** A WIT change also needs the host implementation for that API version (`crates/pumpkin-wasm-host/`, which generates its own bindings), the SDK (`pumpkin-plugin-api`) and sometimes the runtime (`pumpkin-plugin-runtime`). Run `cargo run --locked -p pumpkin-codegen -- wit` afterwards, because WIT data and packet mappings are generated. Breaking changes to the native plugin API bump `PLUGIN_API_VERSION` in `plugin/mod.rs`.
 - **Keep events working.** When you port gameplay that a plugin could want to observe or cancel, check whether an event for it already exists in `plugin/api/events/`. If it does, keep its contract: fire it at the same point existing callers do, fill in the same payload, and if it's cancellable, skip the effect when `cancelled()` returns true. Look at how the event is fired elsewhere before wiring it up. A port that skips an existing event silently breaks every plugin that relied on it.
 
 ## Code quality
@@ -152,13 +161,12 @@ Change what the task needs and nothing else. If the task is ambiguous, pick the 
 
 ## Checking your work
 
-CI only runs on the affected packages (`.github/scripts/ci_packages.py`). Locally, run it on the crates you touched plus the crates that depend on them. `cargo-nextest` and `cargo-machete` install with `cargo install`, and `typos` is `typos-cli` on crates.io.
+CI only runs on the affected packages (`.github/scripts/ci_packages.py`). Locally, run it on the crates you touched plus the crates that depend on them. `cargo-nextest` installs with `cargo install`, and `typos` is `typos-cli` on crates.io.
 
 ```bash
 cargo fmt --check
 cargo clippy -p <crate> --all-targets --all-features
 cargo nextest run -p <crate> --no-tests=pass
-cargo machete
 typos
 ```
 
@@ -194,7 +202,11 @@ Don't write tests that:
 - Mock so much that nothing real is left to test.
 - Duplicate an existing test with slightly different numbers.
 
-Size new tests like the ones next to them: usually one focused test per behaviour, in the same place the module already keeps its tests. Scratch checks you wrote while working are for you. Delete them, unless one turns out to be a real regression test that fits the list above. When a change can't be tested meaningfully in code, say so and describe the boot, bot or in-game check you did instead. Behaviour that needs a real world belongs in `pumpkin-gametest`.
+Add or update a GameTest when a gameplay change can be meaningfully verified in a running test world. Use a simulated player when the test needs player actions. See [INTEGRATION_TESTING.md](INTEGRATION_TESTING.md) for how to write and run block based and function GameTests.
+
+Every new or modified GameTest must pass with `--verify`, which repeats the test at each rotation. The only exception is a test whose behaviour depends on orientation, such as some rail tests. For these tests, document why the orientation matters and verify the test in its intended orientation.
+
+Size new tests like the ones next to them: usually one focused test per behaviour, in the same place the module already keeps its tests. Scratch checks you wrote while working are for you. Delete them, unless one turns out to be a real regression test that fits the list above. When a change can't be tested meaningfully in code, say so and describe the boot, bot or in-game check you did instead.
 
 ### Performance
 

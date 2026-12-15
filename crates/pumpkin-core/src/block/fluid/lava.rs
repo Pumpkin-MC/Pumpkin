@@ -1,27 +1,32 @@
 use super::flowing_trait::FlowingFluid;
+use super::form_from_fluid;
 use crate::{
-    block::{FluidMetadata, blocks::fire::fire::FireBlock, fluid::FluidBehaviour},
+    block::{
+        FluidMetadata,
+        blocks::fire::{fire::FireBlock, soul_fire::SoulFireBlock},
+        fluid::FluidBehaviour,
+    },
     entity::EntityBase,
     world::World,
 };
+use pumpkin_data::fluid::FlowingFluidProperties;
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId,
     damage::DamageType,
-    fluid::{Falling, Fluid, FluidProperties, Level},
-    tag::Taggable,
+    fluid::{Falling, Fluid, Level},
+    tag::{self, Taggable},
     world::WorldEvent,
 };
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use std::sync::Arc;
-type FlowingFluidProperties = pumpkin_data::fluid::FlowingWaterLikeFluidProperties;
 
 pub struct FlowingLava;
 
 impl FluidMetadata for FlowingLava {
     fn ids() -> Box<[u16]> {
-        [Fluid::FLOWING_LAVA.id].into()
+        [Fluid::LAVA.id].into()
     }
 }
 
@@ -33,33 +38,30 @@ impl FlowingLava {
             .game_rules
             .fire_spread_radius_around_player;
 
-        if spread_radius == 0 {
-            return false;
-        }
         if spread_radius == -1 {
             return true;
         }
-
-        world
-            .get_closest_player(pos.to_centered_f64(), spread_radius as f64)
-            .is_some()
-    }
-
-    fn is_flammable_state(block_state: &BlockState) -> bool {
-        let block = Block::from_state_id(block_state.id);
-        if block.is_waterlogged(block_state.id) {
+        if spread_radius <= 0 {
             return false;
         }
-        block
-            .flammable
-            .as_ref()
-            .is_some_and(|flammable| flammable.burn_chance > 0)
+
+        let target = Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z));
+        let max_distance_sq = (spread_radius as f64).powi(2);
+        world.players.load().iter().any(|player| {
+            !player.is_spectator()
+                && player
+                    .get_entity()
+                    .pos
+                    .load()
+                    .squared_distance_to_vec(&target)
+                    < max_distance_sq
+        })
     }
 
     fn is_flammable(world: &Arc<World>, pos: &BlockPos) -> bool {
         world
             .get_block_state_if_loaded(pos)
-            .is_some_and(Self::is_flammable_state)
+            .is_some_and(BlockState::burnable)
     }
 
     fn has_flammable_neighbours(world: &Arc<World>, pos: &BlockPos) -> bool {
@@ -69,22 +71,27 @@ impl FlowingLava {
     }
 
     fn can_resolve_fire_state_without_loading(world: &Arc<World>, pos: &BlockPos) -> bool {
-        if !world.is_loaded(pos) || !world.is_loaded(&pos.down()) {
-            return false;
-        }
+        let (x, z) = (pos.0.x, pos.0.z);
+        let loaded = |x: i32, z: i32| world.level.is_chunk_loaded(&Vector2::new(x >> 4, z >> 4));
 
-        BlockDirection::all()
-            .iter()
-            .all(|dir| world.is_loaded(&pos.offset(dir.to_offset())))
+        loaded(x, z)
+            && (x & 15 != 0 || loaded(x - 1, z))
+            && (x & 15 != 15 || loaded(x + 1, z))
+            && (z & 15 != 0 || loaded(x, z - 1))
+            && (z & 15 != 15 || loaded(x, z + 1))
     }
 
-    fn ignite_fire_if_possible(world: &Arc<World>, pos: &BlockPos) {
-        if !Self::can_resolve_fire_state_without_loading(world, pos) {
+    fn ignite_fire_if_possible(world: &Arc<World>, fire_pos: &BlockPos, state_pos: &BlockPos) {
+        if !Self::can_resolve_fire_state_without_loading(world, state_pos) {
             return;
         }
 
-        let fire_state_id = FireBlock.get_state_for_position(world.as_ref(), &Block::FIRE, pos);
-        world.set_block_state(pos, fire_state_id, BlockFlags::NOTIFY_ALL);
+        let fire_state_id = if SoulFireBlock::is_soul_base(world.get_block(&state_pos.down())) {
+            Block::SOUL_FIRE.default_state.id
+        } else {
+            FireBlock.get_state_for_position(world.as_ref(), &Block::FIRE, state_pos)
+        };
+        world.set_block_state(fire_pos, fire_state_id, BlockFlags::NOTIFY_ALL);
     }
 
     fn receive_neighbor_fluids(world: &Arc<World>, block_pos: &BlockPos) -> bool {
@@ -109,31 +116,23 @@ impl FlowingLava {
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
             {
                 let block = if is_still {
-                    Block::OBSIDIAN
+                    &Block::OBSIDIAN
                 } else {
-                    Block::COBBLESTONE
+                    &Block::COBBLESTONE
                 };
-                world.set_block_state(block_pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+                if let Some(keeps_flowing) = form_from_fluid(world, block_pos, &Block::LAVA, block)
+                {
+                    return keeps_flowing;
+                }
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
                 return false;
             }
             if below_is_soul_soil && world.get_block(&neighbor_pos) == &Block::BLUE_ICE {
-                if let Some(server) = world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                            *block_pos,
-                            &Block::BASALT,
-                        );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
-                    if event.cancelled {
-                        return false;
-                    }
+                if let Some(keeps_flowing) =
+                    form_from_fluid(world, block_pos, &Block::LAVA, &Block::BASALT)
+                {
+                    return keeps_flowing;
                 }
-                world.set_block_state(
-                    block_pos,
-                    Block::BASALT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
                 return false;
             }
@@ -142,14 +141,11 @@ impl FlowingLava {
     }
 }
 
-const LAVA_FLOW_SPEED_NETHER: u8 = 10;
-const LAVA_FLOW_SPEED_SLOW: u8 = 30;
-
 impl FluidBehaviour for FlowingLava {
     fn placed(
         &self,
         world: &Arc<World>,
-        fluid: &Fluid,
+        fluid: &'static Fluid,
         state_id: BlockStateId,
         block_pos: &BlockPos,
         old_state_id: BlockStateId,
@@ -161,14 +157,14 @@ impl FluidBehaviour for FlowingLava {
         }
     }
 
-    fn on_scheduled_tick(&self, world: &Arc<World>, _fluid: &Fluid, block_pos: &BlockPos) {
-        Self.on_scheduled_tick_internal(world, &Fluid::FLOWING_LAVA, block_pos);
+    fn on_scheduled_tick(&self, world: &Arc<World>, _fluid: &'static Fluid, block_pos: &BlockPos) {
+        self.on_scheduled_tick_internal(world, self.fluid(), block_pos);
     }
 
     fn on_neighbor_update(
         &self,
         world: &Arc<World>,
-        fluid: &Fluid,
+        fluid: &'static Fluid,
         block_pos: &BlockPos,
         _notify: bool,
     ) {
@@ -188,7 +184,7 @@ impl FluidBehaviour for FlowingLava {
         }
     }
 
-    fn random_tick(&self, _fluid: &Fluid, world: &Arc<World>, block_pos: &BlockPos) {
+    fn random_tick(&self, _fluid: &'static Fluid, world: &Arc<World>, block_pos: &BlockPos) {
         if !Self::can_spread_fire_around(world, block_pos) {
             return;
         }
@@ -204,18 +200,17 @@ impl FluidBehaviour for FlowingLava {
                     rand::random_range(-1..=1),
                 ));
 
-                let (block, _) = world.get_block_and_state_id(&test_pos);
+                let Some(state_id) = world.get_block_state_id_if_loaded(&test_pos) else {
+                    return;
+                };
 
-                if block.id == Block::AIR.id {
+                let (block, state) = BlockState::from_id_with_block(state_id);
+                if state.is_air() {
                     if Self::has_flammable_neighbours(world, &test_pos) {
-                        world.set_block_state(
-                            &test_pos,
-                            Block::FIRE.default_state.id,
-                            BlockFlags::NOTIFY_ALL,
-                        );
+                        Self::ignite_fire_if_possible(world, &test_pos, &test_pos);
                         return;
                     }
-                } else if block.is_solid() {
+                } else if block.has_tag(&tag::Block::MINECRAFT_BLOCKS_LAVA_FIRE_SPREAD) {
                     return;
                 }
             }
@@ -227,17 +222,17 @@ impl FluidBehaviour for FlowingLava {
                     rand::random_range(-1..=1),
                 ));
 
-                if !world.is_loaded(&test_pos) {
+                let Some(test_state) = world.get_block_state_if_loaded(&test_pos) else {
                     return;
-                }
+                };
 
                 let above_pos = test_pos.up();
-                if world
-                    .get_block_state_if_loaded(&above_pos)
-                    .is_some_and(BlockState::is_air)
-                    && Self::is_flammable(world, &test_pos)
+                if test_state.burnable()
+                    && world
+                        .get_block_state_if_loaded(&above_pos)
+                        .is_some_and(BlockState::is_air)
                 {
-                    Self::ignite_fire_if_possible(world, &above_pos);
+                    Self::ignite_fire_if_possible(world, &above_pos, &test_pos);
                 }
             }
         }
@@ -245,21 +240,8 @@ impl FluidBehaviour for FlowingLava {
 }
 
 impl FlowingFluid for FlowingLava {
-    fn get_level_decrease_per_block(&self, world: &World) -> i32 {
-        if world.dimension.fast_lava { 1 } else { 2 }
-    }
-
-    fn get_flow_speed(&self, world: &World) -> u8 {
-        // EnvironmentAttributes.FAST_LAVA
-        if world.dimension.fast_lava {
-            LAVA_FLOW_SPEED_NETHER
-        } else {
-            LAVA_FLOW_SPEED_SLOW
-        }
-    }
-
-    fn get_max_flow_distance(&self, world: &World) -> i32 {
-        if world.dimension.fast_lava { 5 } else { 3 }
+    fn fluid(&self) -> &'static Fluid {
+        &Fluid::LAVA
     }
 
     /// Determines if lava can convert to source blocks based on game rules.
@@ -267,18 +249,35 @@ impl FlowingFluid for FlowingLava {
         world.level_info.load().game_rules.lava_source_conversion
     }
 
-    fn spread_to(&self, world: &Arc<World>, fluid: &Fluid, pos: &BlockPos, state_id: BlockStateId) {
-        let new_props = FlowingFluidProperties::from_state_id(state_id, fluid);
+    fn before_destroying_block(&self, world: &Arc<World>, pos: &BlockPos) {
+        world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
+    }
+
+    fn spread_to(
+        &self,
+        world: &Arc<World>,
+        fluid: &'static Fluid,
+        pos: &BlockPos,
+        new_props: FlowingFluidProperties,
+    ) {
         let current_state_id = world.get_block_state_id(pos);
         let block = Block::from_state_id(current_state_id);
 
-        if new_props.level == Level::L8 && new_props.falling == Falling::True {
-            // Stone creation when lava meets water
-            if block == &Block::WATER {
-                world.set_block_state(pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        // Vanilla `LavaFluid.spreadTo` down into water: water turns to stone, a waterlogged
+        // block stays, and both fizz.
+        // TODO: pass the spread direction; a falling level 8 stands in for `direction == DOWN`.
+        if new_props.level == Level::L8
+            && new_props.falling == Falling::True
+            && world
+                .get_fluid(pos)
+                .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
+        {
+            if block != &Block::WATER
+                || form_from_fluid(world, pos, &Block::WATER, &Block::STONE).is_none()
+            {
                 world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
-                return;
             }
+            return;
         }
 
         // Don't flow into waterlogged blocks
@@ -287,6 +286,6 @@ impl FlowingFluid for FlowingLava {
         }
 
         // Delegate quiescence, replacement and scheduling to the shared helper
-        self.apply_spread(world, fluid, pos, state_id, new_props);
+        self.apply_spread(world, fluid, pos, new_props);
     }
 }

@@ -1,5 +1,9 @@
+use crate::entity::projectile::owner::ProjectileOwner;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::LazyLock;
 use std::{
@@ -14,14 +18,14 @@ use crate::{
     entity::{
         Entity, EntityBase,
         living::LivingEntity,
-        projectile::{ProjectileHit, ThrownItemEntity},
-        projectile_deflection::ProjectileDeflectionType,
+        projectile::{HurtingProjectile, ProjectileHit, ThrownItemEntity},
     },
     server::Server,
     world::SimpleExplosionDamageCalculator,
 };
 
 const DEFAULT_DEFLECT_COOLDOWN: u8 = 5;
+const INITIAL_ACCELERATION_POWER: f64 = 0.0;
 pub const WIND_CHARGE_GRAVITY: f64 = 0.0;
 
 enum WindChargeKind {
@@ -31,8 +35,11 @@ enum WindChargeKind {
 
 pub struct WindChargeEntity {
     kind: WindChargeKind,
-    thrown_item_entity: ThrownItemEntity,
+    thrown_item_entity: HurtingProjectile,
 }
+
+/// Wind charges keep their speed, in air and in water.
+const INERTIA: f64 = 1.0;
 
 pub static WIND_CHARGE_EXPLOSION_DAMAGE_CALCULATOR: LazyLock<Arc<SimpleExplosionDamageCalculator>> =
     LazyLock::new(|| {
@@ -62,7 +69,10 @@ impl WindChargeEntity {
             kind: WindChargeKind::Normal {
                 deflect_cooldown: AtomicU8::new(DEFAULT_DEFLECT_COOLDOWN),
             },
-            thrown_item_entity,
+            thrown_item_entity: HurtingProjectile::new(
+                thrown_item_entity,
+                INITIAL_ACCELERATION_POWER,
+            ),
         }
     }
 
@@ -70,7 +80,10 @@ impl WindChargeEntity {
     pub const fn new_breeze(thrown_item_entity: ThrownItemEntity) -> Self {
         Self {
             kind: WindChargeKind::Breeze,
-            thrown_item_entity,
+            thrown_item_entity: HurtingProjectile::new(
+                thrown_item_entity,
+                INITIAL_ACCELERATION_POWER,
+            ),
         }
     }
 
@@ -86,41 +99,98 @@ impl WindChargeEntity {
     }
 
     pub fn create_explosion(&self, position: Vector3<f64>) {
-        let (power, calculator) = match self.kind {
-            WindChargeKind::Normal { .. } => (1.2, WIND_CHARGE_EXPLOSION_DAMAGE_CALCULATOR.clone()),
-            WindChargeKind::Breeze => (3.0, BREEZE_WIND_CHARGE_EXPLOSION_DAMAGE_CALCULATOR.clone()),
+        let world = self.get_entity().world.load();
+        let (power, calculator, sound, is_normal) = match self.kind {
+            WindChargeKind::Normal { .. } => (
+                1.2,
+                WIND_CHARGE_EXPLOSION_DAMAGE_CALCULATOR.clone(),
+                pumpkin_data::sound::Sound::EntityWindChargeWindBurst,
+                true,
+            ),
+            WindChargeKind::Breeze => (
+                3.0,
+                BREEZE_WIND_CHARGE_EXPLOSION_DAMAGE_CALCULATOR.clone(),
+                pumpkin_data::sound::Sound::EntityBreezeWindBurst,
+                false,
+            ),
         };
-        self.get_entity().world.load().explode_with_calculator(
-            position,
+        let mut explosion = crate::world::Explosion::new(
             power,
-            crate::world::ExplosionInteraction::Trigger,
-            Some(calculator),
+            position,
+            world.get_block_interaction(crate::world::ExplosionInteraction::Trigger),
+        )
+        .with_source(self)
+        .with_damage_calculator(calculator)
+        .with_particles_and_sound(
+            pumpkin_data::particle::Particle::GustEmitterSmall,
+            pumpkin_data::particle::Particle::GustEmitterLarge,
+            sound,
         );
-    }
-
-    pub fn deflect(
-        &mut self,
-        deflection: &ProjectileDeflectionType,
-        deflector: Option<&dyn EntityBase>,
-    ) -> bool {
-        if let Some(cooldown) = self.deflect_cooldown()
-            && cooldown.load(Ordering::Relaxed) > 0
-        {
-            return false;
+        if is_normal {
+            explosion = explosion.from_wind_charge();
         }
-
-        deflection.deflect(self, deflector);
-        true
+        world.run_explosion(&explosion);
     }
 }
 
 impl EntityBase for WindChargeEntity {
-    fn get_owner_id(&self) -> Option<i32> {
-        self.thrown_item_entity.owner_id
+    fn clear_motion_on_chunk_load(&self) {
+        // Charges resume flight with their saved motion.
     }
 
-    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
-        self.thrown_item_entity.process_tick(caller);
+    fn can_hit(&self) -> bool {
+        super::is_redirectable(self.get_entity())
+    }
+
+    fn can_be_deflected(&self) -> bool {
+        self.deflect_cooldown()
+            .is_none_or(|cooldown| cooldown.load(Ordering::Relaxed) == 0)
+    }
+
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        Some(&self.thrown_item_entity.owner)
+    }
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.thrown_item_entity.write_nbt(nbt);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        // Older Pumpkin saves omitted the field and loaded charges with zero acceleration.
+        self.thrown_item_entity
+            .read_nbt_with_default(nbt, INITIAL_ACCELERATION_POWER);
+    }
+
+    fn java_spawn_data(&self) -> VarInt {
+        VarInt(
+            self.get_owner_entity()
+                .map_or(0, |owner| owner.get_entity().entity_id),
+        )
+    }
+
+    fn on_deflection(&self, by_attack: bool) {
+        self.thrown_item_entity.on_deflection(by_attack);
+    }
+
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        Some(self.thrown_item_entity.acceleration_power())
+    }
+
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        self.thrown_item_entity.process_tick(
+            caller,
+            server,
+            INERTIA,
+            INERTIA,
+            false,
+            |other| {
+                let other_type = other.get_entity().entity_type;
+                other_type != &EntityType::WIND_CHARGE
+                    && other_type != &EntityType::BREEZE_WIND_CHARGE
+                    && other_type != &EntityType::END_CRYSTAL
+            },
+            || self.create_explosion(self.get_entity().pos.load()),
+        );
 
         if let Some(cooldown) = self.deflect_cooldown() {
             let cooldown_ticks = cooldown.load(Ordering::Relaxed);
@@ -143,21 +213,80 @@ impl EntityBase for WindChargeEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
-        let hit_pos = hit.hit_pos();
-        if let ProjectileHit::Entity { ref entity, .. } = hit {
-            let world = self.get_entity().world.load();
-            let owner_id = self.thrown_item_entity.owner_id;
-            let owner = owner_id.and_then(|id| world.get_entity_by_id(id));
-
-            let _ = entity.damage_with_context(
-                entity.as_ref(),
-                1.0,
-                DamageType::WIND_CHARGE,
-                Some(hit_pos),
-                Some(self.get_entity()),
-                owner.as_deref(),
-            );
+        match hit {
+            ProjectileHit::Entity {
+                ref entity,
+                hit_pos,
+                ..
+            } => {
+                let world = self.get_entity().world.load();
+                let owner = self.thrown_item_entity.owner.get(&world).and_then(|owner| {
+                    let living_owner = owner.get_living_entity()?;
+                    living_owner.set_last_hurt_mob(entity.as_ref());
+                    Some(owner)
+                });
+                if entity.damage_with_context(
+                    entity.as_ref(),
+                    1.0,
+                    DamageType::WIND_CHARGE,
+                    Some(hit_pos),
+                    Some(self),
+                    owner.as_deref(),
+                ) && entity.get_living_entity().is_some()
+                {
+                    crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                        entity.as_ref(),
+                        owner.as_deref(),
+                        Some(self),
+                        DamageType::WIND_CHARGE,
+                    );
+                }
+                self.create_explosion(self.get_entity().pos.load());
+            }
+            ProjectileHit::Block { face, hit_pos, .. } => {
+                // Bursts a little in front of the face it hit.
+                let normal = face.to_offset().to_f64() * 0.25;
+                self.create_explosion(hit_pos + normal);
+            }
         }
-        self.create_explosion(hit_pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::load_entity};
+
+    #[tokio::test]
+    async fn old_wind_charges_load_without_acceleration_and_keep_explicit_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let position = Vector3::new(0.0, 64.0, 0.0);
+
+        for (entity_type, default_power) in [
+            (&EntityType::WIND_CHARGE, 0.0),
+            (&EntityType::BREEZE_WIND_CHARGE, 0.0),
+            (&EntityType::FIREBALL, 0.1),
+        ] {
+            for saved_power in [None, Some(0.0), Some(0.05), Some(0.1)] {
+                let mut nbt = NbtCompound::new();
+                if let Some(power) = saved_power {
+                    nbt.put_double("acceleration_power", power);
+                }
+                let entity = load_entity(entity_type, position, &nbt, &world);
+                let mut output = NbtCompound::new();
+                entity.write_custom_nbt(&mut output);
+                assert_eq!(
+                    output.get_double("acceleration_power").map(f64::to_bits),
+                    Some(saved_power.unwrap_or(default_power).to_bits()),
+                    "{} with saved acceleration {saved_power:?}",
+                    entity_type.resource_name,
+                );
+            }
+        }
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }

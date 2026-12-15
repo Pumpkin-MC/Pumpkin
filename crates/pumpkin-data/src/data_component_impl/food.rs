@@ -2,7 +2,7 @@ use super::Digest;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_str_hash, put_idor,
+    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
@@ -300,7 +300,7 @@ impl ConsumeEffect {
 pub struct ConsumableImpl {
     pub consume_seconds: f32,
     pub animation: ConsumeAnimation,
-    pub sound_event: IdOr<SoundEvent>,
+    pub sound_event: Option<IdOr<SoundEvent>>,
     pub consume_particles: bool,
     pub effects: Cow<'static, [ConsumeEffect]>,
 }
@@ -308,7 +308,7 @@ impl ConsumableImpl {
     pub const fn new(
         consume_seconds: f32,
         animation: ConsumeAnimation,
-        sound_event: IdOr<SoundEvent>,
+        sound_event: Option<IdOr<SoundEvent>>,
         consume_particles: bool,
         effects: Cow<'static, [ConsumeEffect]>,
     ) -> Self {
@@ -324,6 +324,13 @@ impl ConsumableImpl {
     pub fn consume_ticks(&self) -> i32 {
         (self.consume_seconds * 20.0) as i32
     }
+
+    #[must_use]
+    pub fn should_emit_particles_and_sounds(&self, use_item_remaining_ticks: i32) -> bool {
+        let item_used_for_ticks = self.consume_ticks() - use_item_remaining_ticks;
+        let wait_ticks_before_use_effects = (self.consume_ticks() as f32 * 0.218_75) as i32;
+        item_used_for_ticks > wait_ticks_before_use_effects && use_item_remaining_ticks % 4 == 0
+    }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let consume_seconds = compound.get_float("consume_seconds")?;
@@ -331,7 +338,7 @@ impl ConsumableImpl {
             .get_string("animation")?
             .parse::<ConsumeAnimation>()
             .ok()?;
-        let sound_event = get_idor(compound, "sound", Sound::EntityGenericEat);
+        let sound_event = get_optional_idor(compound, "sound");
         let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
         let opt_list = compound.get_list("on_consume_effects");
         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
@@ -356,7 +363,9 @@ impl DataComponentImpl for ConsumableImpl {
         let mut compound = NbtCompound::new();
         compound.put_float("consume_seconds", self.consume_seconds);
         compound.put_string("animation", self.animation.to_str().to_string());
-        put_idor(&mut compound, "sound", &self.sound_event);
+        if let Some(sound_event) = &self.sound_event {
+            put_idor(&mut compound, "sound", sound_event);
+        }
         compound.put_bool("has_consume_particles", self.consume_particles);
         let nbt_vec = self.effects.iter().map(|x| x.as_nbt()).collect();
         compound.put_list("on_consume_effects", nbt_vec);
@@ -367,7 +376,9 @@ impl DataComponentImpl for ConsumableImpl {
         digest.update(&[2u8]);
         digest.update(&get_f32_hash(self.consume_seconds).to_le_bytes());
         digest.update(&get_i32_hash(self.animation as i32).to_le_bytes());
-        digest.update(&get_idor_hash(&self.sound_event).to_be_bytes());
+        if let Some(sound_event) = &self.sound_event {
+            digest.update(&get_idor_hash(sound_event).to_be_bytes());
+        }
         digest.update(&[self.consume_particles as u8]);
         for effect in self.effects.iter() {
             digest.update(&effect.get_hash().to_le_bytes());
@@ -437,18 +448,37 @@ impl DataComponentImpl for UseEffectsImpl {
     default_impl!(UseEffects);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct UseRemainderImpl {
-    pub remainder: Option<Cow<'static, str>>,
+    pub remainder: Option<ItemStack>,
 }
+impl std::fmt::Debug for UseRemainderImpl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UseRemainderImpl")
+            .field(
+                "remainder",
+                &self.remainder.as_ref().map(|s| s.item.registry_key),
+            )
+            .finish()
+    }
+}
+impl PartialEq for UseRemainderImpl {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.remainder, &other.remainder) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.item_count == b.item_count && a.are_items_and_components_equal(b)
+            }
+            _ => false,
+        }
+    }
+}
+impl Eq for UseRemainderImpl {}
 impl UseRemainderImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let remainder = match data {
-            NbtTag::String(s) => Some(Cow::Owned(s.to_string())),
-            NbtTag::Compound(c) => c.get_string("id").map(|s| Cow::Owned(s.to_string())),
-            _ => None,
-        };
-        Some(Self { remainder })
+        Some(Self {
+            remainder: Some(ItemStack::read_item_stack_template(data)?),
+        })
     }
 
     /// Mirrors vanilla's `UseRemainder.convertIntoRemainder`.
@@ -462,14 +492,9 @@ impl UseRemainderImpl {
         if has_infinite_materials || used_stack.item_count >= stack_count_before_using {
             return used_stack;
         }
-        let Some(item) = self
-            .remainder
-            .as_deref()
-            .and_then(|id| Item::from_registry_key(id.strip_prefix("minecraft:").unwrap_or(id)))
-        else {
+        let Some(remainder_stack) = self.remainder.clone() else {
             return used_stack;
         };
-        let remainder_stack = ItemStack::new(1, item);
         if used_stack.is_empty() {
             return remainder_stack;
         }
@@ -479,11 +504,10 @@ impl UseRemainderImpl {
 }
 impl DataComponentImpl for UseRemainderImpl {
     fn write_data(&self) -> NbtTag {
-        let mut compound = NbtCompound::new();
-        if let Some(id) = &self.remainder {
-            compound.put_string("id", id.to_string());
-        }
-        NbtTag::Compound(compound)
+        self.remainder.as_ref().map_or_else(
+            || NbtTag::Compound(NbtCompound::new()),
+            ItemStack::write_item_stack_template,
+        )
     }
     default_impl!(UseRemainder);
 }

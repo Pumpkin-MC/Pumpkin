@@ -79,7 +79,6 @@ pub mod torches;
 // Plants, crops & natural blocks
 pub mod amethyst;
 pub mod carved_pumpkin;
-pub mod dripstone;
 pub mod farmland;
 pub mod hay;
 pub mod huge_mushroom;
@@ -89,9 +88,11 @@ pub mod mangrove_roots;
 pub mod plant;
 pub mod pumpkin;
 pub mod sculk;
+pub mod speleothem;
 pub mod vine;
 
 // Terrain / environment / physics
+pub mod bonemealable_feature_placer;
 pub mod bubble_column;
 pub mod cobweb;
 pub mod dirt_path;

@@ -57,7 +57,7 @@ impl BlockBehaviour for FarmlandBlock {
     }
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
+        if args.entity.get_living_entity().is_some() {
             let entity = args.entity.get_entity();
             let pos = entity.get_supporting_block_pos().unwrap_or_else(|| {
                 let entity_pos = entity.pos.load();
@@ -68,7 +68,7 @@ impl BlockBehaviour for FarmlandBlock {
                 ))
             });
             if args.world.get_block(&pos) == &Block::FARMLAND
-                && rand::rng().random::<f32>() < args.fall_distance - 0.5
+                && f64::from(rand::rng().random::<f32>()) < args.fall_distance - 0.5
             {
                 let can_trample = args.entity.get_player().map_or_else(
                     || args.world.level_info.load().game_rules.mob_griefing,
@@ -83,8 +83,9 @@ impl BlockBehaviour for FarmlandBlock {
                     );
                 }
             }
-            living.handle_fall_damage(args.entity, args.fall_distance, 1.0);
         }
+        args.entity
+            .cause_fall_damage(args.entity, args.fall_distance, 1.0);
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
@@ -94,21 +95,19 @@ impl BlockBehaviour for FarmlandBlock {
             || is_water_nearby(args.world, args.position)
         {
             if props.moisture < 7 {
-                let mut new_moisture = 7;
-                if let Some(server) = args.world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::moisture_change::MoistureChangeEvent::new(
-                            *args.position,
-                            args.world.clone(),
-                            new_moisture,
-                        );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
-                    if event.cancelled {
-                        return;
-                    }
-                    new_moisture = event.new_moisture;
-                }
-                props.moisture = new_moisture.clamp(0, 7) as u8;
+                let event =
+                    crate::plugin::api::events::block::moisture_change::MoistureChangeEvent::new(
+                        *args.position,
+                        args.world.clone(),
+                        7,
+                    );
+                let Some(event) = args
+                    .world
+                    .fire_block_event(args.position, args.block, event)
+                else {
+                    return;
+                };
+                props.moisture = event.new_moisture.clamp(0, 7) as u8;
                 args.world.set_block_state(
                     args.position,
                     props.to_state_id(args.block),
@@ -129,21 +128,19 @@ impl BlockBehaviour for FarmlandBlock {
                 );
             }
         } else {
-            let mut new_moisture = (props.moisture as i32 - 1).clamp(0, 7);
-            if let Some(server) = args.world.server.upgrade() {
-                let mut event =
-                    crate::plugin::api::events::block::moisture_change::MoistureChangeEvent::new(
-                        *args.position,
-                        args.world.clone(),
-                        new_moisture,
-                    );
-                server.plugin_manager.fire_blocking(&server, &mut event);
-                if event.cancelled {
-                    return;
-                }
-                new_moisture = event.new_moisture;
-            }
-            props.moisture = new_moisture.clamp(0, 7) as u8;
+            let event =
+                crate::plugin::api::events::block::moisture_change::MoistureChangeEvent::new(
+                    *args.position,
+                    args.world.clone(),
+                    (props.moisture as i32 - 1).clamp(0, 7),
+                );
+            let Some(event) = args
+                .world
+                .fire_block_event(args.position, args.block, event)
+            else {
+                return;
+            };
+            props.moisture = event.new_moisture.clamp(0, 7) as u8;
             args.world.set_block_state(
                 args.position,
                 props.to_state_id(args.block),

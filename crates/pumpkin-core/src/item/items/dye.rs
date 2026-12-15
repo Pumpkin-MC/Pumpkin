@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::block::entities::{BlockEntity, sign::Text};
 use pumpkin_data::data_component_impl::DyeImpl;
 use pumpkin_data::tag;
+use pumpkin_data::tag::Taggable;
 
 use crate::{
     block::{UseWithItemArgs, registry::BlockActionResult},
@@ -22,17 +23,25 @@ impl ItemMetadata for DyeItem {
 }
 
 impl ItemBehaviour for DyeItem {
-    fn use_on_entity(&self, item: &mut ItemStack, player: &Player, entity: Arc<dyn EntityBase>) {
+    fn use_on_entity(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        entity: Arc<dyn EntityBase>,
+    ) -> bool {
         let Some(color) = item.get_data_component::<DyeImpl>().map(|d| d.color.id()) else {
-            return;
+            return false;
         };
         if let Some(sheep) = entity
             .cast_any()
             .downcast_ref::<crate::entity::passive::sheep::SheepEntity>()
+            && item.item.has_tag(&tag::Item::MINECRAFT_SHEEP_WOOL_DYES)
             && entity.get_entity().is_alive()
             && !sheep.is_sheared()
-            && color != sheep.get_color()
         {
+            if color == sheep.get_color() {
+                return true;
+            }
             let ent = entity.get_entity();
             ent.world.load().play_sound_expect(
                 player,
@@ -42,7 +51,9 @@ impl ItemBehaviour for DyeItem {
             );
             sheep.set_color(color);
             item.decrement_unless_creative(player.gamemode.load(), 1);
+            return true;
         }
+        false
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
