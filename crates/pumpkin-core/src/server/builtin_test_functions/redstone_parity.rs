@@ -992,7 +992,7 @@ pub(super) async fn test_redstone_sculk_sensor_vibration_and_wool_occlusion(
             test.assert_block_state(&occluded_lamp, lamp_state(false))
                 .await
         })
-        .then_idle(35)
+        .then_idle(45)
         .then_execute(move |test| async move {
             let open_props =
                 SculkSensorLikeProperties::from_state_id(test.block_state_id(&open_sensor).await);
@@ -1001,7 +1001,7 @@ pub(super) async fn test_redstone_sculk_sensor_vibration_and_wool_occlusion(
                     &test,
                     open_sensor,
                     format!(
-                        "expected sculk sensor to return to inactive after 30 ticks, got {:?}",
+                        "expected sculk sensor to return to inactive after active + cooldown, got {:?}",
                         open_props.sculk_sensor_phase
                     ),
                 ));
@@ -1013,21 +1013,21 @@ pub(super) async fn test_redstone_sculk_sensor_vibration_and_wool_occlusion(
 }
 
 /// Vanilla calibrated sculk sensor frequency filtering and 10-tick active window:
-/// calibrated to frequency 11 (`block_activate`), it ignores `block_place` (12) and
-/// activates on lever pull (11), then deactivates after 10 ticks.
+/// calibrated to frequency 10 (`block_activate`), it ignores `block_place` (13) and
+/// activates on lever pull (10), then deactivates after 10 active + 10 cooldown ticks.
 pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
     test: GameTestContext,
 ) -> GameTestResult<()> {
-    test.set_dimensions(9, 4, 7).await?;
-    test.build_floor(9, 7, &Block::STONE).await?;
+    test.set_dimensions(10, 4, 7).await?;
+    test.build_floor(10, 7, &Block::STONE).await?;
 
-    // Feed signal strength 11 into the West calibration face of a sensor facing East:
-    // redstone block at x=1 -> dust at x=2 (15), x=3 (14), x=4 (13), x=5 (12), x=6 (11) -> sensor at x=7.
-    let sensor_pos = BlockPos::new(7, 1, 3);
-    let lamp_pos = BlockPos::new(7, 1, 2);
-    let place_pos = BlockPos::new(7, 1, 5);
-    let lever_support = BlockPos::new(6, 1, 5);
-    let lever_pos = BlockPos::new(6, 2, 5);
+    // Feed signal strength 10 into the West calibration face of a sensor facing East:
+    // redstone block at x=1 -> dust at x=2 (15), 3 (14), 4 (13), 5 (12), 6 (11), 7 (10) -> sensor at x=8.
+    let sensor_pos = BlockPos::new(8, 1, 3);
+    let lamp_pos = BlockPos::new(8, 1, 2);
+    let place_pos = BlockPos::new(8, 1, 5);
+    let lever_support = BlockPos::new(7, 1, 5);
+    let lever_pos = BlockPos::new(7, 2, 5);
 
     let mut cal_props =
         CalibratedSculkSensorLikeProperties::default(&Block::CALIBRATED_SCULK_SENSOR);
@@ -1043,7 +1043,7 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
     .await?;
     test.set_block(&lamp_pos, lamp_state(false)).await?;
 
-    for x in 2..=6 {
+    for x in 2..=7 {
         test.set_block_default(&BlockPos::new(x, 1, 3), &Block::REDSTONE_WIRE)
             .await?;
     }
@@ -1065,8 +1065,8 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
     test.start_sequence()
         .then_idle(4)
         .then_execute(move |test| async move {
-            assert_wire_power(&test, &BlockPos::new(6, 1, 3), 11, "calibration input").await?;
-            // Trigger non-matching vibration: block_place (frequency 12).
+            assert_wire_power(&test, &BlockPos::new(7, 1, 3), 10, "calibration input").await?;
+            // Trigger non-matching vibration: block_place (frequency 13).
             test.set_block_default(&place_pos, &Block::STONE).await
         })
         .then_idle(8)
@@ -1075,10 +1075,10 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
                 &test,
                 &sensor_pos,
                 SculkSensorPhase::Inactive,
-                "ignore block_place (12)",
+                "ignore block_place (13)",
             )
             .await?;
-            // Trigger matching vibration: block_activate (frequency 11).
+            // Trigger matching vibration: block_activate (frequency 10).
             test.pull_lever(&lever_pos).await
         })
         .then_idle(6)
@@ -1087,18 +1087,18 @@ pub(super) async fn test_redstone_calibrated_sculk_sensor_frequency_filter(
                 &test,
                 &sensor_pos,
                 SculkSensorPhase::Active,
-                "activate on lever pull (11)",
+                "activate on lever pull (10)",
             )
             .await?;
             test.assert_block_state(&lamp_pos, lamp_state(true)).await
         })
-        .then_idle(15)
+        .then_idle(25)
         .then_execute(move |test| async move {
             assert_calibrated_phase(
                 &test,
                 &sensor_pos,
                 SculkSensorPhase::Inactive,
-                "deactivate after 10 ticks",
+                "deactivate after active + cooldown",
             )
             .await
         })

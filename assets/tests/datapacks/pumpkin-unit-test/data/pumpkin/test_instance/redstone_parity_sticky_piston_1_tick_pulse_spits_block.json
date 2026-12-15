@@ -4,6 +4,5 @@
   "structure": "minecraft:empty",
   "function": "pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block",
   "max_ticks": 40,
-  "setup_ticks": 0,
-  "required": false
+  "setup_ticks": 0
 }

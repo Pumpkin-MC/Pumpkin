@@ -3,7 +3,6 @@
   "environment": "minecraft:default",
   "structure": "minecraft:empty",
   "function": "pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter",
-  "max_ticks": 60,
-  "setup_ticks": 0,
-  "required": false
+  "max_ticks": 80,
+  "setup_ticks": 0
 }
