@@ -110,6 +110,7 @@ impl CartUseSource {
 pub struct LivingEntity {
     /// The underlying entity object, providing basic entity information and functionality.
     pub entity: Entity,
+    pub(super) saddle_revision: AtomicU64,
     /// Tracks the remaining time until the entity can regenerate health.
     pub hurt_cooldown: AtomicI32,
     /// Arrows sticking out of the entity, synced so the client renders them.
@@ -574,6 +575,7 @@ impl LivingEntity {
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
+            saddle_revision: AtomicU64::new(0),
             hurt_cooldown: AtomicI32::new(0),
             arrow_count: AtomicI32::new(0),
             remove_arrow_time: AtomicI32::new(0),
@@ -812,6 +814,16 @@ impl LivingEntity {
 
         if equipment.is_empty() {
             return;
+        }
+        if self.entity.uses_horse_jump()
+            && equipment
+                .iter()
+                .any(|(slot, _)| *slot == EquipmentSlot::SADDLE)
+        {
+            self.saddle_revision.fetch_add(1, Ordering::Release);
+            self.entity
+                .bedrock_flags_dirty
+                .store(true, Ordering::Release);
         }
         let world = self.entity.world.load_full();
         let player = (self.entity.entity_type == &EntityType::PLAYER)
@@ -2505,6 +2517,75 @@ impl LivingEntity {
         world.broadcast_editioned(&je_packet, &be_packet);
     }
 
+    fn travel_after_ai(&self, caller: &dyn EntityBase) {
+        // Vanilla Mob.isEffectiveAi / Mannequin.isEffectiveAi: non-effective AI entities don't travel.
+        // AI and jump callbacks can change the driver before travelRidden.
+        let controller = caller
+            .get_mob()
+            .and_then(|_| caller.get_controlling_passenger());
+        if let Some(mob) = caller.get_mob()
+            && !self.is_dead_or_dying()
+            && let Some(player) = controller.as_ref().and_then(|rider| rider.get_player())
+        {
+            // Sample steering before a camel can stand up, but resolve speed
+            // after the boost tick, as in LivingEntity.travelRidden.
+            let simulated = player.client.bedrock().is_some() && !mob.get_mob_entity().is_no_ai();
+            let revision = player.get_entity().riding_revision();
+            let teleport = player.teleport_id_count.load(Ordering::Acquire);
+            let saddle = self.saddle_revision.load(Ordering::Acquire);
+            let input = simulated
+                .then(|| player.mount_input())
+                .flatten()
+                .and_then(|flags| mob.ridden_input(player, flags));
+            mob.tick_ridden(player);
+            if self.entity.is_removed() {
+                return;
+            }
+            if simulated {
+                let jump = self
+                    .entity
+                    .uses_horse_jump()
+                    .then(|| player.horse_jump_scale(&self.entity))
+                    .flatten();
+                if self.entity.is_removed()
+                    || player.get_entity().riding_revision() != revision
+                    || player.teleport_id_count.load(Ordering::Acquire) != teleport
+                    || self.saddle_revision.load(Ordering::Acquire) != saddle
+                    || caller
+                        .get_controlling_passenger()
+                        .is_none_or(|rider| !std::ptr::eq(rider.get_entity(), player.get_entity()))
+                {
+                    return;
+                }
+                if let Some(scale) = jump {
+                    let mut velocity = self.entity.velocity.load();
+                    velocity.y = self.get_jump_velocity(f64::from(scale));
+                    if input.is_some_and(|input| input.z > 0.0) {
+                        let yaw = self.entity.yaw.load().to_radians();
+                        velocity.x -= f64::from(0.4 * yaw.sin() * scale);
+                        velocity.z += f64::from(0.4 * yaw.cos() * scale);
+                    }
+                    self.entity.velocity.store(velocity);
+                    self.entity.velocity_dirty.store(true, SeqCst);
+                }
+                let input = input.filter(|_| !player.is_movement_locked());
+                self.set_speed(input.map_or(0.0, |_| mob.ridden_speed(player)));
+                self.movement_input.store(input.unwrap_or_default());
+                if !mob.travel(caller) {
+                    self.travel(caller);
+                }
+                self.movement_input.store(Vector3::default());
+            } else {
+                self.entity.velocity.store(Vector3::default());
+            }
+        } else if caller.is_effective_ai()
+            && !caller.get_mob().is_some_and(|mob| mob.travel(caller))
+        {
+            // A mob with its own travel, e.g. the allay, replaces the default one
+            self.travel(caller);
+        }
+    }
+
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
@@ -2517,10 +2598,11 @@ impl LivingEntity {
                 self.no_action_time.fetch_add(2, Relaxed);
             }
         }
-        let client_controlled = caller.get_mob().is_some()
-            && caller
-                .get_controlling_passenger()
-                .is_some_and(|rider| rider.get_player().is_some());
+        let client_controlled = caller
+            .get_mob()
+            .and_then(|_| caller.get_controlling_passenger())
+            .as_ref()
+            .is_some_and(|rider| rider.get_player().is_some());
         if self.jumping_cooldown.load(Relaxed) != 0 {
             self.jumping_cooldown.fetch_sub(1, Relaxed);
         }
@@ -2583,14 +2665,9 @@ impl LivingEntity {
             self.entity.fall_distance.store(0.0);
         }
 
-        // Vanilla Mob.isEffectiveAi / Mannequin.isEffectiveAi: non-effective AI entities don't travel.
-        let effective_ai = caller.is_effective_ai() && !client_controlled;
-
-        if client_controlled {
-            self.entity.velocity.store(Vector3::default());
-        } else if effective_ai && !caller.get_mob().is_some_and(|mob| mob.travel(caller)) {
-            // A mob with its own travel, e.g. the allay, replaces the default one
-            self.travel(caller);
+        self.travel_after_ai(caller);
+        if self.entity.is_removed() {
+            return;
         }
 
         let suffocating = self.entity.apply_effects_from_blocks(caller);

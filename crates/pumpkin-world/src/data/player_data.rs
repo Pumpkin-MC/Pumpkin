@@ -1,19 +1,77 @@
 use pumpkin_nbt::compound::NbtCompound;
+use std::collections::HashMap;
 use std::fs::{File, create_dir_all};
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use tracing::{debug, error};
 use uuid::Uuid;
 
-/// Manages the storage and retrieval of player data from disk and memory cache.
-///
-/// This struct provides functions to load and save player data to/from NBT files,
-/// with a memory cache to handle player disconnections temporarily.
+#[derive(Default)]
+struct SaveOrder {
+    pending: usize,
+    issued: u64,
+    committed: Arc<Mutex<u64>>,
+}
+
+type PendingSaves = Arc<Mutex<HashMap<Uuid, SaveOrder>>>;
+
+/// Reserves the order of a snapshot before its potentially delayed disk write.
+pub struct PlayerSave {
+    uuid: Uuid,
+    path: PathBuf,
+    pending: PendingSaves,
+    committed: Arc<Mutex<u64>>,
+    generation: u64,
+}
+
+impl PlayerSave {
+    pub fn write(self, data: NbtCompound) -> Result<(), PlayerDataError> {
+        self.write_and_commit(data, || {})
+    }
+
+    /// Publish ownership in the same order as the atomic file replacements.
+    /// The callback must not perform I/O or acquire a gameplay lock.
+    pub fn write_and_commit(
+        self,
+        data: NbtCompound,
+        committed_snapshot: impl FnOnce(),
+    ) -> Result<(), PlayerDataError> {
+        let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(data)
+            .map_err(|error| PlayerDataError::Nbt(error.to_string()))?;
+        // Never block the simulation thread taking a snapshot on compression or I/O.
+        let mut committed = self
+            .committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.generation > *committed {
+            crate::chunk::io::write_file_atomically(&self.path, &bytes, true)?;
+            *committed = self.generation;
+            committed_snapshot();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PlayerSave {
+    fn drop(&mut self) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(order) = pending.get_mut(&self.uuid) {
+            order.pending -= 1;
+            if order.pending == 0 {
+                pending.remove(&self.uuid);
+            }
+        }
+    }
+}
+
+/// Manages compressed player snapshots, ordered independently per player.
 pub struct PlayerDataStorage {
     /// Path to the directory where player data is stored
     data_path: PathBuf,
     /// Whether player data saving is enabled
     save_enabled: bool,
+    pending: PendingSaves,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +98,7 @@ impl PlayerDataStorage {
         Self {
             data_path: path,
             save_enabled: enabled,
+            pending: PendingSaves::default(),
         }
     }
 
@@ -108,50 +167,55 @@ impl PlayerDataStorage {
         }
     }
 
-    /// Saves player data to NBT file and updates cache.
-    ///
-    /// This function saves the player's data to a .dat file on disk and also
-    /// updates the in-memory cache with the latest data.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The UUID of the player to save data for.
-    /// * `data` - The NBT compound data to save.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
-    pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
-        // Skip saving if disabled in config
+    /// Reserve before reading live state, including for synchronous disconnect saves.
+    pub fn begin_save(&self, uuid: Uuid) -> Option<PlayerSave> {
         if !self.is_save_enabled() {
-            return Ok(());
+            return None;
         }
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let order = pending.entry(uuid).or_default();
+        order.pending += 1;
+        order.issued += 1;
+        Some(PlayerSave {
+            uuid,
+            path: self.get_player_data_path(&uuid),
+            pending: self.pending.clone(),
+            generation: order.issued,
+            committed: order.committed.clone(),
+        })
+    }
 
-        let path = self.get_player_data_path(uuid);
+    pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
+        self.begin_save(*uuid)
+            .map_or(Ok(()), |save| save.write(data))
+    }
+}
 
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent()
-            && let Err(e) = create_dir_all(parent)
-        {
-            error!("Failed to create player data directory for {uuid}: {e}");
-            return Err(PlayerDataError::Io(e));
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file) {
-                    error!("Failed to write compressed player data for {uuid}: {e}");
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    debug!("Saved player data for {uuid} to disk");
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                error!("Failed to create player data file for {uuid}: {e}");
-                Err(PlayerDataError::Io(e))
-            }
-        }
+    #[test]
+    fn delayed_autosave_cannot_replace_disconnect_attachment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let storage = PlayerDataStorage::new(directory.path(), true);
+        let uuid = Uuid::new_v4();
+        let stale = storage.begin_save(uuid).ok_or("missing autosave")?;
+        let mut old = NbtCompound::new();
+        old.put_string("RootVehicle", "stale".to_owned());
+        storage.save_player_data(&uuid, NbtCompound::new())?;
+        stale.write(old)?;
+        let (loaded, data) = storage.load_player_data(&uuid)?;
+        assert!(loaded);
+        assert!(data.get("RootVehicle").is_none());
+        assert!(
+            storage
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        Ok(())
     }
 }

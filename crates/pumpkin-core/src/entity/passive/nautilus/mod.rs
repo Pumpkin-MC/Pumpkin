@@ -162,6 +162,18 @@ pub(super) fn tick_abstract_nautilus(
     }
 }
 
+pub(super) fn nautilus_ridden_speed(mob: &dyn Mob) -> f32 {
+    let factor = if mob.get_entity().is_in_water() {
+        0.0325
+    } else {
+        0.02
+    };
+    mob.get_mob_entity()
+        .living_entity
+        .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED) as f32
+        * factor
+}
+
 pub(super) fn travel_in_water_abstract_nautilus(mob: &dyn Mob, caller: &dyn EntityBase) {
     let living = &mob.get_mob_entity().living_entity;
     let entity = &living.entity;
@@ -651,6 +663,24 @@ impl Mob for NautilusEntity {
 
     fn get_owner_uuid(&self) -> Option<Uuid> {
         self.get_owner()
+    }
+
+    fn tick_ridden(&self, controller: &Player) {
+        self.get_entity().turn_toward_rider(controller, 0.5);
+    }
+
+    fn ridden_input(
+        &self,
+        controller: &Player,
+        flags: i8,
+    ) -> Option<pumpkin_util::math::vector3::Vector3<f64>> {
+        Some(crate::entity::mob::pitched_rider_direction(
+            controller, flags,
+        ))
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        super::nautilus::nautilus_ridden_speed(self)
     }
 
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {

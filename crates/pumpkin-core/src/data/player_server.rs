@@ -18,15 +18,47 @@ use tracing::{debug, error};
 /// This struct provides server-wide access to the `PlayerDataStorage` and
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
+    departing: dashmap::DashSet<uuid::Uuid>,
+    admitting: dashmap::DashSet<uuid::Uuid>,
+    stale_vehicle: Arc<dashmap::DashSet<uuid::Uuid>>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
 }
 
+/// Keep duplicate-login protection in place between world removal and the
+/// final atomic replacement, without holding a map guard over an await.
+pub(crate) struct SessionClaim<'a>(&'a dashmap::DashSet<uuid::Uuid>, uuid::Uuid);
+
+impl Drop for SessionClaim<'_> {
+    fn drop(&mut self) {
+        self.0.remove(&self.1);
+    }
+}
+
 impl ServerPlayerData {
+    pub(crate) fn begin_departure(&self, id: uuid::Uuid) -> Option<SessionClaim<'_>> {
+        self.departing
+            .insert(id)
+            .then(|| SessionClaim(&self.departing, id))
+    }
+
+    pub(crate) fn begin_login(&self, id: uuid::Uuid) -> Option<SessionClaim<'_>> {
+        self.admitting
+            .insert(id)
+            .then(|| SessionClaim(&self.admitting, id))
+    }
+
+    pub(crate) fn is_departing(&self, id: uuid::Uuid) -> bool {
+        self.departing.contains(&id)
+    }
+
     /// Creates a new `ServerPlayerData` with specified configuration.
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
         Self {
+            departing: dashmap::DashSet::new(),
+            admitting: dashmap::DashSet::new(),
+            stale_vehicle: Arc::default(),
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
@@ -52,7 +84,27 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
-        self.extract_data_and_save_player(player)
+        match self.save_player_snapshot(player, true) {
+            Ok(true) => self.finish_vehicle_save(player),
+            Ok(false) => Ok(()),
+            Err(error) => {
+                // The world retains the live vehicle. An earlier player save
+                // can still contain a copy, even if the player dismounted.
+                self.stale_vehicle.insert(player.gameprofile.id);
+                Err(error)
+            }
+        }
+    }
+
+    fn finish_vehicle_save(&self, player: &Player) -> Result<(), PlayerDataError> {
+        if !player.finish_vehicle_disconnect() {
+            // Another rider or inventory transaction won during the write.
+            // Leave the entire live tree in world storage and retire our copy
+            // before allowing another login for this UUID.
+            self.stale_vehicle.insert(player.gameprofile.id);
+            self.save_player_snapshot(player, true)?;
+        }
+        Ok(())
     }
 
     /// Performs periodic maintenance tasks.
@@ -75,9 +127,17 @@ impl ServerPlayerData {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    let Some(save) = self.storage.begin_save(player.gameprofile.id) else {
+                        continue;
+                    };
+                    // A player list snapshot can outlive a session. Check after
+                    // reserving the write so a later disconnect always wins.
+                    if player.is_disconnecting() {
+                        continue;
+                    }
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
+                    snapshots.push((player.clone(), save, nbt));
                 }
             }
 
@@ -85,12 +145,13 @@ impl ServerPlayerData {
                 return;
             }
 
-            let storage = self.storage.clone();
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
+            let stale = self.stale_vehicle.clone();
             server.runtime.spawn_blocking(move || {
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
+                for (player, save, nbt) in snapshots {
+                    let uuid = player.gameprofile.id;
+                    if let Err(e) = Self::write_snapshot(&player, save, nbt, &stale, false) {
                         error!("Failed to save player data for {uuid}: {e}");
                     }
                 }
@@ -144,6 +205,10 @@ impl ServerPlayerData {
                     // No data to load, continue with default data
                     return Ok(None);
                 }
+                let mut data = data;
+                if self.stale_vehicle.contains(uuid) {
+                    data.child_tags.remove("RootVehicle");
+                }
                 Ok(Some(data))
             }
             Err(e) => {
@@ -172,28 +237,210 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
+        self.save_player_snapshot(player, false).map(|_| ())
+    }
+
+    fn save_player_snapshot(
+        &self,
+        player: &Player,
+        leaving: bool,
+    ) -> Result<bool, PlayerDataError> {
         if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
-            return Ok(());
+            return Ok(false);
         }
 
-        let uuid = player.gameprofile.id;
+        let Some(save) = self.storage.begin_save(player.gameprofile.id) else {
+            return Ok(false);
+        };
+        if !leaving && player.is_disconnecting() {
+            return Ok(false);
+        }
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
 
-        self.storage.save_player_data(&uuid, nbt)?;
-        Ok(())
+        Self::write_snapshot(player, save, nbt, &self.stale_vehicle, leaving)
+    }
+
+    fn write_snapshot(
+        player: &Player,
+        save: pumpkin_world::data::player_data::PlayerSave,
+        nbt: NbtCompound,
+        stale: &dashmap::DashSet<uuid::Uuid>,
+        leaving: bool,
+    ) -> Result<bool, PlayerDataError> {
+        let tree = nbt
+            .get_compound("RootVehicle")
+            .and_then(|root| root.get_compound("Entity"))
+            .cloned()
+            .map(Arc::new);
+        let mut committed = false;
+        save.write_and_commit(nbt, || {
+            // A failed disconnect does not advance the disk generation. An
+            // older in-flight autosave can still commit, but cannot restore
+            // ownership after the departing session left the tree in-world.
+            stale.remove_if(&player.gameprofile.id, |_| {
+                leaving || !player.is_disconnecting()
+            });
+            player.record_saved_tree(tree);
+            committed = true;
+        })?;
+        Ok(committed)
     }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::data::player_server::ServerPlayerData;
+    use crate::{
+        data::player_server::ServerPlayerData,
+        entity::{Entity, EntityBase, NBTStorage, player::Player, vehicle::boat::BoatEntity},
+        world::vehicle_tests::{
+            CENTER, TestResult, activate_origin_chunk, bedrock_rider, java_rider, vehicle_world,
+        },
+    };
+    use pumpkin_data::entity::EntityType;
     use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_world::data::player_data::PlayerDataStorage;
+    use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+    use std::sync::Arc;
     use std::time::Duration;
     use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    fn mount_boat(owner: &Arc<Player>) -> Arc<BoatEntity> {
+        let world = owner.world();
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let hull = boat.get_entity();
+        assert!(hull.add_passenger_forced(boat.clone(), owner.clone()));
+        boat
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_vehicle_disconnect_keeps_delayed_autosave_out_of_login() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let id = owner.gameprofile.id;
+        let boat = mount_boat(&owner);
+        let hull = boat.get_entity();
+        disk.extract_data_and_save_player(&owner)?;
+        let saved = disk.load_data(&id)?.ok_or("missing mounted save")?;
+        assert!(saved.get_compound("RootVehicle").is_some());
+        let delayed = disk.storage.begin_save(id).ok_or("missing autosave")?;
+        let mut autosave = NbtCompound::new();
+        NBTStorage::write_nbt(owner.as_ref(), &mut autosave);
+
+        owner.remove().await;
+        let temp = disk.storage.get_player_data_path(&id).with_extension("tmp");
+        std::fs::create_dir(&temp)?;
+        assert!(matches!(
+            disk.handle_player_leave(&owner),
+            Err(PlayerDataError::Io(_))
+        ));
+        std::fs::remove_dir(temp)?;
+        assert!(!hull.is_removed());
+        let mut filtered_player = saved;
+        filtered_player.child_tags.remove("RootVehicle");
+        assert_eq!(disk.load_data(&id)?, Some(filtered_player));
+
+        assert!(ServerPlayerData::write_snapshot(
+            &owner,
+            delayed,
+            autosave,
+            &disk.stale_vehicle,
+            false,
+        )?);
+        let (_, mut latest) = disk.storage.load_player_data(&id)?;
+        assert!(latest.child_tags.remove("RootVehicle").is_some());
+        assert_eq!(disk.load_data(&id)?, Some(latest));
+
+        // A successful retry really retires the world copy.
+        disk.handle_player_leave(&owner)?;
+        assert!(hull.is_removed());
+        let login = disk.load_data(&id)?.ok_or("missing disconnect save")?;
+        assert_eq!(
+            login
+                .get_compound("RootVehicle")
+                .and_then(|root| root.get_uuid("Attach")),
+            Some(hull.entity_uuid)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_vehicle_correction_suppresses_the_tree_until_a_new_commit() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let (other, _watcher) = bedrock_rider(&server, &world, "Other").await?;
+        let id = owner.gameprofile.id;
+        let boat = mount_boat(&owner);
+        let hull = boat.get_entity();
+        let delayed = disk.storage.begin_save(id).ok_or("missing autosave")?;
+        let mut autosave = NbtCompound::new();
+        NBTStorage::write_nbt(owner.as_ref(), &mut autosave);
+        owner.remove().await;
+        assert!(disk.save_player_snapshot(&owner, true)?);
+        let saved = disk.load_data(&id)?.ok_or("missing disconnect save")?;
+        assert!(
+            saved
+                .get_compound("RootVehicle")
+                .and_then(|root| root.get_compound("Entity"))
+                .is_some()
+        );
+
+        // The boat now belongs to the world. Block only the corrective
+        // replacement so the old player file remains readable.
+        assert!(hull.add_passenger_forced(boat.clone(), other.clone()));
+        let temp = disk.storage.get_player_data_path(&id).with_extension("tmp");
+        std::fs::create_dir(&temp)?;
+        assert!(matches!(
+            disk.finish_vehicle_save(&owner),
+            Err(PlayerDataError::Io(_))
+        ));
+        std::fs::remove_dir(temp)?;
+        assert!(hull.has_passenger(other.entity_id()));
+        let mut corrected_player = saved.clone();
+        corrected_player.child_tags.remove("RootVehicle");
+        assert_eq!(disk.load_data(&id)?, Some(corrected_player.clone()));
+
+        // A superseded autosave returns success without committing. It must
+        // neither replace the file nor make its stale attachment eligible.
+        assert!(!ServerPlayerData::write_snapshot(
+            &owner,
+            delayed,
+            autosave,
+            &disk.stale_vehicle,
+            false,
+        )?);
+        assert_eq!(disk.storage.load_player_data(&id)?.1, saved);
+        assert_eq!(disk.load_data(&id)?, Some(corrected_player.clone()));
+
+        let next = disk.storage.begin_save(id).ok_or("missing new save")?;
+        let mut new_attachment = NbtCompound::new();
+        new_attachment.put_uuid("Attach", Uuid::new_v4());
+        let mut replacement_player = corrected_player;
+        replacement_player.put_compound("RootVehicle", new_attachment);
+        assert!(ServerPlayerData::write_snapshot(
+            &owner,
+            next,
+            replacement_player.clone(),
+            &disk.stale_vehicle,
+            true,
+        )?);
+        assert_eq!(disk.load_data(&id)?, Some(replacement_player));
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn player_data_storage_new() {

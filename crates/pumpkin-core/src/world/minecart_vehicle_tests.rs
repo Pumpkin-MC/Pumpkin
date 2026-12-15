@@ -2240,3 +2240,248 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn spawner_minecart_resets_then_counts_down_without_a_spawn_type() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (player, _peer) = java_rider(&server, &world, "Nearby")?;
+    player.get_entity().set_pos(CENTER.add_raw(3.0, 0.0, 0.0));
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::SPAWNER_MINECART,
+    )));
+    let mut tag = NbtCompound::new();
+    tag.put_short("Delay", -1);
+    tag.put_short("MinSpawnDelay", 7);
+    tag.put_short("MaxSpawnDelay", 7);
+    cart.read_custom_nbt(&tag);
+    world.spawn_entity(cart.clone());
+    cart.tick(cart.as_ref(), &server);
+    let mut saved = NbtCompound::new();
+    cart.write_custom_nbt(&mut saved);
+    assert_eq!(saved.get_numeric_int("Delay"), Some(6));
+
+    let entry = |name: &str, weight| {
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", name.to_owned());
+        let mut data = NbtCompound::new();
+        data.put_compound("entity", entity);
+        let mut rules = NbtCompound::new();
+        rules.put_int("block_light_limit", 15);
+        data.put_compound("custom_spawn_rules", rules);
+        let mut potential = NbtCompound::new();
+        potential.put_compound("data", data);
+        potential.put_int("weight", weight);
+        pumpkin_nbt::tag::NbtTag::Compound(potential)
+    };
+    tag.put_list(
+        "SpawnPotentials",
+        vec![entry("minecraft:cow", 0), entry("minecraft:pig", 3)],
+    );
+    cart.read_custom_nbt(&tag);
+    cart.tick(cart.as_ref(), &server);
+    let mut after = NbtCompound::new();
+    cart.write_custom_nbt(&mut after);
+    assert_eq!(
+        after.get_list("SpawnPotentials"),
+        tag.get_list("SpawnPotentials")
+    );
+    let chosen = after
+        .get_compound("SpawnData")
+        .ok_or("no weighted selection")?;
+    assert_eq!(
+        chosen
+            .get_compound("entity")
+            .and_then(|entity| entity.get_string("id")),
+        Some("minecraft:pig")
+    );
+    assert!(chosen.get_compound("custom_spawn_rules").is_some());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn experimental_hopper_minecart_consumes_only_at_the_first_successful_step() -> TestResult {
+    use pumpkin_data::item::Item;
+    use pumpkin_world::world_info::feature_flags::MINECART_IMPROVEMENTS;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    server.level_info.rcu(|current| {
+        let mut next = (**current).clone();
+        next.enabled_features.push(MINECART_IMPROVEMENTS.to_owned());
+        next.game_rules.max_minecart_speed = 80;
+        next
+    });
+    let chunk = ChunkData::empty_sync(0, 0);
+    let mut rail = RailLikeProperties::default(&Block::RAIL);
+    rail.shape = RailShape::EastWest;
+    for x in 7..=14 {
+        chunk.set_block_absolute_y(x, 63, 8, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(x, 64, 8, rail.to_state_id(&Block::RAIL));
+    }
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::HOPPER_MINECART,
+    )));
+    world.spawn_entity(cart.clone());
+    world.spawn_item_at(
+        Vector3::new(9.1, 65.0, 8.5),
+        ItemStack::new(1, &Item::APPLE),
+    );
+    world.spawn_item_at(
+        Vector3::new(11.25, 65.0, 8.5),
+        ItemStack::new(1, &Item::PAPER),
+    );
+    cart.get_entity()
+        .velocity
+        .store(Vector3::new(3.0, 0.0, 0.0));
+    cart.tick(cart.as_ref(), &server);
+    assert!(cart.get_entity().pos.load().x > 11.0);
+    let inventory = cart
+        .get_container_inventory()
+        .ok_or("Missing hopper inventory")?;
+    assert_eq!(inventory.get_stack(0).item, &Item::APPLE);
+    assert!(inventory.get_stack(1).is_empty());
+    cart.get_entity().velocity.store(Vector3::default());
+    cart.tick(cart.as_ref(), &server);
+    assert_eq!(inventory.get_stack(1).item, &Item::PAPER);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tnt_vehicle_fuse_keeps_the_igniting_player_as_damage_cause() -> TestResult {
+    check_fuse_credit(false).await
+}
+
+#[tokio::test]
+async fn tnt_vehicle_fuse_keeps_credit_after_the_igniter_disconnects() -> TestResult {
+    check_fuse_credit(true).await
+}
+
+async fn check_fuse_credit(disconnect: bool) -> TestResult {
+    use pumpkin_data::damage::DamageType;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Igniter")?;
+    player.get_entity().set_pos(CENTER.add_raw(12.0, 0.0, 0.0));
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::TNT_MINECART,
+    )));
+    let pig = PigEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(6.5, 0.0, 0.0),
+        &EntityType::PIG,
+    ));
+    world.spawn_entity(cart.clone());
+    world.spawn_entity(pig.clone());
+    assert!(cart.damage_with_context(
+        cart.as_ref(),
+        1.0,
+        DamageType::IN_FIRE,
+        None,
+        None,
+        Some(player.as_ref())
+    ));
+    let igniter = player.gameprofile.id;
+    if disconnect {
+        player.remove().await;
+        assert!(world.get_player_by_uuid(igniter).is_none());
+    }
+    drop(player);
+    for _ in 0..40 {
+        if cart.get_entity().is_removed() {
+            break;
+        }
+        cart.tick(cart.as_ref(), &server);
+    }
+    assert!(cart.get_entity().is_removed());
+    assert_eq!(
+        pig.get_living_entity()
+            .ok_or("Missing victim")?
+            .last_hurt_by_player
+            .load(),
+        Some(igniter)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn vehicle_vibrations_select_frequency_then_attenuate_power() -> TestResult {
+    use crate::block::entities::{BlockEntity, sculk_sensor::SculkSensorBlockEntity};
+    use crate::world::game_event::GameEventContext;
+    use pumpkin_data::block_properties::SculkSensorLikeProperties;
+
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    let sensor_pos = BlockPos::new(8, 64, 8);
+    let source = BlockPos::new(4, 64, 8).to_centered_f64();
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 64, 8, Block::SCULK_SENSOR.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let sensor = Arc::new(SculkSensorBlockEntity::new(sensor_pos));
+    world.add_block_entity(sensor.clone());
+    let advance = || {
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .world_age += 1;
+        sensor.tick(&world);
+    };
+    let frequency = || {
+        *sensor
+            .last_vibration_frequency
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+    let context = GameEventContext {
+        source_entity: None,
+    };
+    world.emit_game_event_at_block(
+        GameEvent::EntityPlace.name(),
+        source,
+        &context,
+        Some(&Block::WHITE_WOOL),
+    );
+    let mut tag = NbtCompound::new();
+    sensor.write_nbt(&mut tag);
+    assert!(
+        tag.get_compound("listener")
+            .and_then(|listener| listener.get_compound("selector"))
+            .is_some_and(|selector| selector.get("event").is_none())
+    );
+    for event in [GameEvent::Step, GameEvent::EntityPlace, GameEvent::Step] {
+        world.emit_game_event_at_block(event.name(), source, &context, Some(&Block::STONE));
+    }
+    for _ in 0..4 {
+        advance();
+        assert_eq!(frequency(), 0);
+    }
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(
+        (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+            .collect(),
+    );
+    advance();
+    assert_eq!(frequency(), 14);
+    let props = SculkSensorLikeProperties::from_state_id(world.get_block_state(&sensor_pos).id);
+    assert_eq!(props.power, 8);
+    world.level.shutdown().await;
+    Ok(())
+}

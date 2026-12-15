@@ -48,6 +48,12 @@ pub struct HappyGhastEntity {
 }
 
 impl HappyGhastEntity {
+    fn flight_speed(&self) -> f64 {
+        self.mob_entity
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::FLYING_SPEED)
+    }
+
     pub const BABY_SCALE: f32 = 0.2375;
     pub const WANDER_GROUND_DISTANCE: i32 = 16;
     pub const SMALL_RESTRICTION_RADIUS: i32 = 32;
@@ -414,6 +420,27 @@ impl Mob for HappyGhastEntity {
         if leashed.support_quad_leash() {
             self.leash_holder_time.store(5, Ordering::Relaxed);
         }
+    }
+
+    fn ridden_input(
+        &self,
+        controller: &crate::entity::player::Player,
+        flags: i8,
+    ) -> Option<Vector3<f64>> {
+        use pumpkin_protocol::java::server::play::SPlayerInput;
+        let mut input = crate::entity::mob::pitched_rider_direction(controller, flags);
+        if flags & SPlayerInput::JUMP != 0 {
+            input.y += 0.5;
+        }
+        Some(input * (f64::from(3.9f32) * self.flight_speed()))
+    }
+
+    fn ridden_speed(&self, _controller: &crate::entity::player::Player) -> f32 {
+        self.flight_speed() as f32
+    }
+
+    fn tick_ridden(&self, controller: &crate::entity::player::Player) {
+        self.get_entity().turn_toward_rider(controller, 0.08);
     }
 
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {

@@ -1809,6 +1809,27 @@ impl MobEntity {
     }
 }
 
+pub(crate) fn rider_direction(flags: i8) -> Vector3<f64> {
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    let axis = |positive, negative| {
+        f64::from(i8::from(flags & positive != 0) - i8::from(flags & negative != 0))
+    };
+    Vector3::new(
+        axis(SPlayerInput::LEFT, SPlayerInput::RIGHT),
+        0.0,
+        axis(SPlayerInput::FORWARD, SPlayerInput::BACKWARD),
+    )
+}
+
+pub(crate) fn pitched_rider_direction(controller: &Player, flags: i8) -> Vector3<f64> {
+    let mut input = rider_direction(flags);
+    let pitch = controller.get_entity().pitch.load().to_radians();
+    let forward = if input.z < 0.0 { -0.5 } else { input.z };
+    input.z = forward * f64::from(pitch.cos());
+    input.y = -forward * f64::from(pitch.sin());
+    input
+}
+
 pub trait Mob: EntityBase + Send + Sync {
     /// Species-specific restrictions in addition to the common riding checks.
     /// Vehicle contact can recheck this under the scoreboard and riding locks.
@@ -2132,6 +2153,9 @@ pub trait Mob: EntityBase + Send + Sync {
         let mut meta = MobMetadata::new();
         if is_saddled {
             meta = meta.saddled(true);
+            if self.get_entity().uses_horse_jump() {
+                meta = meta.horse_controls();
+            }
         }
         if is_no_ai {
             meta = meta.no_ai(true);
@@ -2441,6 +2465,39 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_ai_step(&self) {}
+
+    /// LivingEntity.travelRidden runs this even when the Java controller
+    /// supplies movement and the server skips travel.
+    fn tick_ridden(&self, controller: &Player) {
+        if self.as_abstract_horse().is_some() {
+            self.get_entity().follow_rider_rotation(controller);
+        }
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        self.get_mob_entity()
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED)
+            as f32
+    }
+
+    /// Input for server-simulated mounts. Java drivers supply movement separately.
+    fn ridden_input(&self, _controller: &Player, flags: i8) -> Option<Vector3<f64>> {
+        self.horse_ridden_input(flags)
+    }
+
+    fn horse_ridden_input(&self, flags: i8) -> Option<Vector3<f64>> {
+        let horse = self.as_abstract_horse()?;
+        if self.get_entity().on_ground.load(Ordering::Relaxed) && horse.is_standing() {
+            return Some(Vector3::default());
+        }
+        let mut input = rider_direction(flags);
+        input.x *= 0.5;
+        if input.z < 0.0 {
+            input.z *= 0.25;
+        }
+        Some(input)
+    }
 
     fn ticks_navigation(&self) -> bool {
         true

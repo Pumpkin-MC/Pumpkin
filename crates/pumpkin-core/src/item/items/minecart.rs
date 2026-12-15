@@ -133,12 +133,13 @@ impl MinecartItem {
     }
 
     fn emit_placement(player: &Player, world: &World, location: BlockPos) {
-        world.emit_game_event_with_context(
+        world.emit_game_event_at_block(
             GameEvent::EntityPlace.name(),
             location.to_centered_f64(),
             &GameEventContext {
                 source_entity: Some(player),
             },
+            Some(world.get_block(&location.down())),
         );
     }
 }

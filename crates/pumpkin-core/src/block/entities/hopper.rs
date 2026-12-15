@@ -370,14 +370,30 @@ impl HopperBlockEntity {
         into: &dyn Inventory,
         source: &dyn Inventory,
     ) -> Result<bool, ItemStack> {
+        Self::try_take_from_source_if(into, source, || true)
+    }
+
+    /// A source can reject fuel without ever reading destination slots.
+    /// Check readiness after source permission and again after the debit, which
+    /// may invoke listeners and invalidate the destination.
+    pub(crate) fn try_take_from_source_if(
+        into: &dyn Inventory,
+        source: &dyn Inventory,
+        ready: impl Fn() -> bool,
+    ) -> Result<bool, ItemStack> {
         let direction = BlockDirection::Down;
         for n in 0..Self::slot_count(source, direction) {
             let slot = Self::slot_at(source, direction, n);
             let item = source.get_stack(slot);
-            if !item.is_empty()
-                && Self::can_take_item_from_container(into, source, &item, slot, direction)
-                && Self::transfer_one(source, slot, &item, into)?
+            if item.is_empty()
+                || !Self::can_take_item_from_container(into, source, &item, slot, direction)
             {
+                continue;
+            }
+            if !ready() {
+                return Ok(false);
+            }
+            if Self::transfer_one(source, slot, &item, into, &ready)? {
                 return Ok(true);
             }
         }
@@ -390,11 +406,12 @@ impl HopperBlockEntity {
         slot: usize,
         approved: &ItemStack,
         into: &dyn Inventory,
+        ready: impl Fn() -> bool,
     ) -> Result<bool, ItemStack> {
         let Some(one_item) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
-        if Self::add_one_item(source, into, &one_item) {
+        if ready() && Self::add_one_item(source, into, &one_item) {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
@@ -474,7 +491,7 @@ impl HopperBlockEntity {
                 ) {
                     continue;
                 }
-                match Self::transfer_one(container.as_ref(), i, &item, self) {
+                match Self::transfer_one(container.as_ref(), i, &item, self, || true) {
                     Ok(true) => return true,
                     Ok(false) => {}
                     Err(leftover) => {
@@ -856,6 +873,17 @@ mod tests {
         let hopper = HopperBlockEntity::new(BlockPos::new(0, 0, 0));
         hopper.set_stack(0, stack);
         hopper
+    }
+
+    #[test]
+    fn hopper_cart_destination_lost_after_debit_restores_the_source() {
+        let source = hopper_holding(diamond());
+        let target = hopper_holding(ItemStack::EMPTY.clone());
+        let result =
+            HopperBlockEntity::try_take_from_source_if(&target, &source, || !source.is_empty());
+        assert!(matches!(result, Ok(false)));
+        assert_eq!(source.get_stack(0).item_count, 1);
+        assert!(target.is_empty());
     }
 
     #[test]

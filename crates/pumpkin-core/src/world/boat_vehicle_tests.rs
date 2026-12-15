@@ -418,7 +418,7 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
         ])
     };
 
-    let input = |tick, direction| boat_prediction_input(&boat, tick, direction);
+    let input = |tick, direction| vehicle_prediction_input(boat.as_ref(), tick, direction);
     client.handle_player_auth_input(&driver, input(1, Some(InputData::Up)), &server);
     assert_eq!(hull.pos.load(), start);
     boat.tick(boat.as_ref(), &server);
@@ -867,8 +867,8 @@ fn read_boat_prediction_correction(
     Ok(turn)
 }
 
-fn boat_prediction_input(
-    boat: &BoatEntity,
+fn vehicle_prediction_input(
+    vehicle: &dyn EntityBase,
     tick: u64,
     direction: Option<InputData>,
 ) -> SPlayerAuthInput {
@@ -882,7 +882,7 @@ fn boat_prediction_input(
     SPlayerAuthInput {
         pitch: 0.0,
         yaw: -35.0,
-        position: boat.bedrock_pos().to_f32_lossy(),
+        position: vehicle.bedrock_pos().to_f32_lossy(),
         move_vec: Vector2::default(),
         head_yaw: -35.0,
         input_data,
@@ -897,7 +897,7 @@ fn boat_prediction_input(
         item_interaction: None,
         item_stack_request: None,
         vehicle_rotation: Some(Vector2::new(0.0, 180.0)),
-        vehicle_unique_id: Some(VarLong(i64::from(boat.get_entity().entity_id))),
+        vehicle_unique_id: Some(VarLong(i64::from(vehicle.get_entity().entity_id))),
         analog_move: Vector2::default(),
         camera_orientation: Vector3::default(),
         raw_move: Vector2::default(),
@@ -916,7 +916,7 @@ async fn bedrock_boat_prediction_uses_committed_turn_after_move_callbacks() -> T
     let boat = mount_bedrock_boat(&world, &driver);
     let hull = boat.get_entity();
     let start = hull.pos.load();
-    let input = |tick, direction| boat_prediction_input(&boat, tick, direction);
+    let input = |tick, direction| vehicle_prediction_input(boat.as_ref(), tick, direction);
     client.handle_player_auth_input(&driver, input(1, Some(InputData::Up)), &server);
     assert_eq!(hull.pos.load(), start);
     boat.tick(boat.as_ref(), &server);
@@ -3726,12 +3726,70 @@ async fn world_transfer_with_the_cart_yields_to_a_newer_teleport() -> TestResult
     transfer_with_cart(false, true).await
 }
 
+fn observe_cart_arrival(server: &Server) -> Arc<tokio::sync::Notify> {
+    use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
+
+    struct Arrival(Arc<tokio::sync::Notify>);
+    impl EventRwHandler<PlayerChangedWorldEvent> for Arrival {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerChangedWorldEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { self.0.notify_one() })
+        }
+    }
+    let arrival = Arc::new(tokio::sync::Notify::new());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerChangedWorldEvent, _>(
+            Arc::new(Arrival(arrival.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    arrival
+}
+
+async fn wait_for_cart_arrival(
+    arrival: &tokio::sync::Notify,
+    java_peer: Option<&mut tokio::io::DuplexStream>,
+    player: &crate::entity::player::Player,
+) -> TestResult {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        if let Some(peer) = java_peer {
+            let mut sink = tokio::io::sink();
+            tokio::select! {
+                () = arrival.notified() => {}
+                result = tokio::io::copy(peer, &mut sink) => panic!("Java transport closed during transfer: {result:?}"),
+            }
+        } else {
+            arrival.notified().await;
+        }
+    })
+    .await?;
+    if let Some(client) = player.client.java() {
+        client.clear_player();
+        assert_eq!(
+            player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent_chunks_count(),
+            1
+        );
+    }
+    Ok(())
+}
+
 async fn transfer_with_cart(bedrock: bool, superseded: bool) -> TestResult {
     use pumpkin_data::dimension::Dimension;
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
-    let _java_peer;
+    // A transfer test should never wait for terrain generation. Bind the
+    // Java client so the real center-chunk delivery runs before remounting.
+    activate_origin_chunk(&nether);
+    let mut java_peer = None;
     let mut bedrock_peer = None;
     let player = if bedrock {
         let (rider, peer) = bedrock_rider(&server, &world, "Rider").await?;
@@ -3739,7 +3797,12 @@ async fn transfer_with_cart(bedrock: bool, superseded: bool) -> TestResult {
         rider
     } else {
         let (rider, peer) = java_rider(&server, &world, "Rider")?;
-        _java_peer = peer;
+        rider
+            .client
+            .java()
+            .ok_or("Missing Java client")?
+            .set_player(rider.clone());
+        java_peer = Some(peer);
         rider
     };
     let original = Entity::new(world.clone(), CENTER, &EntityType::MINECART);
@@ -3756,15 +3819,12 @@ async fn transfer_with_cart(bedrock: bool, superseded: bool) -> TestResult {
         .register_blocking::<GenericGameEvent, _>(observer.clone(), EventPriority::Normal, None);
     let advancement = pumpkin_data::advancement::Advancement::HUSBANDRY_RIDE_A_BOAT_WITH_A_GOAT;
     listen_for_saved_riding_criterion(&player, advancement);
+    let arrival = observe_cart_arrival(&server);
     let transferred = carrier
         .teleport_and_return(destination, None, None, &nether)
         .ok_or("Missing destination cart")?;
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while nether.pending_mounts.is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    wait_for_cart_arrival(&arrival, java_peer.as_mut(), &player).await?;
+    assert_eq!(nether.pending_mounts.len(), 1, "arrival lost its mount");
     let replacement = destination.add_raw(8.0, 0.0, 0.0);
     if superseded {
         player.request_teleport(replacement, 0.0, 0.0);
@@ -3824,6 +3884,7 @@ async fn java_world_transfer_detaches_the_restored_minecart() -> TestResult {
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
+    activate_origin_chunk(&nether);
     let (player, _peer) = java_rider(&server, &world, "Rider")?;
     let rider = player.get_entity();
     let original = Entity::new(world.clone(), CENTER, &EntityType::MINECART);
@@ -9194,7 +9255,7 @@ async fn bedrock_boat_remount_keeps_new_driver_input() -> TestResult {
     assert_mounted(hull, driver.get_entity());
     client.handle_player_auth_input(
         &driver,
-        boat_prediction_input(&boat, 2, Some(InputData::Up)),
+        vehicle_prediction_input(boat.as_ref(), 2, Some(InputData::Up)),
         &server,
     );
 
@@ -9307,6 +9368,69 @@ async fn delayed_vehicle_transfer_yields_to_a_source_world_teleport() -> TestRes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn world_transfer_reserves_the_session_before_plugin_callbacks() -> TestResult {
+    use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
+    use pumpkin_data::dimension::Dimension;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct PauseChange {
+        entered: Notify,
+        resume: Notify,
+    }
+    impl EventRwHandler<PlayerChangeWorldEvent> for PauseChange {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerChangeWorldEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.resume.notified().await;
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let nether = server.create_world("nether".to_owned(), Dimension::THE_NETHER);
+    let (player, _packets) = bedrock_rider(&server, &world, "Rider").await?;
+    let pause = Arc::new(PauseChange::default());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerChangeWorldEvent, _>(pause.clone(), EventPriority::Normal, None);
+    let id = player.gameprofile.id;
+    // Keep a competing login alive until the transfer has finished. Claiming
+    // the UUID after the event used to abandon the approved change here.
+    let transfer = player.teleport_world(nether.clone(), CENTER, None, None);
+    let login = async {
+        pause.entered.notified().await;
+        let claim = server.player_data_storage.begin_login(id);
+        pause.resume.notify_one();
+        claim
+    };
+    let ((), competing) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(transfer, login)
+    })
+    .await?;
+    assert!(Arc::ptr_eq(&player.world(), &nether));
+    assert!(world.get_player_by_uuid(id).is_none());
+    assert!(
+        nether
+            .get_player_by_uuid(id)
+            .is_some_and(|registered| Arc::ptr_eq(&registered, &player))
+    );
+    assert!(competing.is_none());
+    assert!(server.player_data_storage.begin_login(id).is_some());
+    let client = player.client.bedrock().ok_or("Missing Bedrock client")?;
+    client.clear_player();
+    client.close().await;
+    nether.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_world_transfer_preserves_pairing_during_the_event() -> TestResult {
     use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
     use pumpkin_data::dimension::Dimension;
@@ -9348,11 +9472,23 @@ async fn cancelled_world_transfer_preserves_pairing_during_the_event() -> TestRe
             EventPriority::Normal,
             None,
         );
+    let id = player.gameprofile.id;
+    let login = server
+        .player_data_storage
+        .begin_login(id)
+        .ok_or("Missing competing login")?;
+    player
+        .teleport_world(nether.clone(), CENTER, None, None)
+        .await;
+    // An unavailable transfer must not invoke the listener and restore the ride.
+    assert!(!player.get_entity().has_vehicle());
+    drop(login);
     player
         .teleport_world(nether.clone(), CENTER, None, None)
         .await;
     assert!(Arc::ptr_eq(&player.world(), &world));
     assert_mounted(cart.get_entity(), player.get_entity());
+    assert!(server.player_data_storage.begin_login(id).is_some());
     nether.level.shutdown().await;
     world.level.shutdown().await;
     Ok(())
@@ -9856,5 +9992,1247 @@ async fn saved_vehicle_belongs_to_the_only_player_in_the_tree() -> TestResult {
         assert_eq!(attachment(&last), immediate);
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn java_vehicle_interaction_uses_live_reach_and_target_block() -> TestResult {
+    use crate::entity::attributes::{Modifier, ModifierOperation};
+    use pumpkin_data::attributes::Attributes;
+    use pumpkin_util::GameMode;
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (player, _peer) = java_rider(&server, &world, "Rider")?;
+    player.get_entity().set_pos(CENTER);
+    let eye = player.eye_position();
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        eye,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let hull = boat.get_entity();
+    let half_width = eye.x - hull.bounding_box.load().min.x;
+    let place = |distance| hull.set_pos(eye.add_raw(distance + half_width, 0.0, 0.0));
+    player
+        .living_entity
+        .update_attribute(&Attributes::ENTITY_INTERACTION_RANGE, |instance| {
+            instance.base_value = 2.5;
+            instance.add_or_replace_modifier(Modifier {
+                id: "test:reach".to_owned(),
+                amount: 0.5,
+                operation: ModifierOperation::MultiplyTotal,
+            });
+        });
+    place(6.75);
+    assert!(!player.can_use_entity(boat.as_ref()));
+    place(6.74);
+    assert!(player.can_use_entity(boat.as_ref()));
+    assert!(!player.can_interact_with_entity(boat.as_ref(), 1.0));
+    assert!(player.set_gamemode(GameMode::Creative));
+    place(9.75);
+    assert!(!player.can_use_entity(boat.as_ref()));
+    place(9.74);
+    assert!(player.can_use_entity(boat.as_ref()));
+    world
+        .worldborder
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_diameter(&world, 3.0, None);
+    hull.set_pos(Vector3::new(-1.2, eye.y, 0.5));
+    assert!(!hull.mount_vehicle_by_interaction(&player, || true));
+    hull.set_pos(Vector3::new(1.8, eye.y, 0.5));
+    assert!(hull.mount_vehicle_by_interaction(&player, || true));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn passenger_look_moves_the_chunk_view_with_the_second_seat() -> TestResult {
+    use crate::entity::player::{ClientMove, ClientMoveOutcome};
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (driver, _driver_peer) = java_rider(&server, &world, "Driver")?;
+    let (java, _peer) = java_rider(&server, &world, "Java")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "Bedrock").await?;
+    let boat = mounted_java_boat(&world, &driver, CENTER);
+    for rider in [&java, &bedrock] {
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), rider.clone());
+        assert_mounted(boat.get_entity(), rider.get_entity());
+        boat.get_entity().set_pos(Vector3::new(35.5, CENTER.y, 4.5));
+        crate::entity::position_rider(boat.as_ref(), rider.as_ref());
+        let seat = rider.get_entity().pos.load();
+        let movement = ClientMove {
+            position: Some(CENTER),
+            yaw: Some(33.0),
+            pitch: None,
+            head_yaw: None,
+            on_ground: false,
+            horizontal_collision: false,
+        };
+        assert_eq!(
+            rider.apply_client_move(&server, movement),
+            ClientMoveOutcome::Applied
+        );
+        assert_eq!(rider.get_entity().pos.load(), seat);
+        assert_eq!(rider.watched_section.load().center, Vector2::new(2, 0));
+        boat.get_entity()
+            .remove_passenger_on_disconnect(rider.entity_id());
+    }
+    if let Some(client) = bedrock.client.bedrock() {
+        client.clear_player();
+        client.close().await;
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_boat_paddles_sound_on_both_threshold_endpoints() -> TestResult {
+    #[derive(Default)]
+    struct Strokes(Mutex<Vec<i32>>);
+    impl EventRwHandler<PacketSentEvent> for Strokes {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                let mut payload = event.payload.as_ref();
+                if event.packet_id == CSoundEffect::to_id(CURRENT_MC_VERSION)
+                    && payload
+                        .get_var_int()
+                        .is_ok_and(|id| id.0 == Sound::EntityBoatPaddleWater as i32 + 1)
+                    && payload.get_var_int().is_ok()
+                    && let Ok(x) = payload.get_i32_be()
+                {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(x);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 64, 8, Block::WATER.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, _peer) = java_rider(&server, &world, "Rider")?;
+    let client = player.client.java().ok_or("Missing Java client")?;
+    client.set_player(player.clone());
+    let boat = mounted_java_boat(&world, &player, CENTER);
+    boat.get_entity().set_rotation(0.0, 0.0);
+    let strokes = Arc::new(Strokes::default());
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(strokes.clone(), EventPriority::Normal, None);
+    boat.set_paddles(true, true);
+    for count in [0, 2, 4, 4] {
+        boat.tick(boat.as_ref(), &server);
+        java_writer_fence(client).await?;
+        assert_eq!(
+            strokes
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            count
+        );
+    }
+    let center = (CENTER.x * 8.0) as i32;
+    assert_eq!(
+        *strokes.0.lock().unwrap_or_else(PoisonError::into_inner),
+        [center + 8, center - 8, center + 8, center - 8]
+    );
+    client.clear_player();
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispensed_vehicle_rechecks_the_destination_before_debit() -> TestResult {
+    use crate::{
+        block::{
+            BlockBehaviour, OnScheduledTickArgs, blocks::redstone::dispenser::DispenserBlock,
+            entities::dispenser::DispenserBlockEntity,
+        },
+        plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+    };
+    use pumpkin_data::{
+        block_properties::{DispenserLikeProperties, Facing},
+        item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::inventory::Inventory;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct ReplaceTarget(Arc<ChunkData>, AtomicBool);
+    impl EventRwHandler<EntitySpawnEvent> for ReplaceTarget {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0
+                    .set_block_absolute_y(8, 65, 8, Block::STONE.default_state.id);
+                self.1.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = boat_placement_platform(&world);
+    let position = BlockPos::new(8, 65, 9);
+    let mut props = DispenserLikeProperties::default(&Block::DISPENSER);
+    props.facing = Facing::North;
+    chunk.set_block_absolute_y(8, 65, 9, props.to_state_id(&Block::DISPENSER));
+    let dispenser = Arc::new(DispenserBlockEntity::new(position));
+    world.add_block_entity(dispenser.clone());
+    let listener = Arc::new(ReplaceTarget(chunk.clone(), AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(listener.clone(), EventPriority::Normal, None);
+    for (item, target) in [
+        (&Item::OAK_BOAT, &Block::WATER),
+        (&Item::MINECART, &Block::RAIL),
+    ] {
+        chunk.set_block_absolute_y(8, 65, 8, target.default_state.id);
+        let stack = ItemStack::new(1, item);
+        let uid = stack.uid;
+        dispenser.set_stack(0, stack);
+        DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::DISPENSER,
+            position: &position,
+        });
+        assert!(listener.1.swap(false, Ordering::Relaxed));
+        assert_eq!(dispenser.get_stack(0).uid, uid);
+        assert_eq!(dispenser.get_stack(0).item_count, 1);
+        assert!(world.entities.load().is_empty());
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn embedded_vehicle_restores_only_the_saved_graph() -> TestResult {
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    for duplicate in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        activate_origin_chunk(&world);
+        let (rider, _peer) = java_rider(&server, &world, "Rider")?;
+        let boat = Entity::new(world.clone(), CENTER, &EntityType::OAK_BOAT);
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        let mut root = NbtCompound::new();
+        boat.write_nbt(&mut root);
+        let mut child = NbtCompound::new();
+        pig.write_nbt(&mut child);
+        root.put_list("Passengers", vec![NbtTag::Compound(child)]);
+        let mut vehicle = NbtCompound::new();
+        vehicle.put_uuid("Attach", pig.get_entity().entity_uuid);
+        vehicle.put_compound("Entity", root);
+        let mut record = NbtCompound::new();
+        record.put_compound("RootVehicle", vehicle);
+        rider.read_custom_nbt(&record);
+        if duplicate {
+            world.spawn_entity(pig.clone());
+            let existing: Arc<dyn EntityBase> = pig.clone();
+            rider.try_restore_vehicle(&existing);
+            assert!(!rider.get_entity().has_vehicle());
+        }
+        rider.restore_embedded_vehicle();
+        rider.restore_embedded_vehicle();
+        if duplicate {
+            assert!(!rider.get_entity().has_vehicle());
+            assert_eq!(world.entities.load().len(), 1);
+            assert!(!pig.get_entity().is_removed());
+            assert!(!pig.get_entity().has_vehicle());
+        } else {
+            assert_eq!(world.entities.load().len(), 2);
+            let carrier = rider
+                .get_entity()
+                .get_vehicle()
+                .ok_or("missing saved pig")?;
+            assert_eq!(
+                carrier.get_entity().entity_uuid,
+                pig.get_entity().entity_uuid
+            );
+            let root = rider
+                .get_entity()
+                .get_root_vehicle()
+                .ok_or("missing saved boat")?;
+            assert_eq!(root.get_entity().entity_uuid, boat.entity_uuid);
+        }
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_vehicle_busy_chest_and_retired_inventory_handle() -> TestResult {
+    use crate::data::player_server::ServerPlayerData;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+    let id = owner.gameprofile.id;
+    let disk = ServerPlayerData::new(
+        directory.path().join("players"),
+        std::time::Duration::from_secs(60),
+        true,
+    );
+    let login = disk.begin_login(id).ok_or("missing login reservation")?;
+    assert!(disk.begin_login(id).is_none());
+    drop(login);
+    assert!(disk.begin_login(id).is_some());
+    let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger_forced(boat.clone(), owner.clone())
+    );
+    let inventory = boat.get_container_inventory().ok_or("missing chest")?;
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let tree = crate::entity::PassengerTree::capture(boat.clone());
+    assert!(inventory.update_stack(0, &mut |_| {
+        disk.extract_data_and_save_player(&owner).expect("save");
+        assert!(!tree.saved_by_player());
+        true
+    }));
+    let busy = disk.load_data(&id)?.ok_or("missing busy save")?;
+    assert!(
+        busy.get_compound("RootVehicle")
+            .is_some_and(|root| root.get_compound("Entity").is_none())
+    );
+    owner.remove().await;
+    disk.handle_player_leave(&owner)?;
+    // A transaction with an existing handle must keep the original chest.
+    assert!(!boat.get_entity().is_removed());
+    let diamond = inventory.remove_stack(0);
+    assert_eq!(diamond.item, &Item::DIAMOND);
+    inventory.set_stack(0, diamond);
+    assert!(
+        disk.load_data(&id)?
+            .ok_or("missing shared save")?
+            .get_compound("RootVehicle")
+            .is_none()
+    );
+    drop(inventory);
+    let (next, _next_peer) = java_rider(&server, &world, "Next")?;
+    assert!(
+        boat.get_entity()
+            .add_passenger_forced(boat.clone(), next.clone())
+    );
+    let next_id = next.gameprofile.id;
+    next.remove().await;
+    disk.handle_player_leave(&next)?;
+    assert!(boat.get_entity().is_removed());
+    assert!(boat.get_container_inventory().is_none());
+    assert!(
+        disk.load_data(&id)?
+            .ok_or("missing owner")?
+            .get_compound("RootVehicle")
+            .is_none()
+    );
+    let saved = disk.load_data(&next_id)?.ok_or("missing player")?;
+    let cargo = saved
+        .get_compound("RootVehicle")
+        .and_then(|root| root.get_compound("Entity"))
+        .and_then(|entity| entity.get_list("Items"))
+        .ok_or("missing cargo")?;
+    assert_eq!(cargo.len(), 1);
+    assert_eq!(
+        cargo[0]
+            .extract_compound()
+            .and_then(|item| item.get_string("id")),
+        Some("minecraft:diamond")
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_vehicle_handoff_keeps_new_riders_and_chest_changes_in_the_world() -> TestResult {
+    use crate::data::player_server::ServerPlayerData;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    for board in [true, false] {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        activate_origin_chunk(&world);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let (other, _watcher) = bedrock_rider(&server, &world, "Other").await?;
+        let disk = ServerPlayerData::new(
+            directory.path().join("players"),
+            std::time::Duration::from_secs(60),
+            true,
+        );
+        let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger_forced(boat.clone(), owner.clone())
+        );
+        let id = owner.gameprofile.id;
+        let departure = disk.begin_departure(id).ok_or("already departing")?;
+        owner.remove().await;
+        assert!(disk.is_departing(id));
+        assert!(disk.begin_departure(id).is_none());
+        // A stale save-all snapshot must not publish the departed session.
+        disk.extract_data_and_save_player(&owner)?;
+        assert!(disk.load_data(&id)?.is_none());
+        // The player has frozen the old tree. Change only one invariant
+        // before the writer tries to retire that tree.
+        if board {
+            assert!(
+                boat.get_entity()
+                    .add_passenger_forced(boat.clone(), other.clone())
+            );
+        } else {
+            boat.get_container_inventory()
+                .ok_or("missing chest")?
+                .set_stack(0, ItemStack::new(1, &Item::STICK));
+        }
+        disk.handle_player_leave(&owner)?;
+        drop(departure);
+        assert!(!disk.is_departing(id));
+        assert!(!boat.get_entity().is_removed());
+        assert_eq!(other.get_entity().has_vehicle(), board);
+        if !board {
+            let inventory = boat
+                .get_container_inventory()
+                .ok_or("retired changed chest")?;
+            assert_eq!(inventory.get_stack(0).item.id, Item::STICK.id);
+        }
+        let saved = disk.load_data(&id)?.ok_or("missing player")?;
+        assert!(saved.get_compound("RootVehicle").is_none());
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_vehicle_handoff_keeps_replacement_passenger_with_same_uuid() -> TestResult {
+    use crate::data::player_server::ServerPlayerData;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+    let disk = ServerPlayerData::new(
+        directory.path().join("players"),
+        std::time::Duration::from_secs(60),
+        true,
+    );
+    let root: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(root.clone()));
+    let id = uuid::Uuid::new_v4();
+    let mount_chest = || {
+        let chest = Arc::new(BoatEntity::new(Entity::from_uuid(
+            id,
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_CHEST_BOAT,
+        )));
+        assert!(world.spawn_entity(chest.clone()));
+        assert!(
+            root.get_entity()
+                .add_passenger_forced(root.clone(), chest.clone())
+        );
+        chest
+    };
+    let original = mount_chest();
+    assert!(
+        root.get_entity()
+            .add_passenger_forced(root.clone(), owner.clone())
+    );
+    owner.remove().await;
+    // The old instance and its empty inventory still match the frozen NBT.
+    // The current passenger has the same UUID but owns new cargo.
+    world.unload_player_vehicle(original.as_ref());
+    let replacement = mount_chest();
+    replacement
+        .get_container_inventory()
+        .ok_or("missing replacement chest")?
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+    disk.handle_player_leave(&owner)?;
+    assert!(!root.get_entity().is_removed());
+    assert!(!replacement.get_entity().is_removed());
+    assert_mounted(root.get_entity(), replacement.get_entity());
+    assert_eq!(
+        replacement
+            .get_container_inventory()
+            .ok_or("retired replacement chest")?
+            .get_stack(0)
+            .item
+            .id,
+        Item::DIAMOND.id
+    );
+    assert!(
+        disk.load_data(&owner.gameprofile.id)?
+            .ok_or("missing player")?
+            .get_compound("RootVehicle")
+            .is_none()
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_vehicle_rejected_group_preserves_live_removal_flags() -> TestResult {
+    use crate::entity::RemovalReason;
+
+    let directory = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let root: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(root.clone()));
+    let child = super::vehicle_tests::mount_pig(&world, &root);
+    let entity = child.get_entity();
+    let impostor: Arc<dyn EntityBase> = PigEntity::new(Entity::from_uuid_with_id(
+        entity.entity_id,
+        entity.entity_uuid,
+        world.clone(),
+        CENTER,
+        &EntityType::PIG,
+    ));
+    assert!(!world.claim_vehicle_removal(&[root.clone(), impostor.clone()]));
+    assert!(!root.get_entity().is_removed());
+    assert!(!impostor.get_entity().is_removed());
+    assert!(world.claim_removal(child.as_ref(), RemovalReason::Discarded));
+    assert!(!world.claim_vehicle_removal(&[root.clone(), child.clone()]));
+    assert!(!root.get_entity().is_removed());
+    assert!(entity.removal_reason.load() == Some(RemovalReason::Discarded));
+    world.finish_removal(child.as_ref(), RemovalReason::Discarded);
+    assert!(!root.get_entity().has_passengers());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_vehicle_tree_moves_to_player_storage_only_after_commit() -> TestResult {
+    use crate::data::player_server::ServerPlayerData;
+    use std::time::Duration;
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (player, _peer) = java_rider(&server, &world, "Owner")?;
+    let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let pig = super::vehicle_tests::mount_pig(&world, &boat);
+    assert!(
+        pig.get_entity()
+            .add_passenger_forced(pig.clone(), player.clone())
+    );
+    let disk = ServerPlayerData::new(
+        directory.path().join("players"),
+        Duration::from_secs(60),
+        true,
+    );
+    let tree = crate::entity::PassengerTree::capture(boat.clone());
+    assert!(!tree.saved_by_player());
+    disk.extract_data_and_save_player(&player)?;
+    assert!(tree.saved_by_player());
+    let (other, _other_peer) = java_rider(&server, &world, "Other")?;
+    assert!(
+        boat.get_entity()
+            .add_passenger_forced(boat.clone(), other.clone())
+    );
+    assert!(!tree.saved_by_player());
+    other.remove().await;
+    player.remove().await;
+    assert!(!boat.get_entity().is_removed());
+    disk.handle_player_leave(&player)?;
+    assert!(boat.get_entity().is_removed());
+    assert!(pig.get_entity().is_removed());
+    let saved = disk
+        .load_data(&player.gameprofile.id)?
+        .ok_or("missing player")?;
+    let vehicle = saved.get_compound("RootVehicle").ok_or("missing root")?;
+    assert_eq!(
+        vehicle.get_uuid("Attach"),
+        Some(pig.get_entity().entity_uuid)
+    );
+    assert!(tree.matches(vehicle.get_compound("Entity").ok_or("missing graph")?));
+    let (rejoined, _peer) = java_rider(&server, &world, "Owner")?;
+    rejoined.read_custom_nbt(&saved);
+    rejoined.record_loaded_vehicle();
+    rejoined.restore_embedded_vehicle();
+    let restored = rejoined
+        .get_entity()
+        .get_root_vehicle()
+        .ok_or("lost root")?;
+    assert!(crate::entity::PassengerTree::capture(restored.clone()).saved_by_player());
+    assert_eq!(world.entities.load().len(), 2);
+    assert_eq!(
+        rejoined
+            .get_entity()
+            .get_root_vehicle()
+            .ok_or("lost boat")?
+            .get_entity()
+            .entity_uuid,
+        boat.get_entity().entity_uuid
+    );
+    rejoined.remove().await;
+    let disabled = ServerPlayerData::new(
+        directory.path().join("disabled"),
+        Duration::from_secs(60),
+        false,
+    );
+    disabled.handle_player_leave(&rejoined)?;
+    assert!(!restored.get_entity().is_removed());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_ridden_camel_waits_for_the_standing_transition() -> TestResult {
+    use crate::entity::{mob::Mob, passive::camel::CamelEntity};
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let camel = CamelEntity::new(Entity::new(world.clone(), CENTER, &EntityType::CAMEL));
+    camel.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity(camel.clone());
+    let mount = camel.get_entity();
+    mount.add_passenger_silently(camel.clone(), driver.clone());
+    world.level_time.lock().unwrap().world_age = 100;
+    camel.sit_down();
+    world.level_time.lock().unwrap().world_age = 200;
+    client.handle_player_auth_input(
+        &driver,
+        vehicle_prediction_input(camel.as_ref(), 1, Some(InputData::Up)),
+        &server,
+    );
+    assert_eq!(
+        camel.ridden_input(&driver, SPlayerInput::FORWARD),
+        Some(Vector3::default())
+    );
+    camel.tick(camel.as_ref(), &server);
+    assert!(!camel.is_camel_sitting() && camel.is_in_pose_transition());
+    assert_eq!(mount.pos.load().z, CENTER.z);
+    assert_eq!(
+        camel.ridden_input(&driver, SPlayerInput::FORWARD),
+        Some(Vector3::default())
+    );
+    world.level_time.lock().unwrap().world_age = 300;
+    assert_eq!(
+        camel.ridden_input(&driver, SPlayerInput::FORWARD),
+        Some(Vector3::new(0.0, 0.0, 1.0))
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn check_pending_landing_jump(
+    driver: &crate::entity::player::Player,
+    mount: &Entity,
+    send: &impl Fn(u64, InputData),
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    send(30, InputData::JumpCurrentRaw);
+    send(31, InputData::JumpReleasedRaw);
+    mount.on_ground.store(false, Relaxed);
+    for tick in 32..=38 {
+        driver.tick_counter.fetch_add(1, Relaxed);
+        send(tick, InputData::JumpReleasedRaw);
+        assert_eq!(driver.horse_jump_scale(mount), None);
+    }
+    mount.on_ground.store(true, Relaxed);
+    assert_eq!(driver.horse_jump_scale(mount), Some(0.4));
+    assert_eq!(driver.horse_jump_scale(mount), None);
+    send(39, InputData::JumpCurrentRaw);
+    send(40, InputData::JumpReleasedRaw);
+    driver.tick_counter.fetch_add(6, Relaxed);
+    assert_eq!(driver.horse_jump_scale(mount), None);
+}
+
+fn consume_jump_during_input(server: &Server) -> Arc<AtomicBool> {
+    use crate::plugin::player::player_input::PlayerInputEvent;
+    struct Consume(Arc<AtomicBool>);
+    impl EventRwHandler<PlayerInputEvent> for Consume {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInputEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    assert_eq!(event.player.take_mount_jump(), Some(0));
+                }
+            })
+        }
+    }
+    let active = Arc::new(AtomicBool::new(true));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerInputEvent, _>(
+            Arc::new(Consume(active.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    active
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_ridden_horse_charges_once_per_release_on_the_current_seat() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, horse::HorseEntity};
+    use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    use std::sync::atomic::Ordering::Relaxed;
+    struct LockOnce(std::sync::Weak<crate::entity::player::Player>, AtomicBool);
+    impl EventRwHandler<HorseJumpEvent> for LockOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut HorseJumpEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if !self.1.swap(true, Relaxed)
+                    && let Some(driver) = self.0.upgrade()
+                {
+                    driver.set_movement_locked(true);
+                }
+            })
+        }
+    }
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.set_tamed(true);
+    horse.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity(horse.clone());
+    let mount = horse.get_entity();
+    mount.add_passenger_silently(horse.clone(), driver.clone());
+    let send = |tick, flag| {
+        client.handle_player_auth_input(
+            &driver,
+            vehicle_prediction_input(horse.as_ref(), tick, Some(flag)),
+            &server,
+        );
+    };
+    for tick in 1..=10 {
+        send(tick, InputData::JumpCurrentRaw);
+    }
+    assert_eq!(driver.take_mount_jump(), None);
+    send(11, InputData::JumpReleasedRaw);
+    send(12, InputData::Up);
+    mount.on_ground.store(true, Relaxed);
+    horse.tick(horse.as_ref(), &server);
+    assert!(
+        mount.pos.load().y > CENTER.y,
+        "charged release did not lift the horse"
+    );
+    assert!(driver.get_entity().has_vehicle());
+    send(11, InputData::JumpReleasedRaw);
+    assert_eq!(driver.take_mount_jump(), None);
+    for tick in 13..=25 {
+        send(tick, InputData::JumpCurrentRaw);
+    }
+    send(26, InputData::JumpReleasedRaw);
+    assert_eq!(driver.take_mount_jump(), Some(86));
+    send(27, InputData::JumpCurrentRaw);
+    send(28, InputData::JumpCurrentRaw);
+    assert!(driver.get_entity().stop_riding());
+    mount.add_passenger_silently(horse.clone(), driver.clone());
+    send(29, InputData::JumpReleasedRaw);
+    assert_eq!(driver.take_mount_jump(), None);
+
+    check_pending_landing_jump(&driver, mount, &send);
+
+    server
+        .plugin_manager
+        .register_blocking::<HorseJumpEvent, _>(
+            Arc::new(LockOnce(Arc::downgrade(&driver), AtomicBool::new(false))),
+            EventPriority::Normal,
+            None,
+        );
+    send(42, InputData::JumpCurrentRaw);
+    send(43, InputData::JumpReleasedRaw);
+    assert_eq!(driver.horse_jump_scale(mount), None);
+    assert!(driver.is_movement_locked());
+    driver.set_movement_locked(false);
+    send(44, InputData::JumpCurrentRaw);
+    send(45, InputData::JumpReleasedRaw);
+    assert_eq!(driver.horse_jump_scale(mount), Some(0.4));
+
+    // The travel tick consumes the last release during admission of a new frame.
+    send(46, InputData::JumpCurrentRaw);
+    send(47, InputData::JumpReleasedRaw);
+    let consume = consume_jump_during_input(&server);
+    send(48, InputData::Up);
+    assert_eq!(driver.mount_input(), Some(SPlayerInput::FORWARD));
+    assert_eq!(driver.take_mount_jump(), None);
+    send(49, InputData::JumpCurrentRaw);
+    send(50, InputData::JumpReleasedRaw);
+    send(51, InputData::JumpCurrentRaw);
+    consume.store(true, Relaxed);
+    send(52, InputData::JumpReleasedRaw);
+    assert_eq!(driver.take_mount_jump(), Some(0));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_ridden_horse_loses_control_when_the_saddle_changes() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, horse::HorseEntity};
+    use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item_stack::ItemStack};
+    struct Unsaddle(
+        Arc<HorseEntity>,
+        std::sync::Weak<crate::entity::player::Player>,
+        AtomicBool,
+    );
+    impl EventRwHandler<HorseJumpEvent> for Unsaddle {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut HorseJumpEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.2.swap(true, Ordering::Relaxed)
+                    && let Some(driver) = self.1.upgrade()
+                {
+                    let mount = self.0.get_entity();
+                    mount.remove_passenger_sync(driver.entity_id());
+                    mount.add_passenger_silently(self.0.clone(), driver);
+                    return;
+                }
+                self.0
+                    .mob_entity
+                    .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone());
+            })
+        }
+    }
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.set_tamed(true);
+    horse.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity(horse.clone());
+    let mount = horse.get_entity();
+    mount.add_passenger_silently(horse.clone(), driver.clone());
+    let send = |tick, flag| {
+        client.handle_player_auth_input(
+            &driver,
+            vehicle_prediction_input(horse.as_ref(), tick, Some(flag)),
+            &server,
+        );
+    };
+    server
+        .plugin_manager
+        .register_blocking::<HorseJumpEvent, _>(
+            Arc::new(Unsaddle(
+                horse.clone(),
+                Arc::downgrade(&driver),
+                AtomicBool::new(false),
+            )),
+            EventPriority::Normal,
+            None,
+        );
+    send(1, InputData::JumpCurrentRaw);
+    send(2, InputData::JumpReleasedRaw);
+    send(3, InputData::Up);
+    mount.on_ground.store(true, Ordering::Relaxed);
+    horse.tick(horse.as_ref(), &server);
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    assert_eq!(mount.pos.load(), CENTER);
+    assert!(driver.get_entity().has_vehicle());
+    send(4, InputData::JumpCurrentRaw);
+    send(5, InputData::JumpReleasedRaw);
+    horse.mob_entity.read_legacy_saddle(true);
+    assert_eq!(driver.take_mount_jump(), None);
+    send(6, InputData::JumpCurrentRaw);
+    send(7, InputData::JumpReleasedRaw);
+    horse
+        .mob_entity
+        .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone());
+    horse.mob_entity.read_legacy_saddle(true);
+    assert_eq!(driver.take_mount_jump(), None);
+    let revision = driver.get_entity().riding_revision();
+    send(8, InputData::JumpCurrentRaw);
+    send(9, InputData::JumpReleasedRaw);
+    send(10, InputData::Up);
+    mount.on_ground.store(true, Ordering::Relaxed);
+    horse.tick(horse.as_ref(), &server);
+    assert_ne!(driver.get_entity().riding_revision(), revision);
+    assert_eq!(mount.pos.load(), CENTER);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_ridden_horse_uses_current_input_instead_of_predicted_position() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, horse::HorseEntity};
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.set_tamed(true);
+    horse.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity(horse.clone());
+    let mount = horse.get_entity();
+    mount.add_passenger_silently(horse.clone(), driver.clone());
+    let mut packet = vehicle_prediction_input(horse.as_ref(), 1, Some(InputData::Up));
+    packet.position.x += 100.0;
+    client.handle_player_auth_input(&driver, packet, &server);
+    assert_eq!(mount.pos.load(), CENTER);
+    horse.tick(horse.as_ref(), &server);
+    let step = mount.pos.load().z - CENTER.z;
+    assert!(step > 0.0 && step < 1.0, "server travel step {step}");
+    driver
+        .tick_counter
+        .fetch_add(6, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(driver.mount_input(), None);
+    client.handle_player_auth_input(
+        &driver,
+        vehicle_prediction_input(horse.as_ref(), 2, Some(InputData::Up)),
+        &server,
+    );
+    assert!(driver.mount_input().is_some());
+    assert!(driver.get_entity().stop_riding());
+    mount.add_passenger_silently(horse.clone(), driver.clone());
+    assert!(driver.get_entity().has_vehicle());
+    mount.velocity.store(Vector3::new(0.25, 0.0, 0.0));
+    let before = mount.pos.load();
+    horse.tick(horse.as_ref(), &server);
+    assert_eq!(mount.pos.load().z, before.z);
+    assert!(mount.pos.load().x > before.x);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cushion_sounds_require_a_committed_seat_and_live_carrier() -> TestResult {
+    use crate::entity::decoration::cushion::CushionEntity;
+    use pumpkin_data::item_stack::ItemStack;
+    #[derive(Default)]
+    struct SeatSounds(Mutex<Vec<i32>>);
+    impl EventRwHandler<PacketSentEvent> for SeatSounds {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.packet_id == CSoundEffect::to_id(CURRENT_MC_VERSION)
+                    && let Ok(id) = event.payload.as_ref().get_var_int()
+                    && [
+                        Sound::EntityCushionSit as i32,
+                        Sound::EntityCushionGetUp as i32,
+                    ]
+                    .contains(&(id.0 - 1))
+                {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(id.0 - 1);
+                }
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let (player, _peer) = java_rider(&server, &world, "Rider")?;
+    let client = player.client.java().ok_or("Missing Java client")?;
+    client.set_player(player.clone());
+    let cushion = Arc::new(CushionEntity::new(
+        Entity::new(world.clone(), CENTER, &EntityType::CUSHION),
+        0,
+    ));
+    world.spawn_entity(cushion.clone());
+    player.get_entity().set_pos(CENTER);
+    let sounds = Arc::new(SeatSounds::default());
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(sounds.clone(), EventPriority::Normal, None);
+    let mut hand = ItemStack::EMPTY.clone();
+    assert!(cushion.interact(&player, &mut hand));
+    assert!(cushion.has_passenger(player.as_ref()));
+    assert!(!cushion.interact(&player, &mut hand));
+    assert!(player.get_entity().stop_riding());
+    assert!(cushion.interact(&player, &mut hand));
+    assert!(!player.get_entity().has_vehicle());
+    java_writer_fence(client).await?;
+    assert_eq!(
+        *sounds.0.lock().unwrap_or_else(PoisonError::into_inner),
+        [
+            Sound::EntityCushionSit as i32,
+            Sound::EntityCushionGetUp as i32
+        ]
+    );
+    client.clear_player();
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn nautilus_variants_turn_across_the_yaw_boundary_and_dive() -> TestResult {
+    use crate::entity::passive::{nautilus::NautilusEntity, zombie_nautilus::ZombieNautilusEntity};
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let (driver, _peer) = java_rider(&server, &world, "Driver")?;
+    let mounts: [Arc<dyn EntityBase>; 2] = [
+        NautilusEntity::new(Entity::new(world.clone(), CENTER, &EntityType::NAUTILUS)),
+        ZombieNautilusEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::ZOMBIE_NAUTILUS,
+        )),
+    ];
+    for mount in mounts {
+        let mob = mount.get_mob().ok_or("missing nautilus")?;
+        mob.as_tamable().ok_or("missing tamable")?.set_tame(true);
+        mob.get_mob_entity().read_legacy_saddle(true);
+        world.spawn_entity(mount.clone());
+        let entity = mount.get_entity();
+        entity.add_passenger_silently(mount.clone(), driver.clone());
+        assert!(mount.get_controlling_passenger().is_some());
+        driver.get_entity().set_rotation(-170.0, 30.0);
+        entity.set_rotation(170.0, 0.0);
+        mob.tick_ridden(&driver);
+        assert_eq!((entity.yaw.load(), entity.pitch.load()), (180.0, 15.0));
+        let forward = mob
+            .ridden_input(&driver, SPlayerInput::FORWARD)
+            .ok_or("missing input")?;
+        assert!(forward.y < -0.49 && forward.z > 0.86);
+        assert!(mob.ridden_speed(&driver) > 0.0);
+        let backward = mob
+            .ridden_input(&driver, SPlayerInput::BACKWARD)
+            .ok_or("missing reverse")?;
+        assert_eq!(backward, forward * -0.5);
+        assert!(driver.get_entity().stop_riding());
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ghastling_keeps_passenger_capacity_but_cannot_wear_a_harness() -> TestResult {
+    use crate::entity::{ageable::AgeableMob, mob::Mob, passive::happy_ghast::HappyGhastEntity};
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (rider, _peer) = java_rider(&server, &world, "Rider")?;
+    let ghast = HappyGhastEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HAPPY_GHAST));
+    world.spawn_entity(ghast.clone());
+    ghast.set_baby(true);
+    assert_eq!(ghast.max_passengers(), 4);
+    assert!(!ghast.is_flying_vehicle());
+    assert!(!ghast.can_use_slot(&EquipmentSlot::BODY));
+    ghast.do_player_ride(&rider);
+    assert!(!rider.get_entity().has_vehicle());
+    ghast.set_baby(false);
+    assert!(ghast.is_flying_vehicle());
+    assert!(ghast.can_use_slot(&EquipmentSlot::BODY));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn vehicle_vibration_resonates_at_adjacent_amethyst() -> TestResult {
+    use crate::block::entities::{BlockEntity, sculk_sensor::SculkSensorBlockEntity};
+    use crate::world::game_event::GameEventContext;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use pumpkin_util::math::position::BlockPos;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (rider, peer) = java_rider(&server, &world, "Rider")?;
+    let origin = BlockPos::new(2, 64, 8).to_centered_f64();
+    rider.get_entity().set_pos(origin);
+    let chunk = ChunkData::empty_sync(0, 0);
+    // The second sensor is out of range of the placement and the first sensor,
+    // but exactly eight blocks from the resonator.
+    let first = Arc::new(SculkSensorBlockEntity::new(BlockPos::new(6, 64, 8)));
+    let second = Arc::new(SculkSensorBlockEntity::new(BlockPos::new(15, 64, 8)));
+    chunk.set_block_absolute_y(6, 64, 8, Block::SCULK_SENSOR.default_state.id);
+    chunk.set_block_absolute_y(7, 64, 8, Block::AMETHYST_BLOCK.default_state.id);
+    chunk.set_block_absolute_y(15, 64, 8, Block::SCULK_SENSOR.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    world.add_block_entity(first.clone());
+    world.add_block_entity(second.clone());
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(
+        (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+            .collect(),
+    );
+    world.emit_game_event_at_block(
+        GameEvent::EntityPlace.name(),
+        origin,
+        &GameEventContext {
+            source_entity: Some(rider.as_ref()),
+        },
+        Some(&Block::STONE),
+    );
+    for _ in 0..4 {
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .world_age += 1;
+        first.tick(&world);
+    }
+    let mut tag = NbtCompound::new();
+    second.write_nbt(&mut tag);
+    let echo = tag
+        .get_compound("listener")
+        .and_then(|data| data.get_compound("selector"))
+        .and_then(|selector| selector.get_compound("event"))
+        .ok_or("missing resonance")?;
+    assert_eq!(echo.get_string("game_event"), Some("minecraft:resonate_14"));
+    assert_eq!(
+        echo.get_uuid("source"),
+        Some(rider.get_entity().entity_uuid)
+    );
+    assert_eq!(echo.get_float("distance"), Some(8.0));
+
+    java_writer_fence(rider.client.java().ok_or("missing Java client")?).await?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let mut tones = Vec::new();
+    loop {
+        let packet =
+            tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet())
+                .await??;
+        if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+            break;
+        }
+        let mut payload = packet.payload.as_ref();
+        if packet.id == CSoundEffect::to_id(CURRENT_MC_VERSION)
+            && payload.get_var_int()?.0 == Sound::BlockAmethystBlockResonate as i32 + 1
+        {
+            let _category = payload.get_var_int()?;
+            assert_eq!(
+                [
+                    payload.get_i32_be()?,
+                    payload.get_i32_be()?,
+                    payload.get_i32_be()?
+                ],
+                [60, 516, 68]
+            );
+            assert_eq!(payload.get_f32_be()?.to_bits(), 1.0f32.to_bits());
+            tones.push(payload.get_f32_be()?.to_bits());
+        }
+    }
+    assert_eq!(tones, [((10.0f64 / 12.0).exp2() as f32).to_bits()]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn vehicle_vibration_reload_retries_particle_for_late_java_viewer() -> TestResult {
+    use crate::block::entities::{BlockEntity, sculk_sensor::SculkSensorBlockEntity};
+    use pumpkin_data::{game_event::PositionSourceType, particle::Particle};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_protocol::java::{
+        client::play::{CKeepAlive, CParticle},
+        packet_decoder::TCPNetworkDecoder,
+    };
+    use pumpkin_util::math::position::BlockPos;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 64, 8, Block::SCULK_SENSOR.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let sensor = Arc::new(SculkSensorBlockEntity::new(pos));
+    world.add_block_entity(sensor.clone());
+    let origin = BlockPos::new(2, 64, 8).to_centered_f64();
+    world.emit_game_event(GameEvent::Step.name(), origin);
+    let advance = |sensor: &SculkSensorBlockEntity| {
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .world_age += 1;
+        sensor.tick(&world);
+    };
+    advance(&sensor);
+    let mut tag = NbtCompound::new();
+    sensor.write_nbt(&mut tag);
+    let restored = Arc::new(SculkSensorBlockEntity::from_nbt(&tag, pos));
+    world.add_block_entity(restored.clone());
+    advance(&restored);
+    let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
+    viewer.get_entity().set_pos(origin);
+    advance(&restored);
+    advance(&restored);
+    java_writer_fence(viewer.client.java().ok_or("missing Java client")?).await?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let mut delays = Vec::new();
+    loop {
+        let packet =
+            tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet())
+                .await??;
+        if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+            break;
+        }
+        let mut payload = packet.payload.as_ref();
+        if packet.id == CParticle::to_id(CURRENT_MC_VERSION)
+            && payload.get_var_int()?.0 == i32::from(Particle::Vibration.to_id())
+        {
+            assert_eq!(payload.get_var_int()?.0, PositionSourceType::Block.to_id());
+            assert_eq!(payload.get_i64_be()?, pos.as_long());
+            delays.push(payload.get_var_int()?.0);
+            assert!(!payload.get_bool()?);
+            assert!(!payload.get_bool()?);
+            let start = Vector3::new(
+                payload.get_f64_be()?,
+                payload.get_f64_be()?,
+                payload.get_f64_be()?,
+            );
+            assert_eq!(start, origin.add_raw(2.0, 0.0, 0.0));
+        }
+    }
+    assert_eq!(delays, [4]);
+    world.level.shutdown().await;
     Ok(())
 }

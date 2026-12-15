@@ -393,7 +393,10 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, PassengerTree,
+    RemovalReason,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -405,6 +408,7 @@ const BEDROCK_MAX_LEVEL: i32 = 24_791;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SavedVehicle {
     Pending(Uuid),
+    Embedded(Uuid),
     Restoring(Uuid),
     Disconnected(Uuid),
 }
@@ -412,23 +416,17 @@ enum SavedVehicle {
 impl SavedVehicle {
     const fn uuid(self) -> Uuid {
         match self {
-            Self::Pending(id) | Self::Restoring(id) | Self::Disconnected(id) => id,
+            Self::Pending(id)
+            | Self::Embedded(id)
+            | Self::Restoring(id)
+            | Self::Disconnected(id) => id,
         }
     }
 }
 
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
-    let value = uuid.as_u128();
     let mut root_vehicle = NbtCompound::new();
-    root_vehicle.put(
-        "Attach",
-        NbtTag::IntArray(vec![
-            (value >> 96) as i32,
-            (value >> 64) as i32,
-            (value >> 32) as i32,
-            value as i32,
-        ]),
-    );
+    root_vehicle.put_uuid("Attach", uuid);
     nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
 }
 
@@ -793,6 +791,18 @@ pub(crate) struct ScreenOwner {
     generation: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct MountInput {
+    client_tick: u64,
+    revision: u64,
+    teleport_id: i32,
+    tick: i32,
+    flags: i8,
+    saddle_revision: Option<u64>,
+    jump_hold: u16,
+    released_jump: Option<(u16, u64)>,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -868,6 +878,7 @@ pub struct Player {
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
+    bedrock_mount_input: AtomicCell<Option<MountInput>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
     /// The pending teleport information, including the teleport ID and target location.
@@ -918,6 +929,9 @@ pub struct Player {
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
     saved_vehicle: AtomicCell<Option<SavedVehicle>>,
+    saved_vehicle_tree: arc_swap::ArcSwapOption<NbtCompound>,
+    disconnect_tree: arc_swap::ArcSwapOption<PassengerTree>,
+    persisted_tree: arc_swap::ArcSwapOption<NbtCompound>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
@@ -1140,6 +1154,9 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
+        if client.java().is_some() && gamemode == GameMode::Creative {
+            Self::update_creative_reach(&living_entity, gamemode);
+        }
         let inventory = Arc::new(PlayerInventory::new(
             living_entity.entity_equipment.clone(),
             living_entity.equipment_slots.clone(),
@@ -1209,6 +1226,7 @@ impl Player {
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
+            bedrock_mount_input: AtomicCell::new(None),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
@@ -1279,6 +1297,9 @@ impl Player {
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
             saved_vehicle: AtomicCell::new(None),
+            saved_vehicle_tree: arc_swap::ArcSwapOption::empty(),
+            disconnect_tree: arc_swap::ArcSwapOption::empty(),
+            persisted_tree: arc_swap::ArcSwapOption::empty(),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             player_screen_handler: player_screen_handler.clone(),
@@ -1755,6 +1776,12 @@ impl Player {
         {
             return Ok(());
         }
+        let Some(_departure) = server
+            .player_data_storage
+            .begin_departure(self.gameprofile.id)
+        else {
+            return Ok(());
+        };
         // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
         let result = if persist {
@@ -1807,6 +1834,25 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
+        self.remove_from_world().await;
+        self.release_watched_chunks().await;
+    }
+
+    /// Keep the last viewer's tickets until player storage has accepted the
+    /// tree. Otherwise chunk unload can persist the same root during logout.
+    pub(crate) async fn disconnect_and_save(self: &Arc<Self>, server: &Arc<Server>) {
+        let Some(_departure) = server
+            .player_data_storage
+            .begin_departure(self.gameprofile.id)
+        else {
+            return;
+        };
+        self.remove_from_world().await;
+        self.save_on_disconnect(server).await;
+        self.release_watched_chunks().await;
+    }
+
+    async fn remove_from_world(self: &Arc<Self>) {
         // Admission checks this under the same vehicle lock used by get_vehicle
         // below. An earlier attachment is captured, a later one cannot commit.
         self.disconnecting.store(true, Ordering::Release);
@@ -1844,7 +1890,10 @@ impl Player {
         {
             entity.removed.store(true, Ordering::Release);
         }
+    }
 
+    async fn release_watched_chunks(&self) {
+        let world = self.world();
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
         }
@@ -1899,6 +1948,11 @@ impl Player {
     // Called with the rider's vehicle lock held once a new attachment has committed.
     pub(super) fn clear_pending_vehicle(&self) {
         self.saved_vehicle.store(None);
+        self.saved_vehicle_tree.store(None);
+    }
+
+    pub(crate) fn is_disconnecting(&self) -> bool {
+        self.disconnecting.load(Ordering::Acquire)
     }
 
     pub(super) fn leaving_world(&self) -> bool {
@@ -1925,29 +1979,191 @@ impl Player {
         }
     }
 
-    pub(super) fn save_disconnected_vehicle(&self, attachment: Option<Uuid>) {
-        self.saved_vehicle
-            .store(attachment.map(SavedVehicle::Disconnected));
+    // Caller holds the world's riding commit lock.
+    pub(super) fn capture_vehicle(&self) -> Option<(Uuid, PassengerTree)> {
+        let carrier = self.get_entity().get_vehicle()?;
+        let id = carrier.get_entity().sole_player_attachment(self)?;
+        let root = carrier.get_entity().get_root_vehicle().unwrap_or(carrier);
+        if root.get_player().is_some() || root.get_entity().is_removed() {
+            return None;
+        }
+        Some((id, PassengerTree::capture(root)))
     }
 
-    fn vehicle_uuid_for_save(&self) -> Option<Uuid> {
-        let rider = self.get_entity();
-        loop {
-            let vehicle = rider
-                .vehicle
+    pub(super) fn save_disconnected_vehicle(&self, attachment: Option<(Uuid, PassengerTree)>) {
+        self.saved_vehicle.store(attachment.map(|(id, tree)| {
+            self.disconnect_tree.store(Some(Arc::new(tree)));
+            SavedVehicle::Disconnected(id)
+        }));
+    }
+
+    pub(super) fn freeze_disconnected_vehicle(&self) {
+        if let Some(tree) = self.disconnect_tree.load_full() {
+            self.saved_vehicle_tree
+                .store(Some(Arc::new(tree.serialize())));
+        }
+    }
+
+    pub(crate) fn owns_saved_tree(&self, tree: &PassengerTree) -> bool {
+        self.persisted_tree
+            .load()
+            .as_ref()
+            .is_some_and(|saved| tree.matches(saved))
+    }
+
+    /// Only a graph loaded from player storage can replace a world save on login.
+    pub(crate) fn record_loaded_vehicle(&self) {
+        self.record_saved_tree(self.saved_vehicle_tree.load_full());
+    }
+
+    pub(crate) fn record_saved_tree(&self, tree: Option<Arc<NbtCompound>>) {
+        self.persisted_tree.store(tree);
+    }
+
+    /// False means the live world kept ownership and the player file must
+    /// be rewritten without the stale attachment.
+    pub(crate) fn finish_vehicle_disconnect(&self) -> bool {
+        let Some(tree) = self.disconnect_tree.swap(None) else {
+            return true;
+        };
+        // Entity serializers may run arbitrary code. Never call them under
+        // the riding lock. A busy inventory is not proof of an empty chest.
+        let mut locked = Vec::new();
+        let unchanged = self.persisted_tree.load_full().is_some_and(|saved| {
+            tree.matches(&saved) && tree.lock_cargo(&saved, &mut locked).is_some()
+        });
+        let root = tree.entity.get_entity();
+        let world = self.world();
+        let nodes = {
+            let _guard = world
+                .riding_link_commits
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(carrier) = vehicle.as_ref().and_then(Weak::upgrade) else {
-                return self.saved_vehicle.load().map(SavedVehicle::uuid);
-            };
-            let revision = rider.riding_revision();
-            // Passenger lists precede the rider lock during admission. Release
-            // it before walking the tree and retry if this link changed.
-            drop(vehicle);
-            let attachment = carrier.get_entity().sole_player_attachment(self);
-            if rider.riding_revision() == revision {
-                return attachment;
+            let mut nodes = Vec::new();
+            if !unchanged
+                || root.has_vehicle()
+                || !tree.collect_attached_instances(&mut nodes)
+                || !world.claim_vehicle_removal(&nodes)
+            {
+                self.clear_pending_vehicle();
+                return false;
             }
+            nodes
+        };
+        for inventory in locked {
+            inventory.retire();
+        }
+        for node in nodes.iter().rev() {
+            world.finish_removal(node.as_ref(), RemovalReason::UnloadedWithPlayer);
+        }
+        true
+    }
+
+    fn write_vehicle(&self, nbt: &mut NbtCompound) {
+        let (id, tree) = loop {
+            let world = self.world();
+            let guard = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&world, &self.world()) {
+                continue;
+            }
+            if let Some((id, tree)) = self.capture_vehicle() {
+                drop(guard);
+                let tag = tree.serialize();
+                // Keep the live UUID fallback when a container was busy.
+                break (id, tree.matches(&tag).then_some(tag));
+            }
+            let Some(saved) = self.saved_vehicle.load() else {
+                return;
+            };
+            let frozen = self.saved_vehicle_tree.load_full();
+            let pending = self.disconnect_tree.load_full();
+            drop(guard);
+            let tag = frozen
+                .as_deref()
+                .cloned()
+                .or_else(|| pending.as_ref().map(|tree| tree.serialize()));
+            break (
+                saved.uuid(),
+                tag.filter(|tag| pending.as_ref().is_none_or(|tree| tree.matches(tag))),
+            );
+        };
+        write_root_vehicle(nbt, id);
+        if let Some(tree) = tree
+            && let Some(NbtTag::Compound(root)) = nbt.child_tags.get_mut("RootVehicle")
+        {
+            root.put_compound("Entity", tree);
+        }
+    }
+
+    /// Vanilla stores a complete, private graph. A live entity with the same
+    /// UUID is never an eligible substitute for a node of that graph.
+    pub(crate) fn restore_embedded_vehicle(self: &Arc<Self>) {
+        use crate::entity::r#type::{load_entity_from_nbt, self_and_passengers};
+
+        let Some(SavedVehicle::Embedded(id)) = self.saved_vehicle.load() else {
+            return;
+        };
+        let Some(tree) = self.saved_vehicle_tree.load_full() else {
+            return;
+        };
+        let world = self.world();
+        let revision = self.get_entity().riding_revision();
+        let claimed = Some(SavedVehicle::Restoring(id));
+        if self.leaving_world()
+            || self
+                .saved_vehicle
+                .compare_exchange(Some(SavedVehicle::Embedded(id)), claimed)
+                .is_err()
+        {
+            return;
+        }
+        let restore = || {
+            let root = load_entity_from_nbt(&tree, self.position(), &world)?;
+            let nodes = self_and_passengers(&root);
+            let carrier = nodes
+                .iter()
+                .find(|node| node.get_entity().entity_uuid == id)?;
+            let mut registered = 0;
+            for node in &nodes {
+                if !self.restoring_vehicle(id)
+                    || self.leaving_world()
+                    || node.get_player().is_some()
+                {
+                    break;
+                }
+                match node.get_mob() {
+                    Some(mob) => mob.mob_init_data_tracker(),
+                    None => node.init_data_tracker(),
+                }
+                if !world.add_entity_silent(node.clone()) {
+                    break;
+                }
+                registered += 1;
+            }
+            if registered == nodes.len()
+                && nodes.iter().all(|node| !node.get_entity().is_removed())
+                && carrier.get_entity().restore_player_passenger(
+                    carrier.clone(),
+                    self,
+                    revision,
+                    true,
+                )
+            {
+                return Some(());
+            }
+            for node in nodes[..registered].iter().rev() {
+                world.unload_player_vehicle(node.as_ref());
+            }
+            None
+        };
+        if restore().is_none()
+            && !self.leaving_world()
+            && self.saved_vehicle.compare_exchange(claimed, None).is_ok()
+        {
+            self.saved_vehicle_tree.store(None);
         }
     }
 
@@ -1966,7 +2182,7 @@ impl Player {
 
         vehicle
             .get_entity()
-            .restore_player_passenger(vehicle.clone(), self, revision);
+            .restore_player_passenger(vehicle.clone(), self, revision, false);
         // A successful attachment already cleared the claim. Consume a rejected
         // attempt only if disconnect did not interrupt it or replace its UUID.
         if !self.leaving_world() {
@@ -3856,8 +4072,98 @@ impl Player {
         entity.mark_hurt();
     }
 
+    pub(crate) fn bedrock_input_is_recent(&self, received_on: i32) -> bool {
+        const INPUT_TIMEOUT_TICKS: i32 = 5;
+        let age = self
+            .tick_counter
+            .load(Ordering::Relaxed)
+            .wrapping_sub(received_on);
+        (0..=INPUT_TIMEOUT_TICKS).contains(&age)
+    }
+
+    fn controlled_saddle(&self) -> Option<u64> {
+        let vehicle = self.get_entity().get_vehicle()?;
+        if !vehicle.get_entity().uses_horse_jump() {
+            return None;
+        }
+        let revision = vehicle
+            .get_living_entity()?
+            .saddle_revision
+            .load(Ordering::Acquire);
+        std::ptr::eq(
+            vehicle.get_controlling_passenger()?.get_entity(),
+            self.get_entity(),
+        )
+        .then_some(revision)
+    }
+
+    pub(crate) fn mount_input(&self) -> Option<i8> {
+        if self.client.java().is_some() {
+            return Some(self.last_input.load(Ordering::Relaxed));
+        }
+        let input = self.bedrock_mount_input.load()?;
+        (input.saddle_revision == self.controlled_saddle()
+            && self.get_entity().riding_revision() == input.revision
+            && self.teleport_id_count.load(Ordering::Acquire) == input.teleport_id
+            && self.bedrock_input_is_recent(input.tick)
+            && !self.is_movement_locked())
+        .then_some(input.flags)
+    }
+
+    pub(crate) fn horse_jump_scale(&self, horse: &Entity) -> Option<f32> {
+        let rider = self.get_entity();
+        let revision = rider.riding_revision();
+        let teleport = self.teleport_id_count.load(Ordering::Acquire);
+        let saddle = self.controlled_saddle()?;
+        let current = || {
+            !self.is_movement_locked()
+                && self.controlled_saddle() == Some(saddle)
+                && rider.riding_revision() == revision
+                && self.teleport_id_count.load(Ordering::Acquire) == teleport
+                && rider
+                    .get_vehicle()
+                    .is_some_and(|vehicle| std::ptr::eq(vehicle.get_entity(), horse))
+                && horse.on_ground.load(Ordering::Relaxed)
+        };
+        if !current() {
+            return None;
+        }
+        let amount = self.take_mount_jump()?;
+        let server = horse.world.load_full().server.upgrade()?;
+        self.try_riding_jump(&server, amount, current)
+            .then(|| player_jump_pending_scale(amount))
+    }
+
+    pub(crate) fn take_mount_jump(&self) -> Option<i32> {
+        let mut frame = self.bedrock_mount_input.load()?;
+        let previous = frame;
+        let (held, _) = frame.released_jump.take()?;
+        self.bedrock_mount_input
+            .compare_exchange(Some(previous), Some(frame))
+            .ok()?;
+        if self.is_movement_locked()
+            || self.get_entity().riding_revision() != frame.revision
+            || self.teleport_id_count.load(Ordering::Acquire) != frame.teleport_id
+            || frame.saddle_revision != self.controlled_saddle()
+            || !self.bedrock_input_is_recent(frame.tick)
+        {
+            return None;
+        }
+        // LocalPlayer.aiStep starts the charge at zero on the press frame.
+        let ticks = f32::from(held.saturating_sub(1));
+        let scale = if ticks < 10.0 {
+            ticks * 0.1
+        } else {
+            0.8 + 2.0 / (ticks - 9.0) * 0.1
+        };
+        Some((scale * 100.0).floor() as i32)
+    }
+
     pub fn set_movement_locked(&self, locked: bool) {
         self.is_movement_locked.store(locked, Ordering::Relaxed);
+        if locked {
+            self.bedrock_mount_input.store(None);
+        }
     }
 
     pub fn is_movement_locked(&self) -> bool {
@@ -5166,67 +5472,11 @@ impl Player {
     #[allow(clippy::too_many_lines)]
     pub fn get_movement_statistic(&self) -> statistics::CustomStatistic {
         let entity = self.get_entity();
-        if let Some(vehicle) = entity.get_vehicle() {
-            let entity_type = vehicle.get_entity().entity_type;
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_BOAT)
-                || entity_type.has_tag(&pumpkin_data::tag::EntityType::C_BOATS)
-                || entity_type == &EntityType::OAK_BOAT
-                || entity_type == &EntityType::SPRUCE_BOAT
-                || entity_type == &EntityType::BIRCH_BOAT
-                || entity_type == &EntityType::JUNGLE_BOAT
-                || entity_type == &EntityType::ACACIA_BOAT
-                || entity_type == &EntityType::DARK_OAK_BOAT
-                || entity_type == &EntityType::MANGROVE_BOAT
-                || entity_type == &EntityType::CHERRY_BOAT
-                || entity_type == &EntityType::PALE_OAK_BOAT
-                || entity_type == &EntityType::BAMBOO_RAFT
-                || entity_type == &EntityType::OAK_CHEST_BOAT
-                || entity_type == &EntityType::SPRUCE_CHEST_BOAT
-                || entity_type == &EntityType::BIRCH_CHEST_BOAT
-                || entity_type == &EntityType::JUNGLE_CHEST_BOAT
-                || entity_type == &EntityType::ACACIA_CHEST_BOAT
-                || entity_type == &EntityType::DARK_OAK_CHEST_BOAT
-                || entity_type == &EntityType::MANGROVE_CHEST_BOAT
-                || entity_type == &EntityType::CHERRY_CHEST_BOAT
-                || entity_type == &EntityType::PALE_OAK_CHEST_BOAT
-                || entity_type == &EntityType::BAMBOO_CHEST_RAFT
-            {
-                return statistics::CustomStatistic::BoatOneCm;
-            }
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::C_MINECARTS)
-                || entity_type == &EntityType::MINECART
-                || entity_type == &EntityType::CHEST_MINECART
-                || entity_type == &EntityType::FURNACE_MINECART
-                || entity_type == &EntityType::TNT_MINECART
-                || entity_type == &EntityType::HOPPER_MINECART
-                || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                || entity_type == &EntityType::SPAWNER_MINECART
-            {
-                return statistics::CustomStatistic::MinecartOneCm;
-            }
-            if entity_type == &EntityType::HORSE
-                || entity_type == &EntityType::DONKEY
-                || entity_type == &EntityType::MULE
-                || entity_type == &EntityType::SKELETON_HORSE
-                || entity_type == &EntityType::ZOMBIE_HORSE
-                || entity_type == &EntityType::CAMEL
-                || entity_type == &EntityType::LLAMA
-                || entity_type == &EntityType::TRADER_LLAMA
-            {
-                return statistics::CustomStatistic::HorseOneCm;
-            }
-            if entity_type == &EntityType::PIG {
-                return statistics::CustomStatistic::PigOneCm;
-            }
-            if entity_type == &EntityType::STRIDER {
-                return statistics::CustomStatistic::StriderOneCm;
-            }
-            if entity_type == &EntityType::HAPPY_GHAST {
-                return statistics::CustomStatistic::HappyGhastOneCm;
-            }
-            if entity_type == &EntityType::NAUTILUS || entity_type == &EntityType::ZOMBIE_NAUTILUS {
-                return statistics::CustomStatistic::NautilusOneCm;
-            }
+        if let Some(statistic) = entity
+            .get_vehicle()
+            .and_then(|vehicle| vehicle.get_entity().riding_statistic())
+        {
+            return statistic;
         }
 
         if self.is_flying() {
@@ -6042,17 +6292,25 @@ impl Player {
             !self.disconnecting.load(Ordering::Acquire)
                 && Arc::ptr_eq(&self.world(), &current_world)
                 && mount.as_ref().is_none_or(|origin| {
-                    Arc::ptr_eq(&origin.source, &current_world)
-                        && origin.current(self)
-                        && current_world
-                            .get_player_by_uuid(self.gameprofile.id)
-                            .is_some_and(|registered| Arc::ptr_eq(&registered, self))
+                    Arc::ptr_eq(&origin.source, &current_world) && origin.current(self)
                 })
+                && current_world
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|registered| Arc::ptr_eq(&registered, self))
         };
         if !current() || self.changing_world.swap(true, Ordering::AcqRel) {
             return;
         }
         let change = super::RidingGuard(&self.changing_world);
+        // A concurrent login must not take the UUID while a listener decides
+        // the transfer. Keep it reserved until the destination lists this session.
+        let Some(registration) = server.player_data_storage.begin_login(self.gameprofile.id) else {
+            tracing::debug!("Skipped dimension change during concurrent player registration");
+            return;
+        };
+        if !current() {
+            return;
+        }
 
         send_cancellable! {{
             server;
@@ -6122,6 +6380,7 @@ impl Player {
                     && rider.riding_revision() == arrival_revision
                     && mount.as_ref().is_none_or(|origin| origin.current(self));
                 drop(transfer);
+                drop(registration);
                 if self.disconnecting.load(Ordering::Acquire) {
                     return;
                 }
@@ -6330,18 +6589,20 @@ impl Player {
         entity.set_rotation(yaw, pitch);
         // A legacy rotation uses the seat writer, which also reserves the ID
         // during translation for pre-1.9 clients and retires it on delivery.
-        if kind == TeleportKind::LegacyRotation
+        let reserve = kind == TeleportKind::LegacyRotation
             || !matches!(
                 self.client.as_ref(),
                 ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
-            )
-        {
-            *self
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((teleport_id.into(), position));
+            );
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.teleport_id_count.load(Ordering::Acquire) != teleport_id {
+            return None;
         }
+        *awaiting = reserve.then_some((teleport_id.into(), position));
+        drop(awaiting);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 self.send_requested_java_teleport(client, teleport_id, position, yaw, pitch, kind);
@@ -6535,9 +6796,44 @@ impl Player {
         }
     }
 
+    fn update_creative_reach(living: &LivingEntity, gamemode: GameMode) {
+        const ID: &str = "minecraft:creative_mode_entity_range";
+        living.update_attribute(&Attributes::ENTITY_INTERACTION_RANGE, |instance| {
+            if gamemode == GameMode::Creative {
+                instance.add_or_replace_modifier(Modifier {
+                    id: ID.to_owned(),
+                    amount: 2.0,
+                    operation: ModifierOperation::Add,
+                });
+            } else {
+                instance.remove_modifier(ID);
+            }
+        });
+    }
+
+    /// ServerGamePacketListenerImpl.handleInteract uses the target block and
+    /// the live reach attribute. Attacks have their own range check.
+    pub(crate) fn can_use_entity(&self, target: &dyn EntityBase) -> bool {
+        let entity = target.get_entity();
+        let world = self.world();
+        if !Arc::ptr_eq(&world, &entity.world.load()) || entity.is_removed() {
+            return false;
+        }
+        if self.client.java().is_none() {
+            return self.can_interact_with_entity(target, 1.0);
+        }
+        let block = entity.block_pos.load().0;
+        world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(f64::from(block.x), f64::from(block.z))
+            && self.can_interact_with_entity(target, 3.0)
+    }
+
     pub fn entity_interaction_range(&self) -> f64 {
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if self.gamemode.load() == GameMode::Creative {
+        if self.client.java().is_none() && self.gamemode.load() == GameMode::Creative {
             5.0
         } else if is_bedrock {
             let attr = self
@@ -7372,6 +7668,9 @@ impl Player {
 
         let gamemode = event.new_gamemode;
         self.gamemode.store(gamemode);
+        if self.client.java().is_some() {
+            Self::update_creative_reach(&self.living_entity, gamemode);
+        }
         // TODO: Fix this when mojang fixes it
         // This is intentional to keep the pure vanilla mojang experience
         // self.previous_gamemode.store(self.previous_gamemode.load());
@@ -8784,20 +9083,32 @@ impl Player {
 
     /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
+        if jump_scale > 0 {
+            self.try_riding_jump(server, jump_scale, || true);
+        }
+    }
+
+    fn try_riding_jump(
+        &self,
+        server: &Arc<Server>,
+        jump_scale: i32,
+        current: impl Fn() -> bool,
+    ) -> bool {
+        let revision = self.get_entity().riding_revision();
         let Some(vehicle) = self.get_entity().get_vehicle() else {
-            return;
+            return false;
         };
         if vehicle
             .get_controlling_passenger()
             .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
         {
-            return;
+            return false;
         }
         let Some(mob) = vehicle.get_mob() else {
-            return;
+            return false;
         };
-        if !mob.mob_can_jump() || jump_scale <= 0 {
-            return;
+        if !mob.mob_can_jump() || !current() {
+            return false;
         }
         if mob.as_abstract_horse().is_some() {
             let mut event = HorseJumpEvent::new(
@@ -8806,10 +9117,27 @@ impl Player {
             );
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
-                return;
+                return false;
             }
         }
-        mob.mob_handle_start_jump(jump_scale);
+        let valid = || {
+            revision == self.get_entity().riding_revision()
+                && !vehicle.get_entity().is_removed()
+                && mob.mob_can_jump()
+                && vehicle
+                    .get_controlling_passenger()
+                    .is_some_and(|rider| rider.get_entity().entity_id == self.entity_id())
+                && current()
+        };
+        if !valid() {
+            return false;
+        }
+        // A one-frame tap has minimum impulse but sends no positive
+        // Java START_RIDING_JUMP command for rearing and sound.
+        if jump_scale > 0 {
+            mob.mob_handle_start_jump(jump_scale);
+        }
+        valid()
     }
 
     pub fn open_mount_screen(
@@ -10099,7 +10427,6 @@ impl EntityBase for Player {
         self
     }
 
-    #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
@@ -10208,9 +10535,7 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
-        if let Some(vehicle_uuid) = self.vehicle_uuid_for_save() {
-            write_root_vehicle(nbt, vehicle_uuid);
-        }
+        self.write_vehicle(nbt);
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10281,6 +10606,9 @@ impl EntityBase for Player {
             .unwrap_or_else(|| self.gamemode.load());
 
         self.gamemode.store(gamemode);
+        if self.client.java().is_some() {
+            Self::update_creative_reach(&self.living_entity, gamemode);
+        }
 
         self.previous_gamemode.store(
             nbt.get_int("previousPlayerGameType")
@@ -10396,8 +10724,17 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
-        self.saved_vehicle
-            .store(read_root_vehicle(nbt).map(SavedVehicle::Pending));
+        let tree = nbt
+            .get_compound("RootVehicle")
+            .and_then(|root| root.get_compound("Entity"));
+        self.saved_vehicle_tree.store(tree.cloned().map(Arc::new));
+        self.saved_vehicle.store(read_root_vehicle(nbt).map(|id| {
+            if tree.is_some() {
+                SavedVehicle::Embedded(id)
+            } else {
+                SavedVehicle::Pending(id)
+            }
+        }));
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

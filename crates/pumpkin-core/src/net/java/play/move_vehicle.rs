@@ -301,7 +301,6 @@ impl JavaClient {
         packet: &SMoveVehicle,
     ) {
         let vehicle = root.get_entity();
-        let rider_before = player.get_entity().pos.load();
         let old_pos = vehicle.pos.load();
         let requested = target - state.last_good;
         let motion = vehicle.apply_stuck_speed_multiplier(requested);
@@ -374,7 +373,7 @@ impl JavaClient {
         {
             return;
         }
-        if !vehicle.uses_vehicle_collisions() {
+        if !vehicle.is_boat_or_minecart() {
             position_riders(root);
         }
         if player
@@ -382,7 +381,7 @@ impl JavaClient {
             .get_vehicle()
             .is_some_and(|mount| mount.get_entity().entity_id == vehicle.entity_id)
         {
-            if vehicle.uses_vehicle_collisions() {
+            if vehicle.is_boat_or_minecart() {
                 position_rider(root, player.as_ref());
             }
             let rider = player.get_entity();
@@ -401,7 +400,7 @@ impl JavaClient {
                 .load(Ordering::Relaxed)
             && world.no_blocks_around(root, vehicle.bounding_box.load());
         self.vehicle_movement.store(Some(state));
-        self.commit_vehicle_rider_move(player, root, &state, delta, rider_before);
+        self.commit_vehicle_rider_move(player, root, &state, delta);
     }
 
     fn commit_vehicle_rider_move(
@@ -410,7 +409,6 @@ impl JavaClient {
         root: &dyn EntityBase,
         state: &VehicleMovement,
         delta: Vector3<f64>,
-        rider_before: Vector3<f64>,
     ) {
         if delta.length_squared() > f64::from(1.0e-5f32) {
             player.update_last_action_time();
@@ -418,13 +416,6 @@ impl JavaClient {
         player.get_entity().movement.store(delta);
         self.received_movement_this_tick
             .store(true, Ordering::Relaxed);
-        if !root.get_entity().uses_vehicle_collisions() {
-            let distance = (player.get_entity().pos.load() - rider_before).length();
-            let cm = (distance * 100.0).round() as i32;
-            if cm > 0 {
-                player.increment_custom_stat(player.get_movement_statistic(), cm);
-            }
-        }
         check_ride_in_lava(player, root, state.last_good, state.rider_revision);
         chunker::update_position(player);
     }

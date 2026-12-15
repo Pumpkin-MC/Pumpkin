@@ -867,6 +867,12 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
+        let _login = self.player_data_storage.begin_login(profile.id)?;
+        if self.get_player_by_uuid(profile.id).is_some()
+            || self.player_data_storage.is_departing(profile.id)
+        {
+            return None;
+        }
         let (world, nbt) = self.load_player_world(&profile.id)?;
 
         let mut player = Player::new(
@@ -879,6 +885,7 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
+            player.record_loaded_vehicle();
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
@@ -1020,6 +1027,13 @@ impl Server {
         } else {
             uuid::Uuid::new_v4()
         };
+        let _login = self
+            .player_data_storage
+            .begin_login(id)
+            .ok_or("Player login already in progress")?;
+        if self.get_player_by_uuid(id).is_some() || self.player_data_storage.is_departing(id) {
+            return Err("The previous player session is still saving".to_owned());
+        }
         let profile = GameProfile {
             id,
             name: name.to_string(),
@@ -1044,6 +1058,7 @@ impl Server {
                 .spawn_blocking(move || {
                     if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
                         player.read_nbt(&mut data);
+                        player.record_loaded_vehicle();
                     }
                     let mut advancements = player
                         .advancements

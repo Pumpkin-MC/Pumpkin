@@ -376,16 +376,128 @@ fn push_contact<T: EntityBase + ?Sized>(
     }
 }
 
+fn write_entity_data(entity: &(impl EntityBase + ?Sized), nbt: &mut NbtCompound) {
+    entity.get_entity().write_nbt(nbt);
+    if let Some(living) = entity.get_living_entity() {
+        living.write_living_nbt(nbt);
+    }
+    if let Some(owner) = entity.get_projectile_owner() {
+        owner.write_nbt(nbt);
+    }
+    entity.write_custom_nbt(nbt);
+}
+
+/// Capture membership while riding commits are excluded. Entity-specific
+/// serializers may acquire unrelated locks, so invoke them only afterwards.
+pub(crate) struct PassengerTree {
+    pub(crate) entity: Arc<dyn EntityBase>,
+    children: Vec<Self>,
+}
+
+impl PassengerTree {
+    pub(crate) fn capture(entity: Arc<dyn EntityBase>) -> Self {
+        let children = entity
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .into_iter()
+            .filter(|child| child.get_player().is_none() && !child.get_entity().is_removed())
+            .map(Self::capture)
+            .collect();
+        Self { entity, children }
+    }
+
+    pub(crate) fn serialize(&self) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        write_entity_data(self.entity.as_ref(), &mut nbt);
+        if !self.children.is_empty() {
+            nbt.put_list(
+                "Passengers",
+                self.children
+                    .iter()
+                    .map(|child| NbtTag::Compound(child.serialize()))
+                    .collect(),
+            );
+        }
+        nbt
+    }
+
+    // Check topology and whether cargo serialization completed. Retirement
+    // also compares the contents against the locked inventory in lock_cargo.
+    pub(crate) fn matches(&self, nbt: &NbtCompound) -> bool {
+        let children = nbt.get_list("Passengers").unwrap_or_default();
+        nbt.get_uuid("UUID") == Some(self.entity.get_entity().entity_uuid)
+            && (!self.entity.has_container_inventory()
+                || nbt.get_list("Items").is_some()
+                || nbt.get_string("LootTable").is_some())
+            && children.len() == self.children.len()
+            && self.children.iter().zip(children).all(|(child, tag)| {
+                tag.extract_compound()
+                    .is_some_and(|data| child.matches(data))
+            })
+    }
+
+    /// Recheck the exact graph whose cargo we locked. The caller excludes
+    /// riding commits, so a second traversal of the live tree is unnecessary.
+    pub(super) fn collect_attached_instances(&self, nodes: &mut Vec<Arc<dyn EntityBase>>) -> bool {
+        let passengers = self
+            .entity
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if passengers.len() != self.children.len()
+            || !self
+                .children
+                .iter()
+                .zip(passengers.iter())
+                .all(|(child, rider)| Arc::ptr_eq(&child.entity, rider))
+        {
+            return false;
+        }
+        drop(passengers);
+        nodes.push(self.entity.clone());
+        self.children
+            .iter()
+            .all(|child| child.collect_attached_instances(nodes))
+    }
+
+    pub(crate) fn lock_cargo<'a>(
+        &'a self,
+        saved: &NbtCompound,
+        locked: &mut Vec<vehicle::minecart::container::CargoHandoff<'a>>,
+    ) -> Option<()> {
+        if self.entity.has_container_inventory() {
+            let entity = self.entity.cast_any();
+            let inventory = if let Some(boat) = entity.downcast_ref::<vehicle::boat::BoatEntity>() {
+                boat.container()?
+            } else {
+                entity
+                    .downcast_ref::<vehicle::minecart::AbstractMinecart>()?
+                    .container()?
+            };
+            locked.push(inventory.lock_saved_cargo(saved)?);
+        }
+        let children = saved.get_list("Passengers").unwrap_or_default();
+        for (child, data) in self.children.iter().zip(children) {
+            child.lock_cargo(data.extract_compound()?, locked)?;
+        }
+        Some(())
+    }
+
+    pub(crate) fn saved_by_player(&self) -> bool {
+        let root = self.entity.get_entity();
+        root.has_passengers()
+            && matches!(root.player_passengers().as_slice(),
+            [(rider, _)] if rider.get_player().is_some_and(|player| player.owns_saved_tree(self)))
+    }
+}
+
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.get_entity().write_nbt(nbt);
-        if let Some(living) = self.get_living_entity() {
-            living.write_living_nbt(nbt);
-        }
-        if let Some(owner) = self.get_projectile_owner() {
-            owner.write_nbt(nbt);
-        }
-        self.write_custom_nbt(nbt);
+        write_entity_data(self, nbt);
         self.get_entity().write_passengers(nbt);
     }
 
@@ -1132,10 +1244,29 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         {
             metadata.merge(mob_metadata);
         }
+        // The Bedrock client needs the horse actor definition and jump strength
+        // to charge a mounted jump instead of requesting a dismount.
+        let mut attributes_list = Vec::new();
+        let mut actor_type = identifier.to_string();
+        if entity.uses_horse_jump()
+            && let Some(living) = self.get_living_entity()
+        {
+            if !identifier.contains(':') {
+                actor_type = format!("minecraft:{identifier}");
+            }
+            attributes_list.push(pumpkin_protocol::bedrock::client::SyncedAttribute {
+                attribute_name: "minecraft:horse.jump_strength".into(),
+                min_value: 0.0,
+                current_value: living
+                    .get_attribute_value(&pumpkin_data::attributes::Attributes::JUMP_STRENGTH)
+                    as f32,
+                max_value: 2.0,
+            });
+        }
         let packet = CAddActor {
             target_actor_id: VarLong(runtime_id as i64),
             target_runtime_id: VarULong(runtime_id),
-            actor_type: identifier.to_string(),
+            actor_type,
             position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
             rotation: Vector2::new(
@@ -1144,7 +1275,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             ),
             y_head_rotation: entity.head_yaw.load() + entity.bedrock_yaw_offset(),
             y_body_rotation: entity.body_yaw.load() + entity.bedrock_yaw_offset(),
-            attributes_list: Vec::new(),
+            attributes_list,
             actor_data: metadata,
             synced_properties: self
                 .get_mob()
@@ -3430,8 +3561,54 @@ impl Entity {
         }
     }
 
-    pub(crate) fn uses_vehicle_collisions(&self) -> bool {
+    pub(crate) fn is_boat_or_minecart(&self) -> bool {
         self.entity_type.boat.is_some() || self.entity_type.has_tag(&tag::EntityType::C_MINECARTS)
+    }
+
+    pub(crate) fn uses_vehicle_collisions(&self) -> bool {
+        self.is_boat_or_minecart()
+    }
+
+    pub(crate) fn uses_horse_jump(&self) -> bool {
+        let entity_type = self.entity_type;
+        entity_type == &EntityType::HORSE
+            || entity_type == &EntityType::DONKEY
+            || entity_type == &EntityType::MULE
+            || entity_type == &EntityType::SKELETON_HORSE
+            || entity_type == &EntityType::ZOMBIE_HORSE
+    }
+
+    /// ServerPlayer.checkRidingStatistics measures one displacement per ride tick.
+    pub(crate) fn riding_statistic(&self) -> Option<pumpkin_data::statistic::CustomStatistic> {
+        use pumpkin_data::statistic::CustomStatistic;
+        let entity_type = self.entity_type;
+        if entity_type.boat.is_some() {
+            return Some(CustomStatistic::BoatOneCm);
+        }
+        if entity_type.has_tag(&tag::EntityType::C_MINECARTS) {
+            return Some(CustomStatistic::MinecartOneCm);
+        }
+        if self.uses_horse_jump()
+            || entity_type == &EntityType::CAMEL_HUSK
+            || entity_type == &EntityType::CAMEL
+            || entity_type == &EntityType::LLAMA
+            || entity_type == &EntityType::TRADER_LLAMA
+        {
+            return Some(CustomStatistic::HorseOneCm);
+        }
+        if entity_type == &EntityType::PIG {
+            return Some(CustomStatistic::PigOneCm);
+        }
+        if entity_type == &EntityType::STRIDER {
+            return Some(CustomStatistic::StriderOneCm);
+        }
+        if entity_type == &EntityType::HAPPY_GHAST {
+            return Some(CustomStatistic::HappyGhastOneCm);
+        }
+        if entity_type == &EntityType::NAUTILUS || entity_type == &EntityType::ZOMBIE_NAUTILUS {
+            return Some(CustomStatistic::NautilusOneCm);
+        }
+        None
     }
 
     /// Vanilla `checkSupportingBlock`: a thin box under the final position, else under the start X/Z.
@@ -4352,7 +4529,14 @@ impl Entity {
             }
         }
         if should_vibrate {
-            self.emit_own_game_event(caller, GameEvent::Step);
+            self.world.load().emit_game_event_at_block(
+                GameEvent::Step.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext {
+                    source_entity: Some(caller),
+                },
+                Some(state.id.to_block()),
+            );
         }
         true
     }
@@ -4894,7 +5078,23 @@ impl Entity {
         self.frozen_ticks.load(Ordering::Relaxed)
     }
 
-    /// Sets the `Entity` yaw & pitch rotation
+    pub(crate) fn turn_toward_rider(&self, controller: &Player, fraction: f32) {
+        let rider = controller.get_entity();
+        let yaw = self.yaw.load();
+        let turn = pumpkin_util::math::wrap_degrees(rider.yaw.load() - yaw);
+        let yaw = yaw + turn * fraction;
+        self.set_rotation(yaw, rider.pitch.load() * 0.5);
+        self.body_yaw.store(yaw);
+    }
+
+    pub(crate) fn follow_rider_rotation(&self, controller: &Player) {
+        let rider = controller.get_entity();
+        let yaw = rider.yaw.load();
+        self.set_rotation(yaw, rider.pitch.load() * 0.5);
+        self.body_yaw.store(yaw);
+    }
+
+    /// Sets the entity yaw and pitch.
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
         // TODO
         self.yaw.store(yaw);
@@ -6206,11 +6406,7 @@ impl Entity {
             }
         }
 
-        if self
-            .removal_reason
-            .compare_exchange(None, Some(RemovalReason::ChangedDimension))
-            .is_err()
-        {
+        if !source_world.claim_dimension_transfer(self) {
             return None;
         }
         self.removed.store(true, Ordering::Release);
@@ -7480,10 +7676,15 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         player: &Arc<Player>,
         revision: u64,
-    ) {
+        embedded: bool,
+    ) -> bool {
         // Java forces the saved ride, bypassing ordinary boarding rules. Pumpkin
         // resolves a live UUID, so a different rider may already occupy the seat.
-        let capacity = vehicle.max_passengers();
+        let capacity = if embedded {
+            usize::MAX
+        } else {
+            vehicle.max_passengers()
+        };
         if self
             .passengers
             .lock()
@@ -7492,7 +7693,7 @@ impl Entity {
             >= capacity
             || player.get_entity().riding_revision() != revision
         {
-            return;
+            return false;
         }
         player.on_started_riding();
         self.attach_passenger(
@@ -7502,7 +7703,7 @@ impl Entity {
             PassengerMount::Restoration,
             None,
             || player.get_entity().riding_revision() == revision,
-        );
+        )
     }
 
     /// Recheck both the shared riding rules and the interaction's own
@@ -7526,7 +7727,7 @@ impl Entity {
                 && !rider.is_removed()
                 && Arc::ptr_eq(&world, &self.world.load())
                 && Arc::ptr_eq(&world, &rider.world.load())
-                && player.can_interact_with_entity(vehicle.as_ref(), 1.0)
+                && player.can_use_entity(vehicle.as_ref())
                 && player.can_ride(vehicle.as_ref())
                 && vehicle.can_add_passenger(player.as_ref())
                 && vehicle_available()
@@ -7843,7 +8044,7 @@ impl Entity {
             publish_pose();
             return;
         }
-        let vehicle_mount = self.uses_vehicle_collisions();
+        let vehicle_mount = self.is_boat_or_minecart();
         let java_rider = passenger
             .get_player()
             .filter(|player| player.client.java().is_some());
@@ -8223,7 +8424,7 @@ impl Entity {
         revision: u64,
         position: Vector3<f64>,
     ) {
-        if self.uses_vehicle_collisions()
+        if self.riding_statistic().is_some()
             && let Some(client) = passenger
                 .get_player()
                 .and_then(|player| player.client.java())
@@ -8245,13 +8446,11 @@ impl Entity {
         let world = self.world.load_full();
         // Serialize the ownership decision and unlink across simultaneous
         // disconnects, including riders on different seats in the same tree.
-        let commit = disconnect.map(|_| {
-            world
-                .riding_link_commits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
-        let attachment = disconnect.and_then(|player| self.sole_player_attachment(player));
+        let commit = world
+            .riding_link_commits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let attachment = disconnect.and_then(Player::capture_vehicle);
         let mut passengers = self
             .passengers
             .lock()
@@ -8307,6 +8506,9 @@ impl Entity {
         drop(commit);
 
         if let Some((passenger, carrier, revision)) = detached {
+            if let Some(player) = disconnect {
+                player.freeze_disconnected_vehicle();
+            }
             passenger.on_stopped_riding();
             carrier.on_passenger_removed(passenger.as_ref(), passenger_ids.is_empty());
             self.clear_bedrock_boat_seat(passenger.as_ref(), revision);
@@ -8779,6 +8981,10 @@ impl Entity {
 
         let world = self.world.load_full();
         let (removed_passenger, passenger_ids, previous_first) = {
+            let _commit = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut passengers = self
                 .passengers
                 .lock()
@@ -8842,7 +9048,7 @@ impl Entity {
             let passenger_entity = passenger.get_entity();
             let rider_position = passenger_entity.pos.load();
             let rider_pose = passenger_entity.pose.load();
-            let vehicle_exit = self.uses_vehicle_collisions();
+            let vehicle_exit = self.is_boat_or_minecart();
             // Exit listeners can move a rider before the old attachment is unlinked.
             let reposition = reposition
                 && passenger_entity.riding_revision() == riding_revision

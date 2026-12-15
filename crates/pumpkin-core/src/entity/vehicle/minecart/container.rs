@@ -11,24 +11,72 @@ use pumpkin_inventory::screen_handler::{
 };
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, player::Player};
+use crate::world::World;
+use crate::world::loot::{LootContextParameters, get_loot_table, place_items_in_slots};
+
+#[derive(Default)]
+struct VehicleLoot {
+    table: Option<(String, i64)>,
+    generating: bool,
+    scatter_after_generation: Option<(Arc<World>, BlockPos)>,
+}
+
+struct LootGeneration<'a>(&'a Arc<MinecartInventory>);
+
+impl Drop for LootGeneration<'_> {
+    fn drop(&mut self) {
+        let scatter = {
+            let mut loot = self.0.loot();
+            loot.generating = false;
+            loot.scatter_after_generation.take()
+        };
+        if let Some((world, pos)) = scatter
+            && !std::thread::panicking()
+        {
+            let inventory: Arc<dyn Inventory> = self.0.clone();
+            world.scatter_inventory(&pos, &inventory);
+        }
+    }
+}
+
+/// Keep both sources of cargo stable until the registered graph has
+/// been retired. An old screen must never be able to withdraw saved items.
+pub struct CargoHandoff<'a> {
+    retired: RwLockWriteGuard<'a, bool>,
+    loot: std::sync::MutexGuard<'a, VehicleLoot>,
+    items: RwLockWriteGuard<'a, Vec<ItemStack>>,
+}
+
+impl CargoHandoff<'_> {
+    pub(crate) fn retire(mut self) {
+        self.loot.table.take();
+        self.items.clear();
+        *self.retired = true;
+    }
+}
 
 pub struct MinecartInventory {
+    // Independent of the slot lock so an ordinary slot write cannot make
+    // this container disappear from a hopper lookup or screen open.
+    retired: RwLock<bool>,
     items: RwLock<Vec<ItemStack>>,
     size: usize,
-    loot_table: Mutex<Option<(String, i64)>>,
+    loot_table: Mutex<VehicleLoot>,
     drops_claimed: AtomicBool,
 }
 
 impl MinecartInventory {
     pub fn new(size: usize) -> Self {
         Self {
+            retired: RwLock::new(false),
             items: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
-            loot_table: Mutex::new(None),
+            loot_table: Mutex::default(),
             drops_claimed: AtomicBool::new(false),
         }
     }
@@ -42,6 +90,12 @@ impl MinecartInventory {
     fn write_items(&self) -> RwLockWriteGuard<'_, Vec<ItemStack>> {
         self.items
             .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn loot(&self) -> std::sync::MutexGuard<'_, VehicleLoot> {
+        self.loot_table
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -61,12 +115,22 @@ impl MinecartInventory {
         {
             return;
         }
+        // Destructive removal already owns the entity, excluding retirement.
         self.unpack_loot(&crate::world::loot::LootContextParameters {
             world: Some(&world),
             position: Some(entity.pos.load()),
             ..Default::default()
         });
-        let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.clone();
+        // An in-flight generator owns the eventual drops. Never wait on it
+        // inside a removal callback or scatter the still-empty slots.
+        {
+            let mut loot = self.loot();
+            if loot.generating {
+                loot.scatter_after_generation = Some((Arc::clone(&world), entity.block_pos.load()));
+                return;
+            }
+        }
+        let inventory: Arc<dyn Inventory> = self.clone();
         world.scatter_inventory(&entity.block_pos.load(), &inventory);
     }
 
@@ -77,32 +141,85 @@ impl MinecartInventory {
                 nbt.get_long("LootTableSeed").unwrap_or(0),
             )
         });
-        let has_loot_table = loot_table.is_some();
-        if let Ok(mut guard) = self.loot_table.try_lock() {
-            *guard = loot_table;
+        let Ok(mut pending) = self.loot_table.try_lock() else {
+            return;
+        };
+        let Ok(mut items) = self.items.try_write() else {
+            return;
+        };
+        // Vanilla readChestVehicleSaveData replaces both sources of cargo together.
+        items.fill_with(|| ItemStack::EMPTY.clone());
+        if loot_table.is_none() {
+            self.read_data(nbt, &mut items);
         }
-
-        // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
-        if let Ok(mut items) = self.items.try_write() {
-            items.fill_with(|| ItemStack::EMPTY.clone());
-            if !has_loot_table {
-                self.read_data(nbt, &mut items);
-            }
-        }
+        pending.table = loot_table;
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
-        let loot_table = self
-            .loot_table
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if let Some((loot_table, seed)) = loot_table {
-            nbt.put_string("LootTable", loot_table);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
-            }
+        let Ok(loot) = self.loot_table.try_lock() else {
+            return;
+        };
+        if let Some(table) = &loot.table {
+            Self::write_cargo(nbt, Some(table), &[]);
         } else if let Ok(items) = self.items.try_read() {
+            Self::write_cargo(nbt, None, &items);
+        }
+    }
+
+    /// Acquire before unpacking loot or touching either side of a transfer.
+    /// Keep the handle until the entire operation finishes. Only an existing
+    /// handle may be cloned directly. A borrowed owner reference must use
+    /// this gate so retirement cannot race the first clone.
+    pub(crate) fn share(self: &Arc<Self>) -> Option<Arc<Self>> {
+        let retired = self.retired.try_read().ok()?;
+        (!*retired && !self.drops_claimed.load(Ordering::Acquire) && !self.loot().generating)
+            .then(|| self.clone())
+    }
+
+    pub(crate) fn shared_container(self: &Arc<Self>, entity: &Entity) -> Option<Arc<Self>> {
+        let inventory = self.share()?;
+        if inventory.has_loot_table() {
+            let world = entity.world.load();
+            if !inventory.unpack_loot(&LootContextParameters {
+                world: Some(&world),
+                position: Some(entity.pos.load()),
+                ..Default::default()
+            }) {
+                return None;
+            }
+        }
+        Some(inventory)
+    }
+
+    pub(crate) fn lock_saved_cargo(
+        self: &Arc<Self>,
+        saved: &NbtCompound,
+    ) -> Option<CargoHandoff<'_>> {
+        let loot = self.loot_table.try_lock().ok()?;
+        let items = self.items.try_write().ok()?;
+        let retired = self.retired.try_write().ok()?;
+        if *retired || Arc::strong_count(self) != 1 || loot.generating {
+            return None;
+        }
+        let mut live = NbtCompound::new();
+        Self::write_cargo(&mut live, loot.table.as_ref(), &items);
+        ["Items", "LootTable", "LootTableSeed"]
+            .iter()
+            .all(|key| live.get(key) == saved.get(key))
+            .then_some(CargoHandoff {
+                retired,
+                loot,
+                items,
+            })
+    }
+
+    fn write_cargo(nbt: &mut NbtCompound, loot: Option<&(String, i64)>, items: &[ItemStack]) {
+        if let Some((loot_table, seed)) = loot {
+            nbt.put_string("LootTable", loot_table.clone());
+            if *seed != 0 {
+                nbt.put_long("LootTableSeed", *seed);
+            }
+        } else {
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
                 if let Some(mut compound) = stack.to_nbt() {
@@ -130,31 +247,48 @@ impl MinecartInventory {
     }
 
     pub fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.loot().table.is_some()
     }
 
-    pub fn unpack_loot(self: &Arc<Self>, params: &crate::world::loot::LootContextParameters<'_>) {
-        let loot_table = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let Some((loot_table, seed)) = loot_table else {
-            return;
+    pub fn unpack_loot(self: &Arc<Self>, params: &LootContextParameters<'_>) -> bool {
+        self.materialize_loot(|key, seed| {
+            Some(get_loot_table(key)?.generate_loot_with_context(seed, params))
+        })
+    }
+
+    fn materialize_loot(
+        self: &Arc<Self>,
+        generate: impl FnOnce(&str, i64) -> Option<Vec<ItemStack>>,
+    ) -> bool {
+        // Keep the table available to saves while evaluating loot without inventory locks.
+        let pending = {
+            let mut loot = self.loot();
+            if loot.generating {
+                return false;
+            }
+            let Some(pending) = loot.table.clone() else {
+                return true;
+            };
+            loot.generating = true;
+            pending
         };
-        let Some(table) = crate::world::loot::get_loot_table(&loot_table) else {
-            *self
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((loot_table, seed));
-            return;
+        let _generation = LootGeneration(self);
+        let Some(generated) = generate(&pending.0, pending.1) else {
+            return false;
         };
 
-        let inventory: Arc<dyn Inventory> = self.clone();
-        crate::world::loot::fill_chest_inventory_handle(&inventory, &table, seed, params);
+        // A pre-existing handle may have written a slot, or a load replaced the table.
+        // Select empty slots and fill them under the same lock.
+        let mut loot = self.loot();
+        let Ok(mut items) = self.items.try_write() else {
+            return false;
+        };
+        if loot.table.as_ref() != Some(&pending) {
+            return false;
+        }
+        place_items_in_slots(&mut items, generated, pending.1);
+        loot.table = None;
+        !self.drops_claimed.load(Ordering::Acquire)
     }
 }
 
@@ -222,7 +356,7 @@ impl ScreenHandlerFactory for MinecartScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        if self.inventory.has_loot_table() && player.is_spectator() {
+        if self.inventory.has_loot_table() {
             return None;
         }
         let inventory: Arc<dyn Inventory> = self.inventory.clone();
@@ -246,9 +380,15 @@ pub fn open(
     title: TextComponent,
     hopper: bool,
 ) -> bool {
-    if !player.is_spectator() {
+    let Some(inventory) = inventory.share() else {
+        return false;
+    };
+    if inventory.has_loot_table() {
+        if player.is_spectator() {
+            return false;
+        }
         let world = entity.world.load();
-        inventory.unpack_loot(&crate::world::loot::LootContextParameters {
+        if !inventory.unpack_loot(&LootContextParameters {
             world: Some(&world),
             position: Some(entity.pos.load()),
             this_entity: Some(player.as_ref()),
@@ -257,13 +397,15 @@ pub fn open(
                 .get_attribute_value(&pumpkin_data::attributes::Attributes::LUCK)
                 as f32,
             ..Default::default()
-        });
+        }) {
+            return false;
+        }
     }
 
     player
         .open_handled_screen(
             &MinecartScreenFactory {
-                inventory: inventory.clone(),
+                inventory,
                 title: entity.custom_name.load().as_ref().clone().unwrap_or(title),
                 hopper,
             },
@@ -298,6 +440,36 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
 
     #[test]
+    fn minecart_cargo_handles_exclude_retirement_but_allow_slot_writes() -> Result<(), &'static str>
+    {
+        let inventory = std::sync::Arc::new(MinecartInventory::new(5));
+        let mut saved = NbtCompound::new();
+        inventory.write_nbt(&mut saved);
+        let mut handle = None;
+        inventory.update_stack(0, &mut |_| {
+            handle = inventory.share();
+            false
+        });
+        assert!(handle.is_some());
+        assert!(inventory.lock_saved_cargo(&saved).is_none());
+        drop(handle);
+
+        let pending = inventory
+            .lock_saved_cargo(&saved)
+            .ok_or("exclusive cargo")?;
+        assert!(inventory.share().is_none());
+        drop(pending);
+        assert!(inventory.share().is_some());
+        inventory
+            .lock_saved_cargo(&saved)
+            .ok_or("exclusive cargo")?
+            .retire();
+        assert!(inventory.share().is_none());
+        assert!(inventory.lock_saved_cargo(&saved).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn deferred_mineshaft_loot_is_preserved_until_unpacked() {
         let inventory = std::sync::Arc::new(MinecartInventory::new(27));
         let mut source = NbtCompound::new();
@@ -324,6 +496,141 @@ mod tests {
         inventory.write_nbt(&mut unpacked);
         assert!(unpacked.get_string("LootTable").is_none());
         assert!(unpacked.get_list("Items").is_some());
+    }
+
+    #[test]
+    fn vehicle_loot_generation_preserves_the_snapshot_and_existing_slots() {
+        let inventory = std::sync::Arc::new(MinecartInventory::new(2));
+        let mut saved = NbtCompound::new();
+        saved.put_string("LootTable", "minecraft:blocks/cobblestone".into());
+        saved.put_long("LootTableSeed", 42);
+        inventory.read_nbt(&saved);
+        assert!(inventory.update_stack(0, &mut |_| {
+            assert!(!inventory.unpack_loot(&super::LootContextParameters::default()));
+            let mut snapshot = NbtCompound::new();
+            inventory.write_nbt(&mut snapshot);
+            assert_eq!(snapshot.get_long("LootTableSeed"), Some(42));
+            true
+        }));
+        assert!(inventory.materialize_loot(|key, seed| {
+            assert!(inventory.share().is_none());
+            assert!(inventory.lock_saved_cargo(&saved).is_none());
+            assert!(!inventory.unpack_loot(&super::LootContextParameters::default()));
+            let mut snapshot = NbtCompound::new();
+            inventory.write_nbt(&mut snapshot);
+            assert_eq!(snapshot.get_string("LootTable"), Some(key));
+            assert_eq!(snapshot.get_long("LootTableSeed"), Some(seed));
+            assert!(snapshot.get_list("Items").is_none());
+
+            inventory.set_stack(0, ItemStack::new(1, &Item::APPLE));
+            Some(vec![ItemStack::new(1, &Item::COBBLESTONE)])
+        }));
+        assert!(!inventory.has_loot_table());
+        assert!(inventory.share().is_some());
+        assert_eq!(inventory.get_stack(0).item, &Item::APPLE);
+        assert_eq!(inventory.get_stack(1).item, &Item::COBBLESTONE);
+        let mut snapshot = NbtCompound::new();
+        inventory.write_nbt(&mut snapshot);
+        assert!(snapshot.get_string("LootTable").is_none());
+        assert!(
+            snapshot
+                .get_list("Items")
+                .is_some_and(|items| items.len() == 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn vehicle_unknown_loot_never_exposes_writable_cargo()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::vehicle::boat::BoatEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+        use crate::entity::{Entity, EntityBase};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = crate::world::vehicle_tests::vehicle_world(&folder).await?;
+        let (player, _peer) =
+            crate::world::vehicle_tests::java_rider(&server, &world, "ChestLoot")?;
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let cart = AbstractMinecart::new(world.clone(), pos, MinecartType::Chest);
+        let boat = BoatEntity::new(Entity::new(world.clone(), pos, &EntityType::OAK_CHEST_BOAT));
+        let mut source = NbtCompound::new();
+        source.put_string("LootTable", "custom:missing".into());
+        source.put_long("LootTableSeed", 42);
+        cart.read_custom_nbt(&source);
+        assert!(!super::open(
+            cart.get_entity(),
+            &player,
+            cart.container().ok_or("missing chest")?,
+            pumpkin_util::text::TextComponent::text("Chest"),
+            false
+        ));
+        for vehicle in [&cart as &dyn EntityBase, &boat] {
+            vehicle.read_custom_nbt(&source);
+            assert!(vehicle.has_container_inventory());
+            assert!(vehicle.get_container_inventory().is_none());
+            let mut saved = NbtCompound::new();
+            vehicle.write_custom_nbt(&mut saved);
+            assert_eq!(saved.get_string("LootTable"), Some("custom:missing"));
+            assert_eq!(saved.get_long("LootTableSeed"), Some(42));
+            assert!(saved.get_list("Items").is_none());
+
+            vehicle.read_custom_nbt(&NbtCompound::new());
+            assert!(vehicle.get_container_inventory().is_some());
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vehicle_loot_removal_during_generation_scatters_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, RemovalReason};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let entity = Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 8.5),
+            &EntityType::CHEST_MINECART,
+        );
+        let inventory = std::sync::Arc::new(MinecartInventory::new(5));
+        let mut saved = NbtCompound::new();
+        saved.put_string("LootTable", "minecraft:blocks/cobblestone".into());
+        inventory.read_nbt(&saved);
+        assert!(!inventory.materialize_loot(|_, _| {
+            inventory.drop_on_removal(&entity, RemovalReason::Killed);
+            Some(vec![ItemStack::new(1, &Item::COBBLESTONE)])
+        }));
+        inventory.drop_on_removal(&entity, RemovalReason::Killed);
+        assert!(inventory.is_empty());
+        assert!(inventory.share().is_none());
+        let area = entity.bounding_box.load().expand(2.0, 2.0, 2.0);
+        assert_eq!(
+            world
+                .get_entities_of_type_at_box(&area, |kind| kind == &EntityType::ITEM)
+                .len(),
+            1
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn vehicle_loot_load_cannot_hide_a_busy_slot() {
+        let inventory = MinecartInventory::new(5);
+        let mut saved = NbtCompound::new();
+        saved.put_string("LootTable", "minecraft:blocks/cobblestone".into());
+        assert!(inventory.update_stack(0, &mut |stack| {
+            inventory.read_nbt(&saved);
+            *stack = ItemStack::new(1, &Item::APPLE);
+            true
+        }));
+        assert!(!inventory.has_loot_table());
+        assert_eq!(inventory.get_stack(0).item, &Item::APPLE);
     }
 
     #[test]

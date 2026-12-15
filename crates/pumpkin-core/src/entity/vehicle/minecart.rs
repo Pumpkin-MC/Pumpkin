@@ -293,27 +293,19 @@ impl AbstractMinecart {
         }
     }
 
-    const fn container(&self) -> Option<&Arc<MinecartInventory>> {
+    pub(crate) const fn container(&self) -> Option<&Arc<MinecartInventory>> {
         self.kind.container()
     }
 
-    /// Vanilla `unpackChestVehicleLootTable`, which every item read runs first.
-    fn unpack_container_loot(&self, container: &Arc<MinecartInventory>) {
-        if container.has_loot_table() {
-            let world = self.vehicle.entity.world.load();
-            container.unpack_loot(&crate::world::loot::LootContextParameters {
-                world: Some(&world),
-                position: Some(self.vehicle.entity.pos.load()),
-                ..Default::default()
-            });
-        }
+    /// Every item read, including a detector rail, can unpack deferred loot.
+    fn shared_container(&self) -> Option<Arc<MinecartInventory>> {
+        self.container()?.shared_container(&self.vehicle.entity)
     }
 
     /// Vanilla `getRedstoneSignalFromContainer` of a container cart, `None` for other carts.
     #[must_use]
     pub fn container_signal(&self) -> Option<u8> {
-        let container = self.container()?;
-        self.unpack_container_loot(container);
+        let container = self.shared_container()?;
         Some(u8::try_from(container.redstone_signal()).unwrap_or(u8::MAX))
     }
 
@@ -408,7 +400,7 @@ impl AbstractMinecart {
             }
             MinecartKind::CommandBlock(minecart) if powered => minecart.activate(entity),
             MinecartKind::Tnt(minecart) if powered && !minecart.is_primed() => {
-                minecart.prime_fuse(entity);
+                minecart.prime_fuse(entity, None);
             }
             MinecartKind::Hopper(minecart) => minecart.set_enabled(!powered),
             _ => {}
@@ -420,7 +412,7 @@ impl AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Furnace(minecart) => minecart.tick(entity),
-            MinecartKind::Hopper(minecart) => minecart.tick(entity),
+            MinecartKind::Hopper(minecart) => minecart.try_consume_items(entity),
             MinecartKind::Spawner(minecart) => minecart.tick(entity),
             MinecartKind::Tnt(minecart) => minecart.tick(self),
             MinecartKind::Rideable(_) | MinecartKind::Chest(_) | MinecartKind::CommandBlock(_) => {}
@@ -450,14 +442,19 @@ impl AbstractMinecart {
     }
 
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
-    fn destroy(&self, damage_type: &DamageType, source: Option<&dyn EntityBase>) {
+    fn destroy(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
             && (tnt::damage_source_ignites_tnt(damage_type, source)
                 || entity.velocity.load().horizontal_length_squared() >= tnt::IGNITE_SPEED_SQUARED)
         {
             if !minecart.is_primed() {
-                minecart.prime_fuse(entity);
+                minecart.prime_fuse(entity, cause);
                 let mut rng = rand::rng();
                 minecart.set_fuse(rng.random_range(0..20) + rng.random_range(0..20));
             }
@@ -505,6 +502,9 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn on_remove(&self, reason: crate::entity::RemovalReason) {
+        if let MinecartKind::Tnt(minecart) = &self.kind {
+            minecart.clear_ignition_source();
+        }
         if let Some(container) = self.container() {
             container.drop_on_removal(&self.vehicle.entity, reason);
         }
@@ -517,7 +517,7 @@ impl EntityBase for AbstractMinecart {
     fn vehicle_requires_serial_tick(&self) -> bool {
         matches!(
             &self.kind,
-            MinecartKind::CommandBlock(_) | MinecartKind::Tnt(_)
+            MinecartKind::CommandBlock(_) | MinecartKind::Tnt(_) | MinecartKind::Spawner(_)
         ) || self
             .vehicle
             .entity
@@ -650,6 +650,8 @@ impl EntityBase for AbstractMinecart {
         };
         if let MinecartKind::CommandBlock(minecart) = &self.kind {
             minecart.step_tick();
+        } else if let MinecartKind::Hopper(hopper) = &self.kind {
+            hopper.begin_tick();
         }
         entity.update_last_pos();
         let last_yaw = entity.yaw.load();
@@ -726,7 +728,7 @@ impl EntityBase for AbstractMinecart {
             && fall_distance >= tnt::FALL_EXPLODE_DISTANCE
         {
             let power = fall_distance / 10.0;
-            minecart.explode(caller, power * power, None);
+            minecart.explode(caller, power * power, minecart.ignition_source());
         }
         // Passengers take the fall too, even when the cart lands off the rails (MC-275743).
         self.vehicle
@@ -747,9 +749,7 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
-        let container = self.container()?;
-        self.unpack_container_loot(container);
-        Some(container.clone() as Arc<dyn Inventory>)
+        Some(self.shared_container()? as Arc<dyn Inventory>)
     }
 
     fn is_pushable(&self) -> bool {
@@ -873,7 +873,7 @@ impl EntityBase for AbstractMinecart {
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
         if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source);
+            self.destroy(&damage_type, source, cause);
         } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
             // A creative player's projectile discards the cart too (MC-21098).
             self.discard();
@@ -942,6 +942,222 @@ mod tests {
     use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn hopper_minecart_leaves_loot_deferred_for_rejected_furnace_fuel() -> TestResult {
+        use crate::block::entities::furnace::FurnaceBlockEntity;
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 65, 8, Block::FURNACE.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let furnace = Arc::new(FurnaceBlockEntity::new(BlockPos::new(8, 65, 8)));
+        world.add_block_entity(furnace.clone());
+        let cart = AbstractMinecart::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 8.5),
+            MinecartType::Hopper,
+        );
+        let inventory = cart.container().ok_or("Missing hopper inventory")?;
+        let mut loot = NbtCompound::new();
+        loot.put_string("LootTable", "minecraft:blocks/cobblestone".into());
+        inventory.read_nbt(&loot);
+
+        furnace.set_stack(1, ItemStack::new(1, &Item::COAL));
+        cart.tick_subclass();
+        assert_eq!(furnace.get_stack(1).item, &Item::COAL);
+        assert!(inventory.has_loot_table());
+        furnace.set_stack(1, ItemStack::new(1, &Item::BUCKET));
+        cart.tick_subclass();
+        assert!(furnace.get_stack(1).is_empty());
+        assert_eq!(inventory.count(&Item::COBBLESTONE), 1);
+        assert_eq!(inventory.count(&Item::BUCKET), 1);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hopper_minecart_rechecks_the_cart_after_a_jukebox_debit() -> TestResult {
+        use crate::block::entities::jukebox::JukeboxBlockEntity;
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::world::generic_game::GenericGameEvent,
+        };
+        use pumpkin_data::{Block, game_event::GameEvent};
+        use pumpkin_inventory::Clearable;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        struct MoveCart(Arc<AbstractMinecart>, BlockPos);
+        impl EventRwHandler<GenericGameEvent> for MoveCart {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.event_key == GameEvent::BlockChange.name()
+                        && event.position == self.1.to_centered_f64()
+                    {
+                        self.0.get_entity().set_pos(Vector3::new(10.5, 64.0, 8.5));
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = crate::world::vehicle_tests::vehicle_world(&folder).await?;
+        let pos = BlockPos::new(8, 65, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 65, 8, Block::JUKEBOX.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let jukebox = Arc::new(JukeboxBlockEntity::new(pos));
+        world.add_block_entity(jukebox.clone());
+        jukebox.set_the_item(&world, ItemStack::new(1, &Item::MUSIC_DISC_13));
+        let origin = Vector3::new(8.5, 64.0, 8.5);
+        let cart = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            origin,
+            MinecartType::Hopper,
+        ));
+        assert!(world.spawn_entity(cart.clone()));
+        let inventory = cart.container().ok_or("Missing hopper inventory")?;
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                Arc::new(MoveCart(cart.clone(), pos)),
+                EventPriority::Normal,
+                None,
+            );
+
+        // The jukebox reads destination slots before it stops playing.
+        let mut loot = NbtCompound::new();
+        loot.put_string("LootTable", "minecraft:chests/abandoned_mineshaft".into());
+        loot.put_long("LootTableSeed", 1234);
+        inventory.read_nbt(&loot);
+        cart.tick_subclass();
+        assert!(!inventory.has_loot_table());
+        assert!((0..inventory.size()).all(|slot| !inventory.get_stack(slot).is_empty()));
+        assert_eq!(cart.get_entity().pos.load(), origin);
+        assert!(jukebox.is_playing());
+
+        inventory.clear();
+        cart.tick_subclass();
+        assert_ne!(cart.get_entity().pos.load(), origin);
+        assert!(inventory.is_empty());
+        assert_eq!(jukebox.get_the_item().item, &Item::MUSIC_DISC_13);
+        assert!(jukebox.is_playing());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hopper_minecart_resolves_its_own_loot_only_on_an_offer() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mut loot = NbtCompound::new();
+        loot.put_string("LootTable", "minecraft:blocks/cobblestone".into());
+        for (x, from_cart) in [(4.5, true), (8.5, false)] {
+            let pos = Vector3::new(x, 64.0, 8.5);
+            let hopper = AbstractMinecart::new(world.clone(), pos, MinecartType::Hopper);
+            let inventory = hopper.container().ok_or("Missing hopper inventory")?;
+            inventory.read_nbt(&loot);
+            let source = Arc::new(AbstractMinecart::new(
+                world.clone(),
+                pos.add_raw(0.0, 1.5, 0.0),
+                MinecartType::Chest,
+            ));
+            if from_cart {
+                assert!(world.spawn_entity(source.clone()));
+            }
+            hopper.tick_subclass();
+            assert!(inventory.has_loot_table());
+
+            let stack = ItemStack::new(1, &Item::APPLE);
+            if from_cart {
+                let chest = source.container().ok_or("Missing source inventory")?;
+                chest.set_stack(0, stack);
+                hopper.tick_subclass();
+                assert!(chest.is_empty());
+            } else {
+                world.spawn_item_at(pos.add_raw(0.0, 1.0, 0.0), stack);
+                hopper.tick_subclass();
+            }
+            let mut saved = NbtCompound::new();
+            inventory.write_nbt(&mut saved);
+            assert!(saved.get_string("LootTable").is_none());
+            let restored = MinecartInventory::new(5);
+            restored.read_nbt(&saved);
+            assert_eq!(restored.count(&Item::COBBLESTONE), 1);
+            assert_eq!(restored.count(&Item::APPLE), 1);
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retired_hopper_minecart_does_not_open_source_loot() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let hopper = AbstractMinecart::new(world.clone(), pos, MinecartType::Hopper);
+        let source = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            pos.add_raw(0.0, 1.5, 0.0),
+            MinecartType::Chest,
+        ));
+        let chest = source.container().ok_or("Missing source inventory")?;
+        let mut loot = NbtCompound::new();
+        loot.put_string("LootTable", "minecraft:chests/abandoned_mineshaft".into());
+        loot.put_long("LootTableSeed", 1234);
+        chest.read_nbt(&loot);
+        assert!(world.spawn_entity(source.clone()));
+
+        let inventory = hopper.container().ok_or("Missing hopper inventory")?;
+        let mut saved = NbtCompound::new();
+        inventory.write_nbt(&mut saved);
+        inventory
+            .lock_saved_cargo(&saved)
+            .ok_or("Busy hopper")?
+            .retire();
+        hopper.tick_subclass();
+        assert!(chest.has_loot_table());
+
+        let live = AbstractMinecart::new(world.clone(), pos, MinecartType::Hopper);
+        live.tick_subclass();
+        assert!(!chest.has_loot_table());
+        assert!(!live.container().ok_or("Missing live inventory")?.is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detector_rail_ignores_retired_minecart_cargo() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cart = AbstractMinecart::new(world.clone(), Vector3::default(), MinecartType::Chest);
+        let inventory = cart.container().ok_or("Missing chest inventory")?;
+        let mut loot = NbtCompound::new();
+        loot.put_string("LootTable", "minecraft:chests/abandoned_mineshaft".into());
+        loot.put_long("LootTableSeed", 1234);
+        inventory.read_nbt(&loot);
+        assert!(cart.container_signal().is_some_and(|signal| signal > 0));
+        assert!(!inventory.has_loot_table());
+
+        let mut saved = NbtCompound::new();
+        inventory.write_nbt(&mut saved);
+        inventory
+            .lock_saved_cargo(&saved)
+            .ok_or("Busy chest")?
+            .retire();
+        assert_eq!(cart.container_signal(), None);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn classic_minecart_counts_a_fall_once_after_block_contact() -> TestResult {

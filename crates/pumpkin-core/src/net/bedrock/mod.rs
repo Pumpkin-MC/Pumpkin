@@ -1953,8 +1953,7 @@ impl BedrockClient {
         }
         self.close().await;
         self.await_tasks().await;
-        player.remove().await;
-        player.save_on_disconnect(server).await;
+        player.disconnect_and_save(server).await;
         server.remove_player(player);
         if let Some(parent) = parent {
             parent

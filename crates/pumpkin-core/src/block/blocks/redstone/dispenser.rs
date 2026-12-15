@@ -316,7 +316,7 @@ enum DispenseResult {
     Success,
     Failure,
     StoppingFailure,
-    Vehicle(Arc<dyn EntityBase>),
+    Vehicle(Arc<dyn EntityBase>, f64),
 }
 
 impl From<bool> for DispenseResult {
@@ -370,15 +370,15 @@ impl DispenserBlock {
             {
                 let entity: Arc<dyn EntityBase> =
                     Self::create_ejected_item(ctx, item.copy_with_count(1), 0);
-                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &entity);
+                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &entity, None);
                 return;
             }
             let result = Self::execute(kind, ctx, dispenser, &mut item);
             if matches!(result, DispenseResult::Failure) {
                 continue;
             }
-            if let DispenseResult::Vehicle(vehicle) = result {
-                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &vehicle);
+            if let DispenseResult::Vehicle(vehicle, offset) = result {
+                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &vehicle, Some(offset));
                 return;
             }
             if kind != DispenseBehaviorKind::InsertIntoContainer {
@@ -426,9 +426,13 @@ impl DispenserBlock {
                 Self::try_dispense_projectile(ctx, item).into()
             }
             DispenseBehaviorKind::PlaceBoat => Self::create_dispensed_boat(ctx, item)
-                .map_or(DispenseResult::Failure, DispenseResult::Vehicle),
+                .map_or(DispenseResult::Failure, |(vehicle, offset)| {
+                    DispenseResult::Vehicle(vehicle, offset)
+                }),
             DispenseBehaviorKind::PlaceMinecart => Self::create_dispensed_minecart(ctx, item)
-                .map_or(DispenseResult::Failure, DispenseResult::Vehicle),
+                .map_or(DispenseResult::Failure, |(vehicle, offset)| {
+                    DispenseResult::Vehicle(vehicle, offset)
+                }),
             DispenseBehaviorKind::PlaceArmorStand => {
                 Self::dispense_armor_stand(ctx, item);
                 DispenseResult::Success
@@ -658,8 +662,25 @@ impl DispenserBlock {
         slot: usize,
         item: &ItemStack,
         entity: &Arc<dyn EntityBase>,
+        offset: Option<f64>,
     ) {
         let debit = || {
+            // EntitySpawnEvent can redirect the dispenser or invalidate the
+            // chosen placement, including the dry item fallback.
+            let (block, state) = ctx.world.get_block_and_state_id(ctx.position);
+            if block != &Block::DISPENSER
+                || DispenserLikeProperties::from_state_id(state).facing != ctx.facing
+            {
+                return false;
+            }
+            let current = if BoatItem::entity_type(item).is_some() {
+                Self::boat_offset(ctx)
+            } else {
+                Self::minecart_offset(ctx)
+            };
+            if offset != current {
+                return false;
+            }
             let Some(entities) = ctx.world.block_entities.get(&ctx.position.chunk_position())
             else {
                 return false;
@@ -763,10 +784,7 @@ impl DispenserBlock {
         }
     }
 
-    fn create_dispensed_boat(
-        ctx: &DispenseContext<'_>,
-        item: &ItemStack,
-    ) -> Option<Arc<dyn EntityBase>> {
+    fn boat_offset(ctx: &DispenseContext<'_>) -> Option<f64> {
         let target = Self::target_position(ctx);
         let is_water = |id: u16| Fluid::same_fluid_type(id, Fluid::WATER.id);
         let water_offset = if is_water(ctx.world.get_fluid(&target).id) {
@@ -778,7 +796,14 @@ impl DispenserBlock {
         } else {
             return None;
         };
+        Some(water_offset)
+    }
 
+    fn create_dispensed_boat(
+        ctx: &DispenseContext<'_>,
+        item: &ItemStack,
+    ) -> Option<(Arc<dyn EntityBase>, f64)> {
+        let water_offset = Self::boat_offset(ctx)?;
         let entity_type = BoatItem::entity_type(item)?;
         // PlaceBoatDispenseBehavior offsets the hull from the dispenser center.
         let horizontal = f64::from(entity_type.dimension[0]) / 2.0 + 0.5625;
@@ -800,7 +825,7 @@ impl DispenserBlock {
         };
         let entity = boat.get_entity();
         entity.set_rotation(yaw, entity.pitch.load());
-        Some(boat)
+        Some((boat, water_offset))
     }
 
     fn dispense_armor_stand(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -1193,11 +1218,7 @@ impl DispenserBlock {
     }
 
     /// Vanilla `PlaceMinecartDispenseBehavior.execute`.
-    fn create_dispensed_minecart(
-        ctx: &DispenseContext<'_>,
-        item: &ItemStack,
-    ) -> Option<Arc<dyn EntityBase>> {
-        let kind = MinecartType::from_item(item.item)?;
+    fn minecart_offset(ctx: &DispenseContext<'_>) -> Option<f64> {
         let shape_at = |pos: &BlockPos| {
             let (block, state_id) = ctx.world.get_block_and_state_id(pos);
             rails_tag_shape(block, state_id)
@@ -1217,7 +1238,15 @@ impl DispenserBlock {
         } else {
             return None;
         };
+        Some(height)
+    }
 
+    fn create_dispensed_minecart(
+        ctx: &DispenseContext<'_>,
+        item: &ItemStack,
+    ) -> Option<(Arc<dyn EntityBase>, f64)> {
+        let kind = MinecartType::from_item(item.item)?;
+        let height = Self::minecart_offset(ctx)?;
         let normal = to_normal(ctx.facing);
         let center = ctx.position.to_centered_f64();
         let spawn_pos = Vector3::new(
@@ -1226,13 +1255,16 @@ impl DispenserBlock {
             normal.z.mul_add(1.125, center.z),
         );
 
-        Some(Arc::new(AbstractMinecart::create(
-            ctx.world.clone(),
-            spawn_pos,
-            kind,
-            item,
-            None,
-        )))
+        Some((
+            Arc::new(AbstractMinecart::create(
+                ctx.world.clone(),
+                spawn_pos,
+                kind,
+                item,
+                None,
+            )),
+            height,
+        ))
     }
 
     fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {

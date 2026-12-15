@@ -50,6 +50,16 @@ struct TrackIteration {
 }
 
 impl TrackIteration {
+    const fn new() -> Self {
+        Self {
+            movement_left: 0.0,
+            first_iteration: true,
+            has_gained_slope_speed: false,
+            has_halted: false,
+            has_boosted: false,
+        }
+    }
+
     const fn should_iterate(&self) -> bool {
         self.first_iteration || self.movement_left > EPSILON
     }
@@ -296,13 +306,7 @@ impl AbstractMinecart {
         still_current: &dyn Fn(Vector3<f64>) -> bool,
     ) -> bool {
         let entity = &self.vehicle.entity;
-        let mut iteration = TrackIteration {
-            movement_left: 0.0,
-            first_iteration: true,
-            has_gained_slope_speed: false,
-            has_halted: false,
-            has_boosted: false,
-        };
+        let mut iteration = TrackIteration::new();
         while iteration.should_iterate() && entity.is_alive() {
             let initial = entity.velocity.load();
             let (pos, rail) = self.current_rail(world);
@@ -335,6 +339,13 @@ impl AbstractMinecart {
                     return false;
                 };
                 iteration.movement_left = movement_left;
+                if let super::MinecartKind::Hopper(hopper) = &self.kind {
+                    let before_pickup = entity.pos.load();
+                    hopper.try_consume_items(entity);
+                    if !still_current(before_pickup) {
+                        return false;
+                    }
+                }
             } else {
                 if !self.come_off_track(caller) {
                     return false;

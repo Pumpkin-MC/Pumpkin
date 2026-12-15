@@ -103,6 +103,7 @@ pub struct BoatEntity {
     last_yd: AtomicCell<f64>,
     surface_bubble_contact: AtomicCell<Option<BubbleColumnDirection>>,
     bubble_time: AtomicCell<u8>,
+    paddle_positions: [AtomicCell<f32>; 2],
     left_paddle_moving: AtomicBool,
     right_paddle_moving: AtomicBool,
     bedrock_input: Mutex<BedrockBoatInputs>,
@@ -155,10 +156,10 @@ impl BedrockBoatInputs {
         self.pending
             .iter()
             .copied()
-            .find(|input| bedrock_input_is_recent(player, input.server_tick))
+            .find(|input| player.bedrock_input_is_recent(input.server_tick))
             .or_else(|| {
                 self.active
-                    .filter(|input| bedrock_input_is_recent(player, input.server_tick))
+                    .filter(|input| player.bedrock_input_is_recent(input.server_tick))
             })
     }
 
@@ -167,13 +168,13 @@ impl BedrockBoatInputs {
             return None;
         }
         while let Some(input) = self.pending.pop_front() {
-            if bedrock_input_is_recent(player, input.server_tick) {
+            if player.bedrock_input_is_recent(input.server_tick) {
                 self.active = Some(input);
                 break;
             }
         }
         self.active
-            .filter(|input| bedrock_input_is_recent(player, input.server_tick))
+            .filter(|input| player.bedrock_input_is_recent(input.server_tick))
     }
 }
 
@@ -221,17 +222,8 @@ struct BedrockMotionFrame {
     received_on: i32,
 }
 
-fn bedrock_input_is_recent(player: &Player, received_on: i32) -> bool {
-    const INPUT_TIMEOUT_TICKS: i32 = 5;
-    let age = player
-        .tick_counter
-        .load(Ordering::Relaxed)
-        .wrapping_sub(received_on);
-    (0..=INPUT_TIMEOUT_TICKS).contains(&age)
-}
-
 fn bedrock_input_is_fresh(player: &Player, received_on: i32) -> bool {
-    !player.is_movement_locked() && bedrock_input_is_recent(player, received_on)
+    !player.is_movement_locked() && player.bedrock_input_is_recent(received_on)
 }
 
 impl BedrockBoatInput {
@@ -309,6 +301,7 @@ impl BoatEntity {
             last_yd: AtomicCell::new(0.0),
             surface_bubble_contact: AtomicCell::new(None),
             bubble_time: AtomicCell::new(0),
+            paddle_positions: Default::default(),
             left_paddle_moving: AtomicBool::new(false),
             right_paddle_moving: AtomicBool::new(false),
             bedrock_input: Mutex::new(BedrockBoatInputs::default()),
@@ -869,6 +862,10 @@ impl BoatEntity {
         self.last_yd.load().abs() + 2.0
     }
 
+    pub(crate) const fn container(&self) -> Option<&Arc<MinecartInventory>> {
+        self.inventory.as_ref()
+    }
+
     pub fn open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
         let Some(inventory) = &self.inventory else {
             return false;
@@ -897,6 +894,58 @@ impl BoatEntity {
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
         opened
+    }
+
+    fn tick_paddle_sounds(&self, world: &crate::world::World) {
+        use pumpkin_data::sound::Sound;
+        use pumpkin_protocol::{IdOr, java::client::play::CSoundEffect};
+        use std::f32::consts::{FRAC_PI_4, FRAC_PI_8, TAU};
+
+        let entity = self.get_entity();
+        for (index, moving) in [&self.left_paddle_moving, &self.right_paddle_moving]
+            .iter()
+            .enumerate()
+        {
+            let phase = &self.paddle_positions[index];
+            if !moving.load(Ordering::Relaxed) || self.get_controlling_passenger().is_none() {
+                phase.store(0.0);
+                continue;
+            }
+            let old = phase.load();
+            let next = old + FRAC_PI_8;
+            phase.store(next);
+            // AbstractBoat includes both endpoints, even on consecutive ticks.
+            if entity.is_silent() || old % TAU > FRAC_PI_4 || next % TAU < FRAC_PI_4 {
+                continue;
+            }
+            let sound = match self.get_status() {
+                BoatStatus::OnLand => Sound::EntityBoatPaddleLand,
+                BoatStatus::InAir => continue,
+                _ => Sound::EntityBoatPaddleWater,
+            };
+            let view = self.get_looking_vector();
+            let side = if index == 0 { 1.0 } else { -1.0 };
+            let pos = entity
+                .pos
+                .load()
+                .add_raw(side * view.z, 0.0, -side * view.x);
+            let packet = CSoundEffect::new(
+                IdOr::Id(sound as u16),
+                self.sound_source(),
+                &pos,
+                1.0,
+                0.8 + 0.4 * rand::random::<f32>(),
+                rand::random(),
+            );
+            crate::world::World::broadcast_java_players(
+                &packet,
+                world
+                    .players
+                    .load()
+                    .iter()
+                    .filter(|player| player.position().squared_distance_to_vec(&pos) < 16.0 * 16.0),
+            );
+        }
     }
 
     pub fn set_paddles(&self, left: bool, right: bool) {
@@ -1122,16 +1171,11 @@ impl EntityBase for BoatEntity {
     }
 
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
-        let container = self.inventory.as_ref()?;
-        if container.has_loot_table() {
-            let world = self.vehicle.entity.world.load();
-            container.unpack_loot(&crate::world::loot::LootContextParameters {
-                world: Some(&world),
-                position: Some(self.vehicle.entity.pos.load()),
-                ..Default::default()
-            });
-        }
-        Some(container.clone() as Arc<dyn Inventory>)
+        let container = self
+            .inventory
+            .as_ref()?
+            .shared_container(&self.vehicle.entity)?;
+        Some(container as Arc<dyn Inventory>)
     }
 
     fn on_above_bubble_column(&self, drag_down: bool, _pos: &BlockPos) {
@@ -1253,6 +1297,7 @@ impl EntityBase for BoatEntity {
                 && Arc::ptr_eq(&world, &entity.world.load())
         };
         if still_at_contact_position() {
+            self.tick_paddle_sounds(&world);
             self.tick_contacts(&world, still_at_contact_position);
             if still_at_contact_position() {
                 self.tick_bedrock_row_time(paddles, row_driver);

@@ -65,7 +65,7 @@ pub(super) async fn java_writer_fence(client: &crate::net::java::JavaClient) -> 
     Ok(())
 }
 
-pub(super) fn activate_origin_chunk(world: &World) {
+pub fn activate_origin_chunk(world: &World) {
     let chunk = Vector2::new(0, 0);
     world
         .level
@@ -1519,6 +1519,7 @@ enum ExitPacketAction {
 }
 
 struct TranslateLegacyVehicleExit {
+    version: pumpkin_util::version::JavaMinecraftVersion,
     rewrite_teleport_id: bool,
 }
 
@@ -1544,9 +1545,12 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for Translat
                 CPlayerPosition::read(&mut event.payload.as_ref(), &CURRENT_MC_VERSION)
             {
                 let mut wire = Vec::new();
-                let version = JavaMinecraftVersion::V_1_20_2;
-                // The actual 1.20.2 clientbound position ID.
-                event.packet_id = 0x3e;
+                let version = self.version;
+                event.packet_id = if version == JavaMinecraftVersion::V_1_8 {
+                    0x08
+                } else {
+                    0x3e
+                };
                 if self.rewrite_teleport_id && packet.write_packet_data(&mut wire, &version).is_ok()
                 {
                     event
@@ -1578,6 +1582,32 @@ async fn vehicle_rotation_translated_legacy_position_preserves_the_seat() -> Tes
 }
 
 async fn translated_java_vehicle_exit(rewrite_teleport_id: bool, rotation: bool) -> TestResult {
+    translated_vehicle_position(
+        pumpkin_util::version::JavaMinecraftVersion::V_1_20_2,
+        rewrite_teleport_id,
+        rotation,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_rotation_and_exit_before_java_1_9_require_no_confirmation() -> TestResult {
+    for rotation in [true, false] {
+        translated_vehicle_position(
+            pumpkin_util::version::JavaMinecraftVersion::V_1_8,
+            false,
+            rotation,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn translated_vehicle_position(
+    version: pumpkin_util::version::JavaMinecraftVersion,
+    rewrite_teleport_id: bool,
+    rotation: bool,
+) -> TestResult {
     use pumpkin_protocol::{
         ClientPacket, ServerPacket,
         java::{packet_decoder::TCPNetworkDecoder, server::play::SConfirmTeleport},
@@ -1591,12 +1621,12 @@ async fn translated_java_vehicle_exit(rewrite_teleport_id: bool, rotation: bool)
     let client = rider.client.java().ok_or("Missing Java client")?;
     let boat = mounted_java_boat(&world, &rider, CENTER);
     client.player.store(Arc::new(Some(rider.clone())));
-    let version = JavaMinecraftVersion::V_1_20_2;
     client.version.store(version);
     server
         .plugin_manager
         .register_blocking::<crate::plugin::server::packet::PacketSentEvent, _>(
             Arc::new(TranslateLegacyVehicleExit {
+                version,
                 rewrite_teleport_id,
             }),
             EventPriority::Normal,
@@ -1613,10 +1643,9 @@ async fn translated_java_vehicle_exit(rewrite_teleport_id: bool, rotation: bool)
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     let outbound =
         tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet()).await??;
-    assert_eq!(outbound.id, 0x3e);
-    assert_eq!(outbound.payload.len(), 34);
-    // The legacy client reads the ID after XYZ, rotation and one byte of flags.
-    let teleport_id = (&outbound.payload[33..]).get_var_int()?;
+    let confirms = version >= JavaMinecraftVersion::V_1_9;
+    assert_eq!(outbound.id, if confirms { 0x3e } else { 0x08 });
+    assert_eq!(outbound.payload.len(), if confirms { 34 } else { 33 });
     let destination = rider.get_entity().pos.load();
     if rotation {
         let packet = pumpkin_protocol::java::client::play::CPlayerPosition::read(
@@ -1632,21 +1661,26 @@ async fn translated_java_vehicle_exit(rewrite_teleport_id: bool, rotation: bool)
         .awaiting_teleport
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let mut acknowledgement = Vec::new();
-    SConfirmTeleport {
-        teleport_id,
-        position: destination,
-        yaw: 0.0,
-        pitch: 0.0,
+    if confirms {
+        let teleport_id = (&outbound.payload[33..]).get_var_int()?;
+        let mut acknowledgement = Vec::new();
+        SConfirmTeleport {
+            teleport_id,
+            position: destination,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+        .write_packet_data(&mut acknowledgement, &version)?;
+        let confirmation = SConfirmTeleport::read(&mut acknowledgement.as_slice(), &version)?;
+        client.handle_confirm_teleport(&rider, &confirmation);
+        assert!(
+            !client.is_closed(),
+            "the client's valid acknowledgement disconnected it"
+        );
+        assert_eq!(pending, Some((teleport_id, destination)));
+    } else {
+        assert!(pending.is_none(), "pre-1.9 has no confirmation packet");
     }
-    .write_packet_data(&mut acknowledgement, &version)?;
-    let confirmation = SConfirmTeleport::read(&mut acknowledgement.as_slice(), &version)?;
-    client.handle_confirm_teleport(&rider, &confirmation);
-    assert!(
-        !client.is_closed(),
-        "the client's valid acknowledgement disconnected it"
-    );
-    assert_eq!(pending, Some((teleport_id, destination)));
     assert_eq!(rider.get_entity().pos.load(), destination);
     assert!(
         rider
@@ -3458,7 +3492,7 @@ async fn java_vehicle_correction_cannot_reach_the_replacement_mount() -> TestRes
 pub(super) type BedrockQueue =
     tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>;
 
-pub(super) async fn bedrock_rider(
+pub async fn bedrock_rider(
     server: &Arc<Server>,
     world: &Arc<World>,
     name: &str,
@@ -7286,6 +7320,175 @@ async fn vehicle_rotation_cancelled_by_legacy_writer_allows_movement() -> TestRe
     assert_eq!(redirect.position, destination);
     client.close();
     client.player.store(Arc::new(None));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn java_ridden_horse_turns_before_discarding_the_server_impulse() -> TestResult {
+    use crate::entity::passive::horse::HorseEntity;
+    use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let (rider, _peer) = java_rider(&server, &world, "Driver")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity(horse.clone());
+    let mount = horse.get_entity();
+    mount.add_passenger_silently(horse.clone(), rider.clone());
+    rider.get_entity().set_rotation(73.0, 22.0);
+    mount.velocity.store(Vector3::new(0.5, 0.25, 0.0));
+    horse.tick(horse.as_ref(), &server);
+    assert_eq!((mount.yaw.load(), mount.pitch.load()), (73.0, 11.0));
+    assert_eq!(mount.pos.load(), CENTER);
+    assert_eq!(mount.velocity.load(), Vector3::default());
+    crate::entity::ride_tick_riders(horse.as_ref());
+    let players = world.players.load();
+    let starts = world.capture_vehicle_rides(&players);
+    mount.set_pos(CENTER.add_raw(1.5, 0.0, 0.0));
+    crate::entity::ride_tick_riders(horse.as_ref());
+    mount.set_pos(CENTER.add_raw(1.0, 0.0, 0.0));
+    crate::entity::ride_tick_riders(horse.as_ref());
+    world.record_vehicle_rides(starts);
+    assert_eq!(
+        rider.get_stat(
+            StatisticCategory::Custom,
+            CustomStatistic::HorseOneCm as i32
+        ),
+        100
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn animal_input(
+    mount: &Entity,
+    tick: u64,
+    yaw: f32,
+    forward: bool,
+) -> pumpkin_protocol::bedrock::server::player_auth_input::SPlayerAuthInput {
+    use pumpkin_protocol::{
+        bedrock::server::player_auth_input::InputData, codec::var_long::VarLong,
+    };
+
+    let mut packet = bedrock_teleport_input(CENTER.to_f32_lossy());
+    packet.tick.0 = tick;
+    packet.yaw = yaw;
+    packet.head_yaw = yaw;
+    packet.input_mode = 1.into();
+    packet.vehicle_unique_id = Some(VarLong(i64::from(mount.entity_id)));
+    packet
+        .input_data
+        .set(InputData::ClientPredictedVehicle as usize, true);
+    packet.input_data.set(InputData::Up as usize, forward);
+    packet
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_animal_input_keeps_the_newest_client_tick() -> TestResult {
+    use crate::plugin::player::player_input::PlayerInputEvent;
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+
+    struct NewerInput(AtomicBool);
+    impl EventRwHandler<PlayerInputEvent> for NewerInput {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerInputEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if !self.0.swap(true, Ordering::Relaxed)
+                    && let Some(client) = event.player.client.bedrock()
+                    && let Some(vehicle) = event.player.get_entity().get_vehicle()
+                {
+                    client.handle_player_auth_input(
+                        &event.player,
+                        animal_input(vehicle.get_entity(), 12, 45.0, true),
+                        server,
+                    );
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let mount = pig.get_entity();
+    mount.add_passenger_silently(pig.clone(), driver.clone());
+    assert_mounted(mount, driver.get_entity());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerInputEvent, _>(
+            Arc::new(NewerInput(AtomicBool::new(false))),
+            EventPriority::Normal,
+            None,
+        );
+    for tick in [10, 11, 12] {
+        client.handle_player_auth_input(&driver, animal_input(mount, tick, 90.0, false), &server);
+        assert_eq!(driver.mount_input(), Some(SPlayerInput::FORWARD));
+        assert_eq!(driver.get_entity().yaw.load(), 45.0);
+        assert_eq!(client.input_tick.load(Ordering::Relaxed), 12);
+    }
+    client.handle_player_auth_input(&driver, animal_input(mount, 13, 30.0, false), &server);
+    assert_eq!(driver.mount_input(), Some(0));
+    assert_eq!(driver.get_entity().yaw.load(), 30.0);
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_animal_input_stops_after_callback_remount() -> TestResult {
+    use crate::plugin::player::player_input::PlayerInputEvent;
+    use pumpkin_protocol::bedrock::server::player_auth_input::InputData;
+
+    struct Remount;
+    impl EventRwHandler<PlayerInputEvent> for Remount {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInputEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if let Some(vehicle) = event.player.get_entity().get_vehicle() {
+                    let mount = vehicle.get_entity();
+                    mount.remove_passenger_sync(event.player.entity_id());
+                    mount.add_passenger_silently(vehicle.clone(), event.player.clone());
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (driver, _packets) = bedrock_rider(&server, &world, "Driver").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let mount = pig.get_entity();
+    mount.add_passenger_silently(pig.clone(), driver.clone());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerInputEvent, _>(Arc::new(Remount), EventPriority::Normal, None);
+    let rider = driver.get_entity();
+    let revision = rider.riding_revision();
+    let yaw = rider.yaw.load();
+    let mut packet = animal_input(mount, 10, yaw + 90.0, true);
+    packet
+        .input_data
+        .set(InputData::StartSprinting as usize, true);
+    client.handle_player_auth_input(&driver, packet, &server);
+    assert_ne!(rider.riding_revision(), revision);
+    assert_mounted(mount, rider);
+    assert_eq!(driver.mount_input(), None);
+    assert!(!rider.is_sprinting());
+    assert_eq!(rider.yaw.load(), yaw);
+    client.clear_player();
+    client.close().await;
     world.level.shutdown().await;
     Ok(())
 }

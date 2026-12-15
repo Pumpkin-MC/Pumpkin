@@ -156,6 +156,15 @@ impl MobMetadata {
         self
     }
 
+    #[must_use]
+    pub fn horse_controls(mut self) -> Self {
+        self.bedrock_data
+            .set_actor_flag(entity_data_flag::POWER_JUMP, true);
+        self.bedrock_data
+            .set_actor_flag(entity_data_flag::KEYBOARD_CONTROLLED, true);
+        self
+    }
+
     /// Sets whether the mob is tamed (wolves, cats, parrots).
     #[must_use]
     pub fn tamed(mut self, tamed: bool) -> Self {

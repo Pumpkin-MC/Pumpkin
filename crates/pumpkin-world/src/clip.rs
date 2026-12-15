@@ -289,35 +289,26 @@ fn clip_block_shapes(
 }
 
 fn clip_fluid(
+    accessor: &(impl BlockAccessor + ?Sized),
     state: &BlockState,
     block_pos: &BlockPos,
     from: Vector3<f64>,
     to: Vector3<f64>,
     fluid_mode: ClipFluid,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
-    let should_clip = match fluid_mode {
-        ClipFluid::None => false,
-        ClipFluid::SourceOnly => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id)
-                    .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::LAVA.id)
-        }
-        ClipFluid::Any => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f != &Fluid::EMPTY)
-        }
-        ClipFluid::Water => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f.matches_type(&Fluid::WATER))
-        }
-    };
-
-    if !should_clip {
+    if matches!(fluid_mode, ClipFluid::None) {
         return None;
     }
-
+    let (fluid, state) = Fluid::fluid_state_of(state.id);
+    if state.is_empty
+        || (matches!(fluid_mode, ClipFluid::SourceOnly) && !state.is_source)
+        || (matches!(fluid_mode, ClipFluid::Water) && !fluid.matches_type(&Fluid::WATER))
+    {
+        return None;
+    }
+    let height = crate::world::fluid_height(accessor, block_pos, fluid, &state);
     let world_min = block_pos.0.to_f64();
-    let world_max = world_min.add_raw(1.0, 1.0, 1.0);
+    let world_max = world_min.add_raw(1.0, f64::from(height), 1.0);
     intersects_aabb_with_hit(from, to, world_min, world_max)
 }
 
@@ -392,7 +383,7 @@ fn check_block(
         }
     };
 
-    let fluid_hit = clip_fluid(state, block_pos, from, to, context.fluid);
+    let fluid_hit = clip_fluid(accessor, state, block_pos, from, to, context.fluid);
 
     match (block_hit, fluid_hit) {
         (Some((bt, bdir, bpos, binside)), Some((ft, fdir, fpos, finside))) => {
@@ -606,6 +597,29 @@ mod tests {
         assert!((hit.location.y - 0.5).abs() < 1e-5);
         assert!((hit.location.z - 0.5).abs() < 1e-5);
         assert!(!hit.is_inside);
+    }
+
+    #[test]
+    fn ray_uses_the_fluid_surface_for_boat_placement() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(0, 0, 0), &Block::WATER);
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 2.0, 0.5),
+            Vector3::new(0.5, 0.0, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::Any,
+        ));
+        assert!(hit.is_hit());
+        assert!((hit.location.y - f64::from(8.0f32 / 9.0)).abs() < 1.0e-7);
+        let above = ClipContext::new(
+            Vector3::new(-0.5, 0.95, 0.5),
+            Vector3::new(1.5, 0.95, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        );
+        assert!(world.clip(&above).is_miss());
+        world.set_block(BlockPos::new(0, 1, 0), &Block::WATER);
+        assert!(world.clip(&above).is_hit());
     }
 
     #[test]

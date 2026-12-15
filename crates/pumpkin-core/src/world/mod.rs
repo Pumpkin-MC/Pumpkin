@@ -57,6 +57,7 @@ pub mod random_sequences;
 pub mod redstone;
 pub mod stopwatches;
 pub mod time;
+pub(crate) mod vibration;
 pub mod village_siege;
 pub mod wandering_trader_spawner;
 
@@ -1030,17 +1031,25 @@ impl World {
         unloading: bool,
     ) {
         let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
-        for entity in entities {
-            let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
-                continue;
-            }
-            let mut nbt = NbtCompound::new();
-            entity.write_nbt(&mut nbt);
+        let roots = {
+            let _guard = self
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            entities
+                .iter()
+                .filter(|entity| {
+                    !entity.get_entity().is_removed() && !is_saved_as_passenger(entity.as_ref())
+                })
+                .map(|entity| crate::entity::PassengerTree::capture(entity.clone()))
+                .filter(|tree| !tree.saved_by_player())
+                .collect::<Vec<_>>()
+        };
+        for root in roots {
             groups
-                .entry(base_entity.chunk_pos.load())
+                .entry(root.entity.get_entity().chunk_pos.load())
                 .or_default()
-                .push(nbt);
+                .push(root.serialize());
         }
         for pos in snapshot_chunks {
             groups.entry(pos).or_default();
@@ -2345,8 +2354,8 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let carrier = vehicle.as_ref()?.upgrade()?;
         let carrier = carrier.get_entity();
-        if !carrier.uses_vehicle_collisions()
-            || !std::ptr::eq(player.world().as_ref(), self)
+        let statistic = carrier.riding_statistic()?;
+        if !std::ptr::eq(player.world().as_ref(), self)
             || !std::ptr::eq(carrier.world.load().as_ref(), self)
         {
             return None;
@@ -2354,11 +2363,6 @@ impl World {
         let attachment = rider.riding_revision();
         let endpoint = client.watch_vehicle_ride_end(attachment);
         let position = rider.pos.load();
-        let statistic = if carrier.entity_type.boat.is_some() {
-            pumpkin_data::statistic::CustomStatistic::BoatOneCm
-        } else {
-            pumpkin_data::statistic::CustomStatistic::MinecartOneCm
-        };
         drop(vehicle);
         Some(VehicleRideStart {
             player,
@@ -4952,6 +4956,7 @@ impl World {
 
     /// Fires the join event after a player has entered this world.
     pub async fn announce_player_join(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        player.restore_embedded_vehicle();
         let msg_comp = TextComponent::translate_cross(
             translation::java::MULTIPLAYER_PLAYER_JOINED,
             translation::bedrock::MULTIPLAYER_PLAYER_JOINED,
@@ -7009,8 +7014,79 @@ impl World {
 
     /// Returns whether this call claimed the entity's removal.
     fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+        self.remove_entity_with_reason(entity, RemovalReason::Discarded)
+    }
+
+    pub(crate) fn unload_player_vehicle(&self, entity: &dyn EntityBase) {
+        self.remove_entity_with_reason(entity, RemovalReason::UnloadedWithPlayer);
+    }
+
+    fn remove_entity_with_reason(&self, entity: &dyn EntityBase, reason: RemovalReason) -> bool {
+        if !self.claim_removal(entity, reason) {
+            return false;
+        }
+        self.finish_removal(entity, reason);
+        true
+    }
+
+    /// Dimension transfer tears down the old registration after dismounting
+    /// its passengers. Serialize the initial claim with group removal too.
+    pub(crate) fn claim_dimension_transfer(&self, entity: &Entity) -> bool {
+        let registrations = self
+            .entity_registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registrations.get(&entity.entity_uuid) == Some(&entity.entity_id)
+            && entity
+                .removal_reason
+                .compare_exchange(None, Some(RemovalReason::ChangedDimension))
+                .is_ok()
+    }
+
+    /// Validate the complete tree before publishing any removal. Registered
+    /// non-player entities claim removal under this lock, including transfers.
+    pub(crate) fn claim_vehicle_removal(&self, nodes: &[Arc<dyn EntityBase>]) -> bool {
+        // A lookup can rebuild the complete spatial index. Do it before
+        // locking registrations, then validate the same registry snapshot.
+        let registrations = loop {
+            let live = self.entities.load_full();
+            if nodes.iter().any(|node| {
+                self.entity_index
+                    .by_id(&live, node.get_entity().entity_id)
+                    .is_none_or(|registered| !Arc::ptr_eq(&registered, node))
+            }) {
+                return false;
+            }
+            let registrations = self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if Arc::ptr_eq(&live, &self.entities.load()) {
+                break registrations;
+            }
+        };
+        if nodes.iter().any(|node| {
+            let entity = node.get_entity();
+            entity.is_removed() || registrations.get(&entity.entity_uuid) != Some(&entity.entity_id)
+        }) {
+            return false;
+        }
+        for node in nodes {
+            node.get_entity()
+                .removal_reason
+                .store(Some(RemovalReason::UnloadedWithPlayer));
+        }
+        // Spawn counts are rebuilt under the same registration lock.
+        let spawn_state = self.spawn_state.load();
+        for node in nodes {
+            spawn_state.remove_entity(self, node.as_ref());
+        }
+        true
+    }
+
+    pub(crate) fn claim_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) -> bool {
         let base = entity.get_entity();
-        let registered = {
+        {
             let registrations = self
                 .entity_registrations
                 .lock()
@@ -7019,7 +7095,7 @@ impl World {
             let registered = self.get_entity_by_id(base.entity_id);
             if base
                 .removal_reason
-                .compare_exchange(None, Some(RemovalReason::Discarded))
+                .compare_exchange(None, Some(reason))
                 .is_err()
             {
                 return false;
@@ -7029,11 +7105,15 @@ impl World {
                     .load()
                     .remove_entity(self, registered.as_deref().unwrap_or(entity));
             }
-            registered
-        };
+        }
+        true
+    }
+
+    pub(crate) fn finish_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
+        let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
-        entity.on_remove(RemovalReason::Discarded);
+        entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
@@ -7051,7 +7131,6 @@ impl World {
         }
 
         self.unregister_entity(entity);
-        true
     }
 
     pub(crate) fn unregister_entity(&self, entity: &dyn EntityBase) {
@@ -9984,6 +10063,16 @@ impl World {
         position: Vector3<f64>,
         context: &game_event::GameEventContext<'_>,
     ) {
+        self.emit_game_event_at_block(event_key, position, context, None);
+    }
+
+    pub(crate) fn emit_game_event_at_block(
+        &self,
+        event_key: impl Into<String>,
+        position: Vector3<f64>,
+        context: &game_event::GameEventContext<'_>,
+        affected: Option<&Block>,
+    ) {
         let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
             event_key.into(),
             position,
@@ -9995,7 +10084,10 @@ impl World {
             return;
         }
         if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
-            self.post_game_event(kind, event.position, context);
+            let dampened = affected.is_some_and(|block| {
+                block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
+            });
+            self.post_game_event(kind, event.position, context, dampened);
         }
     }
 
@@ -11845,18 +11937,23 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let world = test_world(&folder);
-        let cow = CowEntity::new(Entity::new(
+        let cow: std::sync::Arc<dyn EntityBase> = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::COW,
         ));
         let pos = cow.get_entity().chunk_pos.load();
         let uuid = cow.get_entity().entity_uuid;
-        world.spawn_entity_non_save(cow);
+        world.spawn_entity_non_save(cow.clone());
 
         // Pause the unload at the first read of the uncached entity chunk.
         let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
         assert!(futures::poll!(&mut unload).is_pending());
+        // Unload has already released the registration, even though its
+        // removal reason is not visible until the chunk write completes.
+        assert!(!cow.get_entity().is_removed());
+        assert!(!world.claim_vehicle_removal(std::slice::from_ref(&cow)));
+        assert!(!cow.get_entity().is_removed());
         world.level.mark_chunks_as_newly_watched(&[pos]);
         world.level.spawn_entity_generation(pos);
         let chunk = world
@@ -11865,6 +11962,10 @@ mod tests {
             .ok_or("missing chunk")?;
         world.activate_entity_chunk(&chunk);
         unload.await;
+        assert!(
+            cow.get_entity().removal_reason.load()
+                == Some(crate::entity::RemovalReason::UnloadedToChunk)
+        );
 
         assert!(
             matches!(&world.entities.load()[..], [entity] if entity.get_entity().entity_uuid == uuid)

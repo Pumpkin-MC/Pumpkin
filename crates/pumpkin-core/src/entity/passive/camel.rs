@@ -427,6 +427,39 @@ impl Animal for CamelEntity {
 impl Mob for CamelEntity {
     crate::abstract_horse_mob_hooks!(always_tamed);
 
+    fn ridden_input(&self, _controller: &Player, flags: i8) -> Option<Vector3<f64>> {
+        if self.refuse_to_move() {
+            return Some(Vector3::default());
+        }
+        self.horse_ridden_input(flags)
+    }
+
+    fn ridden_speed(&self, controller: &Player) -> f32 {
+        let base = self
+            .mob_entity
+            .living_entity
+            .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED)
+            as f32;
+        if controller.get_entity().is_sprinting() && self.dash_cooldown.load(Ordering::Relaxed) == 0
+        {
+            base + 0.1
+        } else {
+            base
+        }
+    }
+
+    fn tick_ridden(&self, controller: &Player) {
+        use pumpkin_protocol::java::server::play::SPlayerInput;
+        if !self.refuse_to_move() {
+            self.get_entity().follow_rider_rotation(controller);
+        } else if self.is_camel_sitting()
+            && !self.is_in_pose_transition()
+            && controller.mount_input().unwrap_or_default() & SPlayerInput::FORWARD != 0
+        {
+            self.stand_up();
+        }
+    }
+
     fn mob_max_passengers(&self) -> usize {
         // Camel.canAddPassenger uses <= 2. Player interaction checks < 2 separately.
         MAX_PASSENGERS + 1

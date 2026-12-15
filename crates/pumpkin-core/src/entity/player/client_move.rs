@@ -58,17 +58,101 @@ impl Player {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
 
+    pub(crate) fn accepts_mount_input(&self, client_tick: u64) -> bool {
+        self.bedrock_mount_input.load().is_none_or(|frame| {
+            frame.revision != self.get_entity().riding_revision()
+                || frame.teleport_id != self.teleport_id_count.load(Ordering::Acquire)
+                || frame.client_tick < client_tick
+        })
+    }
+
     /// Vanilla `ServerGamePacketListenerImpl.handlePlayerInput`
     pub fn apply_client_input(&self, server: &Arc<Server>, input: i8) {
+        let revision = self.get_entity().riding_revision();
+        let teleport = self.teleport_id_count.load(Ordering::Acquire);
+        self.apply_client_input_if(server, input, || {
+            self.client.bedrock().is_none()
+                || (self.get_entity().riding_revision() == revision
+                    && self.teleport_id_count.load(Ordering::Acquire) == teleport)
+        });
+    }
+
+    pub(crate) fn apply_client_input_if(
+        &self,
+        server: &Arc<Server>,
+        input: i8,
+        current: impl Fn() -> bool,
+    ) {
         let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
             return;
         };
+        let entity = self.get_entity();
+        let mount_input = self.client.bedrock().map(|client| {
+            let previous = self.bedrock_mount_input.load();
+            let mut frame = super::MountInput {
+                client_tick: client.input_tick.load(Ordering::Acquire),
+                revision: entity.riding_revision(),
+                teleport_id: self.teleport_id_count.load(Ordering::Acquire),
+                tick: self.tick_counter.load(Ordering::Relaxed),
+                flags: input,
+                saddle_revision: self.controlled_saddle(),
+                jump_hold: 0,
+                released_jump: None,
+            };
+            let last = previous.filter(|old| {
+                old.saddle_revision == frame.saddle_revision
+                    && old.revision == frame.revision
+                    && old.teleport_id == frame.teleport_id
+                    && self.bedrock_input_is_recent(old.tick)
+            });
+            let held = last.map_or(0, |old| old.jump_hold);
+            frame.released_jump = last.and_then(|old| old.released_jump);
+            if frame.saddle_revision.is_some() && input & SPlayerInput::JUMP != 0 {
+                frame.jump_hold = held.saturating_add(1);
+            } else if held > 0 {
+                frame.released_jump = Some((held, frame.client_tick));
+            }
+            (frame, previous)
+        });
+        if !current() {
+            return;
+        }
         let mut input_event = PlayerInputEvent::new(player.clone(), format!("{input:b}"));
         input_event = server.plugin_manager.fire_blocking(server, input_event);
-        if input_event.cancelled {
+        if input_event.cancelled || !current() {
             return;
         }
 
+        // A listener can process another packet before returning. Never replace
+        // a newer frame or restore input cleared by a movement lock.
+        if let Some((mut frame, previous)) = mount_input
+            && let Err(actual) = self
+                .bedrock_mount_input
+                .compare_exchange(previous, (!self.is_movement_locked()).then_some(frame))
+        {
+            // Travel can consume the previous release during PlayerInputEvent.
+            // Accept only that change and never replay the consumed release.
+            let Some(mut consumed) = previous else {
+                return;
+            };
+            let Some(release) = consumed.released_jump.take() else {
+                return;
+            };
+            if actual != Some(consumed) || !current() {
+                return;
+            }
+            // The new release can have the same strength as the consumed one.
+            if frame.released_jump == Some(release) {
+                frame.released_jump = None;
+            }
+            if self
+                .bedrock_mount_input
+                .compare_exchange(actual, (!self.is_movement_locked()).then_some(frame))
+                .is_err()
+            {
+                return;
+            }
+        }
         self.last_input.store(input, Ordering::Relaxed);
 
         let sneak = input & SPlayerInput::SNEAK != 0;
@@ -80,14 +164,19 @@ impl Player {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
         }
 
-        let entity = self.get_entity();
+        if !current() {
+            return;
+        }
         if entity.is_sneaking() != sneak {
             send_cancellable_blocking! {{
                 server;
                 PlayerToggleSneakEvent::new(player, sneak);
                 'after: {
+                    if !current() {
+                        return;
+                    }
                     entity.set_sneaking(event.is_sneaking);
-                    if event.is_sneaking && self.client.bedrock().is_some() {
+                    if event.is_sneaking && self.client.bedrock().is_some() && current() {
                         dismount_if_riding(entity);
                     }
                 }
@@ -248,9 +337,20 @@ impl Player {
             // Vanilla passenger: rotation only, keep the vehicle's position.
             entity.on_ground.store(false, Ordering::Relaxed);
             entity.horizontal_collision.store(false, Ordering::Relaxed);
+            let world = self.world();
+            let revision = entity.riding_revision();
             self.apply_and_broadcast_look(requested);
-            if self.client.java().is_none() {
-                entity.movement.store(Vector3::default());
+            // The mount supplies the position. A passenger look packet still
+            // moves the player's chunk view, including non-controlling seats.
+            if entity.riding_revision() == revision
+                && Arc::ptr_eq(&world, &self.world())
+                && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+                && std::ptr::eq(player.as_ref(), self)
+            {
+                if self.client.java().is_none() {
+                    entity.movement.store(Vector3::default());
+                }
+                chunker::update_position(&player);
             }
             return ClientMoveOutcome::Applied;
         }

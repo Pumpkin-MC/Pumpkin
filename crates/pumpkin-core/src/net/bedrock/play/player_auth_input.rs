@@ -45,6 +45,8 @@ impl BedrockClient {
         let flags = &packet.input_data;
         let vehicle_prediction = flags.get(InputData::ClientPredictedVehicle as usize);
         let player_position = (!vehicle_prediction).then_some(packet.position);
+        let revision = entity.riding_revision();
+        let teleport_id = player.teleport_id_count.load(Ordering::Acquire);
         let vehicle = entity.get_vehicle();
         // A stale prediction for a previous mount must not control the current one.
         if vehicle_prediction
@@ -60,10 +62,16 @@ impl BedrockClient {
             .as_ref()
             .and_then(|vehicle| vehicle.cast_any().downcast_ref::<BoatEntity>());
         let attachment = boat.map(|boat| boat.bedrock_attachment(player));
+        if !self.claim_input_tick(player, vehicle.as_deref(), packet.tick.0) {
+            return;
+        }
         let still_attached = || {
-            attachment.is_none_or(|attachment| {
-                boat.is_some_and(|boat| boat.bedrock_attachment_is_current(player, attachment))
-            })
+            entity.riding_revision() == revision
+                && player.teleport_id_count.load(Ordering::Acquire) == teleport_id
+                && self.input_tick.load(Ordering::Acquire) == packet.tick.0
+                && attachment.is_none_or(|attachment| {
+                    boat.is_some_and(|boat| boat.bedrock_attachment_is_current(player, attachment))
+                })
         };
 
         // Like Geyser: the motion this tick started with was downward. Landing can already
@@ -73,15 +81,22 @@ impl BedrockClient {
             && !entity.has_vehicle();
         let horizontal_collision = flags.get(InputData::HorizontalCollision as usize);
 
-        self.store_input_state(packet);
+        if !still_attached() {
+            return;
+        }
+        self.store_input_delta(packet);
 
         let sneaking = sneaking_from_auth(player, flags);
         let was_sneaking = entity.is_sneaking();
-        player.apply_client_input(server, java_input_from_auth(packet, sneaking));
+        player.apply_client_input_if(
+            server,
+            java_input_from_auth(packet, sneaking),
+            still_attached,
+        );
         if entity.is_sneaking() != was_sneaking {
             player.update_bedrock_shield_sneaking();
         }
-        if vehicle_prediction && !still_attached() {
+        if !still_attached() {
             return;
         }
 
@@ -247,9 +262,25 @@ impl BedrockClient {
         entity.set_fall_flying(!stop);
     }
 
+    /// Reject duplicate and out-of-order steering before updating the
+    /// client's motion baseline or dispatching input callbacks.
+    fn claim_input_tick(
+        &self,
+        player: &Player,
+        vehicle: Option<&dyn crate::entity::EntityBase>,
+        tick: u64,
+    ) -> bool {
+        if vehicle.is_some_and(|vehicle| vehicle.get_mob().is_some()) {
+            player.accepts_mount_input(tick)
+                && self.input_tick.fetch_max(tick, Ordering::AcqRel) <= tick
+        } else {
+            self.input_tick.store(tick, Ordering::Release);
+            true
+        }
+    }
+
     /// Client state at this input, which push motions build on.
-    fn store_input_state(&self, packet: &SPlayerAuthInput) {
-        self.input_tick.store(packet.tick.0, Ordering::Relaxed);
+    fn store_input_delta(&self, packet: &SPlayerAuthInput) {
         // Client predicted end-of-tick velocity. Knockback is an absolute `SetActorMotion`.
         // later entity pushes layer on this delta once that motion is no longer in flight.
         self.client_delta.store(
