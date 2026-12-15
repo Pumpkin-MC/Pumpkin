@@ -13,8 +13,6 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
 };
 
-use super::super::server_test_manager::server_world;
-
 type Trace = Arc<Mutex<Vec<bool>>>;
 
 fn observer(facing: Facing) -> BlockStateId {
@@ -314,43 +312,49 @@ pub(super) async fn test_redstone_observer_chunk_border(
     Ok(())
 }
 
-/// Manual benchmark: 256 observer clocks, logs the server's mean tick time.
+/// Manual benchmark: 256 observer clocks, logs the mean wall time per game tick. The test
+/// server ticks as fast as it can, so this is the tick cost.
 pub(super) async fn test_redstone_observer_clock_bench(
     test: GameTestContext,
 ) -> GameTestResult<()> {
     const SIDE: i32 = 16;
+    const TICKS: u32 = 200;
     test.set_dimensions(SIDE * 3, 3, SIDE * 2).await?;
     test.build_floor(SIDE * 3, SIDE * 2, &Block::STONE).await?;
+    let started = Arc::new(Mutex::new(None));
+    let start = started.clone();
 
     test.start_sequence()
         .then_idle(2)
-        .then_execute(|test| async move {
-            for x in 0..SIDE {
-                for z in 0..SIDE {
-                    let a = BlockPos::new(x * 3, 1, z * 2);
-                    test.set_block(&a, observer(Facing::East)).await?;
-                    test.set_block(&BlockPos::new(x * 3 + 1, 1, z * 2), observer(Facing::West))
-                        .await?;
+        .then_execute(move |test| {
+            let start = start.clone();
+            async move {
+                for x in 0..SIDE {
+                    for z in 0..SIDE {
+                        test.set_block(&BlockPos::new(x * 3, 1, z * 2), observer(Facing::East))
+                            .await?;
+                        test.set_block(&BlockPos::new(x * 3 + 1, 1, z * 2), observer(Facing::West))
+                            .await?;
+                    }
                 }
+                *start.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(std::time::Instant::now());
+                Ok(())
             }
-            Ok(())
         })
-        .then_idle(200)
-        .then_execute(|test| async move {
-            let world = server_world(&test)?;
-            if let Some(server) = world.server.upgrade() {
-                // The server keeps the last 100 tick durations.
-                let mean_nanos = server
-                    .aggregated_tick_times_nanos
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    / 100;
-                tracing::info!(
-                    "observer clock bench: {} clocks, mean tick {:.3} ms",
-                    SIDE * SIDE,
-                    mean_nanos as f64 / 1_000_000.0
-                );
+        .then_idle(TICKS)
+        .then_execute(move |_| {
+            let started = *started.lock().unwrap_or_else(PoisonError::into_inner);
+            async move {
+                if let Some(started) = started {
+                    tracing::info!(
+                        "observer clock bench: {} clocks, {:.3} ms per tick",
+                        SIDE * SIDE,
+                        started.elapsed().as_secs_f64() * 1000.0 / f64::from(TICKS)
+                    );
+                }
+                Ok(())
             }
-            Ok(())
         })
         .then_succeed();
     Ok(())
