@@ -172,10 +172,9 @@ impl crate::world::WorldPortalExt for TestBlockRegistry {
             return block_below.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SUPPORTS_NETHER_WART);
         }
         if block == &Block::BROWN_MUSHROOM || block == &Block::RED_MUSHROOM {
-            let below_state = block_accessor.get_block_state(&block_pos.down());
-            return block_below.has_tag(
-                &pumpkin_data::tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
-            ) || below_state.is_solid_render();
+            return block_accessor
+                .get_block_state(&block_pos.down())
+                .is_center_solid(pumpkin_data::BlockDirection::Up);
         }
         if block == &Block::SMALL_DRIPLEAF {
             if block_below.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SUPPORTS_SMALL_DRIPLEAF) {
@@ -198,8 +197,7 @@ impl crate::world::WorldPortalExt for TestBlockRegistry {
             let is_water = here_id.is_waterlogged()
                 || matches!(
                     pumpkin_data::fluid::Fluid::from_state_id(here_id),
-                    Some(f) if *f == pumpkin_data::fluid::Fluid::WATER
-                        || *f == pumpkin_data::fluid::Fluid::FLOWING_WATER
+                    Some(f) if f.matches_type(&pumpkin_data::fluid::Fluid::WATER)
                 );
             return above_state.is_center_solid(pumpkin_data::BlockDirection::Down) && !is_water;
         }
@@ -326,10 +324,10 @@ pub(crate) struct TestGridCache {
 
 impl crate::generation::height_limit::HeightLimitView for TestGridCache {
     fn height(&self) -> u16 {
-        384
+        self.chunks[&self.center_pos].height()
     }
     fn bottom_y(&self) -> i8 {
-        -64
+        self.chunks[&self.center_pos].bottom_y()
     }
 }
 
@@ -368,6 +366,12 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {
         self.chunks.get_mut(&self.center_pos).unwrap()
     }
+    fn get_sky_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
+        0
+    }
+    fn get_block_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
+        0
+    }
     fn get_center_chunk(&self) -> &ProtoChunk {
         self.chunks.get(&self.center_pos).unwrap()
     }
@@ -395,28 +399,13 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     fn get_fluid_and_fluid_state(
         &self,
         pos: &pumpkin_util::math::vector3::Vector3<i32>,
-    ) -> (pumpkin_data::fluid::Fluid, pumpkin_data::fluid::FluidState) {
-        use pumpkin_data::fluid::Fluid;
-        let id = crate::generation::proto_chunk::GenerationCache::get_block_state(self, pos);
-        let Some(fluid) = Fluid::from_state_id(id) else {
-            let fluid = if id.is_waterlogged()
-                || matches!(
-                    id.to_block_id(),
-                    pumpkin_data::BlockId::KELP
-                        | pumpkin_data::BlockId::KELP_PLANT
-                        | pumpkin_data::BlockId::SEAGRASS
-                        | pumpkin_data::BlockId::TALL_SEAGRASS
-                        | pumpkin_data::BlockId::BUBBLE_COLUMN
-                ) {
-                Fluid::WATER
-            } else {
-                Fluid::EMPTY
-            };
-            let state = fluid.states[0].clone();
-            return (fluid, state);
-        };
-        let state = fluid.states[0].clone();
-        (fluid.clone(), state)
+    ) -> (
+        &'static pumpkin_data::fluid::Fluid,
+        pumpkin_data::fluid::FluidState,
+    ) {
+        pumpkin_data::fluid::Fluid::fluid_state_of(
+            crate::generation::proto_chunk::GenerationCache::get_block_state(self, pos),
+        )
     }
     fn set_block_state(
         &mut self,
@@ -697,6 +686,10 @@ fn verify_stage_parity(seed: u64, stage_dumps: &[ChunkStageDump]) {
         if let Some(expected) = chunk_dump.stages.get("minecraft:carvers") {
             let (actual_hash, actual_sections) = compute_chunk_stage_hashes(center);
             assert_stage_hashes("carvers", cx, cz, &actual_hash, &actual_sections, expected);
+        }
+        if let Some(expected) = chunk_dump.stages.get("minecraft:terrain") {
+            let (actual_hash, actual_sections) = compute_chunk_stage_hashes(center);
+            assert_stage_hashes("terrain", cx, cz, &actual_hash, &actual_sections, expected);
         }
 
         // Stage 4: Features

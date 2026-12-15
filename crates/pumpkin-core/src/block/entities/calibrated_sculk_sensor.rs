@@ -1,11 +1,23 @@
-use super::BlockEntity;
+use std::sync::{Arc, Mutex};
+
+use pumpkin_data::{Block, game_event::GameEvent};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+use crate::{
+    block::blocks::redstone::sculk_sensor::SculkSensorBlock,
+    world::{World, game_event::GameEventContext},
+};
+
+use super::{BlockEntity, sculk_sensor::VibrationListenerState};
+
+/// Vanilla `CalibratedSculkSensorBlockEntity.VibrationUser.getListenerRadius()`.
+const CALIBRATED_SCULK_SENSOR_LISTENER_RANGE: i32 = 16;
 
 pub struct CalibratedSculkSensorBlockEntity {
     pub position: BlockPos,
     pub last_vibration_frequency: Mutex<i32>,
+    vibration: Mutex<VibrationListenerState>,
 }
 
 impl BlockEntity for CalibratedSculkSensorBlockEntity {
@@ -17,6 +29,47 @@ impl BlockEntity for CalibratedSculkSensorBlockEntity {
         self.position
     }
 
+    fn handle_game_event(
+        &self,
+        world: &World,
+        event: GameEvent,
+        _context: &GameEventContext<'_>,
+        source_position: Vector3<f64>,
+    ) {
+        self.vibration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .handle_game_event(
+                world,
+                self.position,
+                CALIBRATED_SCULK_SENSOR_LISTENER_RANGE,
+                true,
+                event,
+                source_position,
+            );
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        let arrived = self
+            .vibration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick_and_take_arrived(
+                world.get_world_age(),
+                self.position,
+                CALIBRATED_SCULK_SENSOR_LISTENER_RANGE,
+            );
+        if let Some((power, frequency)) = arrived {
+            SculkSensorBlock::activate(
+                world,
+                &self.position,
+                &Block::CALIBRATED_SCULK_SENSOR,
+                power,
+                frequency,
+            );
+        }
+    }
+
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
@@ -25,6 +78,7 @@ impl BlockEntity for CalibratedSculkSensorBlockEntity {
         Self {
             position,
             last_vibration_frequency: Mutex::new(last_vibration_frequency),
+            vibration: Mutex::new(VibrationListenerState::default()),
         }
     }
 
@@ -51,10 +105,11 @@ impl BlockEntity for CalibratedSculkSensorBlockEntity {
 impl CalibratedSculkSensorBlockEntity {
     pub const ID: &'static str = "minecraft:calibrated_sculk_sensor";
     #[must_use]
-    pub const fn new(position: BlockPos) -> Self {
+    pub fn new(position: BlockPos) -> Self {
         Self {
             position,
             last_vibration_frequency: Mutex::new(0),
+            vibration: Mutex::new(VibrationListenerState::default()),
         }
     }
 }

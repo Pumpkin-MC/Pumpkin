@@ -42,12 +42,14 @@ mod cat_variant;
 mod chat_type;
 mod chunk_status;
 mod chunk_view_lut;
+mod command_registry;
 mod configured_feature;
 mod context_provider;
 mod damage_type;
 pub mod data_component;
 mod decorated_pot_pattern;
 mod dimension;
+mod dispense_behavior;
 mod dye_color;
 mod effect;
 mod enchantment_provider;
@@ -62,6 +64,8 @@ mod fluid;
 mod frog_variant;
 mod game_event;
 mod game_rules;
+mod game_version;
+mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
@@ -87,7 +91,6 @@ mod recipes;
 mod registry;
 mod scoreboard_slot;
 mod screen;
-mod sdk;
 mod sound;
 mod sound_category;
 mod spawn_egg;
@@ -169,6 +172,7 @@ pub fn main() {
         (chunk_status::build, "chunk_status.rs"),
         (chunk_view_lut::build, "chunk_view_lut.rs"),
         (game_event::build, "game_event.rs"),
+        (game_version::build, "game_version.rs"),
         (game_rules::build, "game_rules.rs"),
         (registry::build, "registry.rs"),
         (dimension::build, "dimension.rs"),
@@ -178,6 +182,7 @@ pub fn main() {
         (entity_pose::build, "entity_pose.rs"),
         (scoreboard_slot::build, "scoreboard_slot.rs"),
         (world_event::build, "world_event.rs"),
+        (command_registry::build, "command_registry.rs"),
         (entity_type::build, "entity_type.rs"),
         (statistic::build, "statistic.rs"),
         (noise_parameter::build, "noise_parameter.rs"),
@@ -186,6 +191,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (infested_blocks::build, "infested_blocks.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
@@ -193,6 +199,8 @@ pub fn main() {
         (structure_metadata::build, "structure_metadata.rs"),
         (structure_template::build, "structure_template.rs"),
         (test_instance::build, "test_instance.rs"),
+        (test_instance::build_environment, "test_environment.rs"),
+        (test_instance::build_function, "test_function.rs"),
         (painting_variant::build, "painting_variant.rs"),
         (poi_type::build, "poi_type.rs"),
         (context_provider::build, "context_provider.rs"),
@@ -230,6 +238,7 @@ pub fn main() {
         (dye_color::build, "dye_color.rs"),
         (entity_variant::build, "entity_variant.rs"),
         (block_transformer::build, "block_transformer.rs"),
+        (dispense_behavior::build, "dispense_behavior.rs"),
         (trial_spawner::build, "trial_spawner.rs"),
         (banner_pattern::build, "banner_pattern.rs"),
         (cat_variant::build, "cat_variant.rs"),
@@ -265,7 +274,6 @@ pub fn main() {
     }
     let build_functions: Vec<_> = if filters.is_empty() {
         wit::v0_2::main();
-        sdk::main();
         build_functions
     } else {
         build_functions

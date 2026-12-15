@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::block::entities::piston::PistonBlockEntity;
+use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
@@ -12,7 +14,7 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::EntityBase;
+use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
@@ -62,9 +64,7 @@ impl Player {
             return;
         };
         let mut input_event = PlayerInputEvent::new(player.clone(), format!("{input:b}"));
-        server
-            .plugin_manager
-            .fire_blocking(server, &mut input_event);
+        input_event = server.plugin_manager.fire_blocking(server, input_event);
         if input_event.cancelled {
             return;
         }
@@ -136,7 +136,7 @@ impl Player {
             PlayerToggleFlightEvent::new(player, new_flying);
             'after: {
                 if event.is_flying {
-                    self.living_entity.fall_distance.store(0.0);
+                    self.living_entity.entity.fall_distance.store(0.0);
                 }
                 self.abilities.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flying = event.is_flying;
                 self.send_abilities_update();
@@ -176,6 +176,12 @@ impl Player {
             }
             ClientPlatform::Bedrock(client) => {
                 self.send_bedrock_teleport(client);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {
+                *self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
     }
@@ -298,6 +304,31 @@ impl Player {
             entity.set_fall_flying(false);
         }
 
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            let allow_flight = server
+                .management_hub
+                .settings
+                .allow_flight
+                .load(Ordering::Relaxed);
+            let may_fly = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .allow_flying;
+            let floating = !self.is_spectator()
+                && !allow_flight
+                && !may_fly
+                && !self
+                    .living_entity
+                    .has_effect(&pumpkin_data::effect::StatusEffect::LEVITATION)
+                && !entity.is_fall_flying()
+                && !self.living_entity.is_auto_spin_attack()
+                && self
+                    .world()
+                    .no_blocks_around(self, entity.bounding_box.load());
+            client.client_is_floating.store(floating, Ordering::Relaxed);
+        }
+
         let pos_changed = delta.length_squared() > 0.0;
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
@@ -314,7 +345,7 @@ impl Player {
 
         self.do_check_fall_damage(delta, requested.on_ground, requested.horizontal_collision);
         if delta.y > 0.0 {
-            self.living_entity.fall_distance.store(0.0);
+            self.living_entity.entity.fall_distance.store(0.0);
         }
         if requested.on_ground
             || self.living_entity.has_landed_in_liquid()
@@ -339,6 +370,63 @@ impl Player {
         ClientMoveOutcome::Applied
     }
 
+    /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a
+    /// shulker pushed this player. The server copy moves and watchers see it, so the next client
+    /// move continues from here. Java clients run the same move themselves; Bedrock clients get
+    /// no moving blocks, so they get a piston push as motion.
+    pub fn apply_pushed_move(&self, mover: MoverType, movement: Vector3<f64>) {
+        let entity = self.get_entity();
+        if entity.has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let movement = if mover == MoverType::Piston {
+            entity.limit_piston_movement(movement)
+        } else {
+            movement
+        };
+        if movement == Vector3::default() {
+            return;
+        }
+        // Keeps the client's ground and support on a sideways push, which honey drags need.
+        let movement = entity.adjust_movement_for_collisions(movement, self);
+        let last_pos = entity.pos.load();
+        let pos = last_pos + movement;
+        entity.set_pos(pos);
+        self.broadcast_client_move(
+            last_pos,
+            pos,
+            entity.on_ground.load(Ordering::Relaxed),
+            true,
+            false,
+        );
+        // The client's next move can repeat this position, which skips the update there.
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            chunker::update_position(&player);
+        }
+        // TODO: The client keeps this displacement as velocity and slides on with friction.
+        // It needs a correction that moves the player once, like `CCorrectPlayerMovePrediction`.
+        if mover == MoverType::Piston && self.client.bedrock().is_some() {
+            entity
+                .push_impulse
+                .store(entity.push_impulse.load() + movement);
+        }
+    }
+
+    /// A moving slime block launched this player along `direction`. Java clients launch
+    /// themselves, Bedrock clients get the velocity vanilla's client would set.
+    pub fn apply_piston_launch(&self, direction: BlockDirection) {
+        let Some(client) = self.client.bedrock() else {
+            return;
+        };
+        if self.get_entity().has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let velocity = PistonBlockEntity::launched_velocity(client.client_delta.load(), direction);
+        if let Some(velocity) = self.fire_velocity_event(velocity) {
+            self.send_own_velocity(velocity);
+        }
+    }
+
     fn look_changed(&self, requested: ClientMove) -> bool {
         let entity = self.get_entity();
         requested
@@ -353,7 +441,7 @@ impl Player {
     }
 
     /// Look without position: teleport pending, movement locked or riding.
-    fn apply_and_broadcast_look(&self, requested: ClientMove) {
+    pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
         if rot_changed {
@@ -419,6 +507,7 @@ impl Player {
                     Vector3::new(0.0, 0.0, 0.0),
                     entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.head_yaw.load(),
                     on_ground,
                 ),
                 &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),

@@ -7,6 +7,9 @@ use super::memory::{MemoryModuleId, types};
 use super::{BrainTick, VisibilityContext};
 
 pub mod adult;
+pub mod armadillo_scare_detected;
+pub mod axolotl_attackables;
+mod breeze_attackables;
 pub mod dummy;
 pub mod frog_attackables;
 pub mod golem;
@@ -16,6 +19,7 @@ pub mod nearest_bed;
 pub mod nearest_items;
 pub mod nearest_living_entities;
 pub mod nearest_players;
+pub mod piglin_specific;
 pub mod secondary_pois;
 pub mod tempting;
 pub mod villager_babies;
@@ -42,14 +46,21 @@ pub enum SensorType {
     NearestItems,
     FoodTemptations,
     FrogTemptations,
+    NautilusTemptations,
     FrogAttackables,
     IsInWater,
     NearestAdult,
+    NearestAdultAnyType,
     NearestBed,
     VillagerBabies,
     VillagerHostiles,
     SecondaryPois,
     GolemDetected,
+    AxolotlAttackables,
+    ArmadilloScareDetected,
+    PiglinSpecific,
+    PiglinBruteSpecific,
+    BreezeAttackEntity,
 }
 
 impl SensorType {
@@ -63,14 +74,21 @@ impl SensorType {
             Self::NearestItems => "minecraft:nearest_items",
             Self::FoodTemptations => "minecraft:food_temptations",
             Self::FrogTemptations => "minecraft:frog_temptations",
+            Self::NautilusTemptations => "minecraft:nautilus_temptations",
             Self::FrogAttackables => "minecraft:frog_attackables",
             Self::IsInWater => "minecraft:is_in_water",
             Self::NearestAdult => "minecraft:nearest_adult",
+            Self::NearestAdultAnyType => "minecraft:nearest_adult_any_type",
             Self::NearestBed => "minecraft:nearest_bed",
             Self::VillagerBabies => "minecraft:villager_babies",
             Self::VillagerHostiles => "minecraft:villager_hostiles",
             Self::SecondaryPois => "minecraft:secondary_pois",
             Self::GolemDetected => "minecraft:golem_detected",
+            Self::AxolotlAttackables => "minecraft:axolotl_attackables",
+            Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
+            Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
+            Self::PiglinBruteSpecific => "minecraft:piglin_brute_specific_sensor",
+            Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
         }
     }
 
@@ -84,12 +102,19 @@ impl SensorType {
             | Self::NearestItems
             | Self::FoodTemptations
             | Self::FrogTemptations
+            | Self::NautilusTemptations
             | Self::FrogAttackables
             | Self::IsInWater
             | Self::NearestAdult
+            | Self::NearestAdultAnyType
             | Self::NearestBed
             | Self::VillagerBabies
-            | Self::VillagerHostiles => DEFAULT_SCAN_RATE,
+            | Self::VillagerHostiles
+            | Self::AxolotlAttackables
+            | Self::PiglinSpecific
+            | Self::PiglinBruteSpecific
+            | Self::BreezeAttackEntity => DEFAULT_SCAN_RATE,
+            Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
         }
@@ -104,14 +129,23 @@ impl SensorType {
             Self::NearestItems => Box::new(nearest_items::NearestItemSensor),
             Self::FoodTemptations => Box::new(tempting::TemptingSensor::for_animal()),
             Self::FrogTemptations => Box::new(tempting::TemptingSensor::for_frog()),
+            Self::NautilusTemptations => Box::new(tempting::TemptingSensor::for_nautilus()),
             Self::FrogAttackables => Box::new(frog_attackables::FrogAttackablesSensor),
             Self::IsInWater => Box::new(is_in_water::IsInWaterSensor),
             Self::NearestAdult => Box::new(adult::AdultSensor),
+            Self::NearestAdultAnyType => Box::new(adult::AdultSensorAnyType),
             Self::NearestBed => Box::<nearest_bed::NearestBedSensor>::default(),
             Self::VillagerBabies => Box::new(villager_babies::VillagerBabiesSensor),
             Self::VillagerHostiles => Box::new(villager_hostiles::VillagerHostilesSensor),
             Self::SecondaryPois => Box::new(secondary_pois::SecondaryPoiSensor),
             Self::GolemDetected => Box::new(golem::GolemSensor),
+            Self::AxolotlAttackables => Box::new(axolotl_attackables::AxolotlAttackablesSensor),
+            Self::ArmadilloScareDetected => {
+                Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
+            }
+            Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
+            Self::PiglinBruteSpecific => Box::new(piglin_specific::PiglinBruteSpecificSensor),
+            Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
         }
     }
 

@@ -22,7 +22,7 @@ use crate::entity::{
         control::smooth_swimming_move_control::SmoothSwimmingMoveControl,
         pathfinder::{Navigator, node::PathType},
     },
-    mob::{Mob, MobEntity, magma_cube::MagmaCubeEntity, slime::SlimeEntity},
+    mob::{Mob, MobEntity},
     passive::animal::Animal,
     player::Player,
 };
@@ -43,17 +43,11 @@ const NO_TONGUE_TARGET: i32 = -1;
 /// Whether a frog can catch and eat `entity`: frog food, and only the smallest slimes.
 #[must_use]
 pub fn can_eat(entity: &dyn EntityBase) -> bool {
-    let cube_size = entity
-        .cast_any()
-        .downcast_ref::<SlimeEntity>()
-        .map(SlimeEntity::get_size)
-        .or_else(|| {
-            entity
-                .cast_any()
-                .downcast_ref::<MagmaCubeEntity>()
-                .map(|cube| cube.slime.get_size())
-        });
-    if cube_size.is_some_and(|size| size != 1) {
+    if entity
+        .get_mob()
+        .and_then(|mob| mob.as_cube_mob())
+        .is_some_and(|cube| cube.get_size() != 1)
+    {
         return false;
     }
     entity
@@ -75,6 +69,7 @@ pub struct FrogEntity {
 impl FrogEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
+        mob_entity.brain_attack_target_filter = Some(|_| true);
         let mut navigator = Navigator::frog();
         navigator.set_pathfinding_malus(PathType::Water, 4.0);
         navigator.set_pathfinding_malus(PathType::Trapdoor, -1.0);
@@ -93,12 +88,15 @@ impl FrogEntity {
                 OUTSIDE_WATER_SPEED_MODIFIER,
                 true,
             ));
-        Arc::new(Self {
+        let frog = Arc::new(Self {
             mob_entity,
             ageable_data: AgeableData::default(),
             variant: AtomicI32::new(FrogVariant::Temperate.id() as i32),
             tongue_target_id: AtomicI32::new(NO_TONGUE_TARGET),
-        })
+        });
+        // Target setters can run during spawning, before the first AI tick.
+        frog.mob_entity.with_brain(frog.as_ref(), |_| {});
+        frog
     }
 
     #[must_use]
@@ -184,6 +182,10 @@ impl Animal for FrogEntity {
         false
     }
 
+    fn bred_without_offspring_updates_brain(&self) -> bool {
+        true
+    }
+
     fn on_bred_without_offspring(&self, brain: Option<&mut BrainState>) {
         match brain {
             Some(brain) => brain.set(types::IS_PREGNANT, ()),
@@ -201,12 +203,8 @@ impl Mob for FrogEntity {
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
-        let attack_target = self.mob_entity.with_brain(self, |brain| {
-            ai::update_activity(brain);
-            brain.get(types::ATTACK_TARGET).cloned()
-        });
-        // `getTarget` reads the brain's attack target.
-        self.mob_entity.set_target(attack_target);
+        self.mob_entity
+            .with_brain(self, |brain| ai::update_activity(brain));
     }
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
@@ -242,7 +240,7 @@ impl Mob for FrogEntity {
             .store(living.entity.velocity.load() * WATER_DRAG);
     }
 
-    fn calculate_fall_damage(&self, fall_distance: f32, damage_modifier: f32) -> i32 {
+    fn calculate_fall_damage(&self, fall_distance: f64, damage_modifier: f32) -> i32 {
         self.mob_entity
             .living_entity
             .base_fall_damage(fall_distance, damage_modifier)

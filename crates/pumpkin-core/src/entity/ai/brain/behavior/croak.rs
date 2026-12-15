@@ -38,7 +38,7 @@ impl Behavior for Croak {
                 .touching_lava
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
-            entity.set_pose(EntityPose::Croaking);
+            tick.set_pose(EntityPose::Croaking);
             self.croak_counter = 0;
         }
     }
@@ -47,8 +47,8 @@ impl Behavior for Croak {
         self.croak_counter += 1;
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>) {
-        tick.mob.get_entity().set_pose(EntityPose::Standing);
+    fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
+        tick.set_pose(EntityPose::Standing);
     }
 
     fn can_still_use(&mut self, _tick: &mut BrainTick<'_>) -> bool {

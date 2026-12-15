@@ -67,7 +67,7 @@ impl BlockBehaviour for CandleBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let mut properties = CandleLikeProperties::from_state_id(args.state.id);
-        if args.projectile.get_entity().is_on_fire() && !properties.waterlogged && !properties.lit {
+        if args.projectile.is_on_fire() && !properties.waterlogged && !properties.lit {
             properties.lit = true;
             args.world.set_block_state(
                 args.position,
@@ -78,6 +78,9 @@ impl BlockBehaviour for CandleBlock {
     }
 
     fn explode(&self, args: ExplodeArgs<'_>) {
+        if !args.explosion.can_trigger_blocks(args.world) {
+            return;
+        }
         let (current_block, current_state) = args.world.get_block_and_state(args.position);
         if current_block != args.block {
             return;
@@ -122,7 +125,7 @@ impl BlockBehaviour for CandleBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

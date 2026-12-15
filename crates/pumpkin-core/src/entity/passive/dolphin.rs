@@ -19,6 +19,7 @@ use rand::RngExt;
 use super::ageable_water_creature::AgeableWaterCreature;
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::world::World;
 
 use crate::entity::ai::behavior::fleeing::{self, Flee};
@@ -266,8 +267,8 @@ impl Mob for DolphinEntity {
         Some(self)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        self.water_creature_spawn_obstruction(world)
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        self.water_creature_spawn_obstruction(level)
     }
 
     fn get_base_experience_reward(&self) -> u32 {
@@ -419,8 +420,7 @@ impl Mob for DolphinEntity {
             return true;
         }
 
-        self.mob_entity
-            .mob_interact(player, item_stack, self.can_be_leashed())
+        false
     }
 }
 

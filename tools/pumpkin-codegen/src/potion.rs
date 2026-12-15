@@ -18,17 +18,21 @@ struct Potion {
 #[derive(Deserialize)]
 pub struct Effect {
     /// Namespaced effect resource location (e.g. `"minecraft:speed"`).
+    #[serde(rename = "id")]
     effect_type: String,
     /// Duration of the effect in ticks.
+    #[serde(default)]
     duration: i32,
     /// Amplifier level (0 = level I, 1 = level II, …).
+    #[serde(default)]
     amplifier: u8,
     /// Whether this effect is ambient (produced by beacon, reducing particle density).
+    #[serde(default)]
     ambient: bool,
     /// Whether particles should be displayed while the effect is active.
-    show_particles: bool,
+    show_particles: Option<bool>,
     /// Whether the effect icon should appear in the HUD.
-    show_icon: bool,
+    show_icon: Option<bool>,
 }
 
 impl Effect {
@@ -44,8 +48,8 @@ impl Effect {
         let duration = self.duration;
         let amplifier = self.amplifier;
         let ambient = self.ambient;
-        let show_particles = self.show_particles;
-        let show_icon = self.show_icon;
+        let show_particles = self.show_particles.unwrap_or(true);
+        let show_icon = self.show_icon.unwrap_or(show_particles);
         quote! {
             Effect {
                 effect_type: &StatusEffect::#effect_type,

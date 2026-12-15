@@ -1,6 +1,6 @@
 use crate::block::blocks::bubble_column;
+use crate::block::entities::piston;
 use crate::{
-    block::stop_vertical_movement_after_fall,
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
         decoration::leash_knot::LeashKnotEntity,
@@ -9,7 +9,7 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
     world::{
-        World,
+        Explosion, World,
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
     },
 };
@@ -22,8 +22,10 @@ use projectile_deflection::ProjectileDeflection;
 use pumpkin_data::BlockState;
 use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::blocks_movement;
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityAttachments, EntityStatus};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item_stack::ItemStack;
@@ -81,6 +83,7 @@ pub mod ai;
 pub mod area_effect_cloud;
 pub mod attributes;
 pub mod boss;
+pub mod bouncy;
 pub mod breath;
 pub mod bucketable;
 pub mod crackiness;
@@ -109,6 +112,7 @@ pub mod synched_entity_data;
 pub mod tnt;
 pub mod r#type;
 pub mod vehicle;
+pub mod velocity_transfer;
 pub mod weak_slot;
 
 pub use lightning::LightningBoltEntity;
@@ -122,13 +126,42 @@ pub enum DelayedLeash {
     Knot(BlockPos),
 }
 
+struct SavedLeashHolder {
+    holder: Weak<dyn EntityBase>,
+    uuid: Uuid,
+}
+
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 
-/// Push strength per axis in `Entity.push`.
-pub(crate) const PUSH_STRENGTH: f64 = 0.05f32 as f64;
+/// Vanilla `MoverType`, for the movers that move differently.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MoverType {
+    /// Vanilla `SELF`: the entity's own movement.
+    SelfMove,
+    /// Vanilla `PISTON`: pushed or dragged by a moving block.
+    Piston,
+    /// Vanilla `SHULKER` and `SHULKER_BOX`: pushed by a shulker or a shulker box lid.
+    Shulker,
+}
+
+/// How far pistons moved an entity along each axis in one game tick.
+#[derive(Clone, Copy, Default)]
+struct PistonDeltas {
+    game_time: i64,
+    amounts: [f64; 3],
+}
+
+/// Offset of vanilla `getOnPos()`.
+const ON_POS_OFFSET: f32 = 1.0e-5;
+/// Offset of vanilla `getOnPosLegacy()`, the block that gets `stepOn`, `fallOn` and bounces.
+const ON_POS_LEGACY_OFFSET: f32 = 0.2;
+/// Offset of vanilla `getBlockPosBelowThatAffectsMyMovement()`.
+const BELOW_AFFECTING_MOVEMENT_OFFSET: f32 = 0.500_001;
+
+pub(crate) const COLLISION_QUERY_MARGIN: f64 = 1.0E-7;
 
 const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
@@ -168,6 +201,14 @@ pub enum GearDamage {
 /// Returns the [`EntityStatus`] that should be broadcast when the given
 /// equipment slot breaks.
 #[must_use]
+pub const fn hand_equipment_slot(hand: pumpkin_util::Hand) -> EquipmentSlot {
+    match hand {
+        pumpkin_util::Hand::Right => EquipmentSlot::MAIN_HAND,
+        pumpkin_util::Hand::Left => EquipmentSlot::OFF_HAND,
+    }
+}
+
+#[must_use]
 pub const fn equipment_break_status(slot: &EquipmentSlot) -> EntityStatus {
     match slot {
         EquipmentSlot::MainHand(_) => EntityStatus::MainhandBreak,
@@ -182,6 +223,13 @@ pub const fn equipment_break_status(slot: &EquipmentSlot) -> EntityStatus {
 }
 
 impl dyn EntityBase + '_ {
+    pub(crate) fn is_client_authoritative(&self) -> bool {
+        self.get_entity().entity_type == &EntityType::PLAYER
+            || self
+                .get_controlling_passenger()
+                .is_some_and(|passenger| passenger.get_player().is_some())
+    }
+
     /// Inherent on the trait object so both sides can be `&dyn EntityBase`.
     #[must_use]
     pub fn is_allied_to(&self, other: &dyn EntityBase) -> bool {
@@ -220,6 +268,16 @@ impl dyn EntityBase + '_ {
     }
 }
 
+/// `Direction.LEGACY_ID_CODEC` uses boxed `Number.byteValue`, which truncates fractions.
+fn read_legacy_direction(nbt: &NbtCompound, key: &str) -> Option<BlockDirection> {
+    let id = match nbt.get(key)? {
+        NbtTag::Float(value) => *value as i32,
+        NbtTag::Double(value) => *value as i32,
+        tag => tag.as_numeric_int()?,
+    };
+    BlockDirection::by_index(usize::from((id as i8).unsigned_abs()))
+}
+
 /// Maps Java entity types to Bedrock runtime entity identifiers where the naming differs.
 #[must_use]
 pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
@@ -237,8 +295,55 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
         "minecraft:eye_of_ender_signal"
     } else if entity_type.id == EntityType::ZOMBIE_VILLAGER.id {
         "minecraft:zombie_villager_v2"
+    } else if entity_type.boat.is_some() {
+        if crate::entity::vehicle::boat::is_chest_boat(entity_type) {
+            "minecraft:chest_boat"
+        } else {
+            "minecraft:boat"
+        }
     } else {
         entity_type.resource_name
+    }
+}
+
+/// The default [`EntityBase::push`], for overrides that extend it.
+pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityBase) {
+    if this.get_mob().is_some_and(|mob| !mob.mob_can_push()) {
+        return;
+    }
+    // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
+    if this.get_living_entity().is_some() && this.get_entity().pose.load() == EntityPose::Sleeping {
+        return;
+    }
+
+    let self_entity = this.get_entity();
+    let other_entity = entity.get_entity();
+
+    if self_entity.no_physics.load(Ordering::Relaxed)
+        || other_entity.no_physics.load(Ordering::Relaxed)
+    {
+        return;
+    }
+
+    if this.is_passenger_of_same_vehicle(entity) {
+        return;
+    }
+
+    let Some(push) = velocity_transfer::entity_push(
+        &velocity_transfer::Motion::of(self_entity),
+        &velocity_transfer::Motion::of(other_entity),
+    ) else {
+        return;
+    };
+
+    if !self_entity.has_passengers() && this.is_pushable() {
+        this.push_by(push * -1.0);
+    }
+
+    // A Java client runs only the other side's `pushEntities` on its player, so
+    // the pusher's own half stays off the Bedrock impulse.
+    if !other_entity.has_passengers() && entity.is_pushable() && entity.apply_push_impulse(push) {
+        other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 }
 
@@ -276,6 +381,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
+        if let Some(cube) = self.get_mob().and_then(mob::Mob::as_cube_mob) {
+            mob::cube_mob::read_cube_mob_size(cube, nbt);
+        }
         if let Some(living) = self.get_living_entity() {
             living.read_living_nbt_non_mut(nbt);
         }
@@ -361,6 +469,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .get(&self.get_entity().world.load())
     }
 
+    /// Returns the entity-specific data sent when a Java client starts tracking it.
+    fn java_spawn_data(&self) -> VarInt {
+        self.get_entity().data.load(Ordering::Relaxed).into()
+    }
+
     fn get_eye_pos(&self) -> Vector3<f64> {
         self.get_entity().get_eye_pos()
     }
@@ -409,17 +522,49 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().teleport(position, yaw, pitch, &world);
     }
 
+    /// Vanilla `Entity.canUsePortal(false)`: whether this entity may enter a portal.
+    fn can_use_portal(&self) -> bool {
+        let entity = self.get_entity();
+        if entity.is_removed() || entity.has_vehicle() {
+            return false;
+        }
+        self.get_living_entity()
+            .is_none_or(|living| living.is_alive() && entity.pose.load() != EntityPose::Sleeping)
+    }
+
     fn is_pushed_by_fluids(&self) -> bool {
         true
     }
 
-    /// Whether the entity is immune from explosion knockback and damage
-    fn is_immune_to_explosion(&self) -> bool {
+    /// Whether this explosion skips both damage and knockback for the entity.
+    fn ignore_explosion(&self, _explosion: &Explosion<'_>, _world: &World) -> bool {
         false
+    }
+
+    /// Prevents stale motion from being shown after a chunk's saved entity becomes live.
+    fn clear_motion_on_chunk_load(&self) {
+        self.get_entity().velocity.store(Vector3::default());
     }
 
     fn get_gravity(&self) -> f64 {
         0.0
+    }
+
+    /// Vanilla `getAirDrag` for non-living entities; living entities use
+    /// `LivingEntity::get_air_drag`.
+    fn get_air_drag(&self) -> f64 {
+        f64::from(0.98f32)
+    }
+
+    /// Vanilla `isSuppressingBounce`.
+    fn is_suppressing_bounce(&self) -> bool {
+        self.get_entity().is_sneaking()
+    }
+
+    /// Vanilla `getPistonPushReaction`: `Normal` is vanilla `PUSH_PULL`, `Ignore` is
+    /// `IGNORE_ENTITY`.
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Normal
     }
 
     /// Extra metadata to accompany this entity when spawned for Bedrock clients (e.g. falling block variant, TNT fuse).
@@ -533,6 +678,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().remove();
     }
 
+    /// `source` is the entity that dealt the hit, `cause` the attacker behind it.
+    fn is_invulnerable_to(
+        &self,
+        damage_type: &DamageType,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.get_entity().is_invulnerable_to(damage_type, cause)
+    }
+
     /// Returns if damage was successful or not
     fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
         caller.damage_with_context(caller, amount, damage_type, None, None, None)
@@ -566,6 +721,45 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Notifies this leash holder that an entity leashed to it experienced an elastic interaction.
+    fn notify_leash_holder(&self, _leashed: &dyn EntityBase) {}
+
+    /// Checks whether this entity can accept the given passenger.
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        let passengers = self
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        passengers.len() < self.max_passengers()
+            && !passengers
+                .iter()
+                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+    }
+
+    /// Maximum number of passengers this entity can carry.
+    fn max_passengers(&self) -> usize {
+        1
+    }
+
+    /// Whether this entity is a flying vehicle exempt from floating-vehicle kicks.
+    fn is_flying_vehicle(&self) -> bool {
+        false
+    }
+
+    /// Called after a passenger has been added to this entity.
+    fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    /// Called after a passenger has been removed from this entity.
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
+
+    fn leash_snap_distance(&self) -> f64 {
+        Entity::LEASH_SNAP_DISTANCE
+    }
+
+    fn leash_elastic_distance(&self) -> f64 {
+        Entity::LEASH_ELASTIC_DISTANCE
+    }
     fn is_spectator(&self) -> bool {
         false
     }
@@ -585,10 +779,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .is_some_and(|living| !self.is_spectator() && living.is_alive())
     }
 
-    fn can_be_seen_as_enemy(&self) -> bool {
+    fn is_visible_and_vulnerable(&self) -> bool {
         self.get_living_entity()
             .is_some_and(|living| !living.entity.invulnerable.load(Ordering::Relaxed))
             && self.can_be_seen_by_anyone()
+    }
+
+    fn can_be_seen_as_enemy(&self) -> bool {
+        self.is_visible_and_vulnerable()
     }
 
     fn is_stepping_carefully(&self) -> bool {
@@ -599,7 +797,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
-    fn is_collidable(&self, _entity: Option<Box<dyn EntityBase>>) -> bool {
+    fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         false
     }
 
@@ -647,6 +845,22 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         projectile_deflection::default_deflection(self.get_entity())
     }
 
+    fn on_redirect_projectile(&self, projectile: &dyn EntityBase) {
+        let Some(owner) = self.get_projectile_owner() else {
+            return;
+        };
+        let world = self.get_entity().world.load();
+        let shooter = owner.get(&world);
+        projectile_deflection::deflect(
+            projectile,
+            ProjectileDeflection::AimDeflect,
+            shooter.as_deref(),
+            owner.uuid(),
+            true,
+            Vector3::new(1.0, 1.0, 1.0),
+        );
+    }
+
     /// Whether a projectile that hit this entity bounces off or stops, `was_hurt` telling if the
     /// hit did damage. Endermen let missed projectiles fly on.
     fn projectile_receives_side_effects_on_hit(&self, _was_hurt: bool) -> bool {
@@ -660,6 +874,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
+
+    /// Returns the acceleration sent with Java motion updates for hurting projectiles.
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        None
+    }
 
     /// The horizontal direction a living entity hit by this projectile is pushed away from.
     /// `None` for anything that isn't a projectile.
@@ -767,11 +986,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// The base `Entity.playStepSound`: the step sound of the block walked on.
     fn play_block_step_sound(&self, state: &BlockState) {
         let sound_type = state.get_sound_type();
-        self.play_entity_sound(
-            sound_type.step_sound,
-            sound_type.volume * 0.15,
-            sound_type.pitch,
-        );
+        if let Some(step_sound) = sound_type.step_sound {
+            self.play_entity_sound(step_sound, sound_type.volume * 0.15, sound_type.pitch);
+        }
     }
 
     /// Vanilla `getSwimSound`.
@@ -825,6 +1042,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    fn is_affected_by_blocks(&self) -> bool {
+        self.get_entity().is_affected_by_blocks()
+    }
+
     /// Vanilla `onFlap`.
     fn on_flap(&self) {}
 
@@ -867,7 +1088,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &BedrockClient) {
+    /// Emits the entity's Bedrock spawn packets through the caller's sender.
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let entity = self.get_entity();
         let runtime_id = entity.entity_id as u64;
         let identifier = self
@@ -894,31 +1120,30 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             y_body_rotation: entity.body_yaw.load(),
             attributes_list: Vec::new(),
             actor_data: metadata,
-            // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
-            // empty -> client picks its own variant.
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
+            synced_properties: self
+                .get_mob()
+                .map_or_else(PropertySyncData::default, mob::Mob::mob_bedrock_properties),
             actor_links: entity.bedrock_actor_links(),
             passenger_of_block: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 
-    fn send_java_spawn_packet(&self, client: &JavaClient) {
+    /// Emits the entity's Java spawn packets through the caller's sender.
+    fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
         let entity = self.get_entity();
         let metadata = self.java_spawn_metadata(CURRENT_MC_VERSION);
-        let spawn_packet = entity.create_spawn_packet();
+        let mut spawn_packet = entity.create_spawn_packet();
+        spawn_packet.data = self.java_spawn_data();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
         if let Some(meta) = metadata {
             let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
         let holder = entity
@@ -931,7 +1156,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 true,
             );
             if let Ok(link_data) = client.serialize_packet(&link_packet) {
-                client.try_enqueue_packet(link_data);
+                send(link_data);
             }
         }
     }
@@ -967,11 +1192,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn interact_with_hand(
         &self,
-        _player: &Arc<Player>,
-        _item_stack: &mut ItemStack,
-        _hand: pumpkin_util::Hand,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
     ) -> Option<bool> {
-        None
+        interact_with_shears(self, player, item_stack, hand)
     }
 
     fn set_on_fire_for(&self, seconds: f32) {
@@ -989,7 +1214,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             ticks as f32 / 20.0,
         );
         if let Some(server) = entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
@@ -1037,12 +1262,141 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.root_vehicle_id() == other.root_vehicle_id()
     }
 
+    /// Vanilla `getDismountLocationForPassenger`.
+    fn dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Vector3<f64> {
+        dismount_helper::vehicle_top(self.get_entity())
+    }
+
+    /// Vanilla `MinecartCollisionContext`: blocks whose collision this entity ignores.
+    fn ignored_block_collisions(&self) -> Option<(BlockPos, Option<BlockPos>)> {
+        None
+    }
+
+    /// Vanilla `NewMinecartBehavior.lerpSteps`: the track steps the tracker sends instead of
+    /// move packets.
+    fn minecart_lerp_steps(
+        &self,
+    ) -> Option<&std::sync::Mutex<Vec<pumpkin_protocol::java::client::play::MinecartStep>>> {
+        None
+    }
+
+    /// Vanilla `getKnownMovement`: a player's last client move, or its vehicle's when it
+    /// doesn't steer; a vehicle steered by a player moves as that player.
+    fn known_movement(&self) -> Vector3<f64> {
+        let base = self.get_entity();
+        if self.get_player().is_some() {
+            if let Some(vehicle) = base.get_vehicle()
+                && vehicle
+                    .get_controlling_passenger()
+                    .is_none_or(|controller| controller.get_entity().entity_id != base.entity_id)
+            {
+                return vehicle.known_movement();
+            }
+            return base.movement.load();
+        }
+        if base.is_alive()
+            && let Some(controller) = self.get_controlling_passenger()
+            && controller.get_player().is_some()
+        {
+            return controller.known_movement();
+        }
+        base.velocity.load()
+    }
+
+    /// Vanilla `checkFallDamage` after a move.
+    fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
+        if let Some(living) = self.get_living_entity() {
+            living.fall(caller, y_motion, on_ground);
+        } else {
+            self.get_entity()
+                .check_fall_damage(caller, y_motion, on_ground);
+        }
+    }
+
+    /// Vanilla `causeFallDamage`.
+    fn cause_fall_damage(
+        &self,
+        caller: &dyn EntityBase,
+        fall_distance: f64,
+        damage_modifier: f32,
+    ) -> bool {
+        self.cause_fall_damage_from(caller, fall_distance, damage_modifier, DamageType::FALL)
+    }
+
+    /// Vanilla `causeFallDamage` with a damage source other than `fall`, such as `stalagmite`.
+    fn cause_fall_damage_from(
+        &self,
+        caller: &dyn EntityBase,
+        fall_distance: f64,
+        damage_modifier: f32,
+        damage_type: DamageType,
+    ) -> bool {
+        self.get_living_entity().map_or_else(
+            || {
+                self.get_entity()
+                    .cause_fall_damage(fall_distance, damage_modifier, damage_type)
+            },
+            |living| {
+                living.handle_fall_damage_from(caller, fall_distance, damage_modifier, damage_type)
+            },
+        )
+    }
+
     fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
-        self.get_entity().move_entity(caller, motion);
+        self.move_by(caller, MoverType::SelfMove, motion);
+    }
+
+    /// Vanilla `move(moverType, motion)`.
+    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        self.get_entity().move_by(caller, mover, motion);
+    }
+
+    fn move_by_shulker(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        self.move_by(caller, MoverType::Shulker, motion);
+    }
+
+    fn on_started_riding(&self) {}
+
+    fn on_stopped_riding(&self) {}
+
+    /// Sets the custom name and notifies mobs that react to renames (e.g. `Vindicator.setCustomName`).
+    fn set_custom_name(&self, name: TextComponent) {
+        self.get_entity().set_custom_name(name.clone());
+        if let Some(mob) = self.get_mob() {
+            mob.on_custom_name_changed(&name);
+        }
     }
 
     fn is_pushable(&self) -> bool {
         false
+    }
+
+    /// Vanilla `Entity.push(Vec3)`, including a mob's push override.
+    fn push_by(&self, impulse: Vector3<f64>) {
+        if self.apply_push_impulse(impulse) {
+            let entity = self.get_entity();
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+            if self.get_player().is_some() {
+                entity
+                    .push_impulse
+                    .store(entity.push_impulse.load() + impulse);
+            }
+        }
+    }
+
+    fn accepts_push_impulses(&self) -> bool {
+        self.get_mob()
+            .is_none_or(mob::Mob::mob_accepts_push_impulses)
+    }
+
+    /// Applies a push. The caller handles velocity synchronization.
+    fn apply_push_impulse(&self, impulse: Vector3<f64>) -> bool {
+        if !self.accepts_push_impulses() {
+            return false;
+        }
+        let entity = self.get_entity();
+        entity.velocity.store(entity.velocity.load() + impulse);
+        true
     }
 
     /// Vanilla `LivingEntity.onClimbable`.
@@ -1056,170 +1410,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn push(&self, entity: &dyn EntityBase) {
-        // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
-        if self.get_living_entity().is_some()
-            && self.get_entity().pose.load() == EntityPose::Sleeping
-        {
-            return;
-        }
-
-        let self_entity = self.get_entity();
-        let other_entity = entity.get_entity();
-
-        if self_entity.no_physics.load(Ordering::Relaxed)
-            || other_entity.no_physics.load(Ordering::Relaxed)
-        {
-            return;
-        }
-
-        if self.is_passenger_of_same_vehicle(entity) {
-            return;
-        }
-
-        let mut dx = other_entity.pos.load().x - self_entity.pos.load().x;
-        let mut dz = other_entity.pos.load().z - self_entity.pos.load().z;
-        let mut d = dx.abs().max(dz.abs());
-        if d >= 0.01 {
-            d = d.sqrt();
-            dx /= d;
-            dz /= d;
-            let mut d2 = 1.0 / d;
-            if d2 > 1.0 {
-                d2 = 1.0;
-            }
-            dx *= d2;
-            dz *= d2;
-            dx *= PUSH_STRENGTH;
-            dz *= PUSH_STRENGTH;
-
-            if !self_entity.has_passengers() && self.is_pushable() {
-                self_entity.push_by(Vector3::new(-dx, 0.0, -dz));
-            }
-
-            // A Java client runs only the other side's `pushEntities` on its player, so
-            // the pusher's own half stays off the Bedrock impulse
-            if !other_entity.has_passengers() && entity.is_pushable() {
-                other_entity.push_back_by(Vector3::new(dx, 0.0, dz));
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn push_entities(&self, dyn_self: &dyn EntityBase) -> bool {
-        let mut picked_up = false;
-        let mut pushed = false;
-        let self_entity = self.get_entity();
-        let entity_bb = self_entity.bounding_box.load();
-
-        if !self.is_pushable() {
-            return false;
-        }
-
-        let world = self_entity.world.load();
-
-        let is_rideable_minecart = self_entity.entity_type.id == EntityType::MINECART.id;
-        let is_abstract_minecart = is_rideable_minecart
-            || self_entity.entity_type.id == EntityType::CHEST_MINECART.id
-            || self_entity.entity_type.id == EntityType::COMMAND_BLOCK_MINECART.id
-            || self_entity.entity_type.id == EntityType::FURNACE_MINECART.id
-            || self_entity.entity_type.id == EntityType::HOPPER_MINECART.id
-            || self_entity.entity_type.id == EntityType::SPAWNER_MINECART.id
-            || self_entity.entity_type.id == EntityType::TNT_MINECART.id;
-
-        let is_minecart_fn = |id| -> bool {
-            id == EntityType::MINECART.id
-                || id == EntityType::CHEST_MINECART.id
-                || id == EntityType::COMMAND_BLOCK_MINECART.id
-                || id == EntityType::FURNACE_MINECART.id
-                || id == EntityType::HOPPER_MINECART.id
-                || id == EntityType::SPAWNER_MINECART.id
-                || id == EntityType::TNT_MINECART.id
-        };
-
-        if is_abstract_minecart {
-            let is_vehicle = self.is_vehicle();
-
-            if is_rideable_minecart && !is_vehicle {
-                let pickup_bb = entity_bb.expand(0.2, 0.0, 0.2);
-                let other_entities = world.get_entities_at_box(&pickup_bb);
-
-                for other in other_entities {
-                    if other.get_entity().entity_id != self_entity.entity_id {
-                        let other_type = other.get_entity().entity_type.id;
-                        let is_iron_golem = other_type == EntityType::IRON_GOLEM.id;
-                        let is_other_minecart = is_minecart_fn(other_type);
-
-                        if !is_iron_golem
-                            && !is_other_minecart
-                            && !other.is_passenger()
-                            && other.is_pushable()
-                            && other.get_entity().riding_cooldown.load(Relaxed) == 0
-                            && let Some(self_arc) = world.get_entity_by_id(self_entity.entity_id)
-                        {
-                            self_entity.add_passenger(self_arc, other.clone());
-                            picked_up = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            let push_bb = entity_bb.expand(1.0e-7, 1.0e-7, 1.0e-7);
-
-            let other_entities = world.get_entities_at_box(&push_bb);
-            for other in other_entities {
-                if other.get_entity().entity_id != self_entity.entity_id {
-                    let other_type = other.get_entity().entity_type.id;
-                    let is_other_minecart = is_minecart_fn(other_type);
-                    let is_iron_golem = other_type == EntityType::IRON_GOLEM.id;
-
-                    if is_rideable_minecart {
-                        if (is_iron_golem
-                            || is_other_minecart
-                            || is_vehicle
-                            || !other.get_entity().has_vehicle())
-                            && other.is_pushable()
-                        {
-                            dyn_self.push(other.as_ref());
-                            pushed = true;
-                        }
-                    } else if !self.has_passenger(other.as_ref())
-                        && other.is_pushable()
-                        && is_other_minecart
-                    {
-                        dyn_self.push(other.as_ref());
-                        pushed = true;
-                    }
-                }
-            }
-
-            let players = world.get_players_at_box(&push_bb);
-            for player in players {
-                if player.get_entity().entity_id != self_entity.entity_id && is_rideable_minecart {
-                    dyn_self.push(player.as_ref());
-                    pushed = true;
-                    // Non-rideable minecarts (hoppers, chests) do not push players in vanilla.
-                }
-            }
-        } else {
-            let other_entities = world.get_entities_at_box(&entity_bb);
-            for other in other_entities {
-                if other.get_entity().entity_id != self_entity.entity_id {
-                    dyn_self.push(other.as_ref());
-                    pushed = true;
-                }
-            }
-
-            let players = world.get_players_at_box(&entity_bb);
-            for player in players {
-                if player.get_entity().entity_id != self_entity.entity_id {
-                    dyn_self.push(player.as_ref());
-                    pushed = true;
-                }
-            }
-        }
-
-        picked_up && !pushed
+        push_entity(self, entity);
     }
 
     fn on_hit(&self, _hit: crate::entity::projectile::ProjectileHit) {}
@@ -1249,6 +1440,29 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Whether this entity takes damage from water.
     fn is_sensitive_to_water(&self) -> bool {
         self.get_mob().is_some_and(mob::Mob::is_sensitive_to_water)
+    }
+
+    /// Whether gameplay treats this entity as burning. Mobs like the blaze override it.
+    fn is_on_fire(&self) -> bool {
+        self.get_mob()
+            .map_or_else(|| self.get_entity().is_on_fire(), mob::Mob::is_on_fire)
+    }
+
+    /// Puts out the fire, with the hiss if it was burning.
+    fn extinguish_fire(&self) {
+        let entity = self.get_entity();
+        if self.is_on_fire() {
+            // Played through the world, so silent entities still hiss.
+            let pitch = (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.4, 1.6);
+            entity.world.load().play_sound_fine(
+                Sound::EntityGenericExtinguishFire,
+                self.sound_source(),
+                &entity.pos.load(),
+                0.7,
+                pitch,
+            );
+        }
+        entity.extinguish();
     }
 
     fn cast_any(&self) -> &dyn std::any::Any;
@@ -1299,6 +1513,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         name = name.insertion(entity.entity_uuid.to_string());
         name
     }
+
+    /// Side effects of a subclass's removal, run once as the entity is removed from its world.
+    fn on_remove(&self, _reason: RemovalReason) {}
 
     /// Kills the Entity.
     fn kill(&self, caller: &dyn EntityBase) {
@@ -1382,8 +1599,40 @@ const SHARED_QUAD_ATTACHMENT_POINTS: [Vector3<f64>; 4] = [
     Vector3::new(0.5, 0.5, 0.5),
 ];
 
+const LEASHABLE_SCAN_SIZE: f64 = 32.0;
+
+pub fn can_have_a_leash_attached_to(leashee: &dyn EntityBase, holder: &dyn EntityBase) -> bool {
+    let entity = leashee.get_entity();
+    let holder = holder.get_entity();
+    entity.entity_id != holder.entity_id
+        && entity.leash_distance_to(holder) <= leashee.leash_snap_distance()
+        && leashee.get_mob().is_none_or(mob::Mob::can_be_leashed)
+}
+
+pub fn leashable_in_area(
+    world: &World,
+    center: Vector3<f64>,
+    holder_id: i32,
+) -> Vec<Arc<dyn EntityBase>> {
+    let half = Vector3::new(
+        LEASHABLE_SCAN_SIZE / 2.0,
+        LEASHABLE_SCAN_SIZE / 2.0,
+        LEASHABLE_SCAN_SIZE / 2.0,
+    );
+    world
+        .get_entities_at_box(&BoundingBox::new(center - half, center + half))
+        .into_iter()
+        .filter(|other| {
+            other
+                .get_entity()
+                .get_leash_holder()
+                .is_some_and(|holder| holder.get_entity().entity_id == holder_id)
+        })
+        .collect()
+}
+
 /// Rotates `vector` around the Y axis.
-fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
+pub(crate) fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
     let cos = f64::from(angle.cos());
     let sin = f64::from(angle.sin());
     Vector3::new(
@@ -1394,7 +1643,7 @@ fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
 }
 
 /// Attachment points for the entity's current pose and age, and the scale they grow with.
-fn attachments_of(entity: &dyn EntityBase) -> (&'static EntityAttachments, f64) {
+fn attachments_of(entity: &(impl EntityBase + ?Sized)) -> (&'static EntityAttachments, f64) {
     let base = entity.get_entity();
     let entity_type = base.entity_type;
     let living = entity.get_living_entity();
@@ -1411,6 +1660,17 @@ fn attachments_of(entity: &dyn EntityBase) -> (&'static EntityAttachments, f64) 
 pub(crate) fn attachment_point(point: [f64; 3], scale: f64, yaw: f32) -> Vector3<f64> {
     let [x, y, z] = point;
     y_rot(Vector3::new(x, y, z) * scale, -yaw.to_radians())
+}
+
+pub(crate) fn average_passenger_attachment(entity: &(impl EntityBase + ?Sized)) -> Vector3<f64> {
+    let (attachments, scale) = attachments_of(entity);
+    let points = attachments.passenger;
+    if points.is_empty() {
+        return Vector3::default();
+    }
+    points.iter().fold(Vector3::default(), |sum, point| {
+        sum + Vector3::new(point[0], point[1], point[2])
+    }) * (scale / points.len() as f64)
 }
 
 pub fn default_passenger_attachment_point(
@@ -1476,8 +1736,8 @@ pub fn ride_tick(entity: &dyn EntityBase) {
     };
     let base = entity.get_entity();
     base.velocity.store(Vector3::default());
-    if let Some(living) = entity.get_living_entity() {
-        living.fall_distance.store(0.0);
+    if entity.get_living_entity().is_some() {
+        base.fall_distance.store(0.0);
     }
     position_rider(vehicle.as_ref(), entity);
     if let Some(mob) = entity.get_mob() {
@@ -1504,21 +1764,6 @@ pub fn ride_tick_riders(vehicle: &dyn EntityBase) {
     }
 }
 
-/// The movement the server knows about: a player's last reported step, otherwise velocity.
-fn known_movement(entity: &dyn EntityBase) -> Vector3<f64> {
-    let base = entity.get_entity();
-    if let Some(controller) = entity.get_controlling_passenger()
-        && controller.get_player().is_some()
-        && base.is_alive()
-    {
-        return controller.get_entity().movement.load();
-    }
-    if entity.get_player().is_some() {
-        return base.movement.load();
-    }
-    base.velocity.load()
-}
-
 fn holder_movement(entity: &dyn EntityBase) -> Vector3<f64> {
     if entity
         .get_mob()
@@ -1526,7 +1771,7 @@ fn holder_movement(entity: &dyn EntityBase) -> Vector3<f64> {
     {
         Vector3::new(0.0, 0.0, 0.0)
     } else {
-        known_movement(entity)
+        entity.known_movement()
     }
 }
 
@@ -1560,6 +1805,8 @@ pub struct Entity {
     pub block_pos: AtomicCell<BlockPos>,
     /// The block supporting the entity
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
+    /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
+    on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
     pub chunk_pos: AtomicCell<Vector2<i32>>,
     /// Indicates whether the entity is sneaking
@@ -1577,7 +1824,7 @@ pub struct Entity {
     /// Indicates whether the entity is flying due to a fall
     pub fall_flying: AtomicBool,
     /// The entity's current velocity vector, aka knockback
-    pub velocity: AtomicCell<Vector3<f64>>,
+    pub velocity: EntityVelocity,
     /// Tracks a horizontal collision
     pub horizontal_collision: AtomicBool,
     pub vertical_collision: AtomicBool,
@@ -1603,6 +1850,7 @@ pub struct Entity {
     pub pose: AtomicCell<EntityPose>,
     /// The bounding box of an entity (hitbox)
     pub bounding_box: EntityBoundingBox,
+    pub(crate) behavior: Option<Arc<dyn EntityBehavior>>,
     ///The size (width and height) of the bounding box
     pub entity_dimension: AtomicCell<EntityDimensions>,
     /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
@@ -1627,15 +1875,21 @@ pub struct Entity {
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
+    saved_leash_holder: std::sync::Mutex<Option<Box<SavedLeashHolder>>>,
     pub delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
     /// Spin a taut leash gives the leashed entity, applied to its yaw each tick.
     leash_angular_momentum: AtomicCell<f64>,
+    leash_release_cancelled: AtomicBool,
     /// Cooldown before entity can mount again after dismounting
     pub riding_cooldown: AtomicI32,
+    /// Vanilla `fallDistance`.
+    pub fall_distance: AtomicCell<f64>,
     /// Vanilla `moveDist`, `flyDist` and `nextStep`, which pace step sounds and movement game events.
     pub move_dist: AtomicCell<f32>,
     pub fly_dist: AtomicCell<f32>,
@@ -1679,8 +1933,12 @@ pub struct Entity {
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Multiplies movement for one tick before being reset
     pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
+    piston_deltas: AtomicCell<PistonDeltas>,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
+    /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
+    pub requires_precise_position: AtomicBool,
     /// velocity goes to the own client
     pub sync_velocity: AtomicBool,
     /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
@@ -1700,6 +1958,67 @@ pub struct Entity {
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
+}
+
+/// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
+/// Implementations own shared state, without a reference back to the entity.
+pub(crate) trait EntityBehavior: Send + Sync {
+    fn accepts_effects(&self) -> bool {
+        true
+    }
+
+    fn can_ride(&self) -> bool {
+        true
+    }
+
+    fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
+        position
+    }
+
+    fn dismount_position(&self, position: Vector3<f64>) -> Vector3<f64> {
+        position
+    }
+
+    fn height_scale(&self) -> f32 {
+        1.0
+    }
+
+    fn bounding_box(&self, _entity: &Entity, _position: Vector3<f64>) -> Option<BoundingBox> {
+        None
+    }
+
+    fn on_position_changed(&self, _entity: &Entity, _old: BlockPos) {}
+
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale
+    }
+
+    fn renders_fire(&self) -> bool {
+        true
+    }
+
+    fn affected_by_blocks_without_physics(&self) -> bool {
+        false
+    }
+}
+
+/// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
+pub struct EntityVelocity {
+    value: AtomicCell<Vector3<f64>>,
+    movable: bool,
+}
+
+impl EntityVelocity {
+    #[must_use]
+    pub fn load(&self) -> Vector3<f64> {
+        self.value.load()
+    }
+
+    pub fn store(&self, value: Vector3<f64>) {
+        if self.movable {
+            self.value.store(value);
+        }
+    }
 }
 
 /// Entity bounds that keep the world's spatial queries current when written.
@@ -1862,7 +2181,7 @@ impl Entity {
 
         let current_biome = world
             .level
-            .get_rough_biome(&BlockPos::new(floor_x, floor_y, floor_z));
+            .get_biome(&BlockPos::new(floor_x, floor_y, floor_z));
 
         let bounding_box = EntityBoundingBox::new(
             &world,
@@ -1887,6 +2206,7 @@ impl Entity {
             movement: AtomicCell::new(Vector3::default()),
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
+            on_ground_no_blocks: AtomicBool::new(false),
             chunk_pos: AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
@@ -1904,11 +2224,15 @@ impl Entity {
             head_yaw: AtomicCell::new(0.0),
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
-            velocity: AtomicCell::new(Vector3::new(0.0, 0.0, 0.0)),
+            velocity: EntityVelocity {
+                value: AtomicCell::new(Vector3::default()),
+                movable: true,
+            },
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
+            behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
             damage_immunities: std::sync::Mutex::new(Vec::new()),
@@ -1924,12 +2248,16 @@ impl Entity {
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
+            tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
             leashed_to: std::sync::Mutex::new(None),
+            saved_leash_holder: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
             leash_angular_momentum: AtomicCell::new(0.0),
+            leash_release_cancelled: AtomicBool::new(false),
 
             riding_cooldown: AtomicI32::new(0),
+            fall_distance: AtomicCell::new(0.0),
             move_dist: AtomicCell::new(0.0),
             fly_dist: AtomicCell::new(0.0),
             next_step: AtomicCell::new(1.0),
@@ -1952,7 +2280,9 @@ impl Entity {
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
             movement_multiplier: AtomicCell::new(Vector3::default()),
+            piston_deltas: AtomicCell::new(PistonDeltas::default()),
             velocity_dirty: AtomicBool::new(true),
+            requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
             push_impulse: AtomicCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
@@ -1978,7 +2308,7 @@ impl Entity {
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
         let block_pos = self.block_pos.load();
-        let biome = world.level.get_rough_biome(&block_pos);
+        let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
@@ -2238,7 +2568,7 @@ impl Entity {
                     self.entity_id,
                     air,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
@@ -2327,7 +2657,13 @@ impl Entity {
         {
             return EntityDimensions::new(default.width, 1.0, 0.85);
         }
-        default.scale(self.scale.load())
+        let mut dimensions = default.scale(self.scale.load());
+        if let Some(behavior) = &self.behavior {
+            let height_scale = behavior.height_scale();
+            dimensions.height *= height_scale;
+            dimensions.eye_height *= height_scale;
+        }
+        dimensions
     }
 
     /// Vanilla `getEyeHeight`: of the current size, which follows the pose
@@ -2335,18 +2671,50 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
+    fn current_bounding_box(
+        &self,
+        position: Vector3<f64>,
+        dimensions: &EntityDimensions,
+    ) -> BoundingBox {
+        self.behavior
+            .as_ref()
+            .and_then(|behavior| behavior.bounding_box(self, position))
+            .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
+    }
+
+    fn dismount_candidate(
+        &self,
+        position: Vector3<f64>,
+        pose: EntityPose,
+    ) -> (Vector3<f64>, BoundingBox) {
+        let dimensions = self.get_dimensions(pose);
+        let position = self
+            .behavior
+            .as_ref()
+            .map_or(position, |behavior| behavior.dismount_position(position));
+        let bounds = self
+            .behavior
+            .as_ref()
+            .and_then(|behavior| behavior.bounding_box(self, position))
+            .unwrap_or_else(|| {
+                BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
+            });
+        (position, bounds)
+    }
+
     /// Updates the entity's position, block position, and chunk position.
     ///
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
+        let new_position = self.behavior.as_ref().map_or(new_position, |behavior| {
+            behavior.position(self, new_position)
+        });
+        let old_block_pos = self.block_pos.load();
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.bounding_box.store(Self::make_bounding_box(
-                self.entity_type,
-                new_position,
-                &self.entity_dimension.load(),
-            ));
+            self.bounding_box
+                .store(self.current_bounding_box(new_position, &self.entity_dimension.load()));
 
             let floor_x = new_position.x.floor() as i32;
             let floor_y = new_position.y.floor() as i32;
@@ -2363,7 +2731,7 @@ impl Entity {
                 self.block_pos.store(new_bp);
 
                 let world = self.world.load();
-                let biome = world.level.get_rough_biome(&new_bp);
+                let biome = world.level.get_biome(&new_bp);
                 self.current_biome.store(Arc::new(biome));
                 self.last_biome_update_pos.store(new_bp);
 
@@ -2376,6 +2744,9 @@ impl Entity {
                         get_section_cord(new_block_pos.z),
                     ));
                 }
+            }
+            if let Some(behavior) = &self.behavior {
+                behavior.on_position_changed(self, old_block_pos);
             }
         }
     }
@@ -2435,16 +2806,26 @@ impl Entity {
 
     /// Block collisions, then stepping up onto what was hit.
     #[expect(clippy::float_cmp)]
-    fn adjust_movement_for_collisions(
+    pub(crate) fn adjust_movement_for_collisions(
         &self,
         movement: Vector3<f64>,
         caller: &dyn EntityBase,
     ) -> Vector3<f64> {
         let was_on_ground = self.on_ground.load(Ordering::SeqCst);
         let bounding_box = self.bounding_box.load();
-        let movement_step = self.collide_bounding_box(movement, caller);
-
         let max_up_step = Self::max_up_step(caller);
+        let entity_colliders = self.get_entity_collisions(
+            &bounding_box
+                .stretch(movement)
+                .expand_towards(0.0, f64::from(max_up_step), 0.0)
+                .expand_all(1.0e-7),
+            caller,
+        );
+        // A horizontal push keeps the ground and support reported by the controlling client.
+        let update_ground = movement.y != 0.0 || !caller.is_client_authoritative();
+        let movement_step =
+            self.collide_bounding_box(movement, caller, &entity_colliders, update_ground);
+
         let horizontal_collision = movement.x != movement_step.x || movement.z != movement_step.z;
         let on_ground_after_collision = movement.y != movement_step.y && movement.y < 0.0;
         if max_up_step <= 0.0
@@ -2464,7 +2845,8 @@ impl Entity {
         if !on_ground_after_collision {
             step_up_box = step_up_box.expand_towards(0.0, f64::from(-1.0E-5f32), 0.0);
         }
-        let (colliders, _) = self.world.load().get_block_collisions(step_up_box, caller);
+        let (mut colliders, _) = self.world.load().get_block_collisions(step_up_box, caller);
+        colliders.extend(entity_colliders.iter().copied());
 
         for step_height in Self::candidate_step_up_heights(
             &grounded_box,
@@ -2482,27 +2864,29 @@ impl Entity {
             {
                 let distance_to_ground = bounding_box.min.y - grounded_box.min.y;
                 let stepped = step_from_ground - Vector3::new(0.0, distance_to_ground, 0.0);
-                let on_ground = movement.y != stepped.y && movement.y < 0.0;
-                self.vertical_collision
-                    .store(movement.y != stepped.y, Ordering::SeqCst);
-                self.on_ground.store(on_ground, Ordering::SeqCst);
-                // Vanilla checks support after the step, the pre-step support is stale.
-                let supporting = on_ground
-                    .then(|| {
-                        let area = Self::support_test_area(&bounding_box.shift(stepped))
-                            .expand_towards(-stepped.x, 0.0, -stepped.z);
-                        let (collisions, block_positions) =
-                            self.world.load().get_block_collisions(area, caller);
-                        Self::supporting_block_after(
-                            &collisions,
-                            &block_positions,
-                            &bounding_box,
-                            stepped,
-                            self.pos.load(),
-                        )
-                    })
-                    .flatten();
-                self.supporting_block_pos.store(supporting);
+                if update_ground {
+                    let on_ground = movement.y != stepped.y && movement.y < 0.0;
+                    self.vertical_collision
+                        .store(movement.y != stepped.y, Ordering::SeqCst);
+                    self.on_ground.store(on_ground, Ordering::SeqCst);
+                    // Vanilla checks support after the step, the pre-step support is stale.
+                    let supporting = on_ground
+                        .then(|| {
+                            let area = Self::support_test_area(&bounding_box.shift(stepped))
+                                .expand_towards(-stepped.x, 0.0, -stepped.z);
+                            let (collisions, block_positions) =
+                                self.world.load().get_block_collisions(area, caller);
+                            Self::supporting_block_after(
+                                &collisions,
+                                &block_positions,
+                                &bounding_box,
+                                stepped,
+                                self.pos.load(),
+                            )
+                        })
+                        .flatten();
+                    self.supporting_block_pos.store(supporting);
+                }
                 self.horizontal_collision.store(
                     movement.x != stepped.x || movement.z != stepped.z,
                     Ordering::SeqCst,
@@ -2613,32 +2997,74 @@ impl Entity {
         &self,
         movement: Vector3<f64>,
         caller: &dyn EntityBase,
+        entity_colliders: &[BoundingBox],
+        update_ground: bool,
     ) -> Vector3<f64> {
-        self.vertical_collision.store(false, Ordering::SeqCst);
+        if update_ground {
+            self.vertical_collision.store(false, Ordering::SeqCst);
+        }
         if movement.length_squared() == 0.0 {
             return movement;
         }
-        let collision = self.collide(movement, caller);
+        let collision = self.collide_with_entities(movement, caller, entity_colliders);
         // Vanilla `onGround`: stopped while moving down, even with no supporting block found.
-        self.on_ground
-            .store(collision.vertical && movement.y < 0.0, Ordering::SeqCst);
-        self.supporting_block_pos.store(collision.supporting);
+        if update_ground {
+            self.on_ground
+                .store(collision.vertical && movement.y < 0.0, Ordering::SeqCst);
+            self.supporting_block_pos.store(collision.supporting);
+            self.vertical_collision
+                .store(collision.vertical, Ordering::SeqCst);
+        }
         self.horizontal_collision
             .store(collision.horizontal, Ordering::SeqCst);
-        self.vertical_collision
-            .store(collision.vertical, Ordering::SeqCst);
         collision.movement
     }
 
+    pub(crate) fn get_entity_collisions(
+        &self,
+        test_area: &BoundingBox,
+        caller: &dyn EntityBase,
+    ) -> Vec<BoundingBox> {
+        let mut collisions = Vec::new();
+        for entity in self.world.load().get_all_at_box(test_area) {
+            let other = entity.get_entity();
+            if other.entity_id != self.entity_id
+                && !entity.is_spectator()
+                && entity.is_collidable(Some(caller))
+                && !self.is_passenger_of_same_vehicle(other)
+            {
+                collisions.push(other.bounding_box.load());
+            }
+        }
+        collisions
+    }
+
     /// Vanilla `collide` without writing state.
-    #[expect(clippy::float_cmp)]
     pub(crate) fn collide(&self, movement: Vector3<f64>, caller: &dyn EntityBase) -> Collision {
+        let test_area = self
+            .bounding_box
+            .load()
+            .stretch(movement)
+            .expand_all(1.0e-7);
+        let entity_colliders = self.get_entity_collisions(&test_area, caller);
+        self.collide_with_entities(movement, caller, &entity_colliders)
+    }
+
+    #[expect(clippy::float_cmp)]
+    pub(crate) fn collide_with_entities(
+        &self,
+        movement: Vector3<f64>,
+        caller: &dyn EntityBase,
+        entity_colliders: &[BoundingBox],
+    ) -> Collision {
         let bounding_box = self.bounding_box.load();
 
-        let (collisions, block_positions) = self
+        let (mut collisions, block_positions) = self
             .world
             .load()
             .get_block_collisions(bounding_box.stretch(movement), caller);
+
+        collisions.extend(entity_colliders.iter().copied());
 
         if collisions.is_empty() {
             return Collision::free(movement);
@@ -2708,6 +3134,34 @@ impl Entity {
                 )
             },
         )
+    }
+
+    /// Vanilla `checkSupportingBlock`, for movement the client already resolved.
+    pub(crate) fn check_supporting_block(
+        &self,
+        caller: &dyn EntityBase,
+        on_ground: bool,
+        movement: Vector3<f64>,
+    ) {
+        if !on_ground {
+            self.on_ground_no_blocks.store(false, Ordering::Relaxed);
+            self.supporting_block_pos.store(None);
+            return;
+        }
+        let world = self.world.load();
+        let position = self.pos.load();
+        let find = |area: BoundingBox| {
+            let (collisions, block_positions) = world.get_block_collisions(area, caller);
+            Self::find_supporting_block(&collisions, &block_positions, &area, &position)
+        };
+        let test_area = Self::support_test_area(&self.bounding_box.load());
+        let mut supporting = find(test_area);
+        if supporting.is_none() && !self.on_ground_no_blocks.load(Ordering::Relaxed) {
+            supporting = find(test_area.shift(Vector3::new(-movement.x, 0.0, -movement.z)));
+        }
+        self.supporting_block_pos.store(supporting);
+        self.on_ground_no_blocks
+            .store(supporting.is_none(), Ordering::Relaxed);
     }
 
     fn support_test_area(final_box: &BoundingBox) -> BoundingBox {
@@ -2813,7 +3267,7 @@ impl Entity {
                 knockback,
                 cancelled: false,
             };
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         let mut knockback = event.knockback;
         let mut cancelled = event.cancelled;
         if let Some(attacker) = attacker {
@@ -2826,7 +3280,7 @@ impl Entity {
                 knockback.z,
             );
             event.cancelled = cancelled;
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             knockback = Vector3::new(event.x, event.y, event.z);
             cancelled = event.cancelled;
         }
@@ -2861,73 +3315,25 @@ impl Entity {
         self.velocity.store(motion);
     }
 
-    #[expect(dead_code)]
-    const fn tick_block_underneath() {
-        // let world = self.world.read();
-
-        // let (pos, block, state) = self.get_block_with_y_offset(0.2);
-
-        // world
-        //     .block_registry
-        //     .on_stepped_on(&world, caller, pos, block, state)
-        //     ;
-
-        // TODO: Add this to on_stepped_on
-
-        /*
-
-
-        if self.on_ground.load(Ordering::SeqCst) {
-
-
-            let (_pos, block, state) = self.get_block_with_y_offset(0.2);
-
-
-            if let Some(live) = living {
-
-
-                if block == Block::CAMPFIRE
-
-
-                    || block == Block::SOUL_CAMPFIRE
-
-
-                        && CampfireLikeProperties::from_state_id(state.id).r#signal_fire
-
-
-                {
-
-
-                    let _ = live.damage(1.0, DamageType::CAMPFIRE);
-
-
-                }
-
-
-
-
-
-                if block == Block::MAGMA_BLOCK {
-
-
-                    let _ = live.damage(1.0, DamageType::HOT_FLOOR);
-
-
-                }
-
-
-            }
-
-
+    /// Vanilla `applyEffectsFromBlocks`: `stepOn` for the block under the feet, then the blocks
+    /// the entity is inside. Returns whether the eyes are inside a suffocating block.
+    // TODO: vanilla checks the blocks along every move of the tick, not only the final box.
+    pub fn apply_effects_from_blocks(&self, caller: &dyn EntityBase) -> bool {
+        if !caller.is_affected_by_blocks() {
+            return false;
         }
 
-
-        */
-    }
-
-    pub fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
-        if !self.is_affected_by_blocks() {
-            return false;
+        let world = self.world.load_full();
+        if self.on_ground.load(Ordering::Relaxed) {
+            let effect_pos = self.get_on_pos_legacy();
+            let (effect_block, effect_state) = world.get_block_and_state(&effect_pos);
+            world.block_registry.on_entity_step(
+                effect_block,
+                &world,
+                caller,
+                &effect_pos,
+                effect_state,
+            );
         }
 
         let bounding_box = self.bounding_box.load();
@@ -2948,8 +3354,10 @@ impl Entity {
         eye_level_box.min.y += eye_height;
         eye_level_box.max.y = eye_level_box.min.y;
 
+        // Vanilla `Entity.isInWall` returns false whenever `noPhysics` is set, even if
+        // `isAffectedByBlocks` still runs block-inside effects (e.g. Vex).
+        let can_suffocate = !self.no_physics.load(Relaxed);
         let mut suffocating = false;
-        let world = self.world.load();
 
         for pos in BlockPos::iterate(min, max) {
             let (block, state) = world.get_block_and_state(&pos);
@@ -2957,19 +3365,19 @@ impl Entity {
                 continue;
             }
 
-            let check_suffocation = !suffocating && state.is_suffocating();
-
-            World::check_collision(
-                &bounding_box,
-                pos,
-                state,
-                check_suffocation,
-                |collision_shape: &BoundingBox| {
-                    if collision_shape.intersects(&eye_level_box) {
-                        suffocating = true;
-                    }
-                },
-            );
+            if can_suffocate && !suffocating && state.is_suffocating() {
+                World::check_collision(
+                    &bounding_box,
+                    pos,
+                    state,
+                    true,
+                    |collision_shape: &BoundingBox| {
+                        if collision_shape.intersects(&eye_level_box) {
+                            suffocating = true;
+                        }
+                    },
+                );
+            }
 
             let collision_shape = if block == &Block::POWDER_SNOW {
                 crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
@@ -3010,29 +3418,12 @@ impl Entity {
         old
     }
 
-    /// Vanilla `Entity.push(Vec3)`. A player's pushes are also kept apart for Bedrock,
-    /// whose client doesn't predict them.
-    pub fn push_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-        if self.entity_type == &EntityType::PLAYER {
-            self.push_impulse.store(self.push_impulse.load() + impulse);
-        }
-    }
-
-    /// `push_by` on the pusher in its own `pushEntities`, which stays off the Bedrock impulse.
-    pub fn push_back_by(&self, impulse: Vector3<f64>) {
-        self.velocity.store(self.velocity.load() + impulse);
-        self.velocity_dirty.store(true, Ordering::SeqCst);
-    }
-
-    /// Vanilla `getKnownMovement`: a player's own client motion, otherwise the velocity.
+    /// [`EntityBase::known_movement`] for callers holding only the base entity.
     pub fn known_movement(&self) -> Vector3<f64> {
-        if self.entity_type == &EntityType::PLAYER {
-            self.movement.load()
-        } else {
-            self.velocity.load()
-        }
+        self.world
+            .load()
+            .get_entity_by_id(self.entity_id)
+            .map_or_else(|| self.velocity.load(), |entity| entity.known_movement())
     }
 
     // updateWaterState() in yarn
@@ -3092,9 +3483,7 @@ impl Entity {
 
                         if surface_y >= bounding_box.min.y {
                             let marginal_height = surface_y - entity_box.min.y;
-                            let i = usize::from(
-                                fluid.id == Fluid::FLOWING_LAVA.id || fluid.id == Fluid::LAVA.id,
-                            );
+                            let i = usize::from(fluid.matches_type(&Fluid::LAVA));
 
                             fluid_height[i] = fluid_height[i].max(marginal_height);
 
@@ -3134,9 +3523,7 @@ impl Entity {
         let in_water = in_fluid[0];
 
         if in_water {
-            if let Some(living) = caller.get_living_entity() {
-                living.fall_distance.store(0.0);
-            }
+            self.fall_distance.store(0.0);
 
             if !self.touching_water.load(Ordering::SeqCst)
                 && !self.first_tick.load(Ordering::Relaxed)
@@ -3153,12 +3540,9 @@ impl Entity {
 
         let in_lava = in_fluid[1];
 
-        if in_lava && let Some(living) = caller.get_living_entity() {
-            let halved_fall = living.fall_distance.load() / 2.0;
-
-            if halved_fall != 0.0 {
-                living.fall_distance.store(halved_fall);
-            }
+        // Vanilla halves it once per tick through `isInLava`, which skips the first tick.
+        if in_lava && !self.first_tick.load(Ordering::Relaxed) {
+            self.fall_distance.store(self.fall_distance.load() / 2.0);
         }
 
         self.lava_height.store(lava_height);
@@ -3192,60 +3576,50 @@ impl Entity {
         }
     }
 
-    fn get_pos_with_y_offset(
-        &self,
-        offset: f64,
-    ) -> (
-        BlockPos,
-        Option<&'static Block>,
-        Option<&'static BlockState>,
-    ) {
-        if let Some(mut supporting_block) = self.supporting_block_pos.load() {
-            if offset > 1.0e-5 {
-                let (block, state) = self.world.load().get_block_and_state(&supporting_block);
-
-                // if let Some(props) = block.properties(state.id) {
-                //     let name = props.;
-
-                //     if offset <= 0.5
-                //         && (name == "OakFenceLikeProperties"
-                //             || name == "ResinBrickWallLikeProperties"
-                //             || name == "OakFenceGateLikeProperties"
-                //                 && OakFenceGateLikeProperties::from_state_id(state.id)
-                //                     .r#open)
-                //     {
-                //         return (supporting_block, Some(block), Some(state));
-                //     }
-                // }
-
-                supporting_block.0.y = (self.pos.load().y - offset).floor() as i32;
-
-                return (supporting_block, Some(block), Some(state));
+    /// Vanilla `getOnPos(float)`: the supporting block, moved down to `offset` below the feet
+    /// unless it is a fence (for small offsets), a wall or a fence gate.
+    fn get_on_pos_with_offset(&self, offset: f32) -> BlockPos {
+        let y = (self.pos.load().y - f64::from(offset)).floor() as i32;
+        if let Some(supporting) = self.supporting_block_pos.load() {
+            if offset <= ON_POS_OFFSET {
+                return supporting;
             }
-
-            return (supporting_block, None, None);
+            let below = self.world.load().get_block(&supporting);
+            if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
+                || below.has_tag(&tag::Block::MINECRAFT_WALLS)
+                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+            {
+                return supporting;
+            }
+            return BlockPos::new(supporting.0.x, y, supporting.0.z);
         }
 
-        let mut block_pos = self.block_pos.load();
-
-        block_pos.0.y = (self.pos.load().y - offset).floor() as i32;
-
-        (block_pos, None, None)
+        let block_pos = self.block_pos.load();
+        BlockPos::new(block_pos.0.x, y, block_pos.0.z)
     }
 
     fn get_block_with_y_offset(
         &self,
-        offset: f64,
+        offset: f32,
     ) -> (BlockPos, &'static Block, &'static BlockState) {
-        let (pos, block, state) = self.get_pos_with_y_offset(offset);
+        let pos = self.get_on_pos_with_offset(offset);
+        let (block, state) = self.world.load().get_block_and_state(&pos);
+        (pos, block, state)
+    }
 
-        if let (Some(b), Some(s)) = (block, state) {
-            (pos, b, s)
-        } else {
-            let (b, s) = self.world.load().get_block_and_state(&pos);
+    /// Vanilla `getOnPosLegacy`: the block that gets `stepOn`, `fallOn` and bounces.
+    #[must_use]
+    pub fn get_on_pos_legacy(&self) -> BlockPos {
+        self.get_on_pos_with_offset(ON_POS_LEGACY_OFFSET)
+    }
 
-            (pos, b, s)
-        }
+    /// Vanilla `getBlockStateOnLegacy`: the block under the feet for block effects such as
+    /// soul speed.
+    #[must_use]
+    pub fn get_block_state_on_legacy(&self) -> (&'static Block, &'static BlockState) {
+        self.world
+            .load()
+            .get_block_and_state(&self.get_on_pos_legacy())
     }
 
     // Entity.updateVelocity in yarn
@@ -3286,12 +3660,12 @@ impl Entity {
 
     #[must_use]
     pub fn get_on_pos(&self) -> BlockPos {
-        self.get_pos_with_y_offset(1.0e-5).0
+        self.get_on_pos_with_offset(ON_POS_OFFSET)
     }
 
     #[must_use]
     pub fn get_block_pos_below_that_affects_my_movement(&self) -> BlockPos {
-        self.get_pos_with_y_offset(0.500_001).0
+        self.get_on_pos_with_offset(BELOW_AFFECTING_MOVEMENT_OFFSET)
     }
 
     #[must_use]
@@ -3322,7 +3696,7 @@ impl Entity {
             .jump_velocity_multiplier;
 
         let g = self
-            .get_block_with_y_offset(0.500_001)
+            .get_block_with_y_offset(BELOW_AFFECTING_MOVEMENT_OFFSET)
             .1
             .jump_velocity_multiplier;
 
@@ -3333,10 +3707,15 @@ impl Entity {
         self.set_pos(self.pos.load() + delta);
     }
 
-    // Move by a delta, adjust for collisions, and send
+    /// Vanilla `move(MoverType.SELF, motion)`. Does not send movement; that must be done
+    /// separately.
+    pub fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        self.move_by(caller, MoverType::SelfMove, motion);
+    }
 
-    // Does not send movement. That must be done separately
-    pub fn move_entity(&self, caller: &dyn EntityBase, mut motion: Vector3<f64>) {
+    /// Vanilla `Entity.move`. Players are moved by their client, see
+    /// `Player::apply_pushed_move` for pistons and shulkers.
+    pub fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, mut motion: Vector3<f64>) {
         if caller.get_player().is_some() {
             return;
         }
@@ -3350,14 +3729,22 @@ impl Entity {
             return;
         }
 
+        if mover == MoverType::Piston {
+            motion = self.limit_piston_movement(motion);
+            if motion == Vector3::default() {
+                return;
+            }
+        }
         let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
 
         if movement_multiplier.length_squared() > 1.0e-7 {
-            motion = motion.multiply(
-                movement_multiplier.x,
-                movement_multiplier.y,
-                movement_multiplier.z,
-            );
+            if mover != MoverType::Piston {
+                motion = motion.multiply(
+                    movement_multiplier.x,
+                    movement_multiplier.y,
+                    movement_multiplier.z,
+                );
+            }
 
             self.velocity.store(Vector3::default());
         }
@@ -3366,48 +3753,84 @@ impl Entity {
 
         self.move_pos(final_move);
 
-        // Vanilla `Entity.move`: velocity is kept, a wall zeroes its axis, the speed factor only slows X/Z.
-        let speed_factor = f64::from(caller.get_block_speed_factor());
-        let mut velocity = self.velocity.load();
-        if (motion.x - final_move.x).abs() >= 1.0e-5 {
-            velocity.x = 0.0;
-        }
-        if (motion.z - final_move.z).abs() >= 1.0e-5 {
-            velocity.z = 0.0;
-        }
-        self.velocity
-            .store(velocity.multiply(speed_factor, 1.0, speed_factor));
+        // Vanilla `Mth.equal`: sideways cuts under 1e-5 are not a collision.
+        let x_collision = (motion.x - final_move.x).abs() >= 1.0e-5;
+        let z_collision = (motion.z - final_move.z).abs() >= 1.0e-5;
+        let moved_vertically = motion.y.abs() > 0.0;
+        let vertical_collision = motion.y != final_move.y;
 
-        if let Some(living) = caller.get_living_entity() {
-            let on_ground = self.on_ground.load(Ordering::SeqCst);
-            living.fall(caller, final_move.y, on_ground);
-        }
-
-        let (effect_pos, effect_block, effect_state) = self.get_block_with_y_offset(0.2);
-        if motion.y != final_move.y {
-            if motion.y < 0.0 {
-                let world = self.world.load();
-                world
-                    .block_registry
-                    .update_entity_movement_after_fall_on(effect_block, caller);
-            } else {
-                // Vanilla `restituteMovementAfterCollisions`: block bounciness only applies when landing.
-                // TODO vanilla also applies the `BOUNCINESS` attribute (+ sulfur cubes) on
-                // walls and ceilings
-                stop_vertical_movement_after_fall(caller);
-            }
-        }
+        let (effect_pos, effect_block, effect_state) =
+            self.get_block_with_y_offset(ON_POS_LEGACY_OFFSET);
+        caller.check_fall_damage(caller, final_move.y, self.on_ground.load(Ordering::SeqCst));
 
         if self.is_removed() {
             return;
         }
+
+        if (moved_vertically && vertical_collision) || x_collision || z_collision {
+            bouncy::restitute_movement_after_collisions(
+                caller,
+                effect_block,
+                effect_state,
+                x_collision,
+                z_collision,
+                vertical_collision && motion.y < 0.0,
+                final_move,
+            );
+        }
+
         self.emit_movement(caller, final_move, &effect_pos, effect_state);
+
+        // Vanilla `getBlockSpeedFactor` only slows X/Z.
+        let speed_factor = f64::from(caller.get_block_speed_factor());
+        self.velocity.store(
+            self.velocity
+                .load()
+                .multiply(speed_factor, 1.0, speed_factor),
+        );
+    }
+
+    /// Vanilla `limitPistonMovement`: pistons move an entity at most `TICK_MOVEMENT` per axis
+    /// each game tick, however many moving blocks hit it.
+    pub(crate) fn limit_piston_movement(&self, movement: Vector3<f64>) -> Vector3<f64> {
+        if movement.length_squared() <= 1.0e-7 {
+            return movement;
+        }
+        let game_time = self.world.load().get_world_age();
+        let mut deltas = self.piston_deltas.load();
+        if deltas.game_time != game_time {
+            deltas = PistonDeltas {
+                game_time,
+                amounts: [0.0; 3],
+            };
+        }
+        let axis = if movement.x != 0.0 {
+            Axis::X
+        } else if movement.y != 0.0 {
+            Axis::Y
+        } else if movement.z != 0.0 {
+            Axis::Z
+        } else {
+            return Vector3::default();
+        };
+        let index = axis as usize;
+        let total = (movement.get_axis(axis) + deltas.amounts[index])
+            .clamp(-piston::TICK_MOVEMENT, piston::TICK_MOVEMENT);
+        let allowed = total - deltas.amounts[index];
+        deltas.amounts[index] = total;
+        self.piston_deltas.store(deltas);
+        if allowed.abs() <= f64::from(1.0e-5f32) {
+            return Vector3::default();
+        }
+        let mut limited = Vector3::default();
+        limited.set_axis(axis, allowed);
+        limited
     }
 
     /// The emission part of vanilla `Entity.move` for movement the client already resolved,
     /// which is how players move.
     pub fn emit_client_movement(&self, caller: &dyn EntityBase, movement: Vector3<f64>) {
-        let (effect_pos, _, effect_state) = self.get_block_with_y_offset(0.2);
+        let (effect_pos, _, effect_state) = self.get_block_with_y_offset(ON_POS_LEGACY_OFFSET);
         self.emit_movement(caller, movement, &effect_pos, effect_state);
     }
 
@@ -3435,7 +3858,7 @@ impl Entity {
     ) {
         let moved_distance = (movement.length() * 0.6) as f32;
         let horizontal_moved_distance = (movement.horizontal_length() * 0.6) as f32;
-        let supporting_pos = self.get_pos_with_y_offset(1.0e-5).0;
+        let supporting_pos = self.get_on_pos();
         let (supporting_block, supporting_state) =
             self.world.load().get_block_and_state(&supporting_pos);
         let climbing = Self::is_state_climbable(supporting_block);
@@ -3683,7 +4106,11 @@ impl Entity {
         };
         let mut should_remove = false;
         if let Some(portal_processor) = manager_guard.as_mut() {
-            if portal_processor.process_portal_teleportation(&self.world.load(), caller, true) {
+            if portal_processor.process_portal_teleportation(
+                &self.world.load(),
+                caller,
+                caller.can_use_portal(),
+            ) {
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
 
@@ -3699,6 +4126,11 @@ impl Entity {
                         let Some(entity_arc) = world_clone.get_entity_by_id(entity_id) else {
                             return;
                         };
+                        if !entity_arc.can_use_portal()
+                            || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), &world_clone)
+                        {
+                            return;
+                        }
                         let transition = portal_type
                             .get_portal_destination(
                                 &world_clone,
@@ -3709,22 +4141,7 @@ impl Entity {
                             .await;
 
                         if let Some(transition) = transition {
-                            let dest_world = transition.new_world.clone();
-                            let yaw_val = transition.yaw;
-                            let pitch = transition.pitch;
-                            let teleport_pos = transition.position;
-
-                            // Teleport the main entity
-                            entity_arc.teleport(teleport_pos, yaw_val, pitch, dest_world.clone());
-
-                            // Teleport all passengers recursively along with the vehicle
-                            let yaw_delta = yaw_val.map(|y| y - yaw);
-                            Self::teleport_passengers_recursive(
-                                entity_arc.get_entity(),
-                                teleport_pos,
-                                yaw_delta,
-                                &dest_world,
-                            );
+                            world_clone.queue_portal_teleport(entity_id, yaw, transition);
                         }
                     });
                 }
@@ -3737,12 +4154,64 @@ impl Entity {
         }
     }
 
+    /// Runs a resolved portal transition synchronously on `source_world`'s tick.
+    pub(crate) fn complete_portal_teleport(
+        source_world: &Arc<World>,
+        entity_arc: &Arc<dyn EntityBase>,
+        yaw: f32,
+        transition: crate::world::portal::TeleportTransition,
+    ) {
+        if !entity_arc.can_use_portal()
+            || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
+        {
+            return;
+        }
+        let dest_world = transition.new_world;
+        let yaw_val = transition.yaw;
+        let pitch = transition.pitch;
+        let teleport_pos = transition.position;
+        let yaw_delta = yaw_val.map(|y| y - yaw);
+
+        Self::set_passengers_portal_cooldown(entity_arc.get_entity());
+
+        // Teleport the main entity (also transfers cross-dimension passengers
+        // for non-player vehicles).
+        entity_arc.teleport(teleport_pos, yaw_val, pitch, dest_world.clone());
+
+        if entity_arc.get_player().is_some() || Arc::ptr_eq(source_world, &dest_world) {
+            Self::teleport_passengers_recursive(
+                entity_arc.get_entity(),
+                teleport_pos,
+                yaw_delta,
+                &dest_world,
+                true,
+            );
+        }
+    }
+
+    fn set_passengers_portal_cooldown(entity: &Self) {
+        let passengers = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            let passenger_entity = passenger.get_entity();
+            passenger_entity.portal_cooldown.store(
+                passenger_entity.default_portal_cooldown(),
+                Ordering::Relaxed,
+            );
+            Self::set_passengers_portal_cooldown(passenger_entity);
+        }
+    }
+
     /// Recursively teleports all passengers (and their passengers) to the destination
     fn teleport_passengers_recursive(
         entity: &Self,
         position: Vector3<f64>,
         yaw_delta: Option<f32>,
         dest_world: &Arc<World>,
+        from_portal: bool,
     ) {
         let passengers = entity
             .passengers
@@ -3752,45 +4221,51 @@ impl Entity {
         for passenger in passengers {
             let passenger_entity = passenger.get_entity();
             let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
-            passenger_entity.portal_cooldown.store(
-                passenger_entity.default_portal_cooldown(),
-                Ordering::Relaxed,
-            );
+            if from_portal {
+                passenger_entity.portal_cooldown.store(
+                    passenger_entity.default_portal_cooldown(),
+                    Ordering::Relaxed,
+                );
+            }
 
-            // Get nested passengers before teleporting
-            let nested_passengers = passenger_entity
-                .passengers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-
-            passenger.teleport(position, passenger_yaw, None, dest_world.clone());
-
-            // Recursively teleport nested passengers
-            for nested in nested_passengers {
-                let nested_entity = nested.get_entity();
-                Self::teleport_passengers_recursive(nested_entity, position, yaw_delta, dest_world);
+            if passenger.get_player().is_some() {
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+                Self::teleport_passengers_recursive(
+                    passenger_entity,
+                    position,
+                    yaw_delta,
+                    dest_world,
+                    from_portal,
+                );
+            } else {
+                let same_world = Arc::ptr_eq(&passenger_entity.world.load(), dest_world);
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+                if same_world {
+                    Self::teleport_passengers_recursive(
+                        passenger_entity,
+                        position,
+                        yaw_delta,
+                        dest_world,
+                        from_portal,
+                    );
+                }
             }
         }
     }
 
-    pub fn try_use_portal(&self, portal_world: Arc<World>, pos: BlockPos) {
+    pub fn try_use_portal(&self, caller: &dyn EntityBase, portal_world: Arc<World>, pos: BlockPos) {
+        if !caller.can_use_portal() {
+            return;
+        }
         let mut portal_event =
             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
                 self.entity_id,
                 pos,
             );
         if let Some(server) = self.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut portal_event);
+            portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }
         if portal_event.cancelled {
-            return;
-        }
-
-        // Passengers don't teleport independently - they wait for their vehicle
-        if self.has_vehicle() {
             return;
         }
 
@@ -3889,58 +4364,46 @@ impl Entity {
     /// Check if this entity type is immune to freezing
     pub fn is_freeze_immune(&self) -> bool {
         self.entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_FREEZE_IMMUNE_ENTITY_TYPES)
+            .has_tag(&tag::EntityType::MINECRAFT_IMMUNE_TO_FREEZING)
     }
 
-    /// Mirrors vanilla `LivingEntity#canFreeze`: spectators and entities wearing
-    /// freeze-immune wearables (e.g. leather armor) cannot freeze.
+    /// Mirrors vanilla `LivingEntity#canFreeze`: spectators, entities wearing freeze-immune
+    /// wearables (e.g. leather armor) and burning entities cannot freeze.
     fn can_freeze(&self, caller: &dyn EntityBase) -> bool {
         if caller.get_mob().is_some_and(|mob| !mob.mob_can_freeze()) {
             return false;
         }
 
-        if caller.is_spectator() || self.is_freeze_immune() {
+        if caller.is_spectator()
+            || caller
+                .get_living_entity()
+                .is_some_and(LivingEntity::is_wearing_freeze_immune_wearables)
+        {
             return false;
         }
 
-        let Some(living) = caller.get_living_entity() else {
-            return true;
-        };
-
-        if let Ok(equipment) = living.entity_equipment.try_lock() {
-            for (slot, stack) in &equipment.equipment {
-                if (*slot == EquipmentSlot::HEAD
-                    || *slot == EquipmentSlot::CHEST
-                    || *slot == EquipmentSlot::LEGS
-                    || *slot == EquipmentSlot::FEET)
-                    && stack
-                        .get_item()
-                        .has_tag(&tag::Item::MINECRAFT_FREEZE_IMMUNE_WEARABLES)
-                {
-                    return false;
-                }
-            }
-        }
-
-        true
+        !self.is_freeze_immune() && !self.is_on_fire()
     }
 
     /// Ticks the frozen state of the entity.
     /// In powder snow and freezeable: `frozen_ticks` increases by 1 (up to `MAX_FROZEN_TICKS`)
-    /// Otherwise: `frozen_ticks` decreases by 2 (down to 0)
-    /// When fully frozen, deals 1 damage every 40 ticks
+    /// Unless freezing in powder snow or from the Freezing effect: `frozen_ticks` decreases by 2
+    /// When fully frozen, deals 1 damage (1.5 with the Freezing effect) every 40 ticks
     pub fn tick_frozen(&self, caller: &dyn EntityBase) {
         let can_freeze = self.can_freeze(caller);
         let in_powder_snow = self.is_in_powder_snow();
+        let has_freezing_effect = caller
+            .get_living_entity()
+            .is_some_and(|living| living.has_effect(&StatusEffect::FREEZING));
         let old_frozen_ticks = self.frozen_ticks.load(Ordering::Relaxed);
 
-        let new_frozen_ticks = if in_powder_snow && can_freeze {
-            // Increase frozen ticks when in powder snow
-            (old_frozen_ticks + 1).min(Self::MAX_FROZEN_TICKS)
-        } else {
-            // Vanilla: thaw whenever not in powder snow OR when freezing is prevented
-            (old_frozen_ticks - 2).max(0)
-        };
+        let mut new_frozen_ticks = old_frozen_ticks;
+        if in_powder_snow && can_freeze {
+            new_frozen_ticks = (new_frozen_ticks + 1).min(Self::MAX_FROZEN_TICKS);
+        }
+        if !can_freeze || !in_powder_snow && !has_freezing_effect {
+            new_frozen_ticks = (new_frozen_ticks - 2).max(0);
+        }
 
         // Only update and send metadata if the value changed
         if new_frozen_ticks != old_frozen_ticks {
@@ -3966,8 +4429,20 @@ impl Entity {
             if world.level_info.load().game_rules.freeze_damage
                 && let Some(entity) = world.get_entity_by_id(self.entity_id)
             {
-                entity.damage(entity.as_ref(), 1.0, DamageType::FREEZE);
+                let damage = if has_freezing_effect {
+                    effect::freezing::FreezingMobEffect::DAMAGE_VALUE
+                } else {
+                    1.0
+                };
+                entity.damage(entity.as_ref(), damage, DamageType::FREEZE);
             }
+        }
+    }
+
+    /// Vanilla `Entity.freezeForTicks`.
+    pub fn freeze_for_ticks(&self, caller: &dyn EntityBase, ticks: i32) {
+        if self.can_freeze(caller) {
+            self.set_frozen_ticks((self.get_frozen_ticks() + ticks).min(Self::MAX_FROZEN_TICKS));
         }
     }
 
@@ -4065,6 +4540,12 @@ impl Entity {
         self.sneaking.load(Ordering::Relaxed)
     }
 
+    /// Vanilla `Entity.isDescending` uses the Shift input flag.
+    #[must_use]
+    pub fn is_descending(&self) -> bool {
+        self.is_sneaking()
+    }
+
     #[must_use]
     pub fn is_swimming(&self) -> bool {
         self.swimming.load(Ordering::Relaxed)
@@ -4099,16 +4580,45 @@ impl Entity {
     }
 
     #[must_use]
-    pub fn is_submerged_in_water(&self) -> bool {
+    pub fn is_submerged_in(&self, fluid_to_match: &Fluid) -> bool {
         let pos = self.pos.load();
         let eye_y = pos.y + self.get_eye_height();
         let eye_pos = BlockPos::floored(pos.x, eye_y, pos.z);
         let world = self.world.load();
         let (fluid, state) = world.get_fluid_and_fluid_state(&eye_pos);
-        fluid.matches_type(&Fluid::WATER)
+        fluid.matches_type(fluid_to_match)
             && eye_y
                 <= f64::from(eye_pos.0.y)
                     + f64::from(world.get_fluid_height(&eye_pos, fluid, &state))
+    }
+
+    pub fn is_in_clouds(&self) -> bool {
+        let world = self.world.load();
+        // Fully transparent clouds disable cloud effects (vanilla CLOUD_COLOR.w() == 0.0).
+        // Biome-specific cloud height/color overrides remain a parity gap.
+        if world
+            .dimension
+            .cloud_color
+            .is_some_and(|color| ((color as u32) >> 24) == 0)
+        {
+            return false;
+        }
+        world.dimension.cloud_height.is_some_and(|cloud_height| {
+            let y = self.pos.load().y;
+            let height = f64::from(self.height());
+            let cloud_height = f64::from(cloud_height);
+            y + height >= cloud_height && y <= cloud_height + 4.0
+        })
+    }
+
+    #[must_use]
+    pub fn is_above_shape(&self, shape: &BoundingBox, pos: &BlockPos) -> bool {
+        self.bounding_box.load().min.y > f64::from(pos.0.y) + shape.max.y - f64::from(1.0e-5f32)
+    }
+
+    #[must_use]
+    pub fn is_submerged_in_water(&self) -> bool {
+        self.is_submerged_in(&Fluid::WATER)
     }
 
     #[must_use]
@@ -4129,7 +4639,7 @@ impl Entity {
                     swimming,
                 );
             if let Some(server) = self.world.load().server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.cancelled {
                 return;
@@ -4181,7 +4691,8 @@ impl Entity {
 
     #[must_use]
     pub fn is_on_fire(&self) -> bool {
-        self.fire_ticks.load(Ordering::Relaxed) > 0 || self.has_visual_fire.load(Ordering::Relaxed)
+        // The synced flag only counts on the client.
+        !self.is_fire_immune() && self.fire_ticks.load(Ordering::Relaxed) > 0
     }
 
     pub fn get_horizontal_facing(&self) -> HorizontalFacing {
@@ -4396,6 +4907,15 @@ impl Entity {
         self.synched_data.set(tracked, value)
     }
 
+    /// Like [`Self::set_synced_data`], but sends the value again even when it is unchanged.
+    pub fn set_synced_data_forced<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+        &self,
+        tracked: pumpkin_data::tracked_data::TrackedData,
+        value: T,
+    ) {
+        self.synched_data.set_forced(tracked, value);
+    }
+
     pub fn send_bedrock_actor_data(&self, bedrock_meta: &SyncedActorDataList) {
         let world = self.world.load();
 
@@ -4405,7 +4925,7 @@ impl Entity {
                 .get_player()
                 .and_then(|p| match p.client.as_ref() {
                     ClientPlatform::Bedrock(client) => Some(client),
-                    ClientPlatform::Java(_) => None,
+                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 });
             if !tracked.has_bedrock_watchers() && self_bedrock.is_none() {
                 return;
@@ -4560,7 +5080,11 @@ impl Entity {
     }
 
     pub fn set_pose(&self, pose: EntityPose) {
-        if self.pose.load() == pose {
+        self.set_pose_if(pose, || true);
+    }
+
+    fn set_pose_if(&self, pose: EntityPose, current: impl Fn() -> bool) {
+        if self.pose.load() == pose || !current() {
             return;
         }
 
@@ -4570,10 +5094,8 @@ impl Entity {
                 (pose as u8).to_string(),
             );
         if let Some(server) = self.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut pose_event);
-            if pose_event.cancelled {
+            pose_event = server.plugin_manager.fire_blocking(&server, pose_event);
+            if pose_event.cancelled || !current() {
                 return;
             }
         }
@@ -4582,7 +5104,7 @@ impl Entity {
         let pose = pose as i32;
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose));
-        self.refresh_dimensions_into(&mut bedrock_meta);
+        self.refresh_dimensions_into(&mut bedrock_meta, true);
         self.set_synced_data(tracked_data::entity::DATA_POSE, VarInt(pose));
         self.send_bedrock_actor_data(&bedrock_meta);
     }
@@ -4609,19 +5131,22 @@ impl Entity {
     /// Vanilla `refreshDimensions`: size and bounding box for the current pose.
     pub fn refresh_dimensions(&self) {
         let mut metadata = SyncedActorDataList::new();
-        self.refresh_dimensions_into(&mut metadata);
+        self.refresh_dimensions_into(&mut metadata, true);
         self.send_bedrock_actor_data(&metadata);
     }
 
-    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
+    pub(crate) fn refresh_dimensions_without_relocation(&self) {
+        let mut metadata = SyncedActorDataList::new();
+        self.refresh_dimensions_into(&mut metadata, false);
+        self.send_bedrock_actor_data(&metadata);
+    }
+
+    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, relocate: bool) {
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
-        self.bounding_box.store(Self::make_bounding_box(
-            self.entity_type,
-            self.pos.load(),
-            &dimensions,
-        ));
+        self.bounding_box
+            .store(self.current_bounding_box(self.pos.load(), &dimensions));
         metadata.set(
             entity_data_key::WIDTH,
             MetadataValue::Float(dimensions.width),
@@ -4630,7 +5155,8 @@ impl Entity {
             entity_data_key::HEIGHT,
             MetadataValue::Float(dimensions.height),
         );
-        if !self.first_tick.load(Ordering::Relaxed)
+        if relocate
+            && !self.first_tick.load(Ordering::Relaxed)
             && !self.no_physics.load(Ordering::Relaxed)
             && dimensions.width <= 4.0
             && dimensions.height <= 4.0
@@ -4647,6 +5173,13 @@ impl Entity {
         let Some(this) = self.world.load().get_entity_by_id(self.entity_id) else {
             return false;
         };
+        // Vanilla `AbstractCubeMob.refreshDimensions`: cubes grow in place.
+        if this
+            .get_mob()
+            .is_some_and(|mob| mob.as_cube_mob().is_some())
+        {
+            return false;
+        }
         self.fudge_position_after_size_change_of(this.as_ref(), previous)
     }
 
@@ -4797,12 +5330,53 @@ impl Entity {
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
-        world: &World,
+        world: &Arc<World>,
+    ) {
+        self.teleport_and_return(position, yaw, pitch, world);
+    }
+
+    /// Teleports the entity, returning the newly spawned entity when transferred to another world.
+    pub fn teleport_and_return(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: &Arc<World>,
+    ) -> Option<Arc<dyn EntityBase>> {
+        let current_world = self.world.load_full();
+        if !Arc::ptr_eq(&current_world, world) {
+            return self.transfer_to_world(&current_world, world, position, yaw, pitch, false);
+        }
+
+        self.apply_teleport_transform(position, yaw, pitch);
+        let chunk_pos = self.chunk_pos.load();
+        world.broadcast_to_chunk(
+            chunk_pos,
+            &CEntityPositionSync::new(
+                self.entity_id.into(),
+                position,
+                self.velocity.load(),
+                yaw.unwrap_or(self.yaw.load()),
+                pitch.unwrap_or(self.pitch.load()),
+                self.head_yaw.load(),
+                self.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+        None
+    }
+
+    fn apply_teleport_transform(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
     ) {
         // Update server-side position and bounding box
         self.set_pos(position);
+        let position = self.pos.load();
         if let Some(yaw) = yaw {
             self.yaw.store(yaw);
+            self.head_yaw.store(yaw);
         }
         if let Some(pitch) = pitch {
             self.set_pitch(pitch);
@@ -4820,18 +5394,198 @@ impl Entity {
             self.last_sent_pitch
                 .store((pitch * 256.0 / 360.0).rem_euclid(256.0) as u8, Relaxed);
         }
-        let chunk_pos = self.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
-            &CEntityPositionSync::new(
-                self.entity_id.into(),
+    }
+
+    /// Vanilla `Entity.teleportCrossDimension`: clones this non-player entity into `dest_world`
+    /// from NBT, marks the old instance removed with `RemovalReason::ChangedDimension`, and
+    /// recursively transfers any passengers.
+    #[expect(clippy::too_many_lines)]
+    fn transfer_to_world(
+        &self,
+        source_world: &Arc<World>,
+        dest_world: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        as_passenger: bool,
+    ) -> Option<Arc<dyn EntityBase>> {
+        if self.is_removed()
+            || self.entity_type == &EntityType::PLAYER
+            || self.entity_type == &EntityType::ENDER_DRAGON
+            || self.entity_type == &EntityType::FISHING_BOBBER
+            || self.entity_type == &EntityType::LIGHTNING_BOLT
+        {
+            return None;
+        }
+
+        let old_arc = source_world.get_entity_by_id(self.entity_id)?;
+
+        // Dismount before claiming removal so dismount event handlers still see the entity in
+        // `source_world`. If a plugin cancels the dismount, abort the cross-world transfer.
+        if !as_passenger && let Some(vehicle) = self.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(self.entity_id);
+            if self.has_vehicle() {
+                return None;
+            }
+        }
+
+        if self
+            .removal_reason
+            .compare_exchange(None, Some(RemovalReason::ChangedDimension))
+            .is_err()
+        {
+            return None;
+        }
+        self.removed.store(true, Ordering::Release);
+
+        let yaw_delta = yaw.map(|y| y - self.yaw.load());
+
+        let old_passengers = self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in &old_passengers {
+            self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
+        }
+
+        // Snapshot entity state into NBT before tearing down source-world links.
+        let mut nbt = NbtCompound::new();
+        old_arc.write_nbt(&mut nbt);
+        nbt.child_tags.remove("Passengers");
+        nbt.child_tags.remove("leash");
+        nbt.child_tags.remove("RaidId");
+
+        // Release leashes in `source_world`, dropping the lead item when allowed.
+        if !self.drop_leash() {
+            self.remove_leash();
+        }
+        *self
+            .delayed_leash
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        for leashee in self.leashable_leashed_to() {
+            let leashee_entity = leashee.get_entity();
+            if leashee_entity
+                .get_leash_holder()
+                .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
+                && !leashee_entity.drop_leash()
+            {
+                leashee_entity.remove_leash();
+            }
+        }
+
+        // Remove from `source_world` raid under `raids_tick_lock`.
+        if let Some(mob) = old_arc.get_mob()
+            && let Some(raider) = mob.as_raider()
+            && let Some(raid_id) = raider.get_raider_data().raid_id.load()
+        {
+            let _tick_guard = source_world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut raids = source_world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(raid) = raids.get_mut(raid_id) {
+                if raider.is_patrol_leader() {
+                    raid.remove_leader(raider.get_wave());
+                }
+                raid.remove_from_raid(source_world, self.entity_uuid, raider, true);
+            } else {
+                raider.get_raider_data().raid_id.store(None);
+            }
+        }
+
+        // Tear down `source_world` registration in the same order as `World::discard_entity`.
+        source_world
+            .spawn_state
+            .load()
+            .remove_entity(source_world, old_arc.as_ref());
+        source_world
+            .entity_tracker
+            .remove_entity(old_arc.as_ref(), source_world);
+        source_world.entities.rcu(|current_entities| {
+            let mut new_entities = (**current_entities).clone();
+            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
+            new_entities
+        });
+        if let Some(mob) = old_arc.get_mob() {
+            mob.get_mob_entity().finish_removal(mob);
+        }
+
+        // Transfer non-player passengers recursively before spawning the new vehicle so they can
+        // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
+        // so they can re-mount once `Player::teleport_world` finishes.
+        let mut new_passengers = Vec::with_capacity(old_passengers.len());
+        let mut player_passengers = Vec::new();
+        for passenger in old_passengers {
+            let passenger_entity = passenger.get_entity();
+            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
+            if passenger.get_player().is_some() {
+                player_passengers.push((passenger, passenger_yaw));
+            } else if let Some(new_passenger) = passenger_entity.transfer_to_world(
+                source_world,
+                dest_world,
                 position,
-                self.velocity.load(),
-                yaw.unwrap_or(self.yaw.load()),
-                pitch.unwrap_or(self.pitch.load()),
-                self.on_ground.load(Ordering::SeqCst),
-            ),
-        );
+                passenger_yaw,
+                None,
+                true,
+            ) {
+                new_passengers.push(new_passenger);
+            }
+        }
+
+        let Some(new_entity) =
+            crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
+        else {
+            for (passenger, passenger_yaw) in player_passengers {
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+                Self::teleport_passengers_recursive(
+                    passenger.get_entity(),
+                    position,
+                    yaw_delta,
+                    dest_world,
+                    false,
+                );
+            }
+            return None;
+        };
+        let new_base = new_entity.get_entity();
+        new_base.apply_teleport_transform(position, yaw, pitch);
+        new_base.last_pos.store(position);
+        match new_entity.get_mob() {
+            Some(mob) => mob.mob_init_data_tracker(),
+            None => new_entity.init_data_tracker(),
+        }
+        for new_passenger in new_passengers {
+            new_base.add_passenger_silently(new_entity.clone(), new_passenger);
+        }
+        let added = dest_world.add_entity_silent(new_entity.clone());
+        for (passenger, passenger_yaw) in player_passengers {
+            if added && let Some(player) = passenger.get_player() {
+                player.teleport_world_and_mount(
+                    dest_world.clone(),
+                    position,
+                    passenger_yaw,
+                    None,
+                    new_base.entity_id,
+                );
+            } else {
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+            }
+            Self::teleport_passengers_recursive(
+                passenger.get_entity(),
+                position,
+                yaw_delta,
+                dest_world,
+                false,
+            );
+        }
+        added.then_some(new_entity)
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
@@ -4839,7 +5593,7 @@ impl Entity {
         Vector3::new(pos.x, pos.y + self.get_eye_height(), pos.z)
     }
 
-    /// No visual-blocking block between the two eye positions (matching vanilla `ClipContext.Block.VISUAL`).
+    /// No colliding block between the two eye positions (vanilla's default sight check).
     #[must_use]
     pub fn has_line_of_sight(&self, other: &Self) -> bool {
         let from = self.get_eye_pos();
@@ -4853,7 +5607,7 @@ impl Entity {
             .clip(&pumpkin_world::clip::ClipContext::new(
                 from,
                 to,
-                pumpkin_world::clip::ClipBlock::Visual,
+                pumpkin_world::clip::ClipBlock::Collider,
                 pumpkin_world::clip::ClipFluid::None,
             ))
             .is_miss
@@ -4873,7 +5627,12 @@ impl Entity {
 
     #[must_use]
     pub fn is_affected_by_blocks(&self) -> bool {
-        !self.is_removed() && !self.no_physics.load(Ordering::Relaxed)
+        !self.is_removed()
+            && (!self.no_physics.load(Ordering::Relaxed)
+                || self
+                    .behavior
+                    .as_ref()
+                    .is_some_and(|behavior| behavior.affected_by_blocks_without_physics()))
     }
 
     #[must_use]
@@ -4919,11 +5678,7 @@ impl Entity {
     )]
     /// Returns false if a plugin cancelled the leash event.
     pub fn leash_to(&self, holder: Arc<dyn EntityBase>) -> bool {
-        let allowed = self.fire_leash_event(&holder);
-        if allowed {
-            self.attach_leash(&holder);
-        }
-        allowed
+        self.fire_leash_event(&holder) && self.attach_leash(&holder)
     }
 
     /// Moves the leash to `holder` only while `expected_holder_id` still holds it. The check and
@@ -4948,7 +5703,7 @@ impl Entity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        if !held || !self.fire_leash_event(holder) {
+        if !held || !self.fire_leash_event(holder) || !self.leave_vehicle_for_leash() {
             return false;
         }
         let mut leashed_to = self
@@ -4958,7 +5713,27 @@ impl Entity {
         if !held_by(&leashed_to) {
             return false;
         }
-        *leashed_to = Some(Arc::downgrade(holder));
+        let old_holder = self.replace_leash_holder(&mut leashed_to, Some(holder));
+        drop(leashed_to);
+        self.send_leash_attached(holder);
+        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade) {
+            old_holder.notify_leashee_removed();
+        }
+        true
+    }
+
+    pub(crate) fn attach_leash_if_free(&self, holder: &Arc<dyn EntityBase>) -> bool {
+        if !self.leave_vehicle_for_leash() {
+            return false;
+        }
+        let mut leashed_to = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if leashed_to.is_some() {
+            return false;
+        }
+        self.replace_leash_holder(&mut leashed_to, Some(holder));
         drop(leashed_to);
         self.send_leash_attached(holder);
         true
@@ -4966,7 +5741,7 @@ impl Entity {
 
     /// Fires `PlayerLeashEntityEvent` when a player becomes the holder. Returns false if a plugin
     /// cancelled it.
-    fn fire_leash_event(&self, holder: &Arc<dyn EntityBase>) -> bool {
+    pub(crate) fn fire_leash_event(&self, holder: &Arc<dyn EntityBase>) -> bool {
         let world = self.world.load();
         if let Some(server) = world.server.upgrade()
             && let Some(player) = holder.get_player()
@@ -4979,25 +5754,70 @@ impl Entity {
                     holder_id: holder.get_entity().entity_id,
                     cancelled: false,
                 };
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             return !event.cancelled;
         }
         true
     }
 
-    pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) {
-        *self
+    pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) -> bool {
+        if !self.leave_vehicle_for_leash() {
+            return false;
+        }
+        let mut leashed_to = self
             .leashed_to
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(holder));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let old_holder = self.replace_leash_holder(&mut leashed_to, Some(holder));
+        drop(leashed_to);
         self.send_leash_attached(holder);
+        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade)
+            && old_holder.get_entity().entity_id != holder.get_entity().entity_id
+        {
+            old_holder.notify_leashee_removed();
+        }
+        true
+    }
+
+    fn replace_leash_holder(
+        &self,
+        leashed_to: &mut std::sync::MutexGuard<'_, Option<Weak<dyn EntityBase>>>,
+        holder: Option<&Arc<dyn EntityBase>>,
+    ) -> Option<Weak<dyn EntityBase>> {
+        let saved_holder = holder.and_then(|holder| {
+            let entity = holder.get_entity();
+            // A knot's save key is its current position, which can move after attachment.
+            (entity.entity_type != &EntityType::LEASH_KNOT).then(|| {
+                Box::new(SavedLeashHolder {
+                    holder: Arc::downgrade(holder),
+                    uuid: entity.entity_uuid,
+                })
+            })
+        });
+        *self
+            .saved_leash_holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = saved_holder;
+        std::mem::replace(&mut **leashed_to, holder.map(Arc::downgrade))
+    }
+
+    fn leave_vehicle_for_leash(&self) -> bool {
+        if let Some(vehicle) = self.get_vehicle() {
+            vehicle.get_entity().remove_passenger(self.entity_id);
+        }
+        self.get_vehicle().is_none()
+    }
+
+    /// Vanilla `Entity.resetAngularLeashMomentum`.
+    pub(crate) fn reset_angular_leash_momentum(&self) {
+        self.leash_angular_momentum.store(0.0);
     }
 
     /// Resets the leash motion and tells clients about the new holder. Call it without holding
     /// `leashed_to`: sending the packet runs plugin handlers that may lock it again.
     fn send_leash_attached(&self, holder: &Arc<dyn EntityBase>) {
         let holder_entity_id = holder.get_entity().entity_id;
-        self.leash_angular_momentum.store(0.0);
+        self.reset_angular_leash_momentum();
         *self
             .delayed_leash
             .lock()
@@ -5026,6 +5846,7 @@ impl Entity {
             tick: VarULong(0),
         };
 
+        self.leash_release_cancelled.store(false, Ordering::Relaxed);
         self.world.load().broadcast_to_chunk_editioned(
             self.chunk_pos.load(),
             &je_packet,
@@ -5033,90 +5854,227 @@ impl Entity {
         );
     }
 
-    pub fn unleash(&self) {
-        let world = self.world.load();
-        if let Some(server) = world.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent::new(
-                    self.entity_id,
-                    "unleashed".to_string(),
-                );
-            server.plugin_manager.fire_blocking(&server, &mut event);
-            if event.cancelled {
-                return;
-            }
-        }
+    /// Removes the leash unless plugins cancel, returning whether this call removed it.
+    pub fn unleash(&self) -> bool {
+        self.unleash_held_by(None)
+    }
 
-        let old_holder = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let Some(old_holder) = old_holder else {
-            return;
+    fn unleash_held_by(&self, held_by: Option<i32>) -> bool {
+        let Some(holder) = self.get_leash_holder() else {
+            return false;
         };
-        self.send_leash_removed();
+        let holder_id = holder.get_entity().entity_id;
+        if held_by.is_some_and(|expected| expected != holder_id) {
+            return false;
+        }
+        self.fire_unleash_events(Some(&holder)) && self.take_leash(Some(holder_id))
+    }
 
-        let holder = old_holder.upgrade();
-        if let Some(holder) = &holder
-            && let Some(server) = world.server.upgrade()
-            && let Some(player) = holder.get_player()
+    fn fire_unleash_events(&self, holder: Option<&Arc<dyn EntityBase>>) -> bool {
+        let world = self.world.load();
+        let Some(server) = world.server.upgrade() else {
+            return true;
+        };
+        let mut event = crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent::new(
+            self.entity_id,
+            "unleashed".to_string(),
+        );
+        event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return false;
+        }
+        if let Some(player) = holder.and_then(|holder| holder.get_player())
             && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
         {
-            let mut event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
+            let event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
                 player: player_arc,
                 entity_id: self.entity_id,
                 cancelled: false,
             };
-            server.plugin_manager.fire_blocking(&server, &mut event);
-        }
-        if let Some(holder) = holder {
-            holder.notify_leashee_removed();
-        }
-    }
-
-    pub fn remove_leash(&self) {
-        let old_holder = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(old_holder) = old_holder {
-            self.send_leash_removed();
-            if let Some(holder) = old_holder.upgrade() {
-                holder.notify_leashee_removed();
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return false;
             }
         }
+        true
     }
 
-    pub fn drop_leash(&self) -> bool {
-        if !self.is_leashed() {
+    fn release_leash_on_tick(&self, holder: Option<&Arc<dyn EntityBase>>, drop_lead: bool) {
+        if self.leash_release_cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.fire_unleash_events(holder) {
+            self.leash_release_cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let released = holder.map_or_else(
+            || self.take_expired_leash(),
+            |holder| self.take_leash(Some(holder.get_entity().entity_id)),
+        );
+        if released && drop_lead {
+            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        }
+    }
+
+    /// Cuts leash connections, returning `None` when there are none to cut.
+    /// `Some(false)` means no cut succeeded; callers must not fall through to shearing.
+    pub fn shear_off_all_leash_connections(
+        &self,
+        caller: &(impl EntityBase + ?Sized),
+        player: Option<&Arc<Player>>,
+    ) -> Option<bool> {
+        let world = self.world.load();
+        let area = BoundingBox::of_size(self.bounding_box.load().get_center(), 32.0, 32.0, 32.0);
+        let connections = world
+            .get_entities_at_box(&area)
+            .into_iter()
+            .filter(|entity| {
+                entity
+                    .get_entity()
+                    .get_leash_holder()
+                    .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
+            })
+            .collect::<Vec<_>>();
+        if self.get_leash_holder().is_none() && connections.is_empty() {
+            return None;
+        }
+        let mut dropped = self.drop_leash_from_shearing(player, None);
+        for entity in connections {
+            dropped |= entity
+                .get_entity()
+                .drop_leash_from_shearing(player, Some(self.entity_id));
+        }
+        if dropped {
+            world.emit_game_event_with_context(
+                GameEvent::Shear.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext {
+                    source_entity: player.map(|player| player.as_ref() as &dyn EntityBase),
+                },
+            );
+            world.play_sound(
+                Sound::ItemShearsSnip,
+                player.map_or_else(|| caller.sound_source(), |player| player.sound_source()),
+                &self.block_pos.load().to_centered_f64(),
+            );
+        }
+        Some(dropped)
+    }
+
+    fn drop_leash_from_shearing(&self, player: Option<&Arc<Player>>, held_by: Option<i32>) -> bool {
+        let Some(holder) = self.get_leash_holder() else {
+            return false;
+        };
+        if held_by.is_some_and(|holder_id| holder.get_entity().entity_id != holder_id) {
             return false;
         }
-        self.unleash();
-        if self.is_leashed() {
+        if let Some(server) = self.world.load().server.upgrade() {
+            let event = crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent::new(
+                self.entity_id,
+                "unleashed".to_string(),
+            );
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return false;
+            }
+            if let Some(player) = player {
+                let event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
+                    player: player.clone(),
+                    entity_id: self.entity_id,
+                    cancelled: false,
+                };
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return false;
+                }
+            }
+        }
+        if !self.take_leash(held_by) {
             return false;
         }
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
     }
 
+    /// Removes the leash, returning whether this call took the connection.
+    pub fn remove_leash(&self) -> bool {
+        self.take_leash(None)
+    }
+
+    fn take_leash(&self, held_by: Option<i32>) -> bool {
+        let mut leashed_to = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(holder_id) = held_by
+            && leashed_to
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_none_or(|holder| holder.get_entity().entity_id != holder_id)
+        {
+            return false;
+        }
+        let old_holder = self.replace_leash_holder(&mut leashed_to, None);
+        drop(leashed_to);
+        if let Some(old_holder) = &old_holder {
+            self.send_leash_removed();
+            self.leash_release_cancelled.store(false, Ordering::Relaxed);
+            if let Some(holder) = old_holder.upgrade() {
+                holder.notify_leashee_removed();
+            }
+        }
+        old_holder.is_some()
+    }
+
+    pub fn drop_leash(&self) -> bool {
+        if !self.has_leash_data() {
+            return false;
+        }
+        let removed = if self.is_leashed() {
+            self.unleash()
+        } else {
+            self.fire_unleash_events(None) && self.take_expired_leash()
+        };
+        if !removed {
+            return false;
+        }
+        self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        true
+    }
+
+    fn take_expired_leash(&self) -> bool {
+        let mut leashed_to = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if leashed_to
+            .as_ref()
+            .is_none_or(|holder| holder.strong_count() > 0)
+        {
+            return false;
+        }
+        self.replace_leash_holder(&mut leashed_to, None);
+        drop(leashed_to);
+        self.send_leash_removed();
+        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        true
+    }
+
+    pub fn has_leash_data(&self) -> bool {
+        self.leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Vanilla `Leashable.leashableLeashedTo`: entities in the 32 block box around this one
     /// that are leashed to it.
     pub fn leashable_leashed_to(&self) -> Vec<Arc<dyn EntityBase>> {
-        let center = self.bounding_box.load().get_center();
-        let half = Vector3::new(16.0, 16.0, 16.0);
-        self.world
-            .load()
-            .get_entities_at_box(&BoundingBox::new(center - half, center + half))
-            .into_iter()
-            .filter(|other| {
-                other
-                    .get_entity()
-                    .get_leash_holder()
-                    .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
-            })
-            .collect()
+        leashable_in_area(
+            &self.world.load(),
+            self.bounding_box.load().get_center(),
+            self.entity_id,
+        )
     }
 
     pub fn drop_all_leash_connections(&self) -> bool {
@@ -5140,23 +6098,6 @@ impl Entity {
             world.emit_game_event(
                 pumpkin_data::game_event::GameEvent::Shear.name(),
                 self.pos.load(),
-            );
-        }
-        dropped
-    }
-
-    pub fn shear_off_all_leash_connections(&self, by_player: bool) -> bool {
-        let dropped = self.drop_all_leash_connections();
-        if dropped {
-            let category = if by_player {
-                SoundCategory::Players
-            } else {
-                SoundCategory::Neutral
-            };
-            self.world.load().play_block_sound(
-                Sound::ItemShearsSnip,
-                category,
-                self.block_pos.load(),
             );
         }
         dropped
@@ -5188,17 +6129,33 @@ impl Entity {
     }
 
     pub fn write_leash_data(&self, nbt: &mut NbtCompound) {
-        let holder = self.get_leash_holder();
-        let leash = match holder {
-            Some(holder) if holder.get_entity().entity_type == &EntityType::LEASH_KNOT => {
-                Some(DelayedLeash::Knot(holder.get_entity().block_pos.load()))
-            }
-            Some(holder) => Some(DelayedLeash::Entity(holder.get_entity().entity_uuid)),
-            None => *self
+        let attachment = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|weak| {
+                if let Some(holder) = weak.upgrade() {
+                    let entity = holder.get_entity();
+                    return Some(if entity.entity_type == &EntityType::LEASH_KNOT {
+                        DelayedLeash::Knot(entity.block_pos.load())
+                    } else {
+                        DelayedLeash::Entity(entity.entity_uuid)
+                    });
+                }
+                self.saved_leash_holder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .filter(|saved| Weak::ptr_eq(&saved.holder, weak))
+                    .map(|saved| DelayedLeash::Entity(saved.uuid))
+            });
+        let leash = attachment.or_else(|| {
+            *self
                 .delayed_leash
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        };
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         match leash {
             Some(DelayedLeash::Entity(uuid)) => {
                 let mut tag = NbtCompound::new();
@@ -5219,10 +6176,12 @@ impl Entity {
         if leash.is_none() {
             self.remove_leash();
         }
-        *self
+        let mut leashed_to = self
             .leashed_to
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.replace_leash_holder(&mut leashed_to, None);
+        drop(leashed_to);
         *self
             .delayed_leash
             .lock()
@@ -5264,25 +6223,31 @@ impl Entity {
             let Ok(guard) = self.leashed_to.try_lock() else {
                 return LeashTick::NotLeashed;
             };
-            guard.as_ref().and_then(Weak::upgrade)
+            let Some(holder) = guard.as_ref() else {
+                return LeashTick::NotLeashed;
+            };
+            holder.upgrade()
         };
-        let Some(holder) = holder else {
+
+        let world = self.world.load();
+        let stale_holder = holder.clone();
+        let Some(holder) = holder
+            .filter(|holder| caller.can_interact_with_level() && holder.can_interact_with_level())
+        else {
+            self.release_leash_on_tick(
+                stale_holder.as_ref(),
+                world.level_info.load().game_rules.entity_drops,
+            );
             return LeashTick::NotLeashed;
         };
         let holder_entity = holder.get_entity();
-
-        if !caller.can_interact_with_level() || !holder.can_interact_with_level() {
-            if self.world.load().level_info.load().game_rules.entity_drops {
-                self.drop_leash();
-            } else {
-                // Vanilla `removeLeash`; `unleash` also fires the unleash event like `drop_leash`.
-                self.unleash();
-            }
+        if !Arc::ptr_eq(&holder_entity.world.load(), &world) {
             return LeashTick::NotLeashed;
         }
 
         let distance = self.leash_distance_to(holder_entity);
-        if distance > Self::LEASH_SNAP_DISTANCE {
+        holder.notify_leash_holder(caller);
+        if distance > caller.leash_snap_distance() {
             let holder_pos = holder_entity.pos.load();
             self.world
                 .load()
@@ -5291,7 +6256,7 @@ impl Entity {
             self.drop_leash();
             return LeashTick::Snapped;
         }
-        let elastic_threshold = Self::LEASH_ELASTIC_DISTANCE
+        let elastic_threshold = caller.leash_elastic_distance()
             - f64::from(holder_entity.width())
             - f64::from(self.width());
         let result = if distance > elastic_threshold
@@ -5312,6 +6277,7 @@ impl Entity {
     /// Pulls the entity back with a damped spring on each attachment point beyond the slack.
     fn check_elastic_interactions(&self, caller: &dyn EntityBase, holder: &dyn EntityBase) -> bool {
         let quad_connection = holder.support_quad_leash_as_holder() && caller.support_quad_leash();
+        let slack_distance = caller.leash_elastic_distance();
         let (entity_points, holder_points): (&[Vector3<f64>], &[Vector3<f64>]) = if quad_connection
         {
             (
@@ -5362,11 +6328,11 @@ impl Entity {
                     -holder_yaw,
                 );
             let attach_distance = (holder_attach - entity_attach).length();
-            if attach_distance < Self::LEASH_ELASTIC_DISTANCE {
+            if attach_distance < slack_distance {
                 continue;
             }
-            let mut displacement = (holder_attach - entity_attach).normalize()
-                * (attach_distance - Self::LEASH_ELASTIC_DISTANCE);
+            let mut displacement =
+                (holder_attach - entity_attach).normalize() * (attach_distance - slack_distance);
             torque += lever_arm.z * displacement.x - lever_arm.x * displacement.z;
             if entity_movement.dot(&displacement) >= 0.0 {
                 displacement = displacement * f64::from(0.3f32);
@@ -5382,7 +6348,7 @@ impl Entity {
         self.leash_angular_momentum.store(
             self.leash_angular_momentum.load() + LEASH_TORSIONAL_ELASTICITY * torque * scale,
         );
-        let relative_velocity = holder_movement(holder) - known_movement(caller);
+        let relative_velocity = holder_movement(holder) - caller.known_movement();
         let pull = (force * scale).multiply(
             LEASH_AXIS_ELASTICITY.x,
             LEASH_AXIS_ELASTICITY.y,
@@ -5406,10 +6372,67 @@ impl Entity {
         }
     }
 
+    /// Vanilla `Entity.checkFallDamage`.
+    pub fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
+        if !self.is_in_water() && y_motion < 0.0 {
+            self.fall_distance
+                .store(self.fall_distance.load() - f64::from(y_motion as f32));
+        }
+        if !on_ground {
+            return;
+        }
+        let fall_distance = self.fall_distance.swap(0.0);
+        if fall_distance > 0.0 {
+            let world = self.world.load_full();
+            let block = world.get_block(&self.get_on_pos_legacy());
+            world
+                .block_registry
+                .on_landed_upon(block, &world, fall_distance, caller);
+        }
+    }
+
+    /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
+    pub fn cause_fall_damage(
+        &self,
+        fall_distance: f64,
+        damage_modifier: f32,
+        damage_type: DamageType,
+    ) -> bool {
+        if !self
+            .entity_type
+            .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
+        {
+            self.propagate_fall_to_passengers(fall_distance, damage_modifier, damage_type);
+        }
+        false
+    }
+
+    /// Vanilla `propagateFallToPassengers`.
+    pub fn propagate_fall_to_passengers(
+        &self,
+        fall_distance: f64,
+        damage_modifier: f32,
+        damage_type: DamageType,
+    ) {
+        let passengers = self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            passenger.cause_fall_damage_from(
+                passenger.as_ref(),
+                fall_distance,
+                damage_modifier,
+                damage_type,
+            );
+        }
+    }
+
     /// Caps a fall a taut leash has caught.
-    pub fn check_fall_distance_accumulation(&self, living: &LivingEntity) {
-        if self.velocity.load().y > -0.5 && living.fall_distance.load() > 1.0 {
-            living.fall_distance.store(1.0);
+    pub fn check_fall_distance_accumulation(&self) {
+        if self.velocity.load().y > -0.5 && self.fall_distance.load() > 1.0 {
+            self.fall_distance.store(1.0);
         }
     }
 
@@ -5422,14 +6445,32 @@ impl Entity {
     }
 
     pub fn spawn_at_location(&self, stack: ItemStack) {
-        if stack.is_empty() {
+        self.spawn_at_location_with_offset(stack, Vector3::default());
+    }
+
+    pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
+        self.spawn_at_location_with_lifetime(stack, offset, false);
+    }
+
+    fn spawn_at_location_with_lifetime(
+        &self,
+        stack: ItemStack,
+        offset: Vector3<f64>,
+        extended: bool,
+    ) {
+        if stack.is_empty() || stack.is_broken() {
             return;
         }
         let world = self.world.load();
-        let item_entity = ItemEntity::new(
-            Self::new(world.clone(), self.pos.load(), &EntityType::ITEM),
-            stack,
-        );
+        let pos = self.pos.load() + offset;
+        let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
+        if !world.fire_item_spawn_event(&entity, &stack) {
+            return;
+        }
+        let item_entity = ItemEntity::new(entity, stack);
+        if extended {
+            item_entity.set_extended_lifetime();
+        }
         world.spawn_entity(Arc::new(item_entity));
     }
 
@@ -5465,6 +6506,28 @@ impl Entity {
             .and_then(Weak::upgrade)
     }
 
+    /// Dismounts from the current vehicle if riding one, matching vanilla `Entity.stopRiding`.
+    /// Returns `true` when no vehicle remains mounted (`false` if cancelled by a plugin).
+    pub fn stop_riding(&self) -> bool {
+        if let Some(vehicle) = self.get_vehicle() {
+            let _ = vehicle.get_entity().remove_passenger(self.entity_id);
+        }
+        !self.has_vehicle()
+    }
+
+    /// Whether the entity `entity_id` is this entity's vehicle, or that vehicle's, and so on.
+    #[must_use]
+    pub fn rides_through(&self, entity_id: i32) -> bool {
+        let mut current = self.get_vehicle();
+        while let Some(vehicle) = current {
+            if vehicle.get_entity().entity_id == entity_id {
+                return true;
+            }
+            current = vehicle.get_entity().get_vehicle();
+        }
+        false
+    }
+
     /// Vanilla `getRootVehicle`, `None` when not riding.
     pub fn get_root_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
         let mut root = self.get_vehicle()?;
@@ -5496,43 +6559,119 @@ impl Entity {
             .and_then(Weak::upgrade)
     }
 
+    pub fn try_add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
+        let _ = self.add_passenger(vehicle, passenger);
+    }
+
+    pub fn add_passenger(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, false)
+    }
+
+    pub fn add_passenger_forced(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, true)
+    }
+
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "callers pass owned Arc for vehicle and passenger"
+        clippy::too_many_lines,
+        reason = "callers pass owned Arc for vehicle and passenger, handles mount admission, sync, and events"
     )]
-    pub fn add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
+    pub fn add_passenger_with_force(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+        force: bool,
+    ) -> bool {
+        let vehicle = match passenger.get_mob() {
+            Some(mob) => mob.resolve_ride_target(vehicle),
+            None => vehicle,
+        };
+        let vehicle_entity = vehicle.get_entity();
+        let passenger_id = passenger.get_entity().entity_id;
+        let mut carrier = Some(vehicle.clone());
+        while let Some(current) = carrier {
+            if current.get_entity().entity_id == passenger_id {
+                return false;
+            }
+            carrier = current.get_entity().get_vehicle();
+        }
+        if !force
+            && (passenger
+                .get_entity()
+                .behavior
+                .as_ref()
+                .is_some_and(|behavior| !behavior.can_ride())
+                || !vehicle.can_add_passenger(passenger.as_ref()))
+        {
+            return false;
+        }
         let mut mount_event =
             crate::plugin::api::events::entity::entity_mount::EntityMountEvent::new(
                 passenger.get_entity().entity_id,
-                self.entity_id,
+                vehicle_entity.entity_id,
             );
         let mut vehicle_enter =
             crate::plugin::api::events::vehicle::vehicle_enter::VehicleEnterEvent::new(
-                self.entity_id,
+                vehicle_entity.entity_id,
                 passenger.get_entity().entity_id,
             );
-        if let Some(server) = self.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut mount_event);
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut vehicle_enter);
+        if let Some(server) = vehicle_entity.world.load().server.upgrade() {
+            mount_event = server.plugin_manager.fire_blocking(&server, mount_event);
+            vehicle_enter = server.plugin_manager.fire_blocking(&server, vehicle_enter);
         }
         if mount_event.cancelled || vehicle_enter.cancelled {
-            return;
+            return false;
         }
 
         let passenger_entity = passenger.get_entity();
+        let passenger_id = passenger_entity.entity_id;
+
+        // Detach from previous vehicle if currently riding another entity, matching vanilla startRiding
+        if let Some(old_vehicle) = passenger_entity.get_vehicle() {
+            if old_vehicle.get_entity().entity_id == vehicle_entity.entity_id {
+                return false;
+            }
+            old_vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(passenger_id);
+            if passenger_entity.get_vehicle().is_some() {
+                return false;
+            }
+        }
+
+        if passenger.get_mob().is_some()
+            && passenger_entity.has_leash_data()
+            && !passenger_entity.drop_leash()
+        {
+            return false;
+        }
+        let mut passengers = vehicle_entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if !force
+            && (passengers.len() >= vehicle.max_passengers()
+                || passengers
+                    .iter()
+                    .any(|p| p.get_entity().entity_id == passenger_id))
+        {
+            return false;
+        }
+
+        passenger.on_started_riding();
         *passenger_entity
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-
-        let mut passengers = self
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -5540,7 +6679,10 @@ impl Entity {
                 .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(format!(
+                        "minecraft:{}",
+                        vehicle_entity.entity_type.resource_name
+                    )),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -5551,7 +6693,7 @@ impl Entity {
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
                             vehicle_type: Some(format!(
                                 "minecraft:{}",
-                                self.entity_type.resource_name
+                                vehicle_entity.entity_type.resource_name
                             )),
                             passenger_type: Some(format!(
                                 "minecraft:{}",
@@ -5574,8 +6716,18 @@ impl Entity {
         );
         passenger_entity.send_bedrock_actor_data(&rider_meta);
 
-        passengers.push(passenger);
-        let link_type = if passengers.len() == 1 { 1 } else { 2 };
+        let is_first_passenger = passengers.is_empty();
+        if passenger.get_player().is_some()
+            && passengers.first().and_then(|p| p.get_player()).is_none()
+        {
+            passengers.insert(0, passenger.clone());
+        } else {
+            passengers.push(passenger.clone());
+        }
+        let is_controlling = passengers
+            .first()
+            .is_some_and(|p| p.get_entity().entity_id == passenger_entity_id);
+        let link_type = if is_controlling { 1 } else { 2 };
 
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
@@ -5583,9 +6735,31 @@ impl Entity {
             .collect();
         drop(passengers);
 
+        position_rider(vehicle.as_ref(), passenger.as_ref());
+
+        if let Some(player) = passenger.get_player() {
+            let id = player
+                .teleport_id_count
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            let seat_pos = passenger_entity.pos.load();
+            *player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id.into(), seat_pos));
+            player.try_send_client_packet(&CPlayerPosition::new(
+                id.into(),
+                seat_pos,
+                Vector3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                vec![PositionFlag::YRot, PositionFlag::XRot],
+            ));
+        }
+
         let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
-                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_entity_id)),
                 link_type,
                 immediate: true,
@@ -5594,13 +6768,16 @@ impl Entity {
             },
         };
 
-        let world = self.world.load();
-        let chunk_pos = self.chunk_pos.load();
+        let world = vehicle_entity.world.load();
+        let chunk_pos = vehicle_entity.chunk_pos.load();
         world.broadcast_to_chunk_editioned(
             chunk_pos,
-            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
+            &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
             &be_link,
         );
+
+        vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
+        true
     }
 
     #[expect(
@@ -5612,15 +6789,32 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) {
-        *passenger
-            .get_entity()
+        let passenger_entity = passenger.get_entity();
+        if let Some(old_vehicle) = passenger_entity.get_vehicle() {
+            if old_vehicle.get_entity().entity_id == self.entity_id {
+                return;
+            }
+            old_vehicle
+                .get_entity()
+                .remove_passenger_sync(passenger_entity.entity_id);
+        }
+        passenger.on_started_riding();
+        *passenger_entity
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-        self.passengers
+        let mut passengers = self
+            .passengers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(passenger);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if passenger.get_player().is_some()
+            && passengers.first().and_then(|p| p.get_player()).is_none()
+        {
+            passengers.insert(0, passenger);
+        } else {
+            passengers.push(passenger);
+        }
+        drop(passengers);
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
@@ -5650,17 +6844,19 @@ impl Entity {
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = passengers
+        let removed_passenger = passengers
             .iter()
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
-        {
-            let passenger = passengers.remove(index);
-            *passenger
-                .get_entity()
-                .vehicle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        }
+            .map(|index| {
+                let passenger = passengers.remove(index);
+                *passenger
+                    .get_entity()
+                    .vehicle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                passenger
+            });
+        let is_last_passenger = passengers.is_empty();
 
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
@@ -5684,22 +6880,28 @@ impl Entity {
             &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
             &be_unlink,
         );
+
+        if let Some(passenger) = removed_passenger
+            && let Some(this) = self.world.load().get_entity_by_id(self.entity_id)
+        {
+            this.on_passenger_removed(passenger.as_ref(), is_last_passenger);
+        }
     }
 
     pub fn remove_passenger_sync(&self, passenger_id: i32) {
         self.remove_passenger_on_disconnect(passenger_id);
     }
 
-    pub fn remove_passenger(&self, passenger_id: i32) {
-        self.remove_passenger_internal(passenger_id, true);
+    pub fn remove_passenger(&self, passenger_id: i32) -> bool {
+        self.remove_passenger_internal(passenger_id, true)
     }
 
-    pub fn remove_passenger_before_teleport(&self, passenger_id: i32) {
-        self.remove_passenger_internal(passenger_id, false);
+    pub fn remove_passenger_before_teleport(&self, passenger_id: i32) -> bool {
+        self.remove_passenger_internal(passenger_id, false)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) -> bool {
         let mut dismount_event =
             crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
                 passenger_id,
@@ -5711,18 +6913,14 @@ impl Entity {
                 passenger_id,
             );
         if let Some(server) = self.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut dismount_event);
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut vehicle_exit);
+            dismount_event = server.plugin_manager.fire_blocking(&server, dismount_event);
+            vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
         }
         if dismount_event.cancelled || vehicle_exit.cancelled {
-            return;
+            return false;
         }
 
-        let (removed_passenger, passenger_ids) = {
+        let (removed_passenger, passenger_ids, is_last_passenger) = {
             let mut passengers = self
                 .passengers
                 .lock()
@@ -5732,26 +6930,32 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    *passenger
+                    let vehicle = passenger
                         .get_entity()
                         .vehicle
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                    passenger
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    (passenger, vehicle)
                 });
+            let is_last_passenger = passengers.is_empty();
 
             let passenger_ids: Vec<VarInt> = passengers
                 .iter()
                 .map(|p| VarInt(p.get_entity().entity_id))
                 .collect();
-            (removed_passenger, passenger_ids)
+            (removed_passenger, passenger_ids, is_last_passenger)
         };
 
         let chunk_pos = self.chunk_pos.load();
 
-        if let Some(passenger) = removed_passenger {
+        if let Some((passenger, vehicle)) = removed_passenger {
+            if let Some(this) = self.world.load().get_entity_by_id(self.entity_id) {
+                this.on_passenger_removed(passenger.as_ref(), is_last_passenger);
+            }
             let vehicle_box = self.bounding_box.load();
             let passenger_entity = passenger.get_entity();
+            passenger.on_stopped_riding();
 
             // Pre-allocate teleport ID and block movement packets BEFORE sending
             // CSetPassengers. This prevents a race condition where the client receives
@@ -5815,181 +7019,19 @@ impl Entity {
             }
 
             if !reposition {
-                return;
+                return true;
             }
 
-            // Calculate dismount directions and offsets (vanilla DismountHelper)
-            let vehicle_yaw = self.yaw.load();
-            // Wrap yaw to 0..360 range
-            let wrapped_yaw = (vehicle_yaw % 360.0 + 360.0) % 360.0;
-            let forward_dir = if !(45.0..315.0).contains(&wrapped_yaw) {
-                BlockDirection::South
-            } else if (45.0..135.0).contains(&wrapped_yaw) {
-                BlockDirection::West
-            } else if (135.0..225.0).contains(&wrapped_yaw) {
-                BlockDirection::North
-            } else {
-                BlockDirection::East
-            };
-
-            let get_step = |dir: BlockDirection| -> (i32, i32) {
-                match dir {
-                    BlockDirection::North => (0, -1),
-                    BlockDirection::South => (0, 1),
-                    BlockDirection::East => (1, 0),
-                    BlockDirection::West => (-1, 0),
-                    _ => (0, 0),
-                }
-            };
-
-            let get_clockwise = |dir: BlockDirection| -> BlockDirection {
-                match dir {
-                    BlockDirection::North => BlockDirection::East,
-                    BlockDirection::East => BlockDirection::South,
-                    BlockDirection::South => BlockDirection::West,
-                    BlockDirection::West => BlockDirection::North,
-                    other => other,
-                }
-            };
-
-            let get_opposite = |dir: BlockDirection| -> BlockDirection {
-                match dir {
-                    BlockDirection::North => BlockDirection::South,
-                    BlockDirection::South => BlockDirection::North,
-                    BlockDirection::East => BlockDirection::West,
-                    BlockDirection::West => BlockDirection::East,
-                    other => other,
-                }
-            };
-
-            let right_dir = get_clockwise(forward_dir);
-            let left_dir = get_opposite(right_dir);
-            let back_dir = get_opposite(forward_dir);
-
-            let (fx, fz) = get_step(forward_dir);
-            let (rx, rz) = get_step(right_dir);
-            let (lx, lz) = get_step(left_dir);
-            let (bx, bz) = get_step(back_dir);
-
-            let offsets = [
-                (rx, rz),
-                (lx, lz),
-                (bx + rx, bz + rz),
-                (bx + lx, bz + lz),
-                (fx + rx, fz + rz),
-                (fx + lx, fz + lz),
-                (bx, bz),
-                (fx, fz),
-            ];
-
-            let target_block_y = vehicle_box.max.y.floor() as i32;
-            let below_pos = BlockPos(Vector3::new(
-                self.pos.load().x.floor() as i32,
-                target_block_y - 1,
-                self.pos.load().z.floor() as i32,
-            ));
-
-            let below_state_id = world.get_block_state_id(&below_pos);
-            // Vanilla: isWater checks specifically for water fluid, not any fluid
-            let is_water = Fluid::from_state_id(below_state_id)
-                .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::FLOWING_WATER.id);
-
-            let fallback_pos =
-                Vector3::new(self.pos.load().x, vehicle_box.max.y, self.pos.load().z);
-
-            let dismount_pos = if is_water {
-                fallback_pos
-            } else {
-                // Vanilla checks Standing, Crouching, Swimming poses and their respective height checks
-                let poses_and_heights = [
-                    (EntityPose::Standing, vec![0, 1, -1]),
-                    (EntityPose::Crouching, vec![0, 1, -1]),
-                    (EntityPose::Swimming, vec![0, 1]),
-                ];
-
-                let vehicle_block_pos = self.block_pos.load();
-                let mut found = None;
-
-                'search: for (pose, y_offsets) in poses_and_heights {
-                    let dims = passenger_entity.get_dimensions(pose);
-
-                    for y_offset in y_offsets {
-                        for &(ox, oz) in &offsets {
-                            let target_block_x = vehicle_block_pos.0.x + ox;
-                            let target_block_y = vehicle_block_pos.0.y + y_offset;
-                            let target_block_z = vehicle_block_pos.0.z + oz;
-
-                            let target_pos = BlockPos(Vector3::new(
-                                target_block_x,
-                                target_block_y,
-                                target_block_z,
-                            ));
-                            let height = world.get_dismount_height(&target_pos);
-
-                            if height.is_finite() && height < 1.0 {
-                                let location = Vector3::new(
-                                    f64::from(target_block_x) + 0.5,
-                                    f64::from(target_block_y) + height,
-                                    f64::from(target_block_z) + 0.5,
-                                );
-
-                                let bbox = BoundingBox::new_from_pos(
-                                    location.x, location.y, location.z, &dims,
-                                );
-                                if world.is_space_empty(bbox) {
-                                    found = Some((location, pose));
-                                    break 'search;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Some((pos, pose)) = found {
-                    if pose != EntityPose::Standing {
-                        passenger_entity.set_pose(pose);
-                    }
-                    pos
-                } else {
-                    // Try dismounting directly on top of the vehicle as fallback
-                    let mut found_fallback = None;
-                    let vehicle_top = vehicle_box.max.y;
-
-                    let poses = [
-                        EntityPose::Standing,
-                        EntityPose::Crouching,
-                        EntityPose::Swimming,
-                    ];
-
-                    for pose in poses {
-                        let dims = passenger_entity.get_dimensions(pose);
-                        let bbox = BoundingBox::new_from_pos(
-                            self.pos.load().x,
-                            vehicle_top,
-                            self.pos.load().z,
-                            &dims,
-                        );
-                        if world.is_space_empty(bbox) {
-                            found_fallback = Some((
-                                Vector3::new(self.pos.load().x, vehicle_top, self.pos.load().z),
-                                pose,
-                            ));
-                            break;
-                        }
-                    }
-
-                    if let Some((pos, pose)) = found_fallback {
-                        if pose != EntityPose::Standing {
-                            passenger_entity.set_pose(pose);
-                        }
-                        pos
-                    } else {
-                        fallback_pos
-                    }
-                }
-            };
+            // Vanilla `LivingEntity.dismountVehicle`; other passengers stay where they are.
+            if passenger.get_living_entity().is_none() {
+                return true;
+            }
+            let dismount_pos =
+                self.dismount_target(vehicle.and_then(|vehicle| vehicle.upgrade()), &passenger);
 
             // Clean up any remaining reference to the dismounted passenger.
+            let (dismount_pos, _) =
+                passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
             passenger_entity.set_pos(dismount_pos);
 
             // Phase 2: Teleport to safety (unblocks movement)
@@ -6032,6 +7074,7 @@ impl Entity {
             } else {
                 passenger_entity.set_pos(dismount_pos);
             }
+            true
         } else {
             // No passenger was removed, still need to broadcast the passenger list
             let world = self.world.load();
@@ -6039,7 +7082,44 @@ impl Entity {
                 chunk_pos,
                 &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
             );
+            false
         }
+    }
+
+    /// Vanilla `LivingEntity.dismountVehicle`: the vehicle's spot for the passenger, or a free
+    /// one near it when the vehicle is gone or inside a portal.
+    fn dismount_target(
+        &self,
+        vehicle: Option<Arc<dyn EntityBase>>,
+        passenger: &Arc<dyn EntityBase>,
+    ) -> Vector3<f64> {
+        let rider = passenger.get_entity();
+        if rider.is_removed() {
+            return rider.pos.load();
+        }
+        let world = self.world.load();
+        if let Some(vehicle) = vehicle
+            && !self.is_removed()
+            && !world
+                .get_block(&self.block_pos.load())
+                .has_tag(&tag::Block::MINECRAFT_PORTALS)
+        {
+            return vehicle.dismount_location_for_passenger(passenger.as_ref());
+        }
+        let pos = rider.pos.load();
+        let target = Vector3::new(pos.x, pos.y.max(self.pos.load().y), pos.z);
+        let (width, height) = (f64::from(rider.width()), f64::from(rider.height()));
+        if width > 4.0 || height > 4.0 {
+            return target;
+        }
+        let half_height = height / 2.0;
+        let center = target.add_raw(0.0, half_height, 0.0);
+        let size = Vector3::new(width, height, width);
+        // `AABB.ofSize`
+        let allowed_centers = BoundingBox::new(center - size * 0.5, center + size * 0.5);
+        world
+            .find_free_position(passenger.as_ref(), &allowed_centers, center, size)
+            .map_or(target, |free| free.add_raw(0.0, -half_height, 0.0))
     }
 
     pub fn check_out_of_world(&self, dyn_self: &dyn EntityBase) {
@@ -6073,14 +7153,17 @@ impl Entity {
             {
                 return;
             }
+            v if v == EntityType::FROSTBITE.id
+                && Block::from_state_id(state.id).id == Block::POWDER_SNOW.id =>
+            {
+                return;
+            }
             v if v == EntityType::WITHER.id => {
                 return;
             }
             _ => {}
         }
-        if let Some(living) = self.get_living_entity() {
-            living.fall_distance.store(0f32);
-        }
+        self.fall_distance.store(0.0);
         self.movement_multiplier.store(multiplier);
     }
 
@@ -6175,13 +7258,14 @@ impl Entity {
         if self.entity_type != &EntityType::PLAYER {
             nbt.put_short("Air", self.air_supply.load(Relaxed) as i16);
         }
+        nbt.put_double("fall_distance", self.fall_distance.load());
         nbt.put_short("Fire", self.fire_ticks.load(Relaxed) as i16);
         nbt.put_bool("OnGround", self.on_ground.load(Relaxed));
         nbt.put_bool("Invulnerable", self.invulnerable.load(Relaxed));
         nbt.put_int("PortalCooldown", self.portal_cooldown.load(Relaxed) as i32);
         if let Some(custom_name) = &**self.custom_name.load() {
             let mut tag = custom_name
-                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
+                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
             // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
             if let NbtTag::String(text) = &tag
                 && text.starts_with('{')
@@ -6250,7 +7334,7 @@ impl Entity {
             );
             if pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite() {
                 self.set_pos(pos);
-                self.last_sent_pos.store(pos);
+                self.last_sent_pos.store(self.pos.load());
             }
         }
         if let Some(velocity) = nbt.get_list("Motion")
@@ -6296,6 +7380,11 @@ impl Entity {
         );
         self.on_ground
             .store(nbt.get_bool("OnGround").unwrap_or(false), Relaxed);
+        self.fall_distance.store(
+            nbt.get_numeric_double("fall_distance")
+                .or_else(|| nbt.get_numeric_double("FallDistance"))
+                .unwrap_or(0.0),
+        );
         if self.entity_type != &EntityType::PLAYER {
             let air = nbt
                 .get_numeric_short("Air")
@@ -6366,7 +7455,7 @@ impl Entity {
         }
     }
 
-    fn join_team(&self, team_name: &str) {
+    pub(crate) fn join_team(&self, team_name: &str) {
         if self.entity_type == &EntityType::PLAYER {
             return;
         }
@@ -6382,28 +7471,18 @@ impl Entity {
             );
             return;
         }
-        if let Some(previous_team) = scoreboard
-            .get_entity_team(&scoreboard_name)
-            .map(|team| team.name.clone())
-        {
-            if previous_team == team_name {
-                return;
-            }
-            scoreboard.remove_player_from_team(&*world, &previous_team, &scoreboard_name);
-        }
         scoreboard.add_player_to_team(&*world, team_name, scoreboard_name);
     }
 }
 
-impl EntityBase for Entity {
-    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+impl Entity {
+    pub(crate) fn base_tick(&self, caller: &dyn EntityBase) {
         // Recomputed during movement/block-collision handling in the same tick.
         let was_in_powder_snow = self.is_in_powder_snow.load(Ordering::Relaxed);
         self.was_in_powder_snow
             .store(was_in_powder_snow, Ordering::Relaxed);
         self.is_in_powder_snow.store(false, Ordering::Relaxed);
 
-        self.update_last_pos();
         self.tick_portal(caller);
         self.update_fluid_state(caller);
         self.check_out_of_world(caller);
@@ -6428,7 +7507,12 @@ impl EntityBase for Entity {
         }
 
         // Check if visual fire should be sent
-        let should_render_fire = self.fire_ticks.load(Ordering::Relaxed) > 0 && !is_immune;
+        let should_render_fire = self.fire_ticks.load(Ordering::Relaxed) > 0
+            && !is_immune
+            && self
+                .behavior
+                .as_ref()
+                .is_none_or(|behavior| behavior.renders_fire());
         self.set_on_fire(should_render_fire);
 
         let riding_cooldown = self.riding_cooldown.load(Ordering::Relaxed);
@@ -6437,6 +7521,13 @@ impl EntityBase for Entity {
                 .store(riding_cooldown - 1, Ordering::Relaxed);
         }
         self.first_tick.store(false, Ordering::Relaxed);
+    }
+}
+
+impl EntityBase for Entity {
+    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+        self.update_last_pos();
+        self.base_tick(caller);
     }
 
     fn get_entity(&self) -> &Entity {
@@ -6518,9 +7609,91 @@ impl Flag {
     }
 }
 
+fn interact_with_shears(
+    target: &(impl EntityBase + ?Sized),
+    player: &Arc<Player>,
+    stack: &mut ItemStack,
+    hand: pumpkin_util::Hand,
+) -> Option<bool> {
+    if stack.item != &pumpkin_data::item::Item::SHEARS {
+        return None;
+    }
+    if let Some(sheared) = target
+        .get_entity()
+        .shear_off_all_leash_connections(target, Some(player))
+    {
+        if sheared {
+            let _ = player.damage_held_stack(stack, 1, hand);
+        }
+        return Some(sheared);
+    }
+    let mob = target.get_mob()?;
+    if mob.can_shear_equipment(player) && !player.get_entity().is_sneaking() {
+        mob.attempt_to_shear_equipment(player, stack, hand)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_leash_shearing_drops_one_lead_per_connection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
+        use std::sync::{Barrier, atomic::AtomicUsize};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let golem = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let holder: Arc<dyn EntityBase> = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let removals = AtomicUsize::new(0);
+        for _ in 0..16 {
+            golem.get_entity().attach_leash(&holder);
+            let barrier = Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        if golem.get_entity().drop_leash_from_shearing(None, None) {
+                            removals.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+        }
+        assert_eq!(removals.load(Ordering::Relaxed), 16);
+        let leads: usize = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<item::ItemEntity>())
+            .map(|item| {
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if stack.item == &pumpkin_data::item::Item::LEAD {
+                    usize::from(stack.item_count)
+                } else {
+                    0
+                }
+            })
+            .sum();
+        assert_eq!(leads, 16);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn equipment_break_status_maps_all_slots() {
@@ -6575,7 +7748,143 @@ mod tests {
             entity_type_to_bedrock_identifier(&EntityType::ZOMBIE_VILLAGER),
             "minecraft:zombie_villager_v2"
         );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_BOAT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::BAMBOO_RAFT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_CHEST_BOAT),
+            "minecraft:chest_boat"
+        );
         assert_eq!(entity_type_to_bedrock_identifier(&EntityType::COW), "cow");
+    }
+
+    #[tokio::test]
+    async fn drop_leash_drops_when_the_holder_is_gone() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let cow = Entity::new(world.clone(), pos, &EntityType::COW);
+        let knot: Arc<dyn EntityBase> = Arc::new(LeashKnotEntity::new(Entity::new(
+            world.clone(),
+            pos,
+            &EntityType::LEASH_KNOT,
+        )));
+        cow.attach_leash(&knot);
+        drop(knot);
+        assert!(cow.drop_leash());
+        assert!(!cow.has_leash_data());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn save_keeps_expired_leash_holder_until_the_leashee_ticks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            ai::test_support::world, mob::ghast::GhastEntity, passive::cow::CowEntity,
+        };
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let cow = CowEntity::new(Entity::new(world.clone(), pos, &EntityType::COW));
+        let holder: Arc<dyn EntityBase> = GhastEntity::new(Entity::new(
+            world.clone(),
+            pos.add_raw(4.0, 0.0, 0.0),
+            &EntityType::GHAST,
+        ));
+        let holder_uuid = holder.get_entity().entity_uuid;
+        assert!(world.spawn_entity(holder.clone()));
+        assert!(cow.get_entity().attach_leash(&holder));
+        let save = |cow: &CowEntity| {
+            let mut nbt = NbtCompound::new();
+            EntityBase::write_nbt(cow, &mut nbt);
+            nbt
+        };
+        let saved_holder = |nbt: &NbtCompound| nbt.get_compound("leash")?.get_uuid("UUID");
+        let leads = || {
+            world
+                .entities
+                .load()
+                .iter()
+                .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+                .map(|item| {
+                    let stack = item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if stack.item == &Item::LEAD {
+                        usize::from(stack.item_count)
+                    } else {
+                        0
+                    }
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(saved_holder(&save(&cow)), Some(holder_uuid));
+
+        world.remove_entity(holder.as_ref());
+        drop(holder);
+        assert!(world.get_entity_by_uuid(holder_uuid).is_none());
+        assert!(cow.get_entity().get_leash_holder().is_none());
+        let saved = save(&cow);
+        assert_eq!(saved_holder(&saved), Some(holder_uuid));
+        assert_eq!(leads(), 0);
+
+        cow.get_entity().tick_leash(cow.as_ref());
+        assert!(!save(&cow).has("leash"));
+        assert_eq!(leads(), 1);
+
+        let reloaded = CowEntity::new(Entity::new(world.clone(), pos, &EntityType::COW));
+        EntityBase::read_nbt_non_mut(reloaded.as_ref(), &saved);
+        let reloaded_entity = reloaded.get_entity();
+        reloaded_entity
+            .tick_count
+            .store(LEASH_RESTORE_TIMEOUT, Relaxed);
+        reloaded_entity.tick_leash(reloaded.as_ref());
+        assert_eq!(saved_holder(&save(&reloaded)), Some(holder_uuid));
+        assert_eq!(leads(), 1);
+
+        reloaded_entity.tick_count.fetch_add(1, Relaxed);
+        reloaded_entity.tick_leash(reloaded.as_ref());
+        assert!(!save(&reloaded).has("leash"));
+        assert_eq!(leads(), 2);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unleash_held_by_keeps_a_leash_moved_to_another_holder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let knot = |world: &Arc<crate::world::World>| -> Arc<dyn EntityBase> {
+            Arc::new(LeashKnotEntity::new(Entity::new(
+                world.clone(),
+                pos,
+                &EntityType::LEASH_KNOT,
+            )))
+        };
+        let old_knot = knot(&world);
+        let new_holder = knot(&world);
+        let cow = Entity::new(world.clone(), pos, &EntityType::COW);
+        cow.attach_leash(&old_knot);
+        cow.attach_leash(&new_holder);
+        assert!(!cow.unleash_held_by(Some(old_knot.get_entity().entity_id)));
+        assert_eq!(
+            cow.get_leash_holder()
+                .map(|holder| holder.get_entity().entity_id),
+            Some(new_holder.get_entity().entity_id)
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }
 
@@ -6595,6 +7904,145 @@ mod dimension_tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[tokio::test]
+    async fn horizontal_piston_push_preserves_player_driven_boat_support() -> TestResult {
+        use crate::entity::{MoverType, ai::test_support, r#type::from_type};
+        use pumpkin_util::math::position::BlockPos;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Driver")?;
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let boat = from_type(&EntityType::OAK_BOAT, pos, &world, uuid::Uuid::new_v4());
+        let entity = boat.get_entity();
+        entity.add_passenger_silently(boat.clone(), player);
+        let support = BlockPos::new(8, 63, 8);
+        entity.on_ground.store(true, Relaxed);
+        entity.supporting_block_pos.store(Some(support));
+
+        boat.move_by(
+            boat.as_ref(),
+            MoverType::Piston,
+            Vector3::new(0.5, 0.0, 0.0),
+        );
+        assert!(close(entity.pos.load().x, 9.0));
+        assert!(entity.on_ground.load(Relaxed));
+        assert_eq!(entity.supporting_block_pos.load(), Some(support));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn horizontal_shell_displacement_preserves_client_ground_state() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SHULKER,
+        ));
+        world.spawn_entity(shulker.clone());
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 65.0, 0.5),
+            &EntityType::PLAYER,
+        );
+        player
+            .on_ground
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        player.move_by_shulker(&player, Vector3::new(1.0, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player.set_pos(Vector3::new(0.5, 64.5, 1.2));
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        shulker
+            .get_living_entity()
+            .ok_or("missing living entity")?
+            .set_health(0.0);
+        player.set_pos(Vector3::new(0.5, 65.0, 0.5));
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player
+            .on_ground
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(!player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vertical_shell_displacement_lands_on_entities_without_a_supporting_block() -> TestResult
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SHULKER,
+        ));
+        world.spawn_entity(shulker);
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 65.25, 0.5),
+            &EntityType::PLAYER,
+        );
+        player.move_by_shulker(&player, Vector3::new(0.0, -0.5, 0.0));
+        assert_eq!(player.pos.load().y, 65.0);
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vertical_shell_displacement_updates_player_support() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &pumpkin_util::math::position::BlockPos::new(0, 63, 0),
+            pumpkin_data::Block::STONE.default_state.id,
+            crate::world::BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                | crate::world::BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PLAYER,
+        );
+        player
+            .on_ground
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player.move_by_shulker(&player, Vector3::new(0.0, 0.25, 0.0));
+        assert!(!player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        player.move_by_shulker(&player, Vector3::new(0.0, -0.5, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            player.supporting_block_pos.load(),
+            Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
+        );
+        player.move_by_shulker(&player, Vector3::new(1.0, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            player.supporting_block_pos.load(),
+            Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -6693,6 +8141,151 @@ mod velocity_sync_tests {
         assert!(player.velocity_changed_since_sent());
 
         world.level.shutdown().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cross_dimension_teleport_tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    use super::RemovalReason;
+    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::entity::r#type::from_type;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn teleport_moves_non_player_entity_across_worlds() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let end_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let dest = Vector3::new(100.5, 50.0, 0.5);
+
+        let vex_uuid = Uuid::new_v4();
+        let vex = from_type(&EntityType::VEX, start, &overworld, vex_uuid);
+        let holder = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(vex.clone()));
+        assert!(overworld.add_entity_silent(holder.clone()));
+        vex.get_mob()
+            .ok_or("vex is not a mob")?
+            .get_mob_entity()
+            .set_target(Some(holder.clone()));
+        assert!(vex.get_entity().leash_to(holder.clone()));
+
+        vex.teleport(dest, Some(90.0), Some(15.0), end_world.clone());
+
+        assert!(vex.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension));
+        assert!(overworld.get_entity_by_uuid(vex_uuid).is_none());
+        let new_vex = end_world
+            .get_entity_by_uuid(vex_uuid)
+            .ok_or("vex missing in destination world")?;
+        assert_ne!(new_vex.get_entity().entity_id, vex.get_entity().entity_id);
+        assert!(Arc::ptr_eq(&new_vex.get_entity().world.load(), &end_world));
+        assert_eq!(new_vex.get_entity().pos.load(), dest);
+        assert_eq!(new_vex.get_entity().last_pos.load(), dest);
+        assert_eq!(new_vex.get_entity().head_yaw.load(), 90.0);
+        assert!(!new_vex.get_entity().is_leashed());
+        assert!(
+            new_vex
+                .get_mob()
+                .ok_or("new vex is not a mob")?
+                .get_mob_entity()
+                .get_target()
+                .is_none()
+        );
+
+        let dragon_uuid = Uuid::new_v4();
+        let dragon = from_type(&EntityType::ENDER_DRAGON, dest, &end_world, dragon_uuid);
+        let wither = from_type(&EntityType::WITHER, dest, &end_world, Uuid::new_v4());
+        assert!(end_world.add_entity_silent(dragon.clone()));
+        assert!(!dragon.can_use_portal());
+        assert!(!wither.can_use_portal());
+        dragon.teleport(start, None, None, overworld.clone());
+        assert!(end_world.get_entity_by_uuid(dragon_uuid).is_some());
+        assert!(overworld.get_entity_by_uuid(dragon_uuid).is_none());
+
+        overworld.level.shutdown().await;
+        end_world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn teleport_moves_nested_passengers_and_dismounts_solo_rider() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let end_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let dest = Vector3::new(100.5, 50.0, 0.5);
+
+        let vehicle_uuid = Uuid::new_v4();
+        let passenger_uuid = Uuid::new_v4();
+        let nested_uuid = Uuid::new_v4();
+        let vehicle = from_type(&EntityType::SPIDER, start, &overworld, vehicle_uuid);
+        let passenger = from_type(&EntityType::SKELETON, start, &overworld, passenger_uuid);
+        let nested = from_type(&EntityType::VEX, start, &overworld, nested_uuid);
+        assert!(overworld.add_entity_silent(vehicle.clone()));
+        assert!(overworld.add_entity_silent(passenger.clone()));
+        assert!(overworld.add_entity_silent(nested.clone()));
+        vehicle
+            .get_entity()
+            .add_passenger_silently(vehicle.clone(), passenger.clone());
+        passenger
+            .get_entity()
+            .add_passenger_silently(passenger.clone(), nested.clone());
+
+        vehicle.teleport(dest, Some(45.0), None, end_world.clone());
+
+        for (old, uuid) in [
+            (&vehicle, vehicle_uuid),
+            (&passenger, passenger_uuid),
+            (&nested, nested_uuid),
+        ] {
+            assert!(
+                old.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension)
+            );
+            assert!(overworld.get_entity_by_uuid(uuid).is_none());
+            let transferred = end_world
+                .get_entity_by_uuid(uuid)
+                .ok_or("stack entity missing in destination world")?;
+            assert!(Arc::ptr_eq(
+                &transferred.get_entity().world.load(),
+                &end_world
+            ));
+            assert_eq!(transferred.get_entity().pos.load(), dest);
+        }
+        let new_passenger = end_world
+            .get_entity_by_uuid(passenger_uuid)
+            .ok_or("passenger missing")?;
+        let new_nested = end_world
+            .get_entity_by_uuid(nested_uuid)
+            .ok_or("nested missing")?;
+        assert!(new_passenger.get_entity().has_vehicle());
+        assert!(new_nested.get_entity().has_vehicle());
+
+        new_nested.teleport(start, None, None, overworld.clone());
+        assert!(
+            new_nested.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension)
+        );
+        assert!(end_world.get_entity_by_uuid(nested_uuid).is_none());
+        let returned_nested = overworld
+            .get_entity_by_uuid(nested_uuid)
+            .ok_or("nested missing back in overworld")?;
+        assert!(!returned_nested.get_entity().has_vehicle());
+        assert!(!new_passenger.get_entity().has_passengers());
+
+        overworld.level.shutdown().await;
+        end_world.level.shutdown().await;
         Ok(())
     }
 }

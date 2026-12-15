@@ -1,3 +1,4 @@
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::tag::{self, RegistryKey};
 use pumpkin_data::translation;
@@ -15,6 +16,7 @@ use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 pub static BIOME_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/biome");
 pub static STRUCTURE_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/structure");
 pub static POI_REGISTRY: Identifier = Identifier::vanilla_static("point_of_interest_type");
+pub static MOB_EFFECT_REGISTRY: Identifier = Identifier::vanilla_static("mob_effect");
 
 pub static ERROR_UNKNOWN_RESOURCE: CommandErrorType<2> = CommandErrorType::new(
     translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
@@ -64,6 +66,15 @@ impl ResourceOrTag {
         }
     }
 
+    /// The status effect this names.
+    #[must_use]
+    pub fn mob_effect(&self) -> Option<&'static StatusEffect> {
+        match self {
+            Self::Resource(id) => find_mob_effect(id),
+            Self::Tag(_) => None,
+        }
+    }
+
     fn from_string_reader(reader: &mut StringReader) -> Result<Self, CommandSyntaxError> {
         if reader.peek() == Some('#') {
             reader.skip();
@@ -74,25 +85,40 @@ impl ResourceOrTag {
     }
 }
 
+fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
+    if id.is_vanilla() {
+        StatusEffect::from_name(id.path())
+    } else {
+        None
+    }
+}
+
 /// Registry-aware suggestions shared by both argument types: the known entry
 /// ids plus, when tag data exists for the registry, its `#`-prefixed tags.
 fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> Suggestions {
-    let tag_names = |key: RegistryKey| tag::get_latest_map(key).keys().map(|tag| format!("#{tag}"));
+    let tags = |key: RegistryKey| tag::get_latest_map(key).keys().copied();
 
     if *registry == STRUCTURE_REGISTRY {
         let structures = StructureKeys::all_names()
             .iter()
             .map(|&name| name.to_string());
         builder
-            .filter_and_suggest_iter(structures.chain(tag_names(RegistryKey::WorldgenStructure)))
+            .filter_and_suggest_tags(tags(RegistryKey::WorldgenStructure))
+            .filter_and_suggest_iter(structures)
             .build()
     } else if *registry == BIOME_REGISTRY {
         let biomes = pumpkin_data::biome::Biome::ALL
             .iter()
             .map(|biome| format!("minecraft:{}", biome.registry_id));
         builder
-            .filter_and_suggest_iter(biomes.chain(tag_names(RegistryKey::WorldgenBiome)))
+            .filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
+            .filter_and_suggest_iter(biomes)
             .build()
+    } else if *registry == MOB_EFFECT_REGISTRY {
+        let effects = StatusEffect::ALL
+            .iter()
+            .map(|effect| effect.minecraft_name.to_string());
+        builder.filter_and_suggest_iter(effects).build()
     } else if *registry == POI_REGISTRY {
         // There is no generated POI type registry (yet), so offer the types
         // known from tag data plus the ones the server actually creates.
@@ -119,12 +145,8 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
             "minecraft:lightning_rod",
         ];
         builder
-            .filter_and_suggest_iter(
-                poi_types
-                    .iter()
-                    .map(|&s| s.to_string())
-                    .chain(tag_names(RegistryKey::PointOfInterestType)),
-            )
+            .filter_and_suggest_tags(tags(RegistryKey::PointOfInterestType))
+            .filter_and_suggest_iter(poi_types.iter().map(|&s| s.to_string()))
             .build()
     } else {
         builder.build()
@@ -181,10 +203,14 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
 
         match &value {
             ResourceOrTag::Resource(id) => {
-                if self.0 == BIOME_REGISTRY
-                    && !(id.is_vanilla()
-                        && pumpkin_data::biome::Biome::from_name(id.path()).is_some())
-                {
+                let known = if self.0 == BIOME_REGISTRY {
+                    id.is_vanilla() && pumpkin_data::biome::Biome::from_name(id.path()).is_some()
+                } else if self.0 == MOB_EFFECT_REGISTRY {
+                    find_mob_effect(id).is_some()
+                } else {
+                    true
+                };
+                if !known {
                     return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
                         TextComponent::text(id.to_string()),
                         TextComponent::text(self.0.to_string()),
@@ -192,6 +218,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
                 }
             }
             ResourceOrTag::Tag(id) => {
+                if self.0 == MOB_EFFECT_REGISTRY {
+                    return Err(ERROR_UNKNOWN_TAG.create_without_context(
+                        TextComponent::text(id.to_string()),
+                        TextComponent::text(self.0.to_string()),
+                    ));
+                }
+
                 let registry_key = if self.0 == BIOME_REGISTRY {
                     Some(RegistryKey::WorldgenBiome)
                 } else if self.0 == POI_REGISTRY {
@@ -230,5 +263,32 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
 
     fn examples(&self) -> Vec<String> {
         examples!("foo", "foo:bar", "#foo")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::suggestion::Suggestion;
+
+    fn suggest(input: &str) -> Vec<String> {
+        suggest_for_registry(&BIOME_REGISTRY, SuggestionsBuilder::new(input, 0))
+            .suggestions
+            .iter()
+            .map(Suggestion::text_as_string)
+            .collect()
+    }
+
+    /// Vanilla only offers tags once the input starts with `#`, and matches
+    /// the rest against the tag id without it.
+    #[test]
+    fn tags_need_hash_and_match_after_it() {
+        let tagged = suggest("#is_oc");
+        assert!(tagged.contains(&"#minecraft:is_ocean".to_string()));
+        assert!(tagged.iter().all(|text| text.starts_with('#')));
+
+        let plain = suggest("ocean");
+        assert!(plain.contains(&"minecraft:ocean".to_string()));
+        assert!(plain.iter().all(|text| !text.starts_with('#')));
     }
 }

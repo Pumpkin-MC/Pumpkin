@@ -25,6 +25,7 @@ use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -339,6 +340,10 @@ struct BeeLookControl(LookControl);
 impl Control for BeeLookControl {}
 
 impl LookControlTrait for BeeLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.0.is_looking_at_target()
+    }
+
     fn tick(&mut self, mob: &dyn Mob) {
         if !is_angry(mob) {
             self.0.tick(mob);
@@ -380,8 +385,8 @@ impl Mob for BeeEntity {
         Some(self)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        if self.get_entity().world.load().get_block_state(pos).is_air() {
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if level.get_block_state(pos).is_air() {
             10.0
         } else {
             0.0
@@ -552,8 +557,9 @@ impl Mob for BeeEntity {
         }
         crate::enchantment::EnchantmentHelper::on_post_attack(
             self,
-            target.get_entity(),
+            target,
             &living.held_item(self),
+            DamageType::STING,
         );
         if let Some(target) = target.get_living_entity() {
             target.set_stinger_count(target.get_stinger_count() + 1);
@@ -563,15 +569,18 @@ impl Mob for BeeEntity {
                 _ => 0,
             };
             if seconds > 0 {
-                target.add_effect(Effect {
-                    effect_type: &StatusEffect::POISON,
-                    duration: seconds * 20,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                target.add_effect_with_source(
+                    Effect {
+                        effect_type: &StatusEffect::POISON,
+                        duration: seconds * 20,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    Some(self),
+                );
             }
         }
         self.set_has_stung(true);

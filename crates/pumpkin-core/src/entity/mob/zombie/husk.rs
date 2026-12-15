@@ -89,7 +89,11 @@ impl Mob for HuskEntity {
         group_data
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         super::wants_to_pick_up(self, stack)
     }
 
@@ -117,15 +121,18 @@ impl Mob for HuskEntity {
             let world = self.get_entity().world.load_full();
             let difficulty =
                 RegionalDifficulty::at(&world, self.get_entity().pos.load()).effective_difficulty;
-            living.add_effect(Effect {
-                effect_type: &StatusEffect::HUNGER,
-                duration: HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            living.add_effect_with_source(
+                Effect {
+                    effect_type: &StatusEffect::HUNGER,
+                    duration: HUNGER_TICKS_PER_DIFFICULTY * difficulty as i32,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                Some(self),
+            );
         }
         true
     }
@@ -133,6 +140,8 @@ impl Mob for HuskEntity {
     fn post_tick(&self) {
         self.entity
             .tick_drowning(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
     }
 
     fn populate_default_equipment_slots(

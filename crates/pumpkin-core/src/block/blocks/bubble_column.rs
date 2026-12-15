@@ -288,16 +288,16 @@ impl BlockBehaviour for BubbleColumnBlock {
 #[cfg(test)]
 mod tests {
     use pumpkin_data::BlockStateId;
-    use pumpkin_data::fluid::{Falling, FlowingWaterLikeFluidProperties, FluidProperties, Level};
+    use pumpkin_data::fluid::{Falling, FlowingFluidProperties, Level};
 
     use super::*;
 
     fn flowing_water_state() -> BlockStateId {
-        FlowingWaterLikeFluidProperties {
+        FlowingFluidProperties {
             r#falling: Falling::False,
             r#level: Level::L1,
         }
-        .to_state_id(&Fluid::FLOWING_WATER)
+        .to_state_id(&Fluid::WATER)
     }
 
     #[test]

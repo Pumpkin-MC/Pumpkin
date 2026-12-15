@@ -72,12 +72,9 @@ impl MangrovePropaguleBlock {
             world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
         } else {
             use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
-            let mut event = StructureGrowEvent::new(*pos, TreeType::Mangrove, bone_meal);
-            if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
-                if event.cancelled {
-                    return;
-                }
+            let event = StructureGrowEvent::new(*pos, TreeType::Mangrove, bone_meal);
+            if world.fire_block_event(pos, block, event).is_none() {
+                return;
             }
             let mut random =
                 RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random::<u64>()));
@@ -119,7 +116,7 @@ impl BlockBehaviour for MangrovePropaguleBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

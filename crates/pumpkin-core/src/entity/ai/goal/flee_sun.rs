@@ -1,11 +1,13 @@
-use super::{Controls, Goal};
+use pumpkin_data::data_component_impl::EquipmentSlot;
+
+use super::{Controls, Goal, GoalReach};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
-use crate::entity::mob::sun_burn;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
+/// Vanilla `FleeSunGoal`: a burning mob with a bare head walks to a nearby shaded spot.
 pub struct FleeSunGoal {
     goal_control: Controls,
     speed_modifier: f64,
@@ -26,26 +28,27 @@ impl FleeSunGoal {
         }
     }
 
+    /// Vanilla `getHidePos`: a shaded spot the mob prefers to stand on.
     fn find_hide_pos(mob: &dyn Mob) -> Option<Vector3<f64>> {
         let mob_pos = mob.get_entity().block_pos.load();
         let world = mob.get_entity().world.load();
-        let mut rng = mob.get_random();
 
         for _ in 0..10 {
-            let offset_x = rng.random_range(-10..=10);
-            let offset_y = rng.random_range(-3..=3);
-            let offset_z = rng.random_range(-10..=10);
+            let (offset_x, offset_y, offset_z) = {
+                let mut rng = mob.get_random();
+                (
+                    rng.random_range(0..20) - 10,
+                    rng.random_range(0..6) - 3,
+                    rng.random_range(0..20) - 10,
+                )
+            };
             let check_pos = BlockPos::new(
                 mob_pos.0.x + offset_x,
                 mob_pos.0.y + offset_y,
                 mob_pos.0.z + offset_z,
             );
 
-            let block_at = world.get_block_state(&check_pos);
-            let block_above = world.get_block_state(&check_pos.up());
-            let block_below = world.get_block_state(&check_pos.down());
-
-            if !block_at.is_solid() && !block_above.is_solid() && block_below.is_solid() {
+            if !world.can_see_sky(&check_pos) && mob.get_walk_target_value(&check_pos) < 0.0 {
                 return Some(Vector3::new(
                     f64::from(check_pos.0.x) + 0.5,
                     f64::from(check_pos.0.y),
@@ -59,16 +62,22 @@ impl FleeSunGoal {
 }
 
 impl Goal for FleeSunGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: self.speed_modifier,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        if mob.get_mob_entity().get_target().is_some() {
-            return false;
-        }
-
-        if !mob.get_mob_entity().living_entity.entity.is_on_fire() {
-            return false;
-        }
-
-        if sun_burn::is_protected(mob) {
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        if mob.get_mob_entity().get_target().is_some()
+            || !world.is_bright_outside()
+            || !entity.is_on_fire()
+            || !world.can_see_sky(&entity.block_pos.load())
+            || !mob.get_mob_entity().is_slot_empty(&EquipmentSlot::HEAD)
+        {
             return false;
         }
 

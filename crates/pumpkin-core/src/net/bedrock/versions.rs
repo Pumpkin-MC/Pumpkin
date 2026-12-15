@@ -20,10 +20,24 @@ impl BedrockVersions {
     ///
     /// Any previous registration for this plugin name is replaced.
     pub fn register(&self, plugin_name: &str, protocols: impl IntoIterator<Item = u32>) {
+        self.register_if(plugin_name, protocols, || true);
+    }
+
+    /// `register`, skipped once `open` returns false.
+    pub(crate) fn register_if(
+        &self,
+        plugin_name: &str,
+        protocols: impl IntoIterator<Item = u32>,
+        open: impl FnOnce() -> bool,
+    ) {
         let mut guard = self
             .protocols
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        // Checked under the lock, so an unload sweep can't miss the insert
+        if !open() {
+            return;
+        }
         let set = guard.entry(plugin_name.to_string()).or_default();
         set.clear();
         for protocol in protocols {
@@ -85,7 +99,7 @@ mod tests {
     fn admits_current_bedrock_protocol() {
         let registry = BedrockVersions::new();
         assert!(registry.admits_protocol(CURRENT_BEDROCK_MC_PROTOCOL));
-        assert!(registry.admits(BedrockMinecraftVersion::V_1_26_60));
+        assert!(registry.admits(BedrockMinecraftVersion::V_1_26_70));
     }
 
     #[test]

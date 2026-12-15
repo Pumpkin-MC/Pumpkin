@@ -181,7 +181,7 @@ impl BlockBehaviour for CampfireBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let props = CampfireLikeProperties::from_state_id(args.state.id);
-        if !args.projectile.get_entity().is_on_fire()
+        if !args.projectile.is_on_fire()
             || !may_interact(args.projectile, args.world, args.position)
             || props.lit
             || props.waterlogged
@@ -218,7 +218,7 @@ impl BlockBehaviour for CampfireBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

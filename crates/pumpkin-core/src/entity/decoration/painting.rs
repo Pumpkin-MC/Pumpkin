@@ -78,10 +78,15 @@ impl PaintingEntity {
         self.sync_variant();
     }
 
+    /// Painting variant is a Holder with an inline form: 0 = inline data, registry id is sent +1.
+    fn variant_holder_id(&self) -> VarInt {
+        VarInt(self.variant_id.load(Ordering::Relaxed) as i32 + 1)
+    }
+
     pub fn sync_variant(&self) {
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::painting::DATA_PAINTING_VARIANT_ID,
-            VarInt(self.variant_id.load(Ordering::Relaxed) as i32),
+            self.variant_holder_id(),
         );
     }
 
@@ -211,6 +216,14 @@ impl PaintingEntity {
 }
 
 impl EntityBase for PaintingEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        super::attachment_ignores_explosion(explosion, world)
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         let index = self.entity.data.load(Ordering::Relaxed) as u8;
         let direction = BlockDirection::from_index(index).unwrap_or(BlockDirection::South);
@@ -259,7 +272,7 @@ impl EntityBase for PaintingEntity {
         let mut metadata = Vec::new();
         Metadata::new(
             pumpkin_data::tracked_data::painting::DATA_PAINTING_VARIANT_ID,
-            VarInt(self.variant_id.load(Ordering::Relaxed) as i32),
+            self.variant_holder_id(),
         )
         .write(&mut metadata, &version)
         .ok()?;

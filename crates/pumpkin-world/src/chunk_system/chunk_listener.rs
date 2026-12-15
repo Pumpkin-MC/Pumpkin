@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 #[expect(clippy::type_complexity)]
 pub struct ChunkListener {
-    single: Mutex<Vec<(ChunkPos, oneshot::Sender<SyncChunk>)>>,
+    single: Mutex<Vec<(ChunkPos, oneshot::Sender<Result<SyncChunk, String>>)>>,
     global: Mutex<Vec<Sender<(ChunkPos, Weak<crate::chunk::ChunkData>)>>>,
 }
 
@@ -26,13 +26,34 @@ impl ChunkListener {
         }
     }
 
-    pub fn add_single_chunk_listener(&self, pos: ChunkPos) -> oneshot::Receiver<SyncChunk> {
+    pub fn add_single_chunk_listener(
+        &self,
+        pos: ChunkPos,
+    ) -> oneshot::Receiver<Result<SyncChunk, String>> {
         let (tx, rx) = oneshot::channel();
         self.single
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((pos, tx));
         rx
+    }
+
+    pub fn fail_single_chunk_listeners(&self, pos: ChunkPos, error: &str) {
+        let mut single = self
+            .single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut i = 0;
+        let mut len = single.len();
+        while i < len {
+            if single[i].0 == pos {
+                let (_, send) = single.remove(i);
+                let _ = send.send(Err(error.to_owned()));
+                len -= 1;
+                continue;
+            }
+            i += 1;
+        }
     }
 
     pub fn add_global_chunk_listener(&self) -> Receiver<(ChunkPos, Weak<crate::chunk::ChunkData>)> {
@@ -55,7 +76,7 @@ impl ChunkListener {
             while i < len {
                 if single[i].0 == pos {
                     let (_, send) = single.remove(i);
-                    let _ = send.send(chunk.clone());
+                    let _ = send.send(Ok(chunk.clone()));
                     // log::debug!("single listener {i} send {pos:?}");
                     len -= 1;
                     continue;
