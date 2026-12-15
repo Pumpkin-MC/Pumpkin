@@ -319,8 +319,11 @@ impl LocalMobCapCalculator {
         world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
+        self.can_spawn_near(category, &self.get_players_near(world, chunk_pos))
+    }
+
+    fn can_spawn_near(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        for &player in players {
             if let Some(count) = self.player_mob_counts.get(&player) {
                 if count.can_spawn(category) {
                     return true;
@@ -629,8 +632,15 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    if spawn_list.is_empty() {
+        return;
+    }
+    // The nearby players stay the same for this chunk. A successful spawn
+    // can change their mob counts, so check the cap on each attempt.
+    let caps = &spawn_state.local_mob_cap_calculator;
+    let players = caps.get_players_near(world, chunk_pos);
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
+        if caps.can_spawn_near(category, &players) {
             let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
             if random_pos.0.y > world.min_y {
                 spawn_category_for_position(
@@ -1235,12 +1245,11 @@ fn check_pack_spawn_position(
     {
         return false;
     }
+    // Reject unsuitable blocks before looking up the pack's biome and structure rules.
     if !entity_type.summonable
+        || !is_spawn_position_ok(world, block_pos, entity_type)
         || previous.is_some_and(|spawner| !can_spawn_mob_at(world, category, spawner, block_pos))
     {
-        return false;
-    }
-    if !is_spawn_position_ok(world, block_pos, entity_type) {
         return false;
     }
     if !check_spawn_rules(
@@ -1475,6 +1484,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn local_mob_caps_follow_changes_to_the_same_group_of_players() {
+        let caps = LocalMobCapCalculator::default();
+        let players = [7, 9];
+        let category = &MobCategory::MONSTER;
+        assert!(!caps.can_spawn_near(category, &[]));
+        for player in players {
+            assert!(caps.can_spawn_near(category, &players));
+            let count = caps.player_mob_counts.entry(player).or_default();
+            for _ in 0..category.max {
+                count.add(category);
+            }
+        }
+        assert!(!caps.can_spawn_near(category, &players));
+        caps.player_mob_counts
+            .get(&players[0])
+            .unwrap()
+            .remove(category);
+        assert!(caps.can_spawn_near(category, &players));
     }
 
     #[test]
