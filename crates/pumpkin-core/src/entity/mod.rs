@@ -6445,7 +6445,11 @@ impl Entity {
     }
 
     pub fn spawn_at_location(&self, stack: ItemStack) {
-        self.spawn_at_location_with_offset(stack, Vector3::default());
+        self.try_spawn_at_location(stack);
+    }
+
+    pub(crate) fn try_spawn_at_location(&self, stack: ItemStack) -> bool {
+        self.spawn_at_location_with_lifetime(stack, Vector3::default(), false)
     }
 
     pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
@@ -6457,21 +6461,21 @@ impl Entity {
         stack: ItemStack,
         offset: Vector3<f64>,
         extended: bool,
-    ) {
+    ) -> bool {
         if stack.is_empty() || stack.is_broken() {
-            return;
+            return false;
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         let item_entity = ItemEntity::new(entity, stack);
         if extended {
             item_entity.set_extended_lifetime();
         }
-        world.spawn_entity(Arc::new(item_entity));
+        world.spawn_entity(Arc::new(item_entity))
     }
 
     pub fn has_passengers(&self) -> bool {
