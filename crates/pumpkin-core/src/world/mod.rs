@@ -677,21 +677,22 @@ impl World {
                     .to_vec(),
             )
         };
-        let before = (pending.len(), ticked.len());
-        pending.retain(|&packed| {
+        let previous_ticks = ticked.len();
+        let mut completed = 0;
+        for &packed in &pending {
             let pos = BlockPos::from_i64(packed);
-            if pos.chunk_position() != ChunkPos::new(chunk.x, chunk.z)
-                || !self.is_in_build_limit(pos)
+            if pos.chunk_position() == ChunkPos::new(chunk.x, chunk.z)
+                && self.is_in_build_limit(pos)
+                && !self.finish_wet_vein(chunk, pos, &mut ticked, &tick_water)
             {
-                return false;
+                // Later fluid ticks can change the faces this entry still needs to check.
+                break;
             }
-            let done = self.finish_wet_vein(chunk, pos, &mut ticked, &tick_water);
-            if done {
-                ticked.retain(|&[mark, _]| mark != packed);
-            }
-            !done
-        });
-        if before != (pending.len(), ticked.len()) {
+            ticked.retain(|&[mark, _]| mark != packed);
+            completed += 1;
+        }
+        if completed != 0 || previous_ticks != ticked.len() {
+            pending.drain(..completed);
             let mut data = data();
             for (key, positions) in [
                 (VeinRules::PENDING_VEINS, pending),
@@ -10944,6 +10945,45 @@ mod tests {
             .downcast_ref::<CreakingHeartBlockEntity>()
             .ok_or("wrong original type")?;
         assert!(!original.destroy_protector(&world, None, None, None));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_veins_keep_order_across_a_missing_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let edge = BlockPos::new(5, 64, 8);
+        let inner = BlockPos::new(7, 64, 8);
+        let order = [edge, inner, edge];
+        for pos in [edge, inner] {
+            chunk.set_block_absolute_y(pos.0.x as usize, 64, 8, Block::WATER.default_state.id);
+        }
+        chunk.custom_data.lock().unwrap().put(
+            VeinRules::PENDING_VEINS,
+            NbtTag::LongArray(order.map(|pos| pos.as_long()).to_vec()),
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(edge.chunk_position(), chunk.clone());
+        let visited = std::cell::RefCell::new(Vec::new());
+        world.finish_chunk_veins(&chunk, |pos| visited.borrow_mut().push(pos));
+        assert!(visited.borrow().is_empty());
+
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(-1, 0), ChunkData::empty_sync(-1, 0));
+        world.finish_chunk_veins(&chunk, |pos| visited.borrow_mut().push(pos));
+        assert_eq!(visited.into_inner(), order);
         world.level.shutdown().await;
         Ok(())
     }

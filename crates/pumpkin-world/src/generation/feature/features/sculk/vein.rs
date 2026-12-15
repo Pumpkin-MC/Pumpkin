@@ -65,9 +65,8 @@ impl VeinRules {
     pub(super) fn mark_for_postprocessing(chunk: &mut ProtoChunk, pos: BlockPos) {
         match chunk.custom_data.child_tags.get_mut(Self::PENDING_VEINS) {
             Some(NbtTag::LongArray(positions)) => {
-                if positions.last() != Some(&pos.as_long()) {
-                    positions.push(pos.as_long());
-                }
+                // MultifaceSpreader marks each placed face. A later visit can see new outlets.
+                positions.push(pos.as_long());
             }
             _ => chunk
                 .custom_data
@@ -96,10 +95,9 @@ impl VeinRules {
         };
         // Preserve placement order within each section for adjacent wet veins.
         positions.sort_by_key(|&packed| BlockPos::from_i64(packed).0.y >> 4);
-        let mut seen = rustc_hash::FxHashSet::default();
         for packed in positions {
             let pos = BlockPos::from_i64(packed);
-            if !cache.get_center_chunk().contains_feature_position(pos) || !seen.insert(packed) {
+            if !cache.get_center_chunk().contains_feature_position(pos) {
                 continue;
             }
             let Some(state) = cache.sculk_get(pos) else {

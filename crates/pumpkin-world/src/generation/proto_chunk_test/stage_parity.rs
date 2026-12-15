@@ -1071,12 +1071,14 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
                 Some(Block::STONE.default_state.id)
             );
             let mut expected = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            // Vanilla marks each successful face placement, even at the same position.
+            let faces = if support_removed_first { 1 } else { 2 };
             assert_eq!(
                 cache.chunks[4]
                     .get_proto_chunk_mut()
                     .custom_data
                     .get_long_array(VeinRules::PENDING_VEINS),
-                Some([wet.as_long()].as_slice())
+                Some(&[wet.as_long(); 2][..faces])
             );
             expected.north = !support_removed_first;
             expected.down = true;
