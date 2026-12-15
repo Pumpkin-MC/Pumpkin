@@ -13,7 +13,10 @@ use crate::{
 };
 use bytes::BufMut;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::PotionDurationScaleImpl;
+use pumpkin_data::data_component_impl::{
+    PotionContentsImpl, PotionDurationScaleImpl, StatusEffectInstance,
+};
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -22,6 +25,7 @@ use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent, Metadata};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::borrow::Cow;
 
 /// Represents the pickup rules for arrows
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,6 +344,32 @@ impl ArrowEntity {
         self.base_damage.store(damage.to_bits(), Ordering::Relaxed);
     }
 
+    /// Vanilla `Arrow.addEffect`: adds a custom effect to the arrow's potion contents.
+    pub fn add_effect(&self, effect: &'static StatusEffect, duration: i32) {
+        let mut item_stack = self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut contents = item_stack
+            .get_data_component::<PotionContentsImpl>()
+            .cloned()
+            .unwrap_or(PotionContentsImpl {
+                potion_id: None,
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+        contents.custom_effects.push(StatusEffectInstance {
+            effect_id: Cow::Borrowed(effect.minecraft_name),
+            amplifier: 0,
+            duration,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        });
+        item_stack.set_data_component(contents);
+    }
+
     pub fn set_flame(&self, flame: bool) {
         if flame {
             self.entity.set_on_fire_for(Self::FLAME_SECONDS);
@@ -647,13 +677,17 @@ impl ArrowEntity {
             damage = damage.saturating_add(bonus);
         }
 
+        let owner = self.owner.get(&world);
+        if let Some(living_owner) = owner.as_deref().and_then(EntityBase::get_living_entity) {
+            living_owner.set_last_hurt_mob(target.as_ref());
+        }
+
         let target_entity = target.get_entity();
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
             target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
         }
 
-        let owner = self.owner.get(&world);
         let hurt = target.damage_with_context(
             target.as_ref(),
             damage as f32,
@@ -669,7 +703,14 @@ impl ArrowEntity {
                 if pierce == 0 {
                     living.set_arrow_count(living.get_arrow_count() + 1);
                 }
-                self.do_knockback(living);
+                self.do_knockback(target.as_ref(), living);
+                crate::enchantment::EnchantmentHelper::on_post_attack_with_item_source(
+                    target.as_ref(),
+                    self.get_weapon_item().as_ref(),
+                    Some(owner.as_deref().unwrap_or(self)),
+                    Some(self),
+                    DamageType::ARROW,
+                );
                 self.do_post_hurt_effects(living);
                 if let Some(hit_player) = target.get_player()
                     && let Some(shooter) = self.owner.get_player(&world)
@@ -739,7 +780,7 @@ impl ArrowEntity {
     }
 
     /// Punch pushes the target along the arrow's flight, less for knockback resistant mobs.
-    fn do_knockback(&self, living: &LivingEntity) {
+    fn do_knockback(&self, target: &dyn EntityBase, living: &LivingEntity) {
         let punch = self.punch_level.load(Ordering::Relaxed);
         if punch == 0 {
             return;
@@ -751,12 +792,10 @@ impl ArrowEntity {
         let velocity = self.entity.velocity.load();
         let push = Vector3::new(velocity.x, 0.0, velocity.z).normalize()
             * (f64::from(punch) * 0.6 * resistance);
-        if push.length_squared() > 0.0 {
-            let target = &living.entity;
-            target
-                .velocity
-                .store(target.velocity.load() + Vector3::new(push.x, 0.1, push.z));
-            target.velocity_dirty.store(true, Ordering::Relaxed);
+        if push.length_squared() > 0.0
+            && target.apply_push_impulse(Vector3::new(push.x, 0.1, push.z))
+        {
+            living.entity.velocity_dirty.store(true, Ordering::Relaxed);
         }
     }
 }

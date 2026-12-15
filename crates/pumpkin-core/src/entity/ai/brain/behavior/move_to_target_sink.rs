@@ -130,6 +130,41 @@ impl MoveToTargetSink {
         self.path = Self::create_path(tick.mob, partial_step);
         self.path.is_some()
     }
+
+    /// Updates navigation and reports whether it restarted toward a moving target.
+    pub(crate) fn tick_path(&mut self, tick: &mut BrainTick<'_>) -> bool {
+        let new_path = tick
+            .mob
+            .get_mob_entity()
+            .steered()
+            .navigator()
+            .get_path()
+            .cloned();
+        let unchanged = match (&self.path, &new_path) {
+            (Some(previous), Some(current)) => previous.same_snapshot(current),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            self.path.clone_from(&new_path);
+            tick.state.set_optional(types::PATH, new_path);
+        }
+        let (Some(_), Some(last_target_pos)) = (&self.path, self.last_target_pos) else {
+            return false;
+        };
+        let Some(walk) = WalkTargetView::read(tick) else {
+            return false;
+        };
+        let target_pos = walk.target.current_block_position();
+        if target_pos.squared_distance(&last_target_pos) <= RETARGET_DISTANCE_SQR
+            || !self.try_compute_path(tick, &walk)
+        {
+            return false;
+        }
+        self.last_target_pos = Some(target_pos);
+        self.start(tick);
+        true
+    }
 }
 
 impl Behavior for MoveToTargetSink {
@@ -201,35 +236,7 @@ impl Behavior for MoveToTargetSink {
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
-        let new_path = tick
-            .mob
-            .get_mob_entity()
-            .steered()
-            .navigator()
-            .get_path()
-            .cloned();
-        let unchanged = match (&self.path, &new_path) {
-            (Some(previous), Some(current)) => previous.same_snapshot(current),
-            (None, None) => true,
-            _ => false,
-        };
-        if !unchanged {
-            self.path.clone_from(&new_path);
-            tick.state.set_optional(types::PATH, new_path);
-        }
-        let (Some(_), Some(last_target_pos)) = (&self.path, self.last_target_pos) else {
-            return;
-        };
-        let Some(walk) = WalkTargetView::read(tick) else {
-            return;
-        };
-        let target_pos = walk.target.current_block_position();
-        if target_pos.squared_distance(&last_target_pos) > RETARGET_DISTANCE_SQR
-            && self.try_compute_path(tick, &walk)
-        {
-            self.last_target_pos = Some(target_pos);
-            self.start(tick);
-        }
+        self.tick_path(tick);
     }
 
     fn debug_name(&self) -> &'static str {
@@ -346,6 +353,77 @@ mod tests {
         world.level.shutdown().await;
 
         assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&7));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mount_uses_vanilla_close_enough_walk_target_and_marks_unreachable() -> TestResult {
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        use crate::entity::EntityBase;
+        use crate::entity::ai::brain::behavior::mount;
+        use crate::entity::mob::piglin::PiglinEntity;
+        use crate::entity::passive::cow::CowEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let mob = PiglinEntity::new(crate::entity::Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIGLIN,
+        ));
+        mob.mob_entity
+            .living_entity
+            .set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        *mob.mob_entity
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Navigator::flying();
+        let vehicle: Arc<dyn EntityBase> = CowEntity::new(crate::entity::Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        assert!(world.spawn_entity(mob.clone()));
+        assert!(world.spawn_entity(vehicle.clone()));
+
+        let mut brain = Brain::default();
+        brain.register_memory(types::LOOK_TARGET.id());
+        brain.register_memory(types::RIDE_TARGET.id());
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![
+                Box::new(mount::create(0.8)),
+                Box::new(Timed::new(MoveToTargetSink::default())),
+            ],
+        ));
+        brain.set(types::RIDE_TARGET, Arc::clone(&vehicle));
+
+        brain.tick(&world, mob.as_ref(), 1);
+        assert_eq!(
+            brain
+                .get(types::WALK_TARGET)
+                .map(WalkTarget::close_enough_dist),
+            Some(1)
+        );
+        assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&1));
+
+        mob.mob_entity
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(8.0, 64.0, 0.5));
+        brain.erase(types::WALK_TARGET.id());
+        brain.tick(&world, mob.as_ref(), 2);
+        world.level.shutdown().await;
+
+        assert!(mob.mob_entity.living_entity.entity.has_vehicle());
         Ok(())
     }
 }

@@ -73,7 +73,15 @@ impl PendingConnection {
             };
 
             if server.advanced_config.networking.java.compression.enabled {
-                self.enable_compression(server).await;
+                self.requested_compression = Some(
+                    server
+                        .advanced_config
+                        .networking
+                        .java
+                        .compression
+                        .info
+                        .clone(),
+                );
             }
 
             self.gameprofile = Some(profile.clone());
@@ -85,14 +93,33 @@ impl PendingConnection {
                 && (online_mode
                     || self.version.load() >= pumpkin_util::version::JavaMinecraftVersion::V_1_20_5)
             {
-                let verify_token: [u8; 4] = rand::random();
-                self.verify_token = Some(verify_token);
-                self.send_packet_now(&server.encryption_request(&verify_token, online_mode).await)
-                    .await;
+                self.send_encryption_request(server, online_mode).await;
                 None
             } else {
                 self.finish_login(server, &profile).await
             }
+        }
+    }
+
+    async fn send_encryption_request(&mut self, server: &Server, online_mode: bool) {
+        let version = self.version.load();
+        if version >= pumpkin_util::version::JavaMinecraftVersion::V_26_4 {
+            let exchange =
+                SessionKeyExchange::new_server_side(version.protocol_version(), online_mode);
+            self.send_packet_now(&CEncryptionRequest::new(
+                exchange.common_info.salt,
+                SERVER_NAME,
+                exchange.public_key(),
+                &[],
+                online_mode,
+            ))
+            .await;
+            self.session_key_exchange = Some(exchange);
+        } else {
+            let verify_token: [u8; 4] = rand::random();
+            self.verify_token = Some(verify_token);
+            self.send_packet_now(&server.encryption_request(&verify_token, online_mode).await)
+                .await;
         }
     }
 }

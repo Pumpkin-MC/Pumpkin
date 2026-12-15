@@ -10,6 +10,7 @@ use pumpkin_inventory::crafting::crafting_inventory::CraftingInventory;
 use pumpkin_inventory::crafting::crafting_screen_handler::match_crafting_recipe;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{EntityBase, mob::Mob, player::Player, r#type::from_type};
 use crate::world::World;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -36,14 +37,14 @@ pub trait Animal: Mob {
         true
     }
 
-    /// Runs instead of spawning a baby when [`Self::spawns_offspring`] is `false`.
-    /// `brain` is set when the animal's own brain behavior bred it.
-    /// Whether [`on_bred_without_offspring`] mutates `BrainState` and must run inside the Brain
+    /// Whether [`Self::on_bred_without_offspring`] mutates `BrainState` and must run inside the Brain
     /// lock rather than in the deferred effect phase.
     fn bred_without_offspring_updates_brain(&self) -> bool {
         false
     }
 
+    /// Runs instead of spawning a baby when [`Self::spawns_offspring`] is `false`.
+    /// When called as a guarded Brain update, `brain` is the initiating animal's state.
     fn on_bred_without_offspring(&self, _brain: Option<&mut crate::entity::ai::brain::BrainState>) {
     }
 
@@ -78,12 +79,15 @@ pub trait Animal: Mob {
     }
 
     /// Animals prefer grass, then bright spots.
-    fn animal_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
-        let world = self.get_mob_entity().living_entity.entity.world.load();
-        if world.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
+    fn animal_walk_target_value(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        if level.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
             return 10.0;
         }
-        world.get_pathfinding_cost_from_light_levels(pos)
+        level.get_pathfinding_cost_from_light_levels(pos)
     }
 
     fn play_eating_sound(&self) {}

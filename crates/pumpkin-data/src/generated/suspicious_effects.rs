@@ -7,59 +7,51 @@ pub struct SuspiciousEffect {
 #[must_use]
 pub const fn get_suspicious_effects(item_id: u16) -> Option<&'static [SuspiciousEffect]> {
     match item_id {
-        304 => Some(&[SuspiciousEffect {
+        316 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::FIRE_RESISTANCE,
             duration: 60i32,
         }]),
-        305 => Some(&[SuspiciousEffect {
+        317 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::BLINDNESS,
             duration: 220i32,
         }]),
-        303 => Some(&[SuspiciousEffect {
+        315 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::SATURATION,
             duration: 7i32,
         }]),
-        301 => Some(&[SuspiciousEffect {
+        313 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::NAUSEA,
             duration: 140i32,
         }]),
-        311 => Some(&[SuspiciousEffect {
+        323 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::JUMP_BOOST,
             duration: 100i32,
         }]),
-        298 => Some(&[SuspiciousEffect {
+        310 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::SATURATION,
             duration: 7i32,
         }]),
-        299 => Some(&[SuspiciousEffect {
+        311 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::SATURATION,
             duration: 7i32,
         }]),
-        312 => Some(&[SuspiciousEffect {
+        324 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::POISON,
             duration: 220i32,
         }]),
-        300 => Some(&[SuspiciousEffect {
+        312 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::BLINDNESS,
             duration: 220i32,
         }]),
-        307 => Some(&[SuspiciousEffect {
+        319 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::WEAKNESS,
             duration: 140i32,
         }]),
-        310 => Some(&[SuspiciousEffect {
+        322 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::REGENERATION,
             duration: 140i32,
         }]),
-        309 => Some(&[SuspiciousEffect {
-            effect: &StatusEffect::WEAKNESS,
-            duration: 140i32,
-        }]),
-        302 => Some(&[SuspiciousEffect {
-            effect: &StatusEffect::NIGHT_VISION,
-            duration: 100i32,
-        }]),
-        306 => Some(&[SuspiciousEffect {
+        321 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::WEAKNESS,
             duration: 140i32,
         }]),
@@ -67,11 +59,19 @@ pub const fn get_suspicious_effects(item_id: u16) -> Option<&'static [Suspicious
             effect: &StatusEffect::NIGHT_VISION,
             duration: 100i32,
         }]),
-        308 => Some(&[SuspiciousEffect {
+        318 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::WEAKNESS,
             duration: 140i32,
         }]),
-        313 => Some(&[SuspiciousEffect {
+        326 => Some(&[SuspiciousEffect {
+            effect: &StatusEffect::NIGHT_VISION,
+            duration: 100i32,
+        }]),
+        320 => Some(&[SuspiciousEffect {
+            effect: &StatusEffect::WEAKNESS,
+            duration: 140i32,
+        }]),
+        325 => Some(&[SuspiciousEffect {
             effect: &StatusEffect::WITHER,
             duration: 140i32,
         }]),

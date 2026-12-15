@@ -4,19 +4,12 @@ use pumpkin_util::math::{square_f64, vector3::Vector3};
 
 use super::biome_coords;
 
-// This blends biome boundaries, returning which biome to populate the surface on based on the seed
-pub fn get_biome_blend(
-    bottom_y: i8,
-    height: u16,
-    seed: i64,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Vector3<i32> {
+// Vanilla `BiomeManager.getBiome`: selects the closest Voronoi-jittered quart cell.
+pub fn get_biome_blend_unclamped(seed: i64, x: i32, y: i32, z: i32) -> Vector3<i32> {
     // This is the "left" side of the biome boundary
-    let offset_x = x - 2;
-    let offset_y = y - 2;
-    let offset_z = z - 2;
+    let offset_x = x.wrapping_sub(2);
+    let offset_y = y.wrapping_sub(2);
+    let offset_z = z.wrapping_sub(2);
     let biome_x = biome_coords::from_block(offset_x);
     let biome_y = biome_coords::from_block(offset_y);
     let biome_z = biome_coords::from_block(offset_z);
@@ -77,13 +70,27 @@ pub fn get_biome_blend(
         biome_z + 1
     };
 
+    Vector3::new(biome_x, biome_y, biome_z)
+}
+
+// This blends biome boundaries, returning which biome to populate the surface on based on the seed
+pub fn get_biome_blend(
+    bottom_y: i8,
+    height: u16,
+    seed: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Vector3<i32> {
+    let mut biome_pos = get_biome_blend_unclamped(seed, x, y, z);
+
     // Java's `getBiomeForNoiseGen`
     let bottom_y = bottom_y as i32;
     let biome_bottom = biome_coords::from_block(bottom_y);
     let biome_top = biome_bottom + biome_coords::from_block(height as i32) - 1;
-    let biome_y = biome_y.clamp(biome_bottom, biome_top);
+    biome_pos.y = biome_pos.y.clamp(biome_bottom, biome_top);
 
-    Vector3::new(biome_x, biome_y, biome_z)
+    biome_pos
 }
 
 type CellOffsets = [[f64; 3]; 8];
@@ -130,7 +137,7 @@ fn cell_offsets(seed: i64, x: i32, y: i32, z: i32) -> CellOffsets {
 }
 
 // A random offset (+/- 0.0-0.8ish) for one corner of a biome cell
-const fn corner_offset(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
+pub const fn corner_offset(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
     let mix = salt_mix(seed, x as i64);
     let mix = salt_mix(mix, y as i64);
     let mix = salt_mix(mix, z as i64);

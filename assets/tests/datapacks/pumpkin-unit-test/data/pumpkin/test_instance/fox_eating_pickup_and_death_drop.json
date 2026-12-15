@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:fox_eating_pickup_and_death_drop",
+  "max_ticks": 60,
+  "setup_ticks": 0
+}

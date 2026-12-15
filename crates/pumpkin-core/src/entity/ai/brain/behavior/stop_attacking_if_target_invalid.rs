@@ -79,9 +79,14 @@ fn create_with(
                             {
                                 return;
                             }
-                            if approved.is_none() {
+                            if let Some(next) = &approved {
+                                if !Arc::ptr_eq(next, &target) {
+                                    tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+                                }
+                            } else {
                                 on_target_erased(tick, &target);
                             }
+                            tick.state.attack_target_is_plugin_override = approved.is_some();
                             tick.state.set_optional(types::ATTACK_TARGET, approved);
                         },
                     );

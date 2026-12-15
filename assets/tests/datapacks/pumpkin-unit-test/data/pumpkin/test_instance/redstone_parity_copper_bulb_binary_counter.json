@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_copper_bulb_binary_counter",
+  "max_ticks": 70,
+  "setup_ticks": 0
+}

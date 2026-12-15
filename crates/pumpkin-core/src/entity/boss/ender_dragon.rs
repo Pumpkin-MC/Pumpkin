@@ -238,7 +238,8 @@ pub struct EnderDragonEntity {
 }
 
 impl EnderDragonEntity {
-    pub fn new(entity: Entity) -> Arc<Self> {
+    pub fn new(mut entity: Entity) -> Arc<Self> {
+        entity.behavior = Some(Arc::new(super::BossBehavior));
         entity.no_physics.store(true, Ordering::Relaxed);
         let base_id = entity.entity_id;
         let dragon_uuid = entity.entity_uuid;
@@ -464,7 +465,7 @@ impl EnderDragonEntity {
 
         let entity = &self.mob_entity.living_entity.entity;
         let mut vel = entity.velocity.load();
-        vel.y += ydd * 0.01;
+        vel.y += ydd * 0.1;
         entity.velocity.store(vel);
 
         let yaw = entity.yaw.load();
@@ -865,6 +866,14 @@ impl EnderDragonEntity {
 }
 
 impl Mob for EnderDragonEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
+        false
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }

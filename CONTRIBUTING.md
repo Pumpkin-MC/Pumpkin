@@ -4,7 +4,7 @@ We appreciate your interest in contributing to Pumpkin! This document outlines t
 
 ## Getting Started
 
-The easiest way to get started is by asking for help in [our Discord server](https://discord.gg/wT8XjrjKkf).
+The easiest way to get started is by asking for help in [our Matrix space](https://matrix.to/#/#pumpkin:pumpkinmc.org) (or alternatively [our Discord server](https://discord.gg/wT8XjrjKkf)).
 
 ### How to Contribute
 
@@ -37,7 +37,7 @@ You can use AI tools, but you are the author of everything you submit. Before yo
 
 - **Maintainers may close any PR they believe is AI-generated, without reviewing it and without giving a reason.** This includes PRs that only look AI-generated. Review time is limited, and we won't spend it on code the author hasn't checked.
 - Say in the PR description if AI wrote a meaningful part of the code or the description. We find undisclosed AI use anyway, and hiding it gets the PR closed faster.
-- Don't reopen a closed PR or open the same change again. If you think it was closed by mistake, ask on Discord.
+- Don't reopen a closed PR or open the same change again. If you think it was closed by mistake, ask on Matrix (or alternatively Discord).
 - Accounts that keep sending low-effort AI PRs may be blocked from the organization.
 
 ### When a PR May Be Closed
@@ -149,4 +149,4 @@ When you change gameplay behavior, a function test can set up a small world and 
 
 We encourage you to comment on existing issues and pull requests to share your thoughts and provide feedback.
 Feel free to ask questions in the issue tracker or reach out to the project maintainers if you need assistance.
-Before submitting a large contribution, consider opening an issue, discussion or talk with us on our discord to discuss your approach.
+Before submitting a large contribution, consider opening an issue, discussion, or talking with us on Matrix (or alternatively Discord) to discuss your approach.
