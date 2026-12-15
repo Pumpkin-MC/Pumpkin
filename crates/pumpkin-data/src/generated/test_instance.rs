@@ -687,6 +687,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scaffolding_distance_and_collapse.json"
         )),
+        "pumpkin:scoreboard_automatic_criteria" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scoreboard_automatic_criteria.json"
+        )),
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
@@ -1164,6 +1167,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_wire_t_junction",
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
+        "pumpkin:scoreboard_automatic_criteria",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shrieker_preserves_placed_state",
         "pumpkin:shrieker_vibration_and_duration",

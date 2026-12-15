@@ -223,8 +223,11 @@ impl Nbt {
 
     /// Writes this document without the root compound's name.
     pub fn write_unnamed_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
-        writer.write_all(&self.write_unnamed())?;
-        Ok(())
+        let mut writer = NbtWriteHelperJava::new(&mut writer);
+        writer
+            .write_u8(COMPOUND_ID)
+            .and_then(|()| self.root_tag.serialize_content(&mut writer))
+            .map_err(io::Error::other)
     }
 }
 
