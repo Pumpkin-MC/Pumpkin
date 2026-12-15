@@ -89,6 +89,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
@@ -145,6 +146,23 @@ pub struct LevelFolder {
     pub region_folder: PathBuf,
     pub entities_folder: PathBuf,
     pub poi_folder: PathBuf,
+}
+
+/// Defers unload of a generated vein's owner while its pending work is
+/// recorded, or of a neighboring chunk while water can flow into it.
+pub struct VeinOwner<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl Drop for VeinOwner<'_> {
+    fn drop(&mut self) {
+        self.level
+            .finishing_veins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.pos);
+    }
 }
 
 impl Level {
@@ -378,6 +396,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
@@ -1126,6 +1145,26 @@ impl Level {
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
+    }
+
+    /// Reserve before checking identity. The scheduler checks this set and
+    /// removes the published chunk in the same critical section.
+    /// Returns None if already reserved or no longer published with this
+    /// identity. Drop the reservation before awaiting other work.
+    #[must_use = "keep the reservation until the generated water update completes"]
+    pub fn reserve_vein_owner(&self, owner: &SyncChunk) -> Option<VeinOwner<'_>> {
+        let pos = Vector2::new(owner.x, owner.z);
+        if !self
+            .finishing_veins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos)
+        {
+            return None;
+        }
+        let guard = VeinOwner { level: self, pos };
+        (self.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, owner)) == Some(true))
+            .then_some(guard)
     }
 
     pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
