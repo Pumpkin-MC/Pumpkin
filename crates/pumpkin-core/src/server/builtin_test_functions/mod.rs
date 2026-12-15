@@ -21,6 +21,7 @@ mod furnace_smelting;
 mod ghast;
 mod goat;
 mod golems;
+mod guardian;
 mod lamps_bulbs_and_noteblocks_extended;
 mod leashed_bucket;
 mod loot_tables;
@@ -42,12 +43,15 @@ mod sheep_shearing;
 mod sign_authorization;
 mod silverfish;
 mod simulated_player;
+mod slime;
 mod snow_golem_interaction;
 mod target_and_projectiles;
 mod tripwire;
 mod vindicator;
 mod walls_stairs_and_shapes;
+mod wolf;
 mod world_interaction;
+mod zoglin;
 
 use std::sync::{Arc, Once};
 
@@ -99,11 +103,19 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
         register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
         register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);
+        register_test_function("pumpkin:guardian_beam_hurts_squid", guardian::test_guardian_beam_hurts_squid);
+        register_test_function("pumpkin:guardian_thorns_hurt_a_melee_attacker", guardian::test_guardian_thorns_hurt_a_melee_attacker);
         register_test_function("pumpkin:polar_bear_cub_defense_and_target_lifecycle", polar_bear::test_polar_bear_cub_defense_and_target_lifecycle);
+        register_test_function("pumpkin:magma_cube_leaps_in_lava", slime::test_magma_cube_leaps_in_lava);
+        register_test_function("pumpkin:slime_hurts_iron_golem_on_contact", slime::test_slime_hurts_iron_golem_on_contact);
+        register_test_function("pumpkin:slime_scales_in_place", slime::test_slime_scales_in_place);
+        register_test_function("pumpkin:slime_splits_into_named_halves", slime::test_slime_splits_into_named_halves);
+        register_test_function("pumpkin:trial_spawner_loads_slime_data", slime::test_trial_spawner_loads_slime_data);
         register_test_function("pumpkin:vindicator_johnny_attacks_non_player_mobs", vindicator::test_vindicator_johnny_attacks_non_player_mobs);
         register_test_function("pumpkin:vindicator_without_johnny_name_leaves_mobs_alone", vindicator::test_vindicator_without_johnny_name_leaves_mobs_alone);
         register_test_function("pumpkin:vindicator_ignores_baby_villager", vindicator::test_vindicator_ignores_baby_villager);
         register_test_function("pumpkin:vindicator_ignores_dropped_items", vindicator::test_vindicator_ignores_dropped_items);
+        register_test_function("pumpkin:wolf_armor", wolf::test_wolf_armor);
         register_test_function("pumpkin:shearing_tool_loot_and_item_events", sheep_shearing::test_shearing_tool_loot_and_item_events);
         register_test_function("pumpkin:sign_authorization_click_commands_and_applicators", sign_authorization::test_sign_authorization_click_commands_and_applicators);
         register_test_function("pumpkin:block_tuning_and_invert", block_tuning_and_invert::test_block_tuning_and_invert);
@@ -116,6 +128,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:simulated_player_lifecycle", simulated_player::test_simulated_player_lifecycle);
         register_test_function("pumpkin:simulated_player_actions", simulated_player::test_simulated_player_actions);
         register_test_function("pumpkin:simulated_player_is_ephemeral", simulated_player::test_simulated_player_is_ephemeral);
+        register_test_function("pumpkin:simulated_player_slot_change_stops_item_use", simulated_player::test_simulated_player_slot_change_stops_item_use);
         register_test_function("pumpkin:world_block_use_and_break", world_interaction::test_world_block_use_and_break);
         register_test_function("pumpkin:mining_infested_stone_releases_silverfish", world_interaction::test_mining_infested_stone_releases_silverfish);
         register_test_function("pumpkin:silverfish_merges_with_deepslate", silverfish::test_silverfish_merges_with_deepslate);
@@ -171,6 +184,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:wither_pattern_spawns", golems::test_wither_pattern_spawns);
         register_test_function("pumpkin:item_entities_merge", entities_and_ai::test_item_entities_merge);
         register_test_function("pumpkin:zombie_pathfinds_to_villager", entities_and_ai::test_zombie_pathfinds_to_villager);
+        register_test_function("pumpkin:creaking_accepts_protected_hits", entities_and_ai::test_creaking_accepts_protected_hits);
         register_test_function("pumpkin:villager_stays_when_player_is_far", entities_and_ai::test_villager_stays_when_player_is_far);
         register_test_function("pumpkin:wandering_trader_stays_when_player_is_far", entities_and_ai::test_wandering_trader_stays_when_player_is_far);
 
@@ -294,6 +308,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:wall_straight_line_has_no_center_post", walls_stairs_and_shapes::test_cobblestone_wall_connects_north_south_straight);
         register_test_function("pumpkin:wall_corner_raises_center_post", walls_stairs_and_shapes::test_cobblestone_wall_corner_raises_center_post);
         register_test_function("pumpkin:wall_under_full_block_turns_tall", walls_stairs_and_shapes::test_cobblestone_wall_tall_side_under_full_block);
+        register_test_function("pumpkin:wall_under_honey_block_turns_tall", walls_stairs_and_shapes::test_wall_under_honey_block_turns_tall);
         register_test_function("pumpkin:wall_connects_to_iron_bars_and_glass_pane", walls_stairs_and_shapes::test_wall_connects_to_iron_bars_and_glass_pane);
         register_test_function("pumpkin:wall_connects_to_fence_gate", walls_stairs_and_shapes::test_wall_connects_to_fence_gate);
         register_test_function("pumpkin:stairs_inner_left_and_inner_right_shapes", walls_stairs_and_shapes::test_stairs_inner_left_and_right_corner_shapes);
@@ -317,6 +332,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:cake_and_candle_cake_break_without_support", plants_and_support_blocks::test_cake_and_candle_cake_break_when_floor_removed);
         register_test_function("pumpkin:carpet_and_moss_carpet_break_without_support", plants_and_support_blocks::test_carpet_and_moss_carpet_break_when_floor_removed);
         register_test_function("pumpkin:pressure_plate_and_redstone_wire_break_without_support", plants_and_support_blocks::test_pressure_plate_breaks_when_floor_removed);
+        register_test_function("pumpkin:honey_block_supports_attached_blocks", plants_and_support_blocks::test_honey_block_supports_attached_blocks);
 
         // lamps_bulbs_and_noteblocks_extended
         register_test_function("pumpkin:copper_bulb_variants_toggle_and_remember_lit", lamps_bulbs_and_noteblocks_extended::test_copper_bulb_oxidation_variants_toggle);
@@ -359,5 +375,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:different_item_entities_do_not_merge", commands_and_entities_extended::test_item_entities_different_types_do_not_merge);
         register_test_function("pumpkin:item_entities_stack_up_to_combined_count", commands_and_entities_extended::test_falling_anvil_lands_and_preserves_block);
         register_test_function("pumpkin:piglin_parity", piglin::test_piglin_parity);
+        register_test_function("pumpkin:piglin_brute_attacks_wither_skeleton", piglin::test_piglin_brute_attacks_wither_skeleton);
+        register_test_function("pumpkin:zoglin_parity", zoglin::test_zoglin_parity);
     });
 }

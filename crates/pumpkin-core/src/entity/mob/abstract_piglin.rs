@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
-use pumpkin_data::tracked_data::TrackedData;
+use pumpkin_data::tracked_data::{self, TrackedData};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
 
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::mob::conversion::{self, ConversionParams};
-use crate::entity::mob::{Mob, MobEntity};
+use crate::entity::mob::{Mob, MobEntity, MobMetadata};
 use crate::world::World;
 use pumpkin_data::potion::Effect;
 
@@ -60,6 +60,27 @@ impl AbstractPiglinData {
                 EnvironmentAttribute::GameplayPiglinsZombify,
                 &mob_entity.living_entity.entity.block_pos.load(),
             )
+    }
+
+    pub(super) fn metadata(&self, mob: &MobEntity, immune_key: TrackedData) -> Option<MobMetadata> {
+        let mut meta = MobMetadata::new();
+        let mut any = false;
+
+        let mob_flags = i8::from(mob.is_no_ai())
+            | (i8::from(mob.is_left_handed()) << 1)
+            | (i8::from(mob.is_attacking()) << 2);
+        if mob_flags != 0 {
+            meta = meta.java_byte(tracked_data::mob::DATA_MOB_FLAGS_ID, mob_flags);
+            if mob.is_no_ai() {
+                meta = meta.bedrock_no_ai(true);
+            }
+            any = true;
+        }
+        if self.is_immune_to_zombification() {
+            meta = meta.java_bool(immune_key, true);
+            any = true;
+        }
+        any.then_some(meta)
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
