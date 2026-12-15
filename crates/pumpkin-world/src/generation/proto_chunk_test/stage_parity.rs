@@ -1008,8 +1008,8 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
     let wet = BlockPos::new(4, -48, 0);
     let replaced = BlockPos::new(7, -48, 0);
     for encode in [
-        ChunkData::internal_to_bytes,
-        ChunkData::internal_to_pump_bytes,
+        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ] {
         for support_removed_first in [false, true] {
             let mut cache = sculk_decoration_cache(&generator);
@@ -1041,7 +1041,7 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
             let Chunk::Level(data) = &cache.chunks[4] else {
                 unreachable!()
             };
-            let saved = encode(data);
+            let saved = encode(data).unwrap();
             let resumed = ChunkData::internal_from_bytes(&saved, ChunkPos::new(0, 0)).unwrap();
             cache.chunks[4] =
                 Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&resumed, &generator)));

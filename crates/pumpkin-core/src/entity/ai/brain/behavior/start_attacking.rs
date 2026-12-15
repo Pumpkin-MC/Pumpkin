@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::super::BrainTick;
 use super::super::memory::{MemoryStatus, types};
+use super::super::{BrainTick, VetoBackoff};
 use super::OneShot;
 use crate::entity::EntityBase;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
@@ -60,12 +60,12 @@ pub(crate) fn create_with_retry(
     + 'static,
     retry_ticks: i32,
 ) -> OneShot {
-    let mut last_attempt = None;
+    let mut backoff = VetoBackoff::default();
     from_finder(move |tick| {
         let Some((target, reason)) =
             target_finder(tick).filter(|(target, _)| tick.mob.can_attack(target.as_ref()))
         else {
-            last_attempt = None;
+            backoff.reset();
             return None;
         };
         // An approved change advances the revision. Retry a veto after the cooldown or a new hit.
@@ -78,13 +78,9 @@ pub(crate) fn create_with_retry(
                 .living_entity
                 .get_last_hurt_by_mob_timestamp(),
         );
-        if last_attempt
-            .is_some_and(|(previous, retry_at)| previous == attempt && tick.time < retry_at)
-        {
-            return None;
-        }
-        last_attempt = Some((attempt, tick.time + i64::from(retry_ticks)));
-        Some((target, Some(reason)))
+        backoff
+            .try_attempt(attempt, tick.time, retry_ticks)
+            .then_some((target, Some(reason)))
     })
 }
 

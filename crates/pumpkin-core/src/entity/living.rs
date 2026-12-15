@@ -1673,7 +1673,7 @@ impl LivingEntity {
     }
 
     // canBeAffected
-    fn can_be_affected(&self, effect: &Effect) -> bool {
+    pub(crate) fn can_be_affected(&self, effect: &StatusEffect) -> bool {
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -1707,7 +1707,7 @@ impl LivingEntity {
         ];
         !immunities
             .iter()
-            .any(|(status, tag)| effect.effect_type == *status && entity_type.has_tag(tag))
+            .any(|(status, tag)| effect == *status && entity_type.has_tag(tag))
     }
 
     pub fn add_effect(&self, effect: Effect) -> bool {
@@ -1720,7 +1720,7 @@ impl LivingEntity {
             .behavior
             .as_ref()
             .is_some_and(|behavior| !behavior.accepts_effects())
-            || !self.can_be_affected(&effect)
+            || !self.can_be_affected(effect.effect_type)
         {
             return false;
         }
@@ -3279,22 +3279,7 @@ impl LivingEntity {
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
 
-            // Trigger on_mob_death for active status effects
-            let active_effects_vec: Vec<_> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|e| (e.effect_type, e.amplifier))
-                    .collect()
-            };
-            for (effect_type, amplifier) in active_effects_vec {
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
-                    mob_effect.on_mob_death(self, amplifier, &damage_type);
-                }
-            }
+            self.trigger_on_death_mob_effects(damage_type);
 
             // Vanilla keeps the effects until the removal, where split cubes copy them.
             if dyn_self
@@ -3302,6 +3287,24 @@ impl LivingEntity {
                 .is_none_or(|mob| mob.as_cube_mob().is_none())
             {
                 self.reset_effects_and_attributes();
+            }
+        }
+    }
+
+    pub(crate) fn trigger_on_death_mob_effects(&self, damage_type: DamageType) {
+        let active_effects_vec: Vec<_> = {
+            let effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            effects
+                .values()
+                .map(|e| (e.effect_type, e.amplifier))
+                .collect()
+        };
+        for (effect_type, amplifier) in active_effects_vec {
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.on_mob_death(self, amplifier, &damage_type);
             }
         }
     }
