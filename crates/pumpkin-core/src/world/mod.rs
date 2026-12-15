@@ -10900,7 +10900,6 @@ mod tests {
                 TickPriority::Normal,
             );
             assert!(chunk.is_dirty());
-            world.tick_chunks();
             let due = world
                 .level
                 .get_tick_data(&rustc_hash::FxHashSet::default(), 0);
