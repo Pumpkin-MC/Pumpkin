@@ -1,8 +1,10 @@
-// TODO: update inventory
+// Last verified for v2259
 
 use crate::{
-    bedrock::{network_item::ItemStackWrapper, types::SyncedActorDataList},
-    codec::{var_long::VarLong, var_ulong::VarULong},
+    bedrock::{
+        network_item::NetworkItemStackDescriptor,
+        types::{ActorRuntimeID, ActorUniqueID, SyncedActorDataList},
+    },
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
@@ -13,11 +15,11 @@ use pumpkin_util::math::vector3::Vector3;
 #[packet(15)]
 pub struct CAddItemActor {
     /// Persistent unique entity ID of the dropped item entity.
-    pub target_actor_id: VarLong,
+    pub target_actor_id: ActorUniqueID,
     /// Runtime entity ID for the current session.
-    pub target_runtime_id: VarULong,
+    pub target_runtime_id: ActorRuntimeID,
     /// Item stack representation of the dropped item.
-    pub item: ItemStackWrapper,
+    pub item: NetworkItemStackDescriptor,
     /// World spawn coordinates.
     pub position: Vector3<f32>,
     /// Movement velocity vector.
