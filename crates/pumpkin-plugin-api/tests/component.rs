@@ -30,7 +30,7 @@ const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.2.0";
 const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.2.0";
 const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.2.0";
 
-const ASYNC_CALLBACKS: [&str; 13] = [
+const ASYNC_CALLBACKS: [&str; 12] = [
     "on-load",
     "on-unload",
     "handle-event",
@@ -43,7 +43,6 @@ const ASYNC_CALLBACKS: [&str; 13] = [
     "handle-ai-goal-start",
     "handle-ai-goal-tick",
     "handle-ai-goal-stop",
-    "handle-generate-phase",
 ];
 
 fn fixture_path() -> &'static PathBuf {
@@ -373,7 +372,6 @@ struct NodeResource;
 struct SenderResource;
 struct ArgsResource;
 struct EntityResource;
-struct ChunkResource;
 struct ItemResource;
 struct TextResource;
 struct RecipeResource;
@@ -622,29 +620,7 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
             },
         )
         .expect("register enchantment");
-    let mut world =
-        interface!("world", "entity" => EntityResource, "chunk-buffer" => ChunkResource);
-    world
-        .func_wrap(
-            "[method]chunk-buffer.get-min-y",
-            |_, (_chunk,): (Resource<ChunkResource>,)| Ok((-64i32,)),
-        )
-        .expect("min y");
-    world
-        .func_wrap(
-            "[method]chunk-buffer.fill-layer",
-            |store, (_chunk, y, block): (Resource<ChunkResource>, i32, u16)| {
-                assert_eq!((y, block), (-64, 1));
-                store
-                    .data()
-                    .calls
-                    .lock()
-                    .expect("calls")
-                    .push("surface".into());
-                Ok(())
-            },
-        )
-        .expect("fill layer");
+    interface!("world", "entity" => EntityResource);
     let mut display = linker
         .instance("pumpkin:plugin/display@0.2.0")
         .expect("display");
@@ -763,7 +739,6 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
     let command = export_func(&mut store, &instance, "handle-command");
     let suggest = export_func(&mut store, &instance, "handle-command-suggestion");
     let task = export_func(&mut store, &instance, "handle-task");
-    let generate = export_func(&mut store, &instance, "handle-generate-phase");
     let mut ai = Vec::new();
     for hook in ["can-start", "should-continue", "start", "tick", "stop"] {
         ai.push(export_func(
@@ -797,9 +772,6 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
                 hook.call_concurrent(accessor, &params, &mut []).await.expect("AI action");
             }
         }
-        for phase in ["biomes", "noise", "surface", "features"] {
-            generate.call_concurrent(accessor, &[Val::U32(0), Val::Enum(phase.into()), owned::<ChunkResource>(accessor)], &mut []).await.expect("generation");
-        }
         on_unload.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result).await.expect("unload");
         assert!(matches!(&result[0], Val::Result(Ok(None))));
     }).await.expect("SDK exercise");
@@ -820,8 +792,7 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
             "tracing",
             "fixture task ran",
             "fixture repeating task ran",
-            "fixture repeating task ran",
-            "surface"
+            "fixture repeating task ran"
         ]
     );
 }
@@ -860,7 +831,6 @@ fn release_value(
                 SenderResource,
                 ArgsResource,
                 EntityResource,
-                ChunkResource,
                 ItemResource,
                 TextResource,
                 RecipeResource,
