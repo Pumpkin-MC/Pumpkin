@@ -112,7 +112,10 @@ impl World {
             };
         })
         .await?;
-        self.run_simulation(|world| world.level.light_engine.drain_queued(&world.level))
+        let level = self.level.clone();
+        server
+            .simulation_executor
+            .run_single_threaded(move || level.light_engine.drain_queued(&level))
             .await?;
         let t_chunks = std::time::Instant::now();
         self.tick_chunks().await?;
@@ -139,7 +142,7 @@ impl World {
         })
         .await?;
         let t_be = std::time::Instant::now();
-        let block_entity_count = self.tick_block_entities(active_chunks).await?;
+        let block_entity_count = self.tick_block_entities(server, active_chunks).await?;
         let block_entity_elapsed = t_be.elapsed();
 
         self.run_shared_gameplay(|world| {
@@ -814,10 +817,13 @@ impl World {
 
     async fn tick_block_entities(
         self: &Arc<Self>,
+        server: &Server,
         active_chunks: Arc<FxHashSet<Vector2<i32>>>,
     ) -> Result<usize, super::region::RegionAccessError> {
-        let block_entities = self
-            .run_simulation(move |world| {
+        let world = self.clone();
+        let block_entities = server
+            .simulation_executor
+            .run_single_threaded(move || {
                 let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
                 if world.block_entities.len() < active_chunks.len() {
                     for chunk_block_entities in &world.block_entities {

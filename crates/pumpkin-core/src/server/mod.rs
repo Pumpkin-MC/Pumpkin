@@ -1664,7 +1664,7 @@ impl Server {
         let server = self.clone();
         let suspended = self
             .simulation_executor
-            .run(move || server.suspend_player_flushes())
+            .run_single_threaded(move || server.suspend_player_flushes())
             .await?;
         let result = if self.tick_rate_manager.runs_game_elements() {
             self.tick_worlds().await

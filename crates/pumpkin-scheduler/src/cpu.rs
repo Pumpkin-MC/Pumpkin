@@ -37,12 +37,16 @@ impl CpuWorkClass {
     }
 }
 
-type Job = Box<dyn FnOnce() + Send + 'static>;
+struct Job {
+    work: Box<dyn FnOnce() + Send + 'static>,
+    single_threaded: bool,
+}
 
 #[derive(Default)]
 struct WorkQueues {
     jobs: [VecDeque<Job>; 4],
     running: [usize; 4],
+    single_threaded_simulations: usize,
     foreground_dispatches: usize,
     generation_dispatches: usize,
 }
@@ -65,8 +69,10 @@ impl WorkerPools {
                 let simulation_ready = !queues.jobs[0].is_empty()
                     && queues.running[0] < self.simulation.current_num_threads();
                 // A simulation job can use the whole pool through nested Rayon work.
-                let background_limit = if queues.running[0] == 0 && queues.jobs[0].is_empty() {
-                    self.background.current_num_threads()
+                let background_limit = if queues.running[0] == queues.single_threaded_simulations
+                    && queues.jobs[0].is_empty()
+                {
+                    self.background.current_num_threads() - queues.single_threaded_simulations
                 } else {
                     self.background_reserve
                 };
@@ -106,6 +112,7 @@ impl WorkerPools {
                     return;
                 };
                 queues.running[class] += 1;
+                queues.single_threaded_simulations += usize::from(job.single_threaded);
                 if class == 3 {
                     queues.generation_dispatches = 0;
                 } else if class == 2 {
@@ -128,8 +135,9 @@ impl WorkerPools {
                 let _finished = RunningJobGuard {
                     pools,
                     class: next.0,
+                    single_threaded: next.1.single_threaded,
                 };
-                (next.1)();
+                (next.1.work)();
             });
         }
     }
@@ -138,15 +146,19 @@ impl WorkerPools {
 struct RunningJobGuard {
     pools: Arc<WorkerPools>,
     class: usize,
+    single_threaded: bool,
 }
 
 impl Drop for RunningJobGuard {
     fn drop(&mut self) {
-        self.pools
+        let mut queues = self
+            .pools
             .queues
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .running[self.class] -= 1;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queues.running[self.class] -= 1;
+        queues.single_threaded_simulations -= usize::from(self.single_threaded);
+        drop(queues);
         self.pools.dispatch();
     }
 }
@@ -155,10 +167,10 @@ static CPU_WORKERS: OnceLock<Result<Arc<WorkerPools>, String>> = OnceLock::new()
 
 /// Runs synchronous jobs on the CPU worker pools.
 ///
-/// Background jobs can use the simulation CPU budget while no simulation work is active.
-/// When simulation starts, running background jobs finish normally; generation and
-/// compilation wait until they fit the background reserve. Compute keeps one slot to
-/// make progress while those jobs finish. Simulation may use its pool in parallel.
+/// Simulation jobs reserve the full simulation pool by default because they can
+/// start more Rayon jobs. Use `run_single_threaded` when one worker is enough so
+/// generation can use the remaining capacity. Background jobs already running
+/// finish normally. One slot stays available for compute work.
 ///
 /// Limits apply to running jobs; queued jobs still hold their input data in memory.
 ///
@@ -215,13 +227,20 @@ impl CpuExecutor {
 
     /// Queues a job whose caller has already checked its memory limits and region access.
     pub fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+        self.enqueue(job, false);
+    }
+
+    fn enqueue(&self, job: impl FnOnce() + Send + 'static, single_threaded: bool) {
         let region = RegionContext::current();
         self.pools
             .queues
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .jobs[self.class.index()]
-        .push_back(Box::new(move || RegionContext::with_optional(region, job)));
+        .push_back(Job {
+            work: Box::new(move || RegionContext::with_optional(region, job)),
+            single_threaded,
+        });
         self.pools.dispatch();
     }
 
@@ -245,12 +264,37 @@ impl CpuExecutor {
         &self,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, SchedulerError> {
+        self.run_job(job, false).await
+    }
+
+    /// Runs a simulation job that uses only one worker. The job must not start
+    /// additional Rayon work because generation can use the other cores.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on an executor other than `CpuWorkClass::Simulation`.
+    pub async fn run_single_threaded<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, SchedulerError> {
+        assert_eq!(self.class, CpuWorkClass::Simulation);
+        self.run_job(job, true).await
+    }
+
+    async fn run_job<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+        single_threaded: bool,
+    ) -> Result<T, SchedulerError> {
         let (send, receive) = oneshot::channel();
-        self.spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                .map_err(|_| SchedulerError::Backend("CPU job panicked".into()));
-            let _ = send.send(result);
-        });
+        self.enqueue(
+            move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                    .map_err(|_| SchedulerError::Backend("CPU job panicked".into()));
+                let _ = send.send(result);
+            },
+            single_threaded,
+        );
         receive.await.map_err(|_| SchedulerError::Stopped)?
     }
 
@@ -272,6 +316,7 @@ impl CpuExecutor {
                 RunningJobGuard {
                     pools: pools.clone(),
                     class: 0,
+                    single_threaded: false,
                 }
             });
             RegionContext::with_optional(region, job)
@@ -342,6 +387,45 @@ mod tests {
             .unwrap();
         simulation.install(|| assert!(RegionContext::current().is_none()));
         assert!(RegionContext::current().is_none());
+    }
+
+    #[tokio::test]
+    async fn single_threaded_simulation_leaves_capacity_for_generation() {
+        let pools = CpuExecutor::build(6).unwrap();
+        let simulation = CpuExecutor {
+            pools: pools.clone(),
+            class: CpuWorkClass::Simulation,
+        };
+        let generation = CpuExecutor {
+            pools,
+            class: CpuWorkClass::Generation,
+        };
+        simulation
+            .run_single_threaded(move || {
+                let (started, ready) = mpsc::channel();
+                let mut releases: Vec<mpsc::Sender<()>> = Vec::new();
+                for _ in 0..5 {
+                    let (release, wait) = mpsc::channel();
+                    releases.push(release);
+                    let started = started.clone();
+                    generation.spawn(move || {
+                        let _ = started.send(());
+                        let _ = wait.recv_timeout(Duration::from_secs(10));
+                    });
+                }
+                for _ in 0..4 {
+                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                let queues = generation.pools.queues.lock().unwrap();
+                assert_eq!(queues.running[2], 4);
+                assert_eq!(queues.jobs[2].len(), 1);
+                drop(queues);
+                for release in releases {
+                    release.send(()).unwrap();
+                }
+            })
+            .await
+            .unwrap();
     }
 
     #[test]
