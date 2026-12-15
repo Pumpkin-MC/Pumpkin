@@ -1653,9 +1653,7 @@ impl BlockEntity for TrialSpawnerBlockEntity {
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),
                 spawned.position.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: Some(spawned.entity.as_ref()),
-                },
+                &GameEventContext::new(Some(spawned.entity.as_ref()), None),
             );
         }
     }

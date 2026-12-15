@@ -309,9 +309,7 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     world.emit_game_event_with_context(
         GameEvent::ProjectileLand.name(),
         land_pos,
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
+        &GameEventContext::new(Some(projectile), None),
     );
 }
 

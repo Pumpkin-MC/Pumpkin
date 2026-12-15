@@ -1,16 +1,53 @@
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::{BlockState, game_event::GameEvent};
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
     vector3::Vector3,
 };
 use pumpkin_world::generation::section_coords::section_to_block;
+use std::sync::Arc;
 
 use super::{World, entity_islands};
 use crate::entity::EntityBase;
 
 pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,
+    pub affected_state: Option<&'a BlockState>,
+    pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
+}
+
+impl<'a> GameEventContext<'a> {
+    #[must_use]
+    pub fn new(
+        source_entity: Option<&'a dyn EntityBase>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        // A synchronous game-event callback can remove the source before listeners run.
+        let captured_source = source_entity.and_then(|source| {
+            let entity = source.get_entity();
+            entity
+                .world
+                .load()
+                .get_entity_by_uuid(entity.entity_uuid)
+                .filter(|found| std::ptr::eq(found.get_entity(), entity))
+        });
+        Self {
+            source_entity,
+            affected_state,
+            captured_source,
+        }
+    }
+
+    pub(crate) fn from_source(
+        source: Option<&'a Arc<dyn EntityBase>>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        Self {
+            source_entity: source.map(AsRef::as_ref),
+            affected_state,
+            captured_source: source.cloned(),
+        }
+    }
 }
 
 pub trait GameEventListener {

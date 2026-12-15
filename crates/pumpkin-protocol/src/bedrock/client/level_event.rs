@@ -21,6 +21,8 @@ pub struct CLevelEvent {
 #[repr(i32)]
 pub enum LevelEvent {
     // There are hundreds of these, adding only what we need for now
+    /// Plays amethyst resonance with the pitch in thousandths.
+    SoundAmethystResonate = 1067,
     /// Emits block break particles at the target position.
     ParticlesDestroyBlock = 2001,
     /// Bedrock particle events combine the legacy particle mask and particle type.
@@ -63,12 +65,66 @@ impl PacketWrite for CCreakingHeartTrail {
     }
 }
 
+/// Bedrock's `LevelEventGeneric` for a vibration travelling between two positions.
+#[packet(124)]
+pub struct CVibrationSignal {
+    pub origin: Vector3<f32>,
+    pub target: Vector3<f32>,
+    pub travel_ticks: i32,
+}
+
+impl PacketWrite for CVibrationSignal {
+    fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrock};
+
+        const VIBRATION_SIGNAL: VarInt = VarInt(2027);
+        VIBRATION_SIGNAL.write(writer)?;
+        let mut data = NbtCompound::new();
+        for (name, position) in [("origin", self.origin), ("target", self.target)] {
+            let mut point = NbtCompound::new();
+            point.put_string("type", "vec3".to_owned());
+            point.put_float("x", position.x);
+            point.put_float("y", position.y);
+            point.put_float("z", position.z);
+            data.put_compound(name, point);
+        }
+        data.put_float("timeToLive", self.travel_ticks as f32 / 20.0);
+        data.serialize_content(&mut NbtWriteHelperBedrock::new(writer))
+            .map_err(std::io::Error::other)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Packet;
     use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrock};
     use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn vibration_signal_uses_position_compounds_and_seconds() {
+        assert_eq!(CVibrationSignal::PACKET_ID, 124);
+        let packet = CVibrationSignal {
+            origin: Vector3::new(-1.25, 68.5, 2.75),
+            target: Vector3::new(4.5, 65.5, -2.5),
+            travel_ticks: 8,
+        };
+        let mut bytes = Vec::new();
+        packet.write(&mut bytes).unwrap();
+        assert_eq!(&bytes[..2], &[0xd6, 0x1f]);
+        let mut input = std::io::Cursor::new(&bytes[2..]);
+        let data =
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).unwrap();
+        assert_eq!(input.position() as usize, bytes.len() - 2);
+        for (name, expected) in [("origin", packet.origin), ("target", packet.target)] {
+            let point = data.get_compound(name).unwrap();
+            assert_eq!(point.get_string("type"), Some("vec3"));
+            assert_eq!(point.get_float("x"), Some(expected.x));
+            assert_eq!(point.get_float("y"), Some(expected.y));
+            assert_eq!(point.get_float("z"), Some(expected.z));
+        }
+        assert_eq!(data.get_float("timeToLive"), Some(0.4));
+    }
 
     #[test]
     fn creaking_heart_trail_uses_bare_network_nbt() {
