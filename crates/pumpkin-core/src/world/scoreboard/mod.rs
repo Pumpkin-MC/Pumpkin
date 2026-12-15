@@ -385,6 +385,13 @@ impl Scoreboard {
             );
             return;
         }
+        if !objective.criterion.is_known() {
+            warn!(
+                "Tried to create an objective with an unknown statistic criterion: {}",
+                &objective.name
+            );
+            return;
+        }
 
         let name = objective.name.clone();
         if self.is_java_visible(&name) {
@@ -411,6 +418,13 @@ impl Scoreboard {
             );
             return;
         };
+        if !objective.criterion.is_known() {
+            warn!(
+                "Tried to update an objective to an unknown statistic criterion: {}",
+                &objective.name
+            );
+            return;
+        }
         objective.identity.clone_from(&existing.identity);
 
         let name = objective.name.clone();
@@ -1995,6 +2009,8 @@ impl BedrockScoreboardBuilder {
 mod tests {
     use std::error::Error;
 
+    use pumpkin_data::statistic::StatisticCategory;
+
     use super::*;
 
     #[test]
@@ -2017,6 +2033,23 @@ mod tests {
         assert!(board.get_team("red").unwrap().players.is_empty());
         board.remove_team(&NoTarget, "red");
         assert_eq!(board.get_entity_team("Alice").unwrap().name, "blue");
+    }
+
+    #[test]
+    fn unknown_statistic_criteria_are_not_registered() {
+        let criterion = ObjectiveCriterion::Statistic(StatisticCategory::Custom, -1);
+        let mut board = Scoreboard::new();
+        board.add_objective(
+            &NoTarget,
+            ScoreboardObjective::new(
+                "bad",
+                TextComponent::text("bad"),
+                RenderType::Integer,
+                None,
+                criterion,
+            ),
+        );
+        assert!(board.get_objective("bad").is_none());
     }
 
     #[test]
