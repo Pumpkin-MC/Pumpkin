@@ -46,8 +46,7 @@ pub struct SPlayerAuthInput {
     /// Optional item use action performed during this tick.
     pub item_interaction: Option<PlayerInventoryAction>,
     /// Optional item stack request embedded into the movement tick.
-    pub item_stack_request:
-        Option<crate::bedrock::packets::server::item_stack_request::SItemStackRequest>,
+    pub item_stack_request: Option<ItemStackRequest>,
     /// Predicted vehicle rotation if riding an entity.
     pub vehicle_rotation: Option<Vector2<f32>>,
     /// Unique entity ID of the ridden vehicle.
