@@ -700,6 +700,7 @@ impl BlockRegistry {
         replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -708,6 +709,7 @@ impl BlockRegistry {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
+        held_stack: &ItemStack,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         self.place_block_with_commit(
             player,
@@ -716,7 +718,7 @@ impl BlockRegistry {
             use_item_on,
             location,
             face,
-            None,
+            Some(held_stack),
             || true,
         )
     }
@@ -904,7 +906,10 @@ impl BlockRegistry {
             cancelled: false,
         };
         can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled || !can_build_event.buildable {
+        if can_build_event.cancelled
+            || !can_build_event.buildable
+            || !Arc::ptr_eq(&player.world(), &world)
+        {
             return Ok(None);
         }
 
@@ -940,6 +945,7 @@ impl BlockRegistry {
         );
 
         if let Some(stack) = held_stack
+            && !stack.is_empty()
             && placed_block.has_block_entity()
         {
             if let Some(block_entity_data) =

@@ -3963,22 +3963,7 @@ impl World {
         let biome = self.get_biome(&top_pos);
 
         if self.should_freeze_at(biome, &below_pos) {
-            let allow = self.server.upgrade().is_none_or(|server| {
-                let mut event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                    self.clone(),
-                    below_pos,
-                    &Block::ICE,
-                );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                !event.cancelled
-            });
-            if allow {
-                self.set_block_state(
-                    &below_pos,
-                    Block::ICE.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
-            }
+            crate::block::fluid::form_from_fluid(self, &below_pos, &Block::WATER, &Block::ICE);
         }
 
         if !self.is_raining() {
@@ -4004,18 +3989,15 @@ impl World {
                 Some(Block::SNOW.default_state.id)
             };
             if let Some(new_state_id) = next_snow_state {
-                let allow = self.server.upgrade().is_none_or(|server| {
-                    let mut event =
-                        crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                            self.clone(),
-                            top_pos,
-                            &Block::SNOW,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    !event.cancelled
-                });
-                if allow {
-                    self.set_block_state(&top_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                    self.clone(),
+                    top_pos,
+                    &Block::SNOW,
+                );
+                if self.fire_block_event(&top_pos, top_block, event).is_some() {
+                    self.set_block_state_if(&top_pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                        id == top_state_id
+                    });
                 }
             }
         }
@@ -7751,10 +7733,9 @@ impl World {
             None
         };
 
-        if drops {
-            let items =
-                rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params));
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+        let pending = (removed.is_none() && committed.is_none()).then_some(broken_block_state.id);
+        if drops && !self.drop_break_loot(position, broken_block, &params, rolled, pending) {
+            return None;
         }
 
         let block_entity = cause
@@ -7787,6 +7768,23 @@ impl World {
         }
 
         Some(broken_state_id)
+    }
+
+    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
+    /// still `pending` removal, which stops the break; a moved player still loses the block,
+    /// or it could be mined again.
+    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
+    fn drop_break_loot(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        params: &loot::LootContextParameters,
+        rolled: Option<Vec<ItemStack>>,
+        pending: Option<BlockStateId>,
+    ) -> bool {
+        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
+        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
+        pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
 
     pub(crate) fn remove_creaking_heart(
@@ -7886,7 +7884,11 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        // handlers may also replace the block or move the player
+        if event.cancelled
+            || self.get_block_state_id(position) != state
+            || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
+        {
             return None;
         }
         if event.drop {
@@ -8727,6 +8729,23 @@ impl World {
     pub fn get_block_and_state_id(&self, position: &BlockPos) -> (&'static Block, BlockStateId) {
         let id = self.get_block_state_id(position);
         (Block::from_state_id(id), id)
+    }
+
+    /// Fires `event` and returns it, or `None` if it was cancelled, `block` is not at `position`,
+    /// or a handler changed the state there.
+    pub fn fire_block_event<E>(&self, position: &BlockPos, block: &Block, mut event: E) -> Option<E>
+    where
+        E: crate::plugin::api::events::Payload + crate::plugin::api::events::Cancellable + 'static,
+    {
+        // TODO: skip the state reads when no handler listens; this runs on every fluid spread.
+        let state_id = self.get_block_state_id(position);
+        if Block::from_state_id(state_id) != block {
+            return None;
+        }
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
     }
 
     /// Updates neighboring blocks of a block with a specified source block

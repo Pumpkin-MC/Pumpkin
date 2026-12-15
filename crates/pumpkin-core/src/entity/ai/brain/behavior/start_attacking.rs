@@ -41,6 +41,61 @@ fn create_with(
     target_finder: impl Fn(&mut BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
     reason: Option<fn(&dyn EntityBase) -> TargetReason>,
 ) -> OneShot {
+    from_finder(move |tick| {
+        if !can_attack(tick) {
+            return None;
+        }
+        let target = target_finder(tick).filter(|target| tick.mob.can_attack(target.as_ref()))?;
+        let reason = reason.map(|reason| reason(target.as_ref()));
+        Some((target, reason))
+    })
+}
+
+/// Let a finder supply the acquisition reason and back off repeated plugin vetoes.
+#[must_use]
+pub(crate) fn create_with_retry(
+    target_finder: impl Fn(&BrainTick<'_>) -> Option<(Arc<dyn EntityBase>, TargetReason)>
+    + Send
+    + Sync
+    + 'static,
+    retry_ticks: i32,
+) -> OneShot {
+    let mut last_attempt = None;
+    from_finder(move |tick| {
+        let Some((target, reason)) =
+            target_finder(tick).filter(|(target, _)| tick.mob.can_attack(target.as_ref()))
+        else {
+            last_attempt = None;
+            return None;
+        };
+        // An approved change advances the revision. Retry a veto after the cooldown or a new hit.
+        let attempt = (
+            target.get_entity().entity_id,
+            reason,
+            tick.state.attack_target_revision(),
+            tick.mob
+                .get_mob_entity()
+                .living_entity
+                .get_last_hurt_by_mob_timestamp(),
+        );
+        if last_attempt
+            .is_some_and(|(previous, retry_at)| previous == attempt && tick.time < retry_at)
+        {
+            return None;
+        }
+        last_attempt = Some((attempt, tick.time + i64::from(retry_ticks)));
+        Some((target, Some(reason)))
+    })
+}
+
+fn from_finder(
+    mut target_finder: impl FnMut(
+        &mut BrainTick<'_>,
+    ) -> Option<(Arc<dyn EntityBase>, Option<TargetReason>)>
+    + Send
+    + Sync
+    + 'static,
+) -> OneShot {
     OneShot::new(
         "StartAttacking",
         vec![
@@ -51,18 +106,11 @@ fn create_with(
             ),
         ],
         move |tick| {
-            if !can_attack(tick) {
-                return false;
-            }
-            let Some(target) = target_finder(tick) else {
+            let Some((target, reason)) = target_finder(tick) else {
                 return false;
             };
-            if !tick.mob.can_attack(target.as_ref()) {
-                return false;
-            }
             if let Some(reason) = reason {
                 let proposed_id = target.get_entity().entity_id;
-                let reason = reason(target.as_ref());
                 tick.defer_target_change(Some(target), reason, move |tick, target| {
                     if tick.state.has_memory_value(types::ATTACK_TARGET.id()) {
                         return;

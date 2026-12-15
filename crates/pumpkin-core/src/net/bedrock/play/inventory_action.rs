@@ -591,7 +591,8 @@ impl BedrockClient {
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
                     let client_item_id = client_stack.item.id;
 
-                    let mut held_item = player.inventory().held_item();
+                    let selected = player.inventory().get_selected_slot() as usize;
+                    let mut held_item = player.inventory().get_slot(selected);
                     if !client_stack.is_empty()
                         && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
                     {
@@ -661,8 +662,10 @@ impl BedrockClient {
                     };
 
                     if result.consumes_action() {
-                        if !held_item.are_equal(&before_use) {
-                            if before_use.is_damageable() && held_item.is_empty() {
+                        if let Some(used) =
+                            player.commit_used_hand_stack(selected, &before_use, &held_item)
+                        {
+                            if before_use.is_damageable() && used.is_empty() {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -676,13 +679,14 @@ impl BedrockClient {
                                     ActorEventID::None,
                                 );
                             }
-                            let selected = player.inventory().get_selected_slot() as usize;
-                            player.inventory().set_held_item(held_item.clone());
-                            player.sync_hand_slot(selected, held_item);
+                            player.sync_hand_slot(selected, player.inventory().get_slot(selected));
                         }
                         return;
                     }
 
+                    if !Arc::ptr_eq(&player.world(), &world) {
+                        return;
+                    }
                     if matches!(result, BlockActionResult::PassToDefaultBlockAction)
                         && (physical_source.is_none() || matches!(data.hand, HandSlot::Mainhand))
                     {
@@ -704,18 +708,19 @@ impl BedrockClient {
                     }
 
                     let source_is_current = || {
-                        physical_source.as_ref().is_none_or(
-                            |(slot, equipment_slot, before, mode)| {
-                                let inventory = player.inventory();
-                                let current = inventory.get_slot(*slot);
-                                player.gamemode.load() == *mode
-                                    && Arc::ptr_eq(&player.world(), &world)
-                                    && world.get_block(&data.block_position).id == block.id
-                                    && inventory.equipment_slot_index(equipment_slot) == Some(*slot)
-                                    && current.uid == before.uid
-                                    && current.are_equal(before)
-                            },
-                        )
+                        Arc::ptr_eq(&player.world(), &world)
+                            && physical_source.as_ref().is_none_or(
+                                |(slot, equipment_slot, before, mode)| {
+                                    let inventory = player.inventory();
+                                    let current = inventory.get_slot(*slot);
+                                    player.gamemode.load() == *mode
+                                        && world.get_block(&data.block_position).id == block.id
+                                        && inventory.equipment_slot_index(equipment_slot)
+                                            == Some(*slot)
+                                        && current.uid == before.uid
+                                        && current.are_equal(before)
+                                },
+                            )
                     };
                     let mut stack = physical_source
                         .as_ref()
@@ -736,6 +741,17 @@ impl BedrockClient {
                         if !source_is_current() {
                             return;
                         }
+                        if physical_source.is_none() {
+                            let inventory = player.inventory();
+                            let current = inventory.get_slot(selected);
+                            if inventory.get_selected_slot() as usize != selected
+                                || current.uid != before.uid
+                                || !current.are_equal(&before)
+                            {
+                                return;
+                            }
+                        }
+                        let block = world.get_block(&data.block_position);
                         let item_result = server.item_registry.use_on_block(
                             &mut stack,
                             player,
@@ -770,7 +786,7 @@ impl BedrockClient {
                                     &dummy_use_item_on,
                                     data.block_position,
                                     face,
-                                    physical_source.as_ref().map(|(_, _, source, _)| source),
+                                    Some(&before),
                                     || {
                                         physical_source.as_ref().is_none_or(
                                             |(slot, equipment_slot, source, mode)| {
@@ -825,6 +841,12 @@ impl BedrockClient {
                             ) {
                                 return;
                             }
+                        } else if let Some(used) =
+                            player.commit_used_hand_stack(selected, &before, &stack)
+                        {
+                            stack = used;
+                        } else {
+                            break 'fallback;
                         }
                         if before.is_damageable() && stack.is_empty() {
                             let equipment_slot = physical_source
@@ -845,8 +867,6 @@ impl BedrockClient {
                         }
                         if let Some((slot, _, _, _)) = physical_source {
                             player.sync_hand_slot(slot, player.inventory().get_slot(slot));
-                        } else {
-                            player.inventory().set_held_item(stack);
                         }
                     }
                 } else if data.action_type.0 == 1 {

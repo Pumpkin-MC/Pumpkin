@@ -314,6 +314,55 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
+/// Pumpkin bounds for adventure predicates. Vanilla has none: its stream codecs use an
+/// unbounded `ByteBufCodecs.list()`, capped only by the packet size, and `/give` takes any size.
+/// Items over these bounds are rejected here so they can always be sent.
+pub const MAX_ADVENTURE_PREDICATES: usize = 256;
+pub const MAX_STATE_PROPERTIES: usize = 64;
+
+/// The predicate compounds of a `can_break` / `can_place_on` tag.
+#[must_use]
+pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
+    match tag {
+        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
+            || vec![c],
+            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        ),
+        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
+// TODO: stored items over the bounds are dropped on load, like any invalid component;
+// migrate or quarantine them instead.
+fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
+    let preds = adventure_predicates(data);
+    let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
+        && preds.iter().all(|p| {
+            p.get("state").is_none_or(|s| {
+                s.extract_compound().is_some_and(|s| {
+                    s.child_tags.len() <= MAX_STATE_PROPERTIES
+                        && s.child_tags.values().all(state_matcher_is_valid)
+                })
+            })
+        });
+    fits.then(|| data.clone())
+}
+
+/// Vanilla `ValueMatcher`: an exact string or a `{min, max}` range of strings.
+fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
+    match matcher {
+        NbtTag::String(_) => true,
+        NbtTag::Compound(range) => ["min", "max"].iter().all(|key| {
+            range
+                .get(key)
+                .is_none_or(|v| matches!(v, NbtTag::String(_)))
+        }),
+        _ => false,
+    }
+}
+
 fn block_state_property_matches(
     block: &Block,
     state: BlockStateId,
@@ -377,18 +426,26 @@ fn block_predicate_matches(predicate: &NbtTag, block: &Block, state: Option<Bloc
                 })
             });
             matches_block
-                && state.is_none_or(|state| {
-                    c.get("nbt").is_none()
-                        && c.get("components").is_none()
-                        && c.get("predicates").is_none()
-                        && c.get("state").is_none_or(|properties| {
-                            properties.extract_compound().is_some_and(|properties| {
-                                properties.child_tags.iter().all(|(key, predicate)| {
-                                    block_state_property_matches(block, state, key, predicate)
+                && c.get("nbt").is_none()
+                && state.map_or_else(
+                    || {
+                        c.get("state").is_none_or(|s| {
+                            s.extract_compound()
+                                .is_some_and(|s| s.child_tags.is_empty())
+                        })
+                    },
+                    |state| {
+                        c.get("components").is_none()
+                            && c.get("predicates").is_none()
+                            && c.get("state").is_none_or(|properties| {
+                                properties.extract_compound().is_some_and(|properties| {
+                                    properties.child_tags.iter().all(|(key, predicate)| {
+                                        block_state_property_matches(block, state, key, predicate)
+                                    })
                                 })
                             })
-                        })
-                })
+                    },
+                )
         }
         NbtTag::List(list) => list
             .iter()
@@ -407,7 +464,7 @@ pub struct CanPlaceOnImpl {
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 
@@ -439,7 +496,7 @@ pub struct CanBreakImpl {
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate(data)?,
         })
     }
 

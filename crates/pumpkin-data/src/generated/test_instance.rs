@@ -435,6 +435,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:observer_detects_redstone_lamp_state_change" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/observer_detects_redstone_lamp_state_change.json"
         )),
+        "pumpkin:piglin_brute_attacks_wither_skeleton" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piglin_brute_attacks_wither_skeleton.json"
+        )),
         "pumpkin:piglin_parity" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piglin_parity.json"
         )),
@@ -804,6 +807,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:world_block_use_and_break" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/world_block_use_and_break.json"
         )),
+        "pumpkin:zoglin_parity" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/zoglin_parity.json"
+        )),
         "pumpkin:zombie_pathfinds_to_villager" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/zombie_pathfinds_to_villager.json"
         )),
@@ -957,6 +963,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:oak_button_30_tick_pulse",
         "pumpkin:observer_chain_propagates_pulse",
         "pumpkin:observer_detects_redstone_lamp_state_change",
+        "pumpkin:piglin_brute_attacks_wither_skeleton",
         "pumpkin:piglin_parity",
         "pumpkin:piston_and_sticky_piston",
         "pumpkin:piston_blocked_by_bedrock",
@@ -1080,6 +1087,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:wolf_armor",
         "pumpkin:wooden_pressure_plate_activates_on_item_and_clears",
         "pumpkin:world_block_use_and_break",
+        "pumpkin:zoglin_parity",
         "pumpkin:zombie_pathfinds_to_villager",
     ]
 }

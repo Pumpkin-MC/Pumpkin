@@ -125,11 +125,7 @@ impl JavaClient {
                 if is_vehicle {
                     self.correct_block_use(player, &world, &position, face);
                 } else {
-                    let state_id = world.get_block_state_id(&position);
-                    player.try_send_client_packet(&CBlockUpdate::new(
-                        position,
-                        VarInt(i32::from(state_id.as_u16())),
-                    ));
+                    player.sync_block_state(&world, position);
                 }
                 return Ok(());
             }
@@ -176,7 +172,8 @@ impl JavaClient {
                 server,
             );
             if result.consumes_action() {
-                if used_item || !is_vehicle {
+                if (used_item || !is_vehicle) && Arc::ptr_eq(&player.world(), &world) {
+                    let block = world.get_block(&position);
                     trigger_item_used_on_block_advancement(
                         player,
                         &world,
@@ -259,7 +256,8 @@ impl JavaClient {
                 &hit,
                 || source_is_current() && world.get_block(&position) == block,
             );
-            if result.consumes_action() {
+            if result.consumes_action() && Arc::ptr_eq(&player.world(), &world) {
+                let block = world.get_block(&position);
                 trigger_item_used_on_block_advancement(
                     player, &world, &position, block, &before, None,
                 );
@@ -298,16 +296,22 @@ impl JavaClient {
                 },
             )? {
                 if changed {
-                    trigger_item_used_on_block_advancement(
-                        player, &world, &position, block, &before, None,
-                    );
+                    if Arc::ptr_eq(&player.world(), &world) {
+                        let block = world.get_block(&position);
+                        trigger_item_used_on_block_advancement(
+                            player, &world, &position, block, &before, None,
+                        );
+                    }
                     publish_used_hand_item(player, hand, slot_index, &before, &remainder);
                 }
                 return Ok(());
             }
         }
 
-        if item_result.consumes_action() || !item.are_equal(&before) {
+        if Arc::ptr_eq(&player.world(), &world)
+            && (item_result.consumes_action() || !item.are_equal(&before))
+        {
+            let block = world.get_block(&position);
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before, None);
         }
 
@@ -464,7 +468,8 @@ impl JavaClient {
             return (result, true);
         }
 
-        if matches!(result, BlockActionResult::PassToDefaultBlockAction)
+        if Arc::ptr_eq(&player.world(), world)
+            && matches!(result, BlockActionResult::PassToDefaultBlockAction)
             && equipment_slot == &EquipmentSlot::MAIN_HAND
         {
             let result = server.block_registry.on_use(
@@ -622,15 +627,9 @@ fn sync_used_hand_item(
     before: &ItemStack,
     after: &ItemStack,
 ) {
-    if after.are_equal(before)
-        || !player
-            .inventory()
-            .replace_slot_if_same(slot_index, before, after.clone())
-    {
-        return;
+    if let Some(stack) = player.commit_used_hand_stack(slot_index, before, after) {
+        publish_used_hand_item(player, hand, slot_index, before, &stack);
     }
-
-    publish_used_hand_item(player, hand, slot_index, before, after);
 }
 
 fn publish_used_hand_item(

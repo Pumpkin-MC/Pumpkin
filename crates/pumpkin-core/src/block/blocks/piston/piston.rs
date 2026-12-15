@@ -143,17 +143,16 @@ impl PistonBlock {
                 Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
             affected.extend_from_slice(&preview.moved_blocks);
             affected.extend_from_slice(&preview.broken_blocks);
-            let mut event =
+            let event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
                     world.clone(),
                     *pos,
                     format!("{dir:?}"),
                     affected,
                 );
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.cancelled || world.get_block_state_id(pos) != state.id {
+            if world.fire_block_event(pos, block, event).is_none()
+                || world.get_block_state_id(pos) != state.id
+            {
                 return false;
             }
 
@@ -231,17 +230,15 @@ impl PistonBlock {
             Vec::new()
         };
 
-        let mut event =
-            crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
-                world.clone(),
-                *pos,
-                format!("{dir:?}"),
-                pulled_blocks,
-            );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled || world.get_block_state_id(pos) != state.id {
+        let event = crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+            world.clone(),
+            *pos,
+            format!("{dir:?}"),
+            pulled_blocks,
+        );
+        if world.fire_block_event(pos, block, event).is_none()
+            || world.get_block_state_id(pos) != state.id
+        {
             return false;
         }
 
@@ -436,6 +433,9 @@ fn move_piston(
         Vec::with_capacity(moved_blocks.len() + broken_blocks.len());
     let move_direction = if extend { dir } else { dir.opposite() };
 
+    // TODO: vanilla destroys unconditionally, don't fire a cancellable BlockBreakEvent here,
+    // a rejected break leaves the move partially applied and the moving piston overwrites it
+    // (cancel only through the piston extend/retract event)
     for &broken_block_pos in broken_blocks.iter().rev() {
         let block_state = world.get_block_state(&broken_block_pos);
         world.break_block(
