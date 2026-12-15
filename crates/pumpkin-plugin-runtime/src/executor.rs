@@ -22,8 +22,8 @@ use wasmtime::{
 use crate::{
     RuntimeSpawner,
     chain::{
-        ReentryContext, ReentryState, RootAdmissionGuard, driver_scope, scope, submitter_scope,
-        sync_scope,
+        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope, scope,
+        submitter_scope, sync_scope,
     },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
@@ -717,6 +717,8 @@ where
                 "Wasm plugin store failed during a guest call: {message}"
             )));
         }
+        // The writer waits only as long as this call is awaited, not as long as its guest tasks.
+        let writer_callback = packet_writer.map(WriterCallback::wait);
         let (result, receiver) = oneshot::channel();
         let inherited_context = self.shared.policy.inherited_context()?;
         let (context, root_admission) = if let Some((context, lease)) = inherited_context {
@@ -736,7 +738,10 @@ where
             call,
             result,
             context: ReentryContext {
-                packet_writer: packet_writer.or(context.packet_writer),
+                packet_writer: writer_callback
+                    .as_ref()
+                    .map(WriterCallback::writer)
+                    .or(context.packet_writer),
                 ..context
             },
             reentry: Arc::clone(&self.shared.reentry),

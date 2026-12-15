@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::{Future, poll_fn},
     mem,
     pin::pin,
@@ -139,7 +139,7 @@ pub struct ReentryContext {
     pub admission_id: u64,
     pub chain_id: u64,
     pub depth: usize,
-    pub packet_writer: Option<u64>,
+    pub packet_writer: Option<PacketWriter>,
 }
 
 impl ReentryContext {
@@ -192,10 +192,52 @@ impl ReentryContext {
     }
 }
 
-/// Returns the writer awaiting the active guest call, if it was invoked by a packet callback.
+/// A packet writer awaiting a guest callback. The context carrying it can outlive the
+/// callback, e.g. in a guest task the callback abandoned, so it names the wait as well.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PacketWriter {
+    id: u64,
+    callback: u64,
+}
+
+static NEXT_WRITER_CALLBACK: AtomicU64 = AtomicU64::new(0);
+static WAITING_WRITER_CALLBACKS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+fn waiting_callbacks() -> std::sync::MutexGuard<'static, BTreeSet<u64>> {
+    WAITING_WRITER_CALLBACKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks writer `id` as waiting on a guest callback until dropped.
+pub struct WriterCallback(PacketWriter);
+
+impl WriterCallback {
+    pub fn wait(id: u64) -> Self {
+        let callback = NEXT_WRITER_CALLBACK.fetch_add(1, Ordering::Relaxed);
+        waiting_callbacks().insert(callback);
+        Self(PacketWriter { id, callback })
+    }
+
+    pub const fn writer(&self) -> PacketWriter {
+        self.0
+    }
+}
+
+impl Drop for WriterCallback {
+    fn drop(&mut self) {
+        waiting_callbacks().remove(&self.0.callback);
+    }
+}
+
+/// Returns the writer awaiting the active guest call, if it was invoked by a packet callback
+/// the writer still waits on.
 #[must_use]
 pub fn current_packet_writer() -> Option<u64> {
-    ReentryContext::current().and_then(|context| context.packet_writer)
+    let writer = ReentryContext::current()?.packet_writer?;
+    waiting_callbacks()
+        .contains(&writer.callback)
+        .then_some(writer.id)
 }
 
 tokio::task_local! {

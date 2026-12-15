@@ -957,6 +957,88 @@ async fn background_guest_task_does_not_join_a_later_root() {
         .expect("shut down test store");
 }
 
+/// A guest task outliving its packet callback must not claim the writer, which no longer waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
+    let engine = test_engine();
+    let component = Component::new(&engine, host_call_component(true)).expect("test component");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let recorded = Arc::new(Mutex::new(None));
+    let imported = Arc::new(Notify::new());
+    let (host_started, host_release, host_recorded, host_imported) = (
+        Arc::clone(&started),
+        Arc::clone(&release),
+        Arc::clone(&recorded),
+        Arc::clone(&imported),
+    );
+    let mut linker = Linker::<TestHostState>::new(&engine);
+    linker
+        .root()
+        .func_wrap_concurrent("host", move |_, ()| {
+            let (started, release, recorded, imported) = (
+                Arc::clone(&host_started),
+                Arc::clone(&host_release),
+                Arc::clone(&host_recorded),
+                Arc::clone(&host_imported),
+            );
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                *recorded.lock().expect("recorded lock") = Some(super::current_packet_writer());
+                imported.notify_one();
+                Ok(())
+            })
+        })
+        .expect("link host function");
+    let mut wasm_store = Store::new(&engine, TestHostState);
+    let instance = linker
+        .instantiate_async(&mut wasm_store, &component)
+        .await
+        .expect("instantiate test component");
+    let run = instance
+        .get_typed_func::<(), ()>(&mut wasm_store, "run")
+        .expect("run export");
+    let store = TestStore::new(wasm_store).await;
+
+    // The callback drops its guest call while the import is suspended, then returns.
+    let callback_started = Arc::clone(&started);
+    store
+        .call_guest_from_packet_writer(Some(42), move |mut guest| {
+            Box::pin(async move {
+                let call = guest.call(run, ());
+                tokio::pin!(call);
+                tokio::select! {
+                    result = &mut call => result,
+                    () = callback_started.notified() => Ok(()),
+                }
+            })
+        })
+        .await
+        .expect("packet callback");
+
+    store
+        .call_guest(move |_| {
+            Box::pin(async move {
+                release.notify_one();
+                imported.notified().await;
+                Ok(())
+            })
+        })
+        .await
+        .expect("later root");
+    assert_eq!(
+        *recorded.lock().expect("recorded lock"),
+        Some(None),
+        "the import claimed a writer that no longer waits"
+    );
+
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("shut down test store");
+}
+
 /// A native import from a native export runs one level below the export's guest call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_import_consumes_a_depth_level() {
