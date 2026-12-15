@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     future::{Future, poll_fn},
     mem,
     pin::pin,
@@ -11,6 +12,7 @@ use std::{
 };
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
 pub const MAX_SYNC_REENTRY_DEPTH: usize = 64;
 
@@ -141,15 +143,14 @@ pub struct ReentryContext {
 }
 
 impl ReentryContext {
-    /// The context of the running guest call. Synchronous host imports are polled by the Store
-    /// driver outside the call's task-local scope, so there it is a child of the driver's active
-    /// chain, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
+    /// The context of the running guest call. Host imports are polled by the Store driver
+    /// outside the call's task-local scope, so there it is a child of the guest call that made
+    /// the import, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
     pub fn current() -> Option<Self> {
         REENTRY_CONTEXT
             .try_with(|context| *context)
             .unwrap_or_else(|_| {
-                let context =
-                    DRIVER_REENTRY.with_borrow(|reentry| reentry.as_ref()?.current_context())?;
+                let context = Self::importing_guest()?;
                 Some(Self {
                     depth: context.depth + 1,
                     ..context
@@ -162,11 +163,15 @@ impl ReentryContext {
     pub fn for_import() -> wasmtime::Result<Option<Self>> {
         REENTRY_CONTEXT
             .try_with(|context| *context)
-            .unwrap_or_else(|_| {
-                DRIVER_REENTRY.with_borrow(|reentry| reentry.as_ref()?.current_context())
-            })
+            .unwrap_or_else(|_| Self::importing_guest())
             .map(Self::child)
             .transpose()
+    }
+
+    /// The guest call whose task group the polling driver has entered: the one that made the
+    /// import being polled, including its subtasks that outlive it.
+    fn importing_guest() -> Option<Self> {
+        DRIVER_REENTRY.with_borrow(|reentry| reentry.as_ref()?.entered_context())
     }
 
     pub fn child(self) -> wasmtime::Result<Self> {
@@ -198,18 +203,47 @@ tokio::task_local! {
     static REENTRY_CONTEXT: Option<ReentryContext>;
 }
 
-/// The guest calls one Store is running, innermost last.
+/// The guest calls one Store is running, and the chain each of its task groups belongs to.
 pub struct ReentryState {
     next_scope_id: AtomicU64,
     active_contexts: Mutex<Vec<(u64, ReentryContext)>>,
+    groups: Mutex<TaskGroups>,
+}
+
+#[derive(Default)]
+struct TaskGroups {
+    /// The group whose thread Wasmtime is running, so the import it polls is that group's.
+    entered: Option<TaskGroupId>,
+    contexts: HashMap<TaskGroupId, ReentryContext>,
 }
 
 impl ReentryState {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             next_scope_id: AtomicU64::new(0),
             active_contexts: Mutex::new(Vec::new()),
+            groups: Mutex::new(TaskGroups::default()),
         }
+    }
+
+    /// Tracks which task group Wasmtime runs, so imports find the guest call that made them.
+    pub fn task_group_hook(self: &Arc<Self>) -> impl TaskGroupHook {
+        GroupHook(Arc::clone(self))
+    }
+
+    /// Binds the task group of a host-to-guest call, and every subtask it starts, to `context`
+    /// until Wasmtime disposes of the group.
+    pub fn bind_group(&self, group: TaskGroupId, context: ReentryContext) {
+        self.groups().contexts.insert(group, context);
+    }
+
+    fn entered_context(&self) -> Option<ReentryContext> {
+        let groups = self.groups();
+        groups.contexts.get(&groups.entered?).copied()
+    }
+
+    fn groups(&self) -> std::sync::MutexGuard<'_, TaskGroups> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn enter_active_context(
@@ -225,14 +259,6 @@ impl ReentryState {
             state: Arc::clone(self),
             id,
         }
-    }
-
-    pub fn current_context(&self) -> Option<ReentryContext> {
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last()
-            .map(|(_, context)| *context)
     }
 
     pub fn has_active_context(&self, context: ReentryContext) -> bool {
@@ -256,6 +282,37 @@ impl ReentryState {
         {
             contexts.remove(index);
         }
+    }
+}
+
+struct GroupHook(Arc<ReentryState>);
+
+impl TaskGroupHook for GroupHook {
+    fn handle_start(&mut self, _: TaskGroupId) -> wasmtime::Result<()> {
+        Ok(())
+    }
+
+    fn handle_enter(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+        self.0.groups().entered = Some(id);
+        Ok(())
+    }
+
+    fn handle_exit(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+        let mut groups = self.0.groups();
+        if groups.entered == Some(id) {
+            groups.entered = None;
+        }
+        Ok(())
+    }
+
+    /// Wasmtime reuses the id afterwards, so its binding must not outlive the group.
+    fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
+        let mut groups = self.0.groups();
+        groups.contexts.remove(&id);
+        if groups.entered == Some(id) {
+            groups.entered = None;
+        }
+        Ok(())
     }
 }
 

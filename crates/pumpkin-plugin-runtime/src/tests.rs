@@ -878,6 +878,85 @@ async fn sync_host_import_during_shutdown_joins_the_chain() {
         .expect("shut down test store");
 }
 
+/// A guest task left running by an earlier root must not import in the chain of
+/// whichever root happens to be active on its Store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_guest_task_does_not_join_a_later_root() {
+    let engine = test_engine();
+    let component = Component::new(&engine, host_call_component(true)).expect("test component");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let recorded = Arc::new(Mutex::new(None));
+    let imported = Arc::new(Notify::new());
+    let (host_started, host_release, host_recorded, host_imported) = (
+        Arc::clone(&started),
+        Arc::clone(&release),
+        Arc::clone(&recorded),
+        Arc::clone(&imported),
+    );
+    let mut linker = Linker::<TestHostState>::new(&engine);
+    linker
+        .root()
+        .func_wrap_concurrent("host", move |_, ()| {
+            let (started, release, recorded, imported) = (
+                Arc::clone(&host_started),
+                Arc::clone(&host_release),
+                Arc::clone(&host_recorded),
+                Arc::clone(&host_imported),
+            );
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                *recorded.lock().expect("recorded lock") = Some(ReentryContext::current());
+                imported.notify_one();
+                Ok(())
+            })
+        })
+        .expect("link host function");
+    let mut wasm_store = Store::new(&engine, TestHostState);
+    let instance = linker
+        .instantiate_async(&mut wasm_store, &component)
+        .await
+        .expect("instantiate test component");
+    let run = instance
+        .get_typed_func::<(), ()>(&mut wasm_store, "run")
+        .expect("run export");
+    let store = TestStore::new(wasm_store).await;
+
+    store
+        .call_guest(move |scope| {
+            let task = scope
+                .accessor()
+                .spawn(async move |accessor| run.call_concurrent(accessor, ()).await);
+            Box::pin(async move { task.map(drop) })
+        })
+        .await
+        .expect("leave a guest task running");
+    started.notified().await;
+
+    // The import resolves while a later root is active on the same Store.
+    store
+        .call_guest(move |_| {
+            Box::pin(async move {
+                release.notify_one();
+                imported.notified().await;
+                Ok(())
+            })
+        })
+        .await
+        .expect("later root");
+    assert_eq!(
+        *recorded.lock().expect("recorded lock"),
+        Some(None),
+        "the background task's import ran in the later root's chain"
+    );
+
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("shut down test store");
+}
+
 /// A native import from a native export runs one level below the export's guest call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_import_consumes_a_depth_level() {

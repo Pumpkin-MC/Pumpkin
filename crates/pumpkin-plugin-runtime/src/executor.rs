@@ -238,7 +238,6 @@ where
         result: oneshot::Sender<wasmtime::Result<R>>,
         future: impl Future<Output = wasmtime::Result<R>>,
     ) -> wasmtime::Result<()> {
-        // Registered like any guest call, so imports polled by the driver find this chain.
         let output = scope(context, async move {
             let _active_context = reentry.enter_active_context(context);
             future.await
@@ -272,12 +271,13 @@ where
             reentry,
             admission,
         } = *self;
-        let future = call(LegacyGuestScope::concurrent(
+        let future = call(LegacyGuestScope {
             accessor,
-            Arc::new(GuestCallFailure::default()),
+            guest_call_failure: Arc::new(GuestCallFailure::default()),
             admission,
-            Arc::clone(&reentry),
-        ));
+            context,
+            reentry: Arc::clone(&reentry),
+        });
         Box::pin(Self::finish(context, reentry, result, future))
     }
 }
@@ -311,14 +311,7 @@ impl<F, R> GuestStoreCall<F, R>
 where
     R: Send + 'static,
 {
-    async fn execute<'a, T>(
-        self,
-        make_scope: impl FnOnce(
-            Arc<GuestCallFailure>,
-            RootAdmissionGuard,
-            Arc<ReentryState>,
-        ) -> LegacyGuestScope<'a, T>,
-    ) -> wasmtime::Result<()>
+    async fn execute<T>(self, accessor: &Accessor<T>) -> wasmtime::Result<()>
     where
         T: Send + 'static,
         F: for<'scope> FnOnce(LegacyGuestScope<'scope, T>) -> StoreFuture<'scope, R>
@@ -333,17 +326,16 @@ where
             guest_call_failure,
             root_admission,
         } = self;
-        let failure_for_scope = Arc::clone(&guest_call_failure);
-        let scope_admission = root_admission.clone();
+        let guest = LegacyGuestScope {
+            accessor,
+            guest_call_failure: Arc::clone(&guest_call_failure),
+            admission: root_admission.clone(),
+            context,
+            reentry: Arc::clone(&reentry),
+        };
         let output = scope(context, async move {
             let _active_context = reentry.enter_active_context(context);
-            let scope_reentry = Arc::clone(&reentry);
-            call(make_scope(
-                failure_for_scope,
-                scope_admission,
-                scope_reentry,
-            ))
-            .await
+            call(guest).await
         })
         .await;
         let guest_call_failure = guest_call_failure.message();
@@ -369,9 +361,7 @@ where
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        Box::pin((*self).execute(move |failure, admission, reentry| {
-            LegacyGuestScope::concurrent(accessor, failure, admission, reentry)
-        }))
+        Box::pin((*self).execute(accessor))
     }
 }
 
@@ -383,31 +373,22 @@ pub struct LegacyGuestScope<'a, T: 'static> {
     accessor: &'a Accessor<T>,
     guest_call_failure: Arc<GuestCallFailure>,
     admission: RootAdmissionGuard,
+    /// The chain of this call, which every guest task it starts is bound to.
+    context: ReentryContext,
     reentry: Arc<ReentryState>,
 }
 
-impl<'a, T> LegacyGuestScope<'a, T>
-where
-    T: Send + 'static,
-{
-    const fn concurrent(
-        accessor: &'a Accessor<T>,
-        guest_call_failure: Arc<GuestCallFailure>,
-        admission: RootAdmissionGuard,
-        reentry: Arc<ReentryState>,
-    ) -> Self {
-        Self {
-            accessor,
-            guest_call_failure,
-            admission,
-            reentry,
-        }
-    }
-    #[cfg(test)]
+#[cfg(test)]
+impl<'a, T> LegacyGuestScope<'a, T> {
     pub(crate) const fn accessor(&self) -> &'a Accessor<T> {
         self.accessor
     }
+}
 
+impl<T> LegacyGuestScope<'_, T>
+where
+    T: Send + 'static,
+{
     pub fn with<R>(&mut self, call: impl for<'store> FnOnce(StoreDataMut<'store, T>) -> R) -> R {
         self.accessor.with(|mut access| {
             call(StoreDataMut {
@@ -428,7 +409,17 @@ where
         if let Some(message) = self.guest_call_failure.message() {
             return Err(wasmtime::Error::msg(message));
         }
-        let result = function.call_concurrent(self.accessor, params).await;
+        let call = self
+            .accessor
+            .with(|access| function.start_call_concurrent(access, params));
+        let result = match call {
+            Ok(call) => {
+                // Imports of this call and of the subtasks it leaves running resolve to its chain.
+                self.reentry.bind_group(call.group(), self.context);
+                function.finish_call_concurrent(self.accessor, call).await
+            }
+            Err(error) => Err(error),
+        };
         if let Err(error) = &result {
             self.guest_call_failure.record(error);
         }
@@ -467,23 +458,20 @@ where
             return Err(wasmtime::Error::msg(message));
         }
         let result = {
-            let context = ReentryContext::current();
+            let context = self.context;
             // The export keeps running if this call is dropped, so it stays an active call of
-            // its chain and keeps the admission until it returns.
-            let active_context = context.map(|context| self.reentry.enter_active_context(context));
+            // this chain and keeps the admission until it returns.
+            let active_context = self.reentry.enter_active_context(context);
             let lease = self.admission.clone();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
-                let outcome = catch_unwind(AssertUnwindSafe(move || match context {
-                    Some(ctx) => sync_scope(ctx, call),
-                    None => call(),
-                }))
-                .unwrap_or_else(|payload| {
-                    Err(wasmtime::Error::msg(format!(
-                        "Native WIT guest export panicked: {}",
-                        panic_message(&*payload)
-                    )))
-                });
+                let outcome = catch_unwind(AssertUnwindSafe(move || sync_scope(context, call)))
+                    .unwrap_or_else(|payload| {
+                        Err(wasmtime::Error::msg(format!(
+                            "Native WIT guest export panicked: {}",
+                            panic_message(&*payload)
+                        )))
+                    });
                 drop(active_context);
                 drop(lease);
                 let _ = tx.send(outcome);
@@ -771,11 +759,11 @@ where
             .await
     }
 
-    /// Awaits host work in the active guest call's chain with the reentry depth incremented
+    /// Awaits host work in the importing guest call's chain with the reentry depth incremented
     ///
     /// Host imports are polled by Wasmtime's own event loop, outside the guest call's task-local
-    /// scope, so the context has to come from the Store's active-context registry
-    /// Without an active guest call, the future runs without adding a reentry context
+    /// scope, so the context comes from the guest call whose task group made the import
+    /// Without one, the future runs without adding a reentry context
     ///
     /// # Errors
     ///
@@ -784,19 +772,14 @@ where
         &self,
         future: impl Future<Output = R>,
     ) -> wasmtime::Result<R> {
-        let context = self
-            .shared
-            .reentry
-            .current_context()
-            .map(ReentryContext::child)
-            .transpose()?;
+        let context = ReentryContext::for_import()?;
         Ok(match context {
             Some(context) => scope(context, future).await,
             None => future.await,
         })
     }
 
-    /// Runs synchronous host work on Tokio's blocking pool in the active guest call's chain
+    /// Runs synchronous host work on Tokio's blocking pool in the importing guest call's chain
     ///
     /// Increments the reentry depth before spawning so callbacks inherit the same chain and
     /// root admission on the blocking thread
@@ -811,12 +794,7 @@ where
         R: Send + 'static,
         F: FnOnce() -> R + Send + 'static,
     {
-        let context = self
-            .shared
-            .reentry
-            .current_context()
-            .map(ReentryContext::child)
-            .transpose()?;
+        let context = ReentryContext::for_import()?;
         tokio::task::spawn_blocking(move || match context {
             Some(context) => sync_scope(context, operation),
             None => operation(),
@@ -846,7 +824,7 @@ where
     P: StorePolicy,
 {
     pub async fn start(
-        store: Store<T>,
+        mut store: Store<T>,
         policy: P,
         spawner: Arc<dyn RuntimeSpawner>,
     ) -> wasmtime::Result<Self> {
@@ -869,6 +847,7 @@ where
         let (ready_sender, ready) = oneshot::channel();
         let policy_name = P::NAME;
         let reentry = Arc::clone(&shared.reentry);
+        store.task_group_hook(reentry.task_group_hook());
         let task_guard = DriverTaskGuard::new(Arc::clone(&lifecycle), accepting);
 
         tracing::debug!(
