@@ -75,7 +75,7 @@ fn proto_chunk(x: i32, z: i32) -> ProtoChunk {
     use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
         Seed(42),
         Dimension::OVERWORLD,
     )));
