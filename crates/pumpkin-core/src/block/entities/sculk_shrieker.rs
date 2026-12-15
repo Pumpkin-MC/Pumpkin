@@ -877,6 +877,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn warnings_exclude_dead_players_on_cooldown() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::warden_spawn_tracker::WardenSpawnTracker;
+        let f = Fixture::new().await?;
+        let (other, _peer) = test_support::java_sound_recipient(&f.server, &f.world, "Bystander")?;
+        other
+            .get_entity()
+            .set_pos(f.pos.to_centered_f64().add_raw(17.0, 0.0, 0.0));
+        assert_eq!(
+            WardenSpawnTracker::try_warn(&f.world, &f.pos, &f.player),
+            Some(1)
+        );
+        f.player.living_entity.set_health(0.0);
+        other.get_entity().set_pos(f.pos.to_centered_f64());
+        assert_eq!(
+            WardenSpawnTracker::try_warn(&f.world, &f.pos, &other),
+            Some(1)
+        );
+        f.world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn shrieker_placement_waterlogs_in_flowing_water()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::{BlockIsReplacing, OnPlaceArgs};

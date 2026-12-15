@@ -221,7 +221,10 @@ mod tests {
     use crate::entity::{
         Entity,
         decoration::{armor_stand::ArmorStandEntity, painting::PaintingEntity},
-        projectile::snowball::SnowballEntity,
+        passive::cow::CowEntity,
+        projectile::{
+            ProjectileHit, arrow::ArrowEntity, hit_target_or_deflect_self, snowball::SnowballEntity,
+        },
     };
     use crate::world::vibration::last_damaging_entity;
     use pumpkin_data::{damage::DamageType, entity::EntityType};
@@ -453,9 +456,9 @@ mod tests {
             Block::SCULK_SHRIEKER.default_state.id,
             BlockFlags::NOTIFY_ALL,
         );
-        let projectile = Arc::new(SnowballEntity::new_shot(
-            Entity::new(world.clone(), origin, &EntityType::SNOWBALL),
-            player.get_entity(),
+        let projectile = Arc::new(ArrowEntity::new(
+            Entity::new(world.clone(), origin, &EntityType::ARROW),
+            Some(player.get_entity()),
         ));
         world.spawn_entity(projectile.clone());
         let owner = projectile
@@ -489,13 +492,19 @@ mod tests {
             reload_owner(resolved),
             Some(player.get_entity().entity_uuid)
         );
-        world.emit_game_event_with_context(
-            GameEvent::ProjectileLand.name(),
-            origin,
-            &GameEventContext::new(Some(projectile.as_ref()), None),
-        );
         let id = projectile.get_entity().entity_uuid;
-        world.remove_entity(projectile.as_ref());
+        projectile
+            .get_entity()
+            .set_velocity(Vector3::new(-1.0, 0.0, 0.0));
+        hit_target_or_deflect_self(
+            projectile.as_ref(),
+            ProjectileHit::Entity {
+                entity: CowEntity::new(Entity::new(world.clone(), origin, &EntityType::COW)),
+                hit_pos: origin,
+                normal: Vector3::new(1.0, 0.0, 0.0),
+            },
+            &server,
+        );
         assert!(world.get_entity_by_uuid(id).is_none());
         let start = world.get_world_age();
         for elapsed in 1..=5 {
@@ -517,6 +526,50 @@ mod tests {
             SculkShriekerLikeProperties::from_state_id(world.get_block_state_id(&shrieker))
                 .shrieking
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sculk_sensor_filters_projectile_land_on_carpet()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let sensor = BlockPos::new(4, 64, 4);
+        let pos = sensor.east();
+        world.set_block_state(
+            &sensor,
+            Block::SCULK_SENSOR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for block in [&Block::WHITE_CARPET, &Block::STONE] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+            let hit_pos = pos.to_centered_f64();
+            let snowball =
+                SnowballEntity::new(Entity::new(world.clone(), hit_pos, &EntityType::SNOWBALL));
+            hit_target_or_deflect_self(
+                &snowball,
+                ProjectileHit::Block {
+                    pos,
+                    face: BlockDirection::Up,
+                    hit_pos,
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    world_border: false,
+                },
+                &server,
+            );
+            let saved = world
+                .get_block_entity_nbt(&sensor)
+                .ok_or("missing sensor")?;
+            assert_eq!(selected_event(&saved).is_some(), block == &Block::STONE);
+        }
         world.level.shutdown().await;
         Ok(())
     }

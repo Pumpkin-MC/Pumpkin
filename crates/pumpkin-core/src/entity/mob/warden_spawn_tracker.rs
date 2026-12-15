@@ -96,7 +96,7 @@ impl WardenSpawnTracker {
             .into_iter()
             .filter(|player| {
                 !player.is_spectator()
-                    && player.get_entity().is_alive()
+                    && player.living_entity.is_alive()
                     && player
                         .get_entity()
                         .pos
