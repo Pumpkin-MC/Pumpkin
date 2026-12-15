@@ -316,10 +316,10 @@ impl RegionTickScheduler {
         speed: i64,
         seed: u64,
     ) -> Result<TickData, SchedulerError> {
-        let pending_batches = self.collect_batches(
+        let (pending_batches, random_chunk_count) = self.collect_batches(
             &loaded,
             &scheduled,
-            active,
+            active.iter(),
             speed,
             seed,
             &DeferredRegions::default(),
@@ -350,18 +350,18 @@ impl RegionTickScheduler {
         if let Some(err) = failure {
             return Err(err);
         }
-        Ok(self.finish_tick(batches, &loaded, &scheduled, active.len(), speed))
+        Ok(self.finish_tick(batches, &loaded, &scheduled, random_chunk_count, speed))
     }
 
-    fn collect_batches(
+    fn collect_batches<'a>(
         &self,
         loaded: &LoadedChunks,
         scheduled: &DashSet<Vector2<i32>>,
-        active: &FxHashSet<Vector2<i32>>,
+        active: impl ExactSizeIterator<Item = &'a Vector2<i32>> + Clone,
         speed: i64,
         seed: u64,
         deferred: &DeferredRegions,
-    ) -> Result<Vec<PendingTickBatch>, SchedulerError> {
+    ) -> Result<(Vec<PendingTickBatch>, usize), SchedulerError> {
         let mut regions = self
             .regions
             .lock()
@@ -371,7 +371,7 @@ impl RegionTickScheduler {
         if regions.membership.len() == active.len()
             && scheduled.is_empty()
             && active
-                .iter()
+                .clone()
                 .zip(&regions.membership)
                 .all(|(pos, (previous, _))| {
                     pos == previous
@@ -381,9 +381,10 @@ impl RegionTickScheduler {
                         })
                 })
         {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
-        collect_tick_inputs(&mut regions, loaded, scheduled, active, seed, deferred)?;
+        let random_chunk_count =
+            collect_tick_inputs(&mut regions, loaded, scheduled, active, seed, deferred)?;
         if regions.cells.len() > MAXIMUM_REGIONS {
             return Err(SchedulerError::Backend(
                 "too many active tick scheduler regions".into(),
@@ -415,7 +416,7 @@ impl RegionTickScheduler {
             let memory_permit = TickBytePermit::acquire(&self.buffered_bytes, &owner, cost.bytes)?;
             pending_batches.push((owner, inputs, cost, memory_permit));
         }
-        Ok(pending_batches)
+        Ok((pending_batches, random_chunk_count))
     }
 
     /// Collects ticks on the calling worker and splits large batches across Rayon.
@@ -434,18 +435,18 @@ impl RegionTickScheduler {
         self.tick_sync_except(
             loaded,
             scheduled,
-            active,
+            active.iter(),
             speed,
             seed,
             &DeferredRegions::default(),
         )
     }
 
-    pub(crate) fn tick_sync_except(
+    pub(crate) fn tick_sync_except<'a>(
         &self,
         loaded: &LoadedChunks,
         scheduled: &DashSet<Vector2<i32>>,
-        active: &FxHashSet<Vector2<i32>>,
+        active: impl ExactSizeIterator<Item = &'a Vector2<i32>> + Clone,
         speed: i64,
         seed: u64,
         deferred: &DeferredRegions,
@@ -455,7 +456,7 @@ impl RegionTickScheduler {
             .try_acquire()
             .map_err(|_| SchedulerError::Stopped)?;
         let result = (|| {
-            let pending_batches =
+            let (pending_batches, random_chunk_count) =
                 self.collect_batches(loaded, scheduled, active, speed, seed, deferred)?;
             let estimated_samples = pending_batches
                 .iter()
@@ -485,7 +486,7 @@ impl RegionTickScheduler {
                     .map(sample)
                     .collect()
             };
-            Ok(self.finish_tick(batches?, loaded, scheduled, active.len(), speed))
+            Ok(self.finish_tick(batches?, loaded, scheduled, random_chunk_count, speed))
         })();
         if result.is_err() {
             self.clear_owners();
@@ -498,14 +499,14 @@ impl RegionTickScheduler {
         mut batches: Vec<(TickOwner, RegionTickBatch)>,
         loaded: &LoadedChunks,
         scheduled: &DashSet<Vector2<i32>>,
-        active_count: usize,
+        random_chunk_count: usize,
         speed: i64,
     ) -> TickData {
         if batches.is_empty() {
             return TickData::default();
         }
         let mut ticks = TickData::default();
-        let mut locations = vec![None; active_count];
+        let mut locations = vec![None; random_chunk_count];
         for (region, (owner, batch)) in batches.iter_mut().enumerate() {
             let committed = owner.step(owner.route(), None, |_, _token| {
                 commit_ticks(
@@ -602,14 +603,14 @@ impl RegionTickScheduler {
     }
 }
 
-fn collect_tick_inputs(
+fn collect_tick_inputs<'a>(
     regions: &mut TickRegions,
     loaded: &LoadedChunks,
     scheduled: &DashSet<Vector2<i32>>,
-    active: &FxHashSet<Vector2<i32>>,
+    active: impl Iterator<Item = &'a Vector2<i32>>,
     seed: u64,
     deferred: &DeferredRegions,
-) -> Result<(), SchedulerError> {
+) -> Result<usize, SchedulerError> {
     let mut scheduled_positions: FxHashSet<_> = scheduled
         .iter()
         .map(|pos| *pos)
@@ -617,7 +618,7 @@ fn collect_tick_inputs(
         .collect();
     let mut count = 0;
     let mut random = Xoroshiro::from_seed(seed);
-    for (rank, position) in active.iter().enumerate() {
+    for position in active {
         if deferred.contains_chunk(*position) {
             continue;
         }
@@ -628,7 +629,7 @@ fn collect_tick_inputs(
                     samples: 0..0,
                     position: *position,
                     chunk: chunk.value().clone(),
-                    random_rank: Some(rank),
+                    random_rank: Some(count),
                     scheduled: scheduled_positions.remove(position),
                     seed: u64::from_ne_bytes(random.next_i64().to_ne_bytes()),
                 },
@@ -636,7 +637,8 @@ fn collect_tick_inputs(
             count += 1;
         }
     }
-    // Scheduled clocks also advance outside the current random-ticking area.
+    // Chunks with only scheduled updates need no slot in the random tick order.
+    let random_chunk_count = count;
     for position in scheduled_positions {
         if let Some(chunk) = loaded.get(&position) {
             regions.add(
@@ -663,7 +665,7 @@ fn collect_tick_inputs(
     }
     regions.membership.truncate(count);
     regions.retire_empty_cells();
-    Ok(())
+    Ok(random_chunk_count)
 }
 
 fn schedule_tick(
@@ -1088,19 +1090,18 @@ mod tests {
             .tick_sync(&loaded, &scheduled, &active, 3, 42)
             .unwrap();
         let route = scheduler.owner_at(position).route();
-        assert!(
-            scheduler
-                .collect_batches(
-                    &loaded,
-                    &scheduled,
-                    &active,
-                    3,
-                    42,
-                    &crate::region::DeferredRegions::default()
-                )
-                .unwrap()
-                .is_empty()
-        );
+        let (batches, random_chunk_count) = scheduler
+            .collect_batches(
+                &loaded,
+                &scheduled,
+                active.iter(),
+                3,
+                42,
+                &DeferredRegions::default(),
+            )
+            .unwrap();
+        assert!(batches.is_empty());
+        assert_eq!(random_chunk_count, 0);
         assert_eq!(scheduler.owner_at(position).route(), route);
 
         loaded.insert(position, original);
@@ -1175,6 +1176,43 @@ mod tests {
         assert_eq!(storage, buffer());
     }
 
+    #[tokio::test]
+    async fn random_tick_order_skips_unloaded_and_deferred_chunks() {
+        let (loaded, scheduled, active) = fixture();
+        let directory = crate::region::RegionDirectory::default();
+        let late = Vector2::new(-65, 0);
+        directory.chunk_changed(late);
+        directory
+            .maintain(|pos| loaded.contains_key(&pos))
+            .await
+            .unwrap();
+        let route = directory.region_at(late).unwrap();
+        let mut deferred = DeferredRegions::default();
+        directory.defer_regions(&mut deferred, &std::iter::once(route).collect());
+
+        let mut remaining = active.iter().copied().filter(|&pos| pos != late);
+        let unloaded = remaining.next().unwrap();
+        loaded.remove(&unloaded);
+        let mut regions = TickRegions::default();
+        let count = collect_tick_inputs(
+            &mut regions,
+            &loaded,
+            &scheduled,
+            active.iter(),
+            0,
+            &deferred,
+        )
+        .unwrap();
+        assert_eq!(count, active.len() - 2);
+        let mut order = vec![None; count];
+        for chunk in regions.cells.iter().flat_map(|cell| &cell.chunks) {
+            if let Some(rank) = chunk.random_rank {
+                order[rank] = Some(chunk.position);
+            }
+        }
+        assert_eq!(order, remaining.map(Some).collect::<Vec<_>>());
+    }
+
     #[test]
     fn tickable_sections_affect_sampling_work_but_not_reserved_bytes() {
         let (loaded, scheduled, active) = fixture();
@@ -1183,7 +1221,7 @@ mod tests {
             &mut regions,
             &loaded,
             &scheduled,
-            &active,
+            active.iter(),
             0,
             &crate::region::DeferredRegions::default(),
         )

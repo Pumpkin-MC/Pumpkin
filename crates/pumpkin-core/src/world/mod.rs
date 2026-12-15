@@ -2815,7 +2815,7 @@ impl World {
                 let tick_data =
                     world
                         .level
-                        .get_tick_data_except(&active_chunks, random_tick_speed, &deferred);
+                        .collect_chunk_ticks(&active_chunks, random_tick_speed, &deferred);
                 (active_chunks, tick_data, random_tick_speed)
             })
             .await?;
@@ -2976,13 +2976,9 @@ impl World {
             let mut samples = Vec::new();
             if random_tick_speed > 0 {
                 let mut random = rng();
-                for &chunk in active_chunks.iter() {
-                    // Most chunks get no precipitation. Look up only those
-                    // that sampled a position, including on dry days for ice.
+                for &chunk in self.level.loaded_active_chunks(&active_chunks).iter() {
                     Self::sample_precipitation(&mut random, chunk, random_tick_speed, |pos| {
-                        if self.level.is_chunk_loaded(&chunk) {
-                            samples.push(pos);
-                        }
+                        samples.push(pos);
                     });
                 }
             }
@@ -3018,15 +3014,16 @@ impl World {
                 }
             }
         } else {
-            for &chunk in active_chunks.iter() {
+            for &chunk in self.level.loaded_active_chunks(&active_chunks).iter() {
                 self.tick_chunk_weather(chunk, random_tick_speed);
             }
         }
 
         // Vanilla shuffles spawning chunks before checking them in order.
         if !spawn_list.is_empty() {
-            let mut spawning_chunks = Vec::new();
-            for pos in active_chunks.iter() {
+            let loaded = self.level.loaded_active_chunks(&active_chunks);
+            let mut spawning_chunks = Vec::with_capacity(loaded.len());
+            for pos in loaded.iter() {
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
                     spawning_chunks.push((*pos, chunk));
                 }
@@ -3060,14 +3057,15 @@ impl World {
                 chunk.inhabited_time.fetch_add(1, Relaxed);
             }
         };
-        if active_chunks.len() <= INHABITED_TIME_BATCH_SIZE {
-            for pos in active_chunks.iter() {
+        // A spawn callback can load a chunk after weather has run.
+        let loaded = self.level.loaded_active_chunks(&active_chunks);
+        if loaded.len() <= INHABITED_TIME_BATCH_SIZE {
+            for pos in loaded.iter() {
                 advance(pos);
             }
         } else {
             use rayon::prelude::*;
-            let chunks: Vec<_> = active_chunks.iter().copied().collect();
-            chunks
+            loaded
                 .par_chunks(INHABITED_TIME_BATCH_SIZE)
                 .for_each(|batch| batch.iter().for_each(advance));
         }
@@ -12065,6 +12063,43 @@ mod tests {
         );
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_chunks_follow_loads_and_unloads_without_player_movement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let pos = Vector2::new(0, 0);
+        let active = Arc::new(std::iter::once(pos).collect());
+        assert!(world.level.loaded_active_chunks(&active).is_empty());
+
+        set_test_ticket(&world, pos, true);
+        world.level.get_or_fetch_chunk(pos, |_| ()).await;
+        // The chunk can arrive after the world has processed this tick's load events.
+        assert_eq!(&*world.level.loaded_active_chunks(&active), &[pos]);
+        world.update_active_chunks();
+        assert_eq!(&*world.level.loaded_active_chunks(&active), &[pos]);
+
+        set_test_ticket(&world, pos, false);
+        world.level.should_unload.store(true, Relaxed);
+        world.level.level_channel.notify();
+        wait_until(std::time::Duration::from_secs(5), || {
+            !world.level.is_chunk_loaded(&pos)
+        })
+        .await?;
+        world.update_active_chunks();
+        assert!(world.level.loaded_active_chunks(&active).is_empty());
+        server.shutdown().await;
         Ok(())
     }
 
