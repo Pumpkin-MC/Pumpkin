@@ -1455,6 +1455,14 @@ impl AgeableMob for VillagerEntity {
 }
 
 impl Mob for VillagerEntity {
+    fn can_be_leashed(&self) -> bool {
+        false
+    }
+
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
     fn finalize_spawn_in_biome(&self, biome: &'static pumpkin_data::chunk::Biome) {
         self.finalize_villager_type_in_biome(biome);
     }
@@ -1484,7 +1492,11 @@ impl Mob for VillagerEntity {
         Some(self)
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         let profession = self
             .villager_data
             .lock()
@@ -1509,7 +1521,7 @@ impl Mob for VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !self.wants_to_pick_up(&stack) {
+        if !self.wants_to_pick_up(&stack, None) {
             return;
         }
         let mut remainder = stack.clone();
@@ -2010,7 +2022,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
-            .write(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         assert_eq!(bytes, [19, 18, 2, 9, 1]);
@@ -2051,7 +2063,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
-            .write(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         assert_eq!(bytes, [18, 1, 40]);

@@ -29,9 +29,7 @@ impl JavaClient {
                 player.clone(),
                 item_in_hand.item.registry_key.to_string(),
             );
-        server
-            .plugin_manager
-            .fire_blocking(server, &mut consume_event);
+        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
         if consume_event.cancelled {
             return;
         }
@@ -50,7 +48,14 @@ impl JavaClient {
         ));
 
         let event = if hit.is_miss {
-            PlayerInteractEvent::new(player, InteractAction::RightClickAir, &Block::AIR, None)
+            PlayerInteractEvent::new(
+                player,
+                InteractAction::RightClickAir,
+                &Block::AIR,
+                None,
+                None,
+                hand,
+            )
         } else {
             let hit_pos = hit.block_pos;
             PlayerInteractEvent::new(
@@ -58,6 +63,8 @@ impl JavaClient {
                 InteractAction::RightClickBlock,
                 player.world().get_block(&hit_pos),
                 Some(hit_pos),
+                Some(hit.direction),
+                hand,
             )
         };
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
@@ -196,7 +203,7 @@ impl JavaClient {
             hand,
             0,
         );
-        server.plugin_manager.fire_blocking(server, &mut fish_event);
+        fish_event = server.plugin_manager.fire_blocking(server, fish_event);
         !fish_event.cancelled
     }
 }

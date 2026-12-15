@@ -53,6 +53,9 @@ impl JavaClient {
                 );
 
                 'after: {
+                    if event.target.get_entity().is_removed() {
+                        return;
+                    }
                     match event.action {
                         ActionType::Attack => {
                             let config = &server.advanced_config.pvp;
@@ -96,7 +99,7 @@ impl JavaClient {
                                     pos.z,
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
-                                server.plugin_manager.fire_blocking(server, &mut at_event);
+                                at_event = server.plugin_manager.fire_blocking(server, at_event);
                                 if at_event.cancelled {
                                     return;
                                 }
@@ -106,14 +109,21 @@ impl JavaClient {
                                 return;
                             };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
+                            let group = stack
+                                .get_use_cooldown()
+                                .and_then(|c| c.cooldown_group.clone())
+                                .unwrap_or_else(|| stack.item.registry_key.to_string());
+                            if player.is_on_cooldown(&group) {
+                                return;
+                            }
                             let before = stack.clone();
                             let native_interaction =
                                 event.target.interact_with_hand(player, &mut stack, hand);
-                            let interacted = native_interaction
+                            let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
                             if !interacted {
-                                server
+                                interacted = server
                                     .item_registry
                                     .use_on_entity(&mut stack, player, event.target.clone());
                             }

@@ -112,14 +112,20 @@ pub struct CustomNameImpl {
 }
 impl CustomNameImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|name| Self {
-            name: TextComponent::text(name.to_string()),
-        })
+        match data {
+            // Vanilla accepts a string, a component compound, or list of components
+            NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => Some(Self {
+                name: TextComponent::from_nbt(data),
+            }),
+            _ => None,
+        }
     }
 }
 impl DataComponentImpl for CustomNameImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::String(self.name.clone().get_text().into())
+        self.name
+            .clone()
+            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(self.name.clone().get_text().as_str()) as i32
@@ -184,18 +190,30 @@ pub struct LoreImpl {
     pub lines: Vec<TextComponent>,
 }
 impl LoreImpl {
+    /// Maximum number of lore lines,
+    /// same as vanilla `ItemLore.MAX_LINES`
+    pub const MAX_LINES: usize = 256;
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let NbtTag::List(lines) = data else {
             return None;
         };
+        if lines.len() > Self::MAX_LINES {
+            return None;
+        }
 
-        Some(Self {
-            lines: lines
-                .iter()
-                .filter_map(NbtTag::extract_string)
-                .map(|line| TextComponent::text(line.to_owned()))
-                .collect(),
-        })
+        let mut parsed = Vec::with_capacity(lines.len());
+        for line in lines {
+            match line {
+                // Each line is a string, compound, or a list
+                NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => {
+                    parsed.push(TextComponent::from_nbt(line));
+                }
+                _ => return None,
+            }
+        }
+
+        Some(Self { lines: parsed })
     }
 }
 impl DataComponentImpl for LoreImpl {
@@ -203,7 +221,11 @@ impl DataComponentImpl for LoreImpl {
         NbtTag::List(
             self.lines
                 .iter()
-                .map(|line| NbtTag::String(line.clone().get_text().into_boxed_str()))
+                .map(|line| {
+                    line.to_nbt_tag_for_version(
+                        &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
+                    )
+                })
                 .collect(),
         )
     }
@@ -355,6 +377,7 @@ impl DataComponentImpl for CustomModelDataImpl {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct TooltipDisplayImpl {
+    pub split_lines: bool,
     pub hide_tooltip: bool,
     pub hidden_components: Cow<'static, [crate::data_component::DataComponent]>,
 }
@@ -365,6 +388,7 @@ impl Default for TooltipDisplayImpl {
 }
 impl TooltipDisplayImpl {
     pub const DEFAULT: Self = Self {
+        split_lines: true,
         hide_tooltip: false,
         hidden_components: Cow::Borrowed(&[]),
     };
@@ -373,6 +397,7 @@ impl TooltipDisplayImpl {
         let Some(compound) = data.extract_compound() else {
             return Some(Self::DEFAULT);
         };
+        let split_lines = compound.get_bool("split_lines").unwrap_or(true);
         let hide_tooltip = compound.get_bool("hide_tooltip").unwrap_or(false);
         let hidden_components = compound
             .get_list("hidden_components")
@@ -386,6 +411,7 @@ impl TooltipDisplayImpl {
             })
             .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
         Some(Self {
+            split_lines,
             hide_tooltip,
             hidden_components,
         })
@@ -394,6 +420,9 @@ impl TooltipDisplayImpl {
 impl DataComponentImpl for TooltipDisplayImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
+        if !self.split_lines {
+            compound.put_bool("split_lines", false);
+        }
         if self.hide_tooltip {
             compound.put_bool("hide_tooltip", true);
         }

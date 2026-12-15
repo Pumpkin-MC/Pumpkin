@@ -21,6 +21,36 @@ use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
+/// Fires `BlockFormEvent` and places the listener's block if the fluid is unchanged.
+/// Returns `None` once placed, else whether the fluid is still there.
+pub(crate) fn form_from_fluid(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    fluid_block: &'static pumpkin_data::Block,
+    formed: &'static pumpkin_data::Block,
+) -> Option<bool> {
+    let state_id = world.get_block_state_id(pos);
+    let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+        world.clone(),
+        *pos,
+        formed,
+    );
+    if let Some(event) = world.fire_block_event(pos, fluid_block, event)
+        && world
+            .set_block_state_if(
+                pos,
+                event.block.default_state.id,
+                pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+                |id| id == state_id,
+            )
+            .is_some()
+    {
+        return None;
+    }
+    let current = world.get_block_state_id(pos);
+    Some(current != state_id && pumpkin_data::Block::from_state_id(current) == fluid_block)
+}
+
 pub trait FluidBehaviour: Send + Sync {
     fn normal_use(
         &self,

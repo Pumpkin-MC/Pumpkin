@@ -13,7 +13,6 @@ struct DyeColorEntry {
     terracotta_color_id: u8,
     texture_diffuse_color: u32,
     firework_color: u32,
-    text_color: u32,
 }
 
 pub fn build() -> TokenStream {
@@ -31,7 +30,6 @@ pub fn build() -> TokenStream {
     let mut terracotta_color_id_arms = TokenStream::new();
     let mut texture_diffuse_color_arms = TokenStream::new();
     let mut firework_color_arms = TokenStream::new();
-    let mut text_color_arms = TokenStream::new();
 
     for entry in &dye_colors {
         let id = entry.id;
@@ -41,7 +39,6 @@ pub fn build() -> TokenStream {
         let terracotta_color_id = entry.terracotta_color_id;
         let texture_diffuse_color = entry.texture_diffuse_color;
         let firework_color = entry.firework_color;
-        let text_color = entry.text_color;
 
         let is_default = if name_str == "black" {
             quote! { #[default] }
@@ -88,10 +85,6 @@ pub fn build() -> TokenStream {
 
         firework_color_arms.extend(quote! {
             Self::#variant_ident => #firework_color,
-        });
-
-        text_color_arms.extend(quote! {
-            Self::#variant_ident => #text_color,
         });
     }
 
@@ -143,13 +136,6 @@ pub fn build() -> TokenStream {
             pub const fn firework_color(&self) -> u32 {
                 match self {
                     #firework_color_arms
-                }
-            }
-
-            #[must_use]
-            pub const fn text_color(&self) -> u32 {
-                match self {
-                    #text_color_arms
                 }
             }
 

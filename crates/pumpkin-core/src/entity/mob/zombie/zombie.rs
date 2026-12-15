@@ -28,7 +28,11 @@ impl ZombieEntity {
 impl Mob for ZombieEntity {
     crate::zombie_mob_hooks!(entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         super::wants_to_pick_up(self, stack)
     }
 
@@ -57,6 +61,11 @@ impl Mob for ZombieEntity {
     fn post_tick(&self) {
         self.entity
             .tick_drowning(self, &EntityType::DROWNED, WorldEvent::SoundZombieToDrowned);
+        self.entity.tick_freezing(
+            self,
+            &EntityType::FROSTBITE,
+            WorldEvent::SoundZombieToFrostbite,
+        );
     }
 
     fn populate_default_equipment_slots(

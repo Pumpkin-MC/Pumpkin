@@ -758,13 +758,13 @@ fn fire_custom_click_action(
     payload: Option<&ClickPayload>,
 ) {
     let payload = payload.map(click_payload_bytes);
-    let mut event =
+    let event =
         crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
             player.clone(),
             id.to_string(),
             payload,
         );
-    server.plugin_manager.fire_blocking(server, &mut event);
+    server.plugin_manager.fire_blocking(server, event);
 }
 
 /// Executes any click events defined in the sign's text messages.
@@ -957,10 +957,13 @@ mod tests {
     #[test]
     fn sign_sound_types_match_the_extracted_wood_type() {
         for (block, expected) in [
-            (&Block::OAK_SIGN, "WOOD"),
-            (&Block::OAK_HANGING_SIGN, "HANGING_SIGN"),
-            (&Block::CHERRY_SIGN, "CHERRY_WOOD"),
-            (&Block::CHERRY_HANGING_SIGN, "CHERRY_WOOD_HANGING_SIGN"),
+            (&Block::OAK_SIGN, "minecraft:wood"),
+            (&Block::OAK_HANGING_SIGN, "minecraft:hanging_sign"),
+            (&Block::CHERRY_SIGN, "minecraft:cherry_wood"),
+            (
+                &Block::CHERRY_HANGING_SIGN,
+                "minecraft:cherry_wood_hanging_sign",
+            ),
         ] {
             assert_eq!(
                 block.default_state.get_sound_type().name,

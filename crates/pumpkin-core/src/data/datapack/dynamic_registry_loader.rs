@@ -270,12 +270,12 @@ pub fn json_to_registry_nbt_bytes(val: &Value) -> Box<[u8]> {
     }
 }
 
-/// Recursively loads JSON files from `current_dir` and inserts them into `registry_map`.
-fn load_registry_dir_recursive<S: std::hash::BuildHasher>(
+/// Recursively reads registry entries and hands their JSON to the caller.
+fn load_registry_dir_recursive(
     namespace: &str,
     base_dir: &Path,
     current_dir: &Path,
-    registry_map: &mut HashMap<String, RegistryEntryData, S>,
+    insert: &mut impl FnMut(String, Value),
 ) {
     let Ok(entries) = fs::read_dir(current_dir) else {
         return;
@@ -283,7 +283,7 @@ fn load_registry_dir_recursive<S: std::hash::BuildHasher>(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            load_registry_dir_recursive(namespace, base_dir, &path, registry_map);
+            load_registry_dir_recursive(namespace, base_dir, &path, insert);
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -296,20 +296,36 @@ fn load_registry_dir_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let entry_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = fs::read_to_string(&path)
+            if let Ok(content) = super::read_json_file(&path)
                 && let Ok(val) = serde_json::from_str::<Value>(&content)
             {
-                let nbt_bytes = json_to_registry_nbt_bytes(&val);
-                registry_map.insert(
-                    entry_id.clone(),
-                    RegistryEntryData {
-                        entry_id,
-                        data: Some(nbt_bytes),
-                    },
-                );
+                insert(entry_id, val);
             }
         }
     }
+}
+
+fn load_registry_dir<S: std::hash::BuildHasher>(
+    namespace: &str,
+    dir: &Path,
+    registry: &mut HashMap<String, RegistryEntryData, S>,
+    mut dimension_definitions: Option<&mut HashMap<String, Value>>,
+) -> usize {
+    let before = registry.len();
+    load_registry_dir_recursive(namespace, dir, dir, &mut |entry_id, json| {
+        let data = json_to_registry_nbt_bytes(&json);
+        if let Some(definitions) = dimension_definitions.as_deref_mut() {
+            definitions.insert(entry_id.clone(), json);
+        }
+        registry.insert(
+            entry_id.clone(),
+            RegistryEntryData {
+                entry_id,
+                data: Some(data),
+            },
+        );
+    });
+    registry.len() - before
 }
 
 const EXCLUDED_REGISTRY_DIRS: &[&str] = &[
@@ -340,13 +356,14 @@ const EXCLUDED_REGISTRY_DIRS: &[&str] = &[
 ];
 
 /// Scans a namespace directory for any dynamic registry subfolders and loads their JSON definitions.
-pub fn load_dynamic_registries_from_ns<
+pub(crate) fn load_dynamic_registries_from_ns<
     S1: std::hash::BuildHasher + Default,
     S2: std::hash::BuildHasher,
 >(
     namespace: &str,
     ns_path: &Path,
     registries: &mut HashMap<String, HashMap<String, RegistryEntryData, S1>, S2>,
+    mut dimension_definitions: Option<&mut HashMap<String, Value>>,
 ) -> usize {
     let mut total_loaded = 0;
     let mut visited_paths = HashSet::new();
@@ -357,9 +374,13 @@ pub fn load_dynamic_registries_from_ns<
             let reg_dir = ns_path.join(dir_name);
             if reg_dir.is_dir() {
                 visited_paths.insert(reg_dir.clone());
-                let before = registry_map.len();
-                load_registry_dir_recursive(namespace, &reg_dir, &reg_dir, registry_map);
-                total_loaded += registry_map.len() - before;
+                let dimension_definitions = if registry_id == "minecraft:dimension" {
+                    dimension_definitions.as_deref_mut()
+                } else {
+                    None
+                };
+                total_loaded +=
+                    load_registry_dir(namespace, &reg_dir, registry_map, dimension_definitions);
             }
         }
     }
@@ -384,23 +405,15 @@ pub fn load_dynamic_registries_from_ns<
                         if sub_path.is_dir() && !visited_paths.contains(&sub_path) {
                             let reg_id = format!("{namespace}:worldgen/{sub_name}");
                             let registry_map = registries.entry(reg_id).or_default();
-                            let before = registry_map.len();
-                            load_registry_dir_recursive(
-                                namespace,
-                                &sub_path,
-                                &sub_path,
-                                registry_map,
-                            );
-                            total_loaded += registry_map.len() - before;
+                            total_loaded +=
+                                load_registry_dir(namespace, &sub_path, registry_map, None);
                         }
                     }
                 }
             } else {
                 let reg_id = format!("{namespace}:{name}");
                 let registry_map = registries.entry(reg_id).or_default();
-                let before = registry_map.len();
-                load_registry_dir_recursive(namespace, &path, &path, registry_map);
-                total_loaded += registry_map.len() - before;
+                total_loaded += load_registry_dir(namespace, &path, registry_map, None);
             }
         }
     }

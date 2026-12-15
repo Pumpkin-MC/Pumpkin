@@ -54,7 +54,7 @@ pub struct Biome {
     /// Per-entity spawn cost budget entries, keyed by namespaced entity ID.
     #[serde(default)]
     spawn_costs: BTreeMap<String, SpawnCosts>,
-    /// Environment attributes; 26.3 stores natural mob spawns here.
+    /// Environment attributes; 26.4 stores natural mob spawns here.
     #[serde(default)]
     attributes: BTreeMap<String, Value>,
     /// Numeric registry ID assigned to this biome.
@@ -70,7 +70,9 @@ impl Biome {
             .map(|v| v as f32)
     }
 
-    fn apply_natural_mob_spawns(&mut self) {
+    /// Replaces the spawners and spawn costs with the ones from the 26.4
+    /// `natural_mob_spawns` attribute, panicking if the spawn list is malformed.
+    fn apply_natural_mob_spawns(&mut self, name: &str) {
         if self.creature_spawn_probability.is_none() {
             self.creature_spawn_probability =
                 self.attr_f32("minecraft:gameplay/creature_world_gen_spawn_probability");
@@ -81,10 +83,9 @@ impl Biome {
         let Some(argument) = attr.get("argument") else {
             return;
         };
-        if let Some(spawns) = argument.get("spawns_by_category")
-            && let Ok(groups) = serde_json::from_value::<SpawnGroups>(spawns.clone())
-        {
-            self.spawners = groups;
+        if let Some(spawns) = argument.get("spawns_by_category") {
+            self.spawners = serde_json::from_value(spawns.clone())
+                .unwrap_or_else(|e| panic!("Failed to parse spawns for biome {name}: {e}"));
         }
         if let Some(costs) = argument.get("spawn_costs")
             && let Ok(spawn_costs) = serde_json::from_value(costs.clone())
@@ -132,6 +133,8 @@ struct Spawner {
     min_count: i32,
     /// Maximum number of entities in a spawn group.
     max_count: i32,
+    /// Relative spawn weight within the spawn group.
+    weight: i32,
 }
 
 impl<'de> Deserialize<'de> for Spawner {
@@ -145,6 +148,7 @@ impl<'de> Deserialize<'de> for Spawner {
             max_count: Option<i32>,
             #[serde(default)]
             count: Option<Value>,
+            weight: i32,
         }
 
         let raw = Raw::deserialize(deserializer)?;
@@ -170,6 +174,7 @@ impl<'de> Deserialize<'de> for Spawner {
             r#type: raw.r#type,
             min_count,
             max_count,
+            weight: raw.weight,
         })
     }
 }
@@ -180,11 +185,13 @@ impl Spawner {
         let r#type = &self.r#type;
         let min_count = &self.min_count;
         let max_count = &self.max_count;
+        let weight = &self.weight;
         quote! {
             Spawner {
                 r#type: #r#type,
                 min_count: #min_count,
                 max_count: #max_count,
+                weight: #weight,
             }
         }
     }
@@ -336,7 +343,7 @@ pub fn build() -> TokenStream {
             .into_owned();
         let content = fs::read_to_string(entry.path()).expect("Failed to read biome file");
         let mut biome: Biome = serde_json::from_str(&content).expect("Failed to parse biome JSON");
-        biome.apply_natural_mob_spawns();
+        biome.apply_natural_mob_spawns(&stem);
         biome.id = i as u8;
         biomes.insert(stem, biome);
     }
@@ -353,6 +360,12 @@ pub fn build() -> TokenStream {
     let mut name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
     let mut all_variants = TokenStream::new();
+
+    let charged_entities: std::collections::BTreeSet<_> = biomes
+        .values()
+        .flat_map(|biome| biome.spawn_costs.keys())
+        .map(|name| name.strip_prefix("minecraft:").unwrap().to_owned())
+        .collect();
 
     for (name, biome) in biomes {
         let full_name = format!("minecraft:{name}");
@@ -558,6 +571,7 @@ pub fn build() -> TokenStream {
             pub r#type: &'static str,
             pub min_count: i32,
             pub max_count: i32,
+            pub weight: i32,
         }
 
         impl PartialEq for Biome {
@@ -602,6 +616,12 @@ pub fn build() -> TokenStream {
                 }
 
                 deserializer.deserialize_str(BiomeVisitor)
+            }
+        }
+
+        impl SpawnCosts {
+            pub fn applies_to(entity_type: &EntityType) -> bool {
+                matches!(entity_type.resource_name, #(#charged_entities)|*)
             }
         }
 
@@ -697,7 +717,7 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub const fn distance(&self, target: i64) -> i64 {
-                let above = target - self.max;
+                let above = target - self.max + 1;
                 let below = self.min - target;
                 if above > 0 {
                     above
@@ -944,12 +964,9 @@ pub fn build() -> TokenStream {
                 best_dist: &mut i64,
                 best_node: &mut &'static BiomeTree,
             ) {
-                let dist = self.get_squared_distance(point);
-
-                // PRUNING: If this branch/leaf is further than our best, skip it and all children
-                if dist >= *best_dist {
+                let Some(dist) = self.get_squared_distance_below(point, *best_dist) else {
                     return;
-                }
+                };
 
                 match self {
                     Self::Leaf { .. } => {
@@ -966,20 +983,25 @@ pub fn build() -> TokenStream {
 
             #[inline(always)]
             fn get_squared_distance(&self, p: &[i64; 7]) -> i64 {
+                self.get_squared_distance_below(p, i64::MAX).unwrap_or(i64::MAX)
+            }
+
+            #[inline(always)]
+            fn get_squared_distance_below(&self, p: &[i64; 7], upper_bound: i64) -> Option<i64> {
                 let params = match self {
                     Self::Leaf { parameters, .. } => parameters,
                     Self::Branch { parameters, .. } => parameters,
                 };
 
-                let d0 = params[0].calc_distance(p[0]);
-                let d1 = params[1].calc_distance(p[1]);
-                let d2 = params[2].calc_distance(p[2]);
-                let d3 = params[3].calc_distance(p[3]);
-                let d4 = params[4].calc_distance(p[4]);
-                let d5 = params[5].calc_distance(p[5]);
-                let d6 = params[6].calc_distance(p[6]);
-
-                d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+                let mut squared_distance = 0;
+                for (parameter, value) in params.iter().zip(p) {
+                    let distance = parameter.calc_distance(*value);
+                    squared_distance += distance * distance;
+                    if squared_distance >= upper_bound {
+                        return None;
+                    }
+                }
+                Some(squared_distance)
             }
         }
 

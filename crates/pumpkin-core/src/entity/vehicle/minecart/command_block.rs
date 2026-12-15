@@ -34,6 +34,7 @@ impl ReturnValueCallable for SuccessCounter {
 /// Vanilla `MinecartCommandBlock` + `BaseCommandBlock`.
 pub struct CommandBlockMinecart {
     tick_count: AtomicI32,
+    /// Not saved, so the cooldown starts over on load (MC-121903).
     last_activated: AtomicI32,
     last_execution: AtomicI64,
     update_last_execution: AtomicBool,
@@ -238,7 +239,7 @@ impl CommandBlockMinecart {
         {
             nbt.put(
                 "CustomName",
-                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
             );
         }
         let track_output = self.is_track_output();
@@ -252,7 +253,7 @@ impl CommandBlockMinecart {
         {
             nbt.put(
                 "LastOutput",
-                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
             );
         }
         let update_last = self.update_last_execution.load(Ordering::Relaxed);

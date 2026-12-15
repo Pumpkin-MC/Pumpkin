@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     entity::EntityType,
@@ -129,13 +130,16 @@ impl Mob for CreeperEntity {
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
+        damage_type: DamageType,
     ) -> bool {
-        let damaged =
-            self.mob_entity
-                .living_entity
-                .cause_fall_damage(caller, fall_distance, damage_modifier);
+        let damaged = self.mob_entity.living_entity.cause_fall_damage(
+            caller,
+            fall_distance,
+            damage_modifier,
+            damage_type,
+        );
         let max_swell = self.fuse_time.load(Ordering::Relaxed) - 5;
         let swell = self.current_fuse_time.load(Ordering::Relaxed) + (fall_distance * 1.5) as i32;
         self.current_fuse_time
@@ -204,10 +208,11 @@ impl Mob for CreeperEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        let living = &self.mob_entity.living_entity;
+        if !living.is_alive() {
             return;
         }
+        let entity = &living.entity;
 
         self.last_fuse_time.store(
             self.current_fuse_time.load(Ordering::Relaxed),
@@ -244,9 +249,7 @@ impl Mob for CreeperEntity {
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         if item_stack.item.id != Item::FLINT_AND_STEEL.id {
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         let entity = &self.mob_entity.living_entity.entity;

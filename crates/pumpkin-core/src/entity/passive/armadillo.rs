@@ -8,7 +8,7 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -256,7 +256,7 @@ impl ArmadilloEntity {
                 entity.spawn_at_location(drop_stack);
             }
         }
-        world.play_sound(Sound::EntityArmadilloBrush, SoundCategory::Neutral, &pos);
+        self.play_entity_sound(Sound::EntityArmadilloBrush, 1.0, 1.0);
         self.emit_game_event(GameEvent::EntityInteract);
         true
     }
@@ -484,28 +484,26 @@ impl Mob for ArmadilloEntity {
     }
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
-        if item_stack.item == &Item::BRUSH
-            && self.brush_off_scute(Some(player.as_ref()), item_stack)
-        {
-            if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-                let _ = item_stack.damage_item(BRUSH_DURABILITY_COST);
-            }
-            return true;
-        }
         if self.is_scared() {
             return false;
         }
         self.animal_interact(player, item_stack)
     }
 
-    /// Vanilla returns `InteractionResult.FAIL` while scared, which also skips the ageable feeding.
+    /// Brushes adult armadillos using the held hand, and fails while scared so ageable feeding is skipped.
     fn mob_interact_with_hand(
         &self,
-        _player: &Arc<Player>,
+        player: &Arc<Player>,
         item_stack: &mut ItemStack,
-        _hand: pumpkin_util::Hand,
+        hand: pumpkin_util::Hand,
     ) -> Option<bool> {
-        (self.is_scared() && item_stack.item != &Item::BRUSH).then_some(false)
+        if item_stack.item == &Item::BRUSH
+            && self.brush_off_scute(Some(player.as_ref()), item_stack)
+        {
+            player.damage_held_stack(item_stack, BRUSH_DURABILITY_COST, hand);
+            return Some(true);
+        }
+        self.is_scared().then_some(false)
     }
 }
 

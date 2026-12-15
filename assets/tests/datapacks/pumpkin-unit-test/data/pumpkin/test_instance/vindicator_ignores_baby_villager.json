@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:vindicator_ignores_baby_villager",
+  "max_ticks": 300,
+  "setup_ticks": 0
+}

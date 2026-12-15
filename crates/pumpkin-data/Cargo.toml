@@ -64,6 +64,8 @@ default = [
     "block_transformer",
     "trial_spawner",
     "test_instance",
+    "test_environment",
+    "test_function",
     "painting_variant",
     "poi_type",
     "context_provider",
@@ -103,7 +105,7 @@ instrument = ["sound"]
 wolf_variant = []
 cat_variant = []
 frog_variant = []
-sulfur_cube_archetype = ["attributes", "damage", "data_component", "sound", "tag"]
+sulfur_cube_archetype = ["attributes", "damage", "data_component", "enchantment", "sound", "tag"]
 trim_material = []
 trim_pattern = []
 banner_pattern = []
@@ -113,6 +115,8 @@ context_provider = []
 painting_variant = []
 poi_type = ["tag"]
 test_instance = []
+test_environment = []
+test_function = []
 trial_spawner = []
 block_transformer = ["block", "sound", "world", "tag"]
 map_color = []
@@ -206,3 +210,7 @@ harness = false
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "recipe_matching"
+harness = false

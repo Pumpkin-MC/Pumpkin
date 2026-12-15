@@ -249,27 +249,49 @@ impl ItemFrameEntity {
                 .is_some_and(Player::is_creative)
         });
 
-        if is_creative_player {
+        if is_creative_player
+            || !self
+                .entity
+                .world
+                .load()
+                .level_info
+                .load()
+                .game_rules
+                .entity_drops
+        {
             return;
         }
 
-        let world = self.entity.world.load();
-        let pos = self.entity.block_pos.load();
-
+        let y_item_offset = if self.get_facing() == BlockDirection::Down {
+            -0.25
+        } else {
+            0.0
+        };
+        let offset = Vector3::new(0.0, y_item_offset, 0.0);
         if with_frame {
-            world.drop_stack(&pos, self.get_frame_item_stack_with_data());
+            self.entity
+                .spawn_at_location_with_offset(self.get_frame_item_stack_with_data(), offset);
         }
 
         if !item_stack.is_empty() {
             let drop_chance = self.item_drop_chance.load();
             if rand::random::<f32>() < drop_chance {
-                world.drop_stack(&pos, item_stack);
+                self.entity
+                    .spawn_at_location_with_offset(item_stack, offset);
             }
         }
     }
 }
 
 impl EntityBase for ItemFrameEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        super::attachment_ignores_explosion(explosion, world)
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
@@ -341,10 +363,14 @@ impl EntityBase for ItemFrameEntity {
             .set_synced_data(pumpkin_data::tracked_data::item_frame::ROTATION, rotation);
     }
 
-    fn send_java_spawn_packet(&self, client: &crate::net::java::JavaClient) {
+    fn send_java_spawn_packets(
+        &self,
+        client: &crate::net::java::JavaClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let spawn_packet = self.entity.create_spawn_packet();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
 
         let ver = pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -367,7 +393,7 @@ impl EntityBase for ItemFrameEntity {
             data.push(255);
             let meta_packet = CSetEntityMetadata::new(self.entity.entity_id.into(), data.into());
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
     }

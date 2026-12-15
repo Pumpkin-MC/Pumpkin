@@ -142,7 +142,7 @@ pub(crate) fn apply_entity_variant(item: &ItemStack, mob: &dyn EntityBase, user:
 
 fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     if let Some(custom_name) = item.get_data_component::<CustomNameImpl>() {
-        mob.get_entity().set_custom_name(custom_name.name.clone());
+        mob.set_custom_name(custom_name.name.clone());
     }
     macro_rules! apply_variant {
         ($($ty:ty),+ $(,)?) => {
@@ -156,7 +156,6 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
     apply_variant!(
         ChickenVariantImpl,
         FrogVariantImpl,
-        WolfVariantImpl,
         CatVariantImpl,
         VillagerVariantImpl,
         FoxVariantImpl,
@@ -184,6 +183,9 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_component!(
+        WolfVariantImpl => WolfVariant,
+        WolfSoundVariantImpl => WolfSoundVariant,
+        WolfCollarImpl => WolfCollar,
         TropicalFishPatternImpl => TropicalFishPattern,
         TropicalFishBaseColorImpl => TropicalFishBaseColor,
         TropicalFishPatternColorImpl => TropicalFishPatternColor,
@@ -199,22 +201,12 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         };
     }
     apply_sound_variant!(
-        WolfSoundVariantImpl,
         CatSoundVariantImpl,
         PigSoundVariantImpl,
         CowSoundVariantImpl,
         ChickenSoundVariantImpl,
     );
 
-    if let Some(comp) = item.get_data_component::<WolfCollarImpl>()
-        && let Some(color) =
-            DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
-        && let Some(wolf) = mob
-            .cast_any()
-            .downcast_ref::<crate::entity::passive::wolf::WolfEntity>()
-    {
-        wolf.set_collar_color(color.id());
-    }
     if let Some(comp) = item.get_data_component::<CatCollarImpl>()
         && let Some(color) =
             DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))
@@ -387,22 +379,35 @@ impl ItemBehaviour for SpawnEggItem {
         }
     }
 
-    fn use_on_entity(&self, item: &mut ItemStack, player: &Player, entity: Arc<dyn EntityBase>) {
+    fn use_on_entity(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        entity: Arc<dyn EntityBase>,
+    ) -> bool {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item)
             && entity.get_entity().entity_type.id == entity_type.id
         {
             let world = player.world();
             if is_disallowed_in_peaceful(entity_type, &world) {
-                return;
+                return false;
             }
             let pos = entity.get_entity().pos.load();
-            let mob = from_type(entity_type, pos, &world, Uuid::new_v4());
+            // Vanilla `spawnOffspringFromSpawnEgg`: the clicked animal is both parents, so the
+            // baby gets its variant and attributes.
+            let mob = entity
+                .get_mob()
+                .and_then(crate::entity::mob::Mob::as_animal)
+                .map_or_else(
+                    || from_type(entity_type, pos, &world, Uuid::new_v4()),
+                    |animal| animal.get_breed_offspring(entity.as_ref()),
+                );
             // no baby form, no offspring.
             if !mob
                 .get_mob()
                 .is_some_and(crate::entity::mob::Mob::spawn_as_baby)
             {
-                return;
+                return false;
             }
             mob.get_entity()
                 .set_rotation(rand::random::<f32>() * 360.0, 0.0);
@@ -417,8 +422,10 @@ impl ItemBehaviour for SpawnEggItem {
                 if let (Some(parent), Some(offspring)) = (entity.get_mob(), mob.get_mob()) {
                     parent.on_offspring_spawned_from_egg(player, offspring);
                 }
+                return true;
             }
         }
+        false
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
