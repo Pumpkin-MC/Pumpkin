@@ -106,6 +106,14 @@ impl ObjectiveCriterion {
         Some(Self::Statistic(category, id))
     }
 
+    /// Whether a statistic criterion names a registered block, item, entity or custom statistic.
+    pub(crate) fn is_known(self) -> bool {
+        match self {
+            Self::Statistic(category, id) => statistic_path(category, id).is_some(),
+            _ => true,
+        }
+    }
+
     pub(crate) const fn is_read_only(self) -> bool {
         matches!(
             self,
