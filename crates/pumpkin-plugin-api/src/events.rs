@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn every_event_in_the_wit_has_a_kind() {
-        let wit = include_str!("../../pumpkin-plugin-wit/v0.2/event.wit");
+        let wit = include_str!("../../pumpkin-plugin-wit/v0.3/event.wit");
         let resource = wit.split("resource event {").nth(1).unwrap_or_default();
         let in_wit: BTreeSet<String> = resource
             .lines()

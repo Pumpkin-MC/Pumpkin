@@ -232,11 +232,11 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
     let path = path.as_ref();
     let api_version = match pumpkin_native_wit::detect_native_wit_world_version(path) {
-        Some(version) if version.starts_with("0.2.") => version,
+        Some(version) if version.starts_with("0.3.") => version,
         Some(version) => return Err(PluginInitError::UnsupportedApiVersion(version)),
         None => {
             return Err(PluginInitError::UnsupportedApiVersion(
-                "missing native WIT world metadata; native WIT requires 0.2.x".to_string(),
+                "missing native WIT world metadata; native WIT requires 0.3.x".to_string(),
             ));
         }
     };
@@ -342,7 +342,7 @@ fn inspect_plugin(wasm_bytes: &[u8]) -> Result<(String, Option<String>), PluginI
     // `starts_with` to ignore "minor" version differences
     // WIT enforces semver. Will always be major.minor.patch
     // For early/unstable release: 0.major.minor
-    let api_version = if version.starts_with("0.2.") {
+    let api_version = if version.starts_with("0.3.") {
         version
     } else {
         return Err(PluginInitError::UnsupportedApiVersion(version));
@@ -656,6 +656,15 @@ mod tests {
             );
         }
         component.finish()
+    }
+
+    #[test]
+    fn accepts_the_current_plugin_api_version() {
+        let version = "0.3.0";
+        assert!(matches!(
+            plugin_api_version(&component(Some(version), &[])),
+            Ok(detected) if detected == version
+        ));
     }
 
     #[test]

@@ -269,11 +269,11 @@ pub fn main() {
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
     let filters: Vec<String> = std::env::args().skip(1).collect();
     if filters.iter().any(|f| f == "wit") {
-        wit::v0_2::main();
+        wit::v0_3::main();
         return;
     }
     let build_functions: Vec<_> = if filters.is_empty() {
-        wit::v0_2::main();
+        wit::v0_3::main();
         build_functions
     } else {
         build_functions
