@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pumpkin_data::{
     Block, BlockStateId,
-    block_properties::{BlockProperties, Facing, ObserverLikeProperties},
+    block_properties::{Facing, ObserverLikeProperties},
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::math::position::BlockPos;
@@ -133,7 +133,7 @@ pub(super) async fn test_redstone_observer_chain(test: GameTestContext) -> GameT
             async move {
                 let pulses: Vec<_> = traces.iter().map(|trace| pulses(trace)).collect();
                 for (link, pair) in pulses.windows(2).enumerate() {
-                    let ok = matches!(pair, [[(a, 2)], [(b, 2)]] if b - a == 2);
+                    let ok = matches!((pair[0].as_slice(), pair[1].as_slice()), ([(a, 2)], [(b, 2)]) if b - a == 2);
                     expect(&test, ok, || {
                         format!("link {link} -> {} not 2 ticks apart: {pair:?}", link + 1)
                     })?;

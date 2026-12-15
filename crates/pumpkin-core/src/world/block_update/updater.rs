@@ -53,7 +53,7 @@ trait SameWorld {
 
 impl SameWorld for Arc<World> {
     fn same_world(&self, other: &Self) -> bool {
-        Arc::ptr_eq(self, other)
+        Self::ptr_eq(self, other)
     }
 }
 
@@ -147,7 +147,10 @@ struct CascadeGuard;
 impl Drop for CascadeGuard {
     fn drop(&mut self) {
         // Thread locals may already be gone while the thread exits.
-        if let Ok(()) = PENDING_UPDATES.try_with(|pending| pending.borrow_mut().reset()) {
+        if PENDING_UPDATES
+            .try_with(|pending| pending.borrow_mut().reset())
+            .is_ok()
+        {
             SHAPE_LIMIT.set(SHAPE_UPDATE_LIMIT);
         }
     }
