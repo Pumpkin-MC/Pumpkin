@@ -33,6 +33,8 @@ pub struct FishingBobberEntity {
     pub has_hit: AtomicBool,
     pub wait_countdown: AtomicI32,
     pub bite_countdown: AtomicI32,
+    /// Set while a reel is resolving, so a listener cannot start a second reel.
+    pub reeling: AtomicBool,
 }
 
 impl FishingBobberEntity {
@@ -61,6 +63,7 @@ impl FishingBobberEntity {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(wait_ticks),
             bite_countdown: AtomicI32::new(0),
+            reeling: AtomicBool::new(false),
         }
     }
 
@@ -89,6 +92,15 @@ impl FishingBobberEntity {
     }
 
     pub fn reel_in(&self, player: &Player, rod: &ItemStack, hand: Hand) -> Option<i32> {
+        if self.reeling.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let result = self.reel_in_unguarded(player, rod, hand);
+        self.reeling.store(false, Ordering::Release);
+        result
+    }
+
+    fn reel_in_unguarded(&self, player: &Player, rod: &ItemStack, hand: Hand) -> Option<i32> {
         let world = self.entity.world.load();
         let player_arc = world.get_player_by_uuid(player.gameprofile.id);
         let hooked_id = self.hooked_entity_id.load(Ordering::Relaxed);
@@ -108,6 +120,11 @@ impl FishingBobberEntity {
             ) && event.cancelled
             {
                 return None;
+            }
+
+            // A listener may have discarded the bobber or the hooked entity.
+            if self.entity.is_removed() || hooked_entity.is_removed() {
+                return Some(0);
             }
 
             let bobber_world = self.entity.world.load();
@@ -175,6 +192,11 @@ impl FishingBobberEntity {
         ) && event.cancelled
         {
             return None;
+        }
+
+        // A listener may have discarded the bobber; that is cleanup, not a reel outcome.
+        if self.entity.is_removed() {
+            return Some(0);
         }
 
         if self.in_ground.load(Ordering::Relaxed) {
@@ -253,6 +275,10 @@ impl FishingBobberEntity {
                 return None;
             }
             exp_to_drop = event.exp_to_drop;
+        }
+
+        if self.entity.is_removed() {
+            return Some(0);
         }
 
         let bobber_world = self.entity.world.load();
@@ -368,17 +394,20 @@ impl FishingBobberEntity {
                     self.wait_countdown
                         .store(rand::random::<i32>().abs() % 600 + 100, Ordering::Relaxed);
 
-                    if let Some(event) = self.fire_fish_event(
+                    let event = self.fire_fish_event(
                         self.owner.get_player(&world),
                         None,
                         String::new(),
                         PlayerFishState::Bite,
                         self.hand,
                         0,
-                    ) && event.cancelled
-                    {
-                        // Cancelled by plugin; keep waiting for the next bite.
-                    } else {
+                    );
+                    // A Bite listener may have discarded the bobber.
+                    if entity.is_removed() {
+                        return;
+                    }
+                    // A cancelled bite keeps waiting for the next one.
+                    if event.is_none_or(|event| !event.cancelled) {
                         self.bite_countdown.store(40, Ordering::Relaxed);
                         world.play_sound(
                             Sound::EntityFishingBobberSplash,
@@ -473,6 +502,10 @@ impl EntityBase for FishingBobberEntity {
         false
     }
 
+    fn on_remove(&self, _reason: crate::entity::RemovalReason) {
+        self.clear_owner_bobber();
+    }
+
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -523,7 +556,8 @@ mod tests {
                         .seen_uuid
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = event.caught_uuid;
-                    event.exp_to_drop = 3;
+                    // Outside the vanilla 1..=6 roll, so the test sees the event value.
+                    event.exp_to_drop = 10;
                     event.player.get_entity().set_pos(self.target_pos);
                 }
             })
@@ -552,6 +586,7 @@ mod tests {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(10),
             bite_countdown: AtomicI32::new(0),
+            reeling: AtomicBool::new(false),
         };
 
         bobber.tick(&bobber, &server);
@@ -591,6 +626,7 @@ mod tests {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(0),
             bite_countdown: AtomicI32::new(20),
+            reeling: AtomicBool::new(false),
         };
 
         let rod = ItemStack::new(1, &Item::FISHING_ROD);
@@ -620,6 +656,12 @@ mod tests {
             orb.get_entity().pos.load(),
             moved_pos.add_raw(0.0, 0.5, 0.5)
         );
+        let total_xp: u32 = entities
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+            .map(ExperienceOrbEntity::experience_amount)
+            .sum();
+        assert_eq!(total_xp, 10);
 
         world.level.shutdown().await;
         Ok(())
@@ -646,6 +688,7 @@ mod tests {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(10),
             bite_countdown: AtomicI32::new(0),
+            reeling: AtomicBool::new(false),
         });
         assert!(world.spawn_entity(bobber.clone()));
         player
@@ -670,6 +713,7 @@ mod tests {
             has_hit: AtomicBool::new(false),
             wait_countdown: AtomicI32::new(10),
             bite_countdown: AtomicI32::new(0),
+            reeling: AtomicBool::new(false),
         });
         assert!(world.spawn_entity(stale_bobber.clone()));
         let active_bobber_id = stale_bobber.entity.entity_id + 100;

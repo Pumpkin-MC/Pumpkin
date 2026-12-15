@@ -24,7 +24,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    amount: AtomicU32,
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
@@ -32,8 +32,8 @@ pub struct ExperienceOrbEntity {
 
 impl ExperienceOrbEntity {
     #[cfg(test)]
-    pub(crate) const fn experience_amount(&self) -> u32 {
-        self.amount
+    pub(crate) fn experience_amount(&self) -> u32 {
+        self.amount.load(Ordering::Relaxed)
     }
 
     const AIR_DRAG: f32 = 0.98;
@@ -43,7 +43,7 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount,
+            amount: AtomicU32::new(amount),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
@@ -278,6 +278,10 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        nbt.put_int(
+            "Value",
+            i32::try_from(self.amount.load(Ordering::Relaxed)).unwrap_or(i32::MAX),
+        );
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -286,6 +290,14 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        // Without a saved value the orb keeps the amount it was built with (1 from the factory).
+        if let Some(amount) = nbt
+            .get_numeric_int("Value")
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0)
+        {
+            self.amount.store(amount, Ordering::Relaxed);
+        }
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -406,7 +418,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
+            let amount = i32::try_from(self.amount.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);

@@ -2409,7 +2409,8 @@ impl Player {
     }
 
     pub fn damage_item_in_inventory_slot(&self, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let original = self.inventory.get_slot(slot_index);
+        let mut stack = original.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2421,6 +2422,10 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
+            // A PlayerItemDamageEvent listener may have replaced the item; keep its change.
+            if !self.inventory.get_slot(slot_index).are_equal(&original) {
+                return false;
+            }
             self.inventory.set_slot(slot_index, updated_stack.clone());
             let equipment_slot = self.inventory.equipment_slot_for_index(slot_index);
             if result == DamageResult::Broken {
