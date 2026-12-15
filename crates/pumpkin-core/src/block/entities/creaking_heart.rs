@@ -1109,8 +1109,7 @@ mod tests {
         );
 
         world.set_block_state(&position.west(), log, BlockFlags::empty());
-        // Drain the neighbor update before the east chunk becomes available. Like vanilla,
-        // a tick scheduled between ticks runs on the next one.
+        // Run the one-tick neighbor check while the east chunk is still unloaded.
         world.tick_chunks();
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);
