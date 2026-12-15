@@ -274,11 +274,15 @@ impl ToFromWasmEvent for BlockPlaceEvent {
     type Wit = BlockPlaceEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = state
             .add(self.player.clone())
             .expect("failed to add player resource");
 
         Self::Wit {
+            target_world,
             player,
             block_placed: to_wasm_block_name(self.block_placed),
             block_placed_against: to_wasm_block_name(self.block_placed_against),
@@ -290,6 +294,7 @@ impl ToFromWasmEvent for BlockPlaceEvent {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
             block_placed: from_wasm_block_name(&data.block_placed),
             block_placed_against: from_wasm_block_name(&data.block_placed_against),
@@ -330,15 +335,20 @@ impl ToFromWasmEvent for BlockDamageEvent {
 impl ToFromWasmEvent for BlockIgniteEvent {
     type Wit = BlockIgniteEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             igniting_block: &pumpkin_data::Block::FIRE,
             player: None,
@@ -673,16 +683,21 @@ impl ToFromWasmEvent for SpongeAbsorbEvent {
 impl ToFromWasmEvent for TNTPrimeEvent {
     type Wit = TntPrimeEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             prime_reason: self.prime_reason.clone(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             prime_reason: data.prime_reason,
             cancelled: data.cancelled,

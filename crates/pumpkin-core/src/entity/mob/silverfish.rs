@@ -360,12 +360,13 @@ impl Goal for SilverfishMergeWithStoneGoal {
 
 fn cancelled_block_change(
     entity: &Entity,
-    world: &World,
+    world: &Arc<World>,
     pos: BlockPos,
     new: BlockStateId,
 ) -> bool {
     world.cancelled_by_plugin(|| {
         EntityChangeBlockEvent::new(
+            world.clone(),
             entity.entity_id,
             pos,
             Block::from_state_id(new).to_resource_location(),

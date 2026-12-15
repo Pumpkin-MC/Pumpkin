@@ -49,6 +49,7 @@ event_kinds! {
         BlockCanBuildEvent => BlockCanBuild, get_block_can_build, set_block_can_build;
         BlockGrowEvent => BlockGrow, get_block_grow, set_block_grow;
         BlockPlaceEvent => BlockPlace, get_block_place, set_block_place;
+        EntityChangeBlockEvent => EntityChangeBlock, get_entity_change_block, set_entity_change_block;
         DialogClickActionEvent => DialogClickAction, get_dialog_click_action, set_dialog_click_action;
         DialogShowEvent => DialogShow, get_dialog_show, set_dialog_show;
         DialogClearEvent => DialogClear, get_dialog_clear, set_dialog_clear;
@@ -96,6 +97,7 @@ event_kinds! {
         BlockFormEvent => BlockForm, get_block_form, set_block_form;
         BlockFadeEvent => BlockFade, get_block_fade, set_block_fade;
         BlockExplodeEvent => BlockExplode, get_block_explode, set_block_explode;
+        TntPrimeEvent => TntPrime, get_tnt_prime, set_tnt_prime;
         BlockPhysicsEvent => BlockPhysics, get_block_physics, set_block_physics;
         SignChangeEvent => SignChange, get_sign_change, set_sign_change;
         SpongeAbsorbEvent => SpongeAbsorb, get_sponge_absorb, set_sponge_absorb;
@@ -275,7 +277,6 @@ event_kinds! {
         EntityTransformEvent => EntityTransform, get_entity_transform, set_entity_transform;
         BlockDispenseEvent => BlockDispense, get_block_dispense, set_block_dispense;
         NotePlayEvent => NotePlay, get_note_play, set_note_play;
-        TntPrimeEvent => TntPrime, get_tnt_prime, set_tnt_prime;
         AsyncStructureGenerateEvent => AsyncStructureGenerate, get_async_structure_generate, set_async_structure_generate;
         AsyncStructureSpawnEvent => AsyncStructureSpawn, get_async_structure_spawn, set_async_structure_spawn;
         GenericGameEvent => GenericGame, get_generic_game, set_generic_game;
@@ -288,7 +289,6 @@ event_kinds! {
         FurnaceStartSmeltEvent => FurnaceStartSmelt, get_furnace_start_smelt, set_furnace_start_smelt;
         InventoryPickupItemEvent => InventoryPickupItem, get_inventory_pickup_item, set_inventory_pickup_item;
         EnderDragonChangePhaseEvent => EnderDragonChangePhase, get_ender_dragon_change_phase, set_ender_dragon_change_phase;
-        EntityChangeBlockEvent => EntityChangeBlock, get_entity_change_block, set_entity_change_block;
         EntityDropItemEvent => EntityDropItem, get_entity_drop_item, set_entity_drop_item;
         EntityPlaceEvent => EntityPlace, get_entity_place, set_entity_place;
         EntityPoseChangeEvent => EntityPoseChange, get_entity_pose_change, set_entity_pose_change;
