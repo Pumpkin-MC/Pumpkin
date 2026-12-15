@@ -8,7 +8,10 @@ use pumpkin_data::{
     block_properties::{Facing, ObserverLikeProperties},
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{
+    GameMode, Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
 
 use super::super::server_test_manager::server_world;
 
@@ -222,15 +225,22 @@ pub(super) async fn test_redstone_observer_indirect_changes(
         traces.push(record_powered(&test, pos));
     }
 
+    let player = test
+        .spawn_simulated_player("NoteTuner", Vector3::new(4.5, 1.0, 3.5), GameMode::Survival)
+        .await?;
+
     test.start_sequence()
         .then_idle(4)
-        .then_execute(move |test| async move {
-            // East side only: the wall gets a low east side.
-            test.set_block_default(&BlockPos::new(2, 1, 1), &Block::COBBLESTONE_WALL)
-                .await?;
-            test.use_block(&note).await?;
-            test.set_block_default(&BlockPos::new(8, 1, 1), &Block::REDSTONE_BLOCK)
-                .await
+        .then_execute(move |test| {
+            let player = player.clone();
+            async move {
+                // East side only: the wall gets a low east side.
+                test.set_block_default(&BlockPos::new(2, 1, 1), &Block::COBBLESTONE_WALL)
+                    .await?;
+                player.use_block(&test.absolute_pos(&note), Hand::Right)?;
+                test.set_block_default(&BlockPos::new(8, 1, 1), &Block::REDSTONE_BLOCK)
+                    .await
+            }
         })
         .then_idle(8)
         .then_execute(move |test| async move {
@@ -244,7 +254,8 @@ pub(super) async fn test_redstone_observer_indirect_changes(
             async move {
                 let names = ["wall", "note block", "wire"];
                 for ((trace, name), expected) in traces.iter().zip(names).zip([2, 1, 1]) {
-                    let pulses = pulses(trace);
+                    // Setup pulses don't count: the wall also connects to its observer.
+                    let pulses: Vec<_> = pulses(trace).into_iter().filter(|p| p.0 > 4).collect();
                     expect(
                         &test,
                         pulses.len() == expected && pulses.iter().all(|p| p.1 == 2),
