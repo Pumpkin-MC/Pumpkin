@@ -219,6 +219,7 @@ impl Server {
 
         let block_registry = super::block::registry::default_registry();
 
+        let mut new_world = false;
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(mut level_info) => {
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
@@ -253,6 +254,7 @@ impl Server {
                 };
                 DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
                 AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
+                new_world = true;
                 default_data
             }
             Err(
@@ -528,6 +530,12 @@ impl Server {
             level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
             worlds_vec.push(world);
+        }
+
+        if new_world {
+            // `server.dimensions` always starts with the Overworld.
+            worlds_vec[0].set_initial_spawn_y().await;
+            AnvilLevelInfo.write_world_info(&server.level_info.load(), &world_path)?;
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks

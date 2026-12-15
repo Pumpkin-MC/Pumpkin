@@ -3957,6 +3957,17 @@ impl World {
         }
     }
 
+    /// Moves the world spawn onto the surface of its column, which Vanilla's
+    /// `MinecraftServer.setInitialSpawn` does before a new world is first saved.
+    pub async fn set_initial_spawn_y(&self) {
+        let info = self.level_info.load_full();
+        let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
+        self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+        let mut new_info = (*info).clone();
+        new_info.spawn_y = self.spawn_y_at(Vector2::new(info.spawn_x, info.spawn_z), info.spawn_y);
+        self.level_info.store(Arc::new(new_info));
+    }
+
     /// Returns the y to spawn at for the given column, keeping `spawn_y` in dimensions with a
     /// ceiling where the top block is the ceiling.
     fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
