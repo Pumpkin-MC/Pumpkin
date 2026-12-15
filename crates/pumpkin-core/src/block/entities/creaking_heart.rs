@@ -1003,6 +1003,13 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos.chunk_position());
+        world.update_active_chunks();
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1077,6 +1084,13 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk);
+        world.update_active_chunks();
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;
@@ -1109,8 +1123,8 @@ mod tests {
         );
 
         world.set_block_state(&position.west(), log, BlockFlags::empty());
-        // Drain the neighbor update before the east chunk becomes available.
-        world.tick_chunks();
+        // Drain the neighbor update before the east chunk becomes available. Like vanilla,
+        // a tick scheduled between ticks runs on the next one.
         world.tick_chunks();
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);
