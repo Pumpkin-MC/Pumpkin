@@ -568,7 +568,7 @@ impl EntityTickGroups {
 
     fn push(&mut self, routes: TurnRoutes, work: EntityTickBatch) {
         let index = self.routes.len();
-        if routes.len() == 1 && (work.players.is_empty() || work.island_schedule.is_some()) {
+        if routes.len() == 1 {
             self.local.push((
                 index,
                 LocalEntityTicks {
@@ -671,14 +671,12 @@ impl TickPlan {
                 .published_member_route(player.get_entity().region_member())
                 .ok()?;
             jobs.entry(route).or_default().players.push(player.clone());
-            let mut routes = world.player_interaction_regions(player);
-            routes.extend(
-                TrackingBatch {
-                    players: vec![player.clone()],
-                    ..TrackingBatch::default()
-                }
-                .routes(world)?,
-            );
+            let mut routes = world.player_pickup_regions(player, Some(route));
+            routes.extend(TrackingBatch::routes_for(
+                world,
+                std::slice::from_ref(player),
+                &[],
+            )?);
             if routes.iter().any(|&other| other != route) {
                 routes.push(route);
                 links.push(routes);
@@ -706,11 +704,7 @@ impl TickPlan {
                 continue;
             }
             if region.entities.iter().any(|tracked| tracked.has_viewers()) {
-                let routes = TrackingBatch {
-                    players: Vec::new(),
-                    entities: region.entities.clone(),
-                }
-                .routes(world)?;
+                let routes = TrackingBatch::routes_for(world, &[], &region.entities)?;
                 if routes.iter().any(|&other| other != route) {
                     links.push(routes);
                 }
@@ -829,18 +823,8 @@ impl LocalEntityTicks {
             .tick_local(world, context, &plan.server, indices, schedule)?;
         if let Some(work) = &mut self.pending {
             work.entities = pending;
-            if !work.entities.is_empty()
-                || !current()
-                || !work.players.is_empty()
-                || work
-                    .tracking
-                    .iter()
-                    .any(|&i| !plan.tracking.regions[i].unwatched())
-            {
+            if !work.entities.is_empty() || !current() || !work.track_local(world, plan, context) {
                 return Ok(false);
-            }
-            for &index in &work.tracking {
-                plan.tracking.regions[index].update_unwatched(world);
             }
         } else {
             let group = &plan.tracking.regions[self.tracking_group];
@@ -880,6 +864,25 @@ impl LocalEntityTicks {
 }
 
 impl EntityTickBatch {
+    /// A player can gain or lose sight of an entity during its tick. Keep
+    /// tracking on this worker only if the region still covers every viewer.
+    fn track_local(&self, world: &World, plan: &TickPlan, context: &RegionContext) -> bool {
+        let tracked = match self.tracking.as_slice() {
+            [] if self.players.is_empty() => return true,
+            [] => &[][..],
+            [index] => plan.tracking.regions[*index].entities.as_slice(),
+            _ => return false,
+        };
+        let Some(routes) = TrackingBatch::routes_for(world, &self.players, tracked) else {
+            return false;
+        };
+        if routes.iter().any(|&route| !context.contains_route(route)) {
+            return false;
+        }
+        TrackingBatch::apply_in_region(world, &self.players, tracked);
+        true
+    }
+
     fn tracking_batch(&self, plan: &TickPlan) -> TrackingBatch {
         TrackingBatch {
             players: self.players.clone(),
@@ -912,6 +915,11 @@ impl EntityTickBatch {
             world
                 .apply_tracking_batches(vec![self.tracking_batch(&plan)])
                 .await?;
+        }
+        // An entity can place or break a block before tracking finishes.
+        // Check the live map here, before sending chunks back to the scheduler.
+        if world.block_entities.is_empty() {
+            return Ok(());
         }
         let chunks = routes
             .iter()
@@ -997,6 +1005,7 @@ impl World {
         }
         let items = players
             .iter()
+            .filter(|player| !packets || player.needs_packet_processing())
             .map(|player| {
                 let mut routes = self.player_turn_routes(player);
                 if !packets {
@@ -1315,6 +1324,82 @@ mod tests {
         assert_eq!(jobs[1][0].0, 2);
     }
 
+    fn load_distant_chunks(world: &World) -> [Vector2<i32>; 2] {
+        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+        for pos in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        chunks
+    }
+
+    async fn local_entity_turn(
+        world: &Arc<World>,
+        server: &Arc<Server>,
+        chunks: [Vector2<i32>; 2],
+        players: &[Arc<Player>],
+    ) -> Result<(Arc<TickPlan>, RegionRoute, LocalEntityTicks), Box<dyn std::error::Error>> {
+        world.level.maintain_regions_for(chunks).await?;
+        let entities =
+            world.prepare_entity_ticks(server, players, Arc::new(chunks.into_iter().collect()));
+        let plan = Arc::new(TickPlan {
+            regions: super::super::EntityRegions::get(world, &entities)
+                .ok_or("Missing entity groups")?,
+            entities: Arc::new(entities),
+            tracking: world
+                .entity_tracker
+                .tracking_groups(world)
+                .ok_or("Missing tracking groups")?,
+            server: server.clone(),
+        });
+        let mut groups = plan
+            .groups(world, players, &DeferredRegions::default())
+            .ok_or("Missing tick groups")?;
+        let (index, turn) = groups.local.pop().ok_or("Missing local turn")?;
+        Ok((plan, groups.routes[index][0], turn))
+    }
+
+    #[tokio::test]
+    async fn a_changed_player_view_defers_tracking_without_ticking_entities_twice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, passive::cow::CowEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = load_distant_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4., 64., 8.),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow.clone()));
+        let (plan, route, mut turn) =
+            local_entity_turn(&world, &server, chunks, std::slice::from_ref(&player)).await?;
+
+        let mut view = player.watched_section.load();
+        view.center = chunks[1];
+        player.watched_section.store(view);
+        let velocity_dirty = &player.get_entity().velocity_dirty;
+        velocity_dirty.store(true, Ordering::Relaxed);
+        assert!(!turn.try_run(&world, &plan, route)?);
+        assert!(velocity_dirty.load(Ordering::Relaxed));
+        assert_eq!(cow.get_entity().tick_count.load(Ordering::Relaxed), 1);
+
+        let pending = turn.into_pending_batch(&plan);
+        pending.finish(world.clone(), plan, &[route]).await?;
+        assert!(!velocity_dirty.load(Ordering::Relaxed));
+        assert_eq!(cow.get_entity().tick_count.load(Ordering::Relaxed), 1);
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_new_leash_retries_only_the_entities_that_have_not_ticked()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1325,13 +1410,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = test_support::regional_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
-        for pos in chunks {
-            world
-                .level
-                .loaded_chunks
-                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
-        }
+        let chunks = load_distant_chunks(&world);
         let cows = [4., 12.].map(|x| {
             let cow = CowEntity::new(Entity::new(
                 world.clone(),
@@ -1341,24 +1420,7 @@ mod tests {
             assert!(world.add_entity_silent(cow.clone()));
             cow
         });
-        world.level.maintain_regions_for(chunks).await?;
-        let entities =
-            world.prepare_entity_ticks(&server, &[], Arc::new(chunks.into_iter().collect()));
-        let plan = Arc::new(TickPlan {
-            regions: super::super::EntityRegions::get(&world, &entities)
-                .ok_or("Missing entity groups")?,
-            entities: Arc::new(entities),
-            tracking: world
-                .entity_tracker
-                .tracking_groups(&world)
-                .ok_or("Missing tracking groups")?,
-            server: server.clone(),
-        });
-        let mut groups = plan
-            .groups(&world, &[], &DeferredRegions::default())
-            .ok_or("Missing tick groups")?;
-        let (index, mut turn) = groups.local.pop().ok_or("Missing local turn")?;
-        let route = groups.routes[index][0];
+        let (plan, route, mut turn) = local_entity_turn(&world, &server, chunks, &[]).await?;
         let held = world.regions().owner(route)?.begin(route).await?;
         assert!(!turn.try_run(&world, &plan, route)?);
         assert!(turn.pending.is_none());
@@ -1405,8 +1467,11 @@ mod tests {
             if replace {
                 world.add_block_entity(old.clone());
             }
-            world.forced_chunks.lock().unwrap().insert(key);
-            world.level.maintain_regions_for([key]).await?;
+            // Include enough empty chunks to exercise the region's empty-map
+            // check when the actor places the first block entity in the world.
+            let chunks = (8..16).flat_map(|x| (8..16).map(move |z| Vector2::new(x, z)));
+            world.forced_chunks.lock().unwrap().extend(chunks.clone());
+            world.level.maintain_regions_for(chunks).await?;
             let data = world.level.get_entity_chunk(key).await;
             world.activate_entity_chunk(&data);
             let actor = Arc::new(ReplaceAtTick {

@@ -191,6 +191,25 @@ impl PlayerTurn {
     }
 }
 
+impl Player {
+    pub(super) fn needs_packet_processing(&self) -> bool {
+        if !self.inbound_packets.is_empty() {
+            return true;
+        }
+        // A rejected block break can leave an acknowledgement and block
+        // entity data to send even if the client sends nothing this tick.
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return false;
+        };
+        client.packet_sequence.load(Relaxed) != -1
+            || !client
+                .pending_block_entity_resync
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+    }
+}
+
 impl World {
     pub(super) fn player_turn_routes(&self, player: &Arc<Player>) -> Vec<RegionRoute> {
         PlayerTurn::new(0, player.clone()).regions(self)

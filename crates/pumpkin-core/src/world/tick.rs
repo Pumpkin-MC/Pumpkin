@@ -739,13 +739,18 @@ impl World {
         let push_entities = server.tick_rate_manager.runs_normally();
         if server.advanced_config.world.region_tick_scheduler {
             self.maintain_regions().await?;
-            let players = players.to_vec();
-            if push_entities {
-                self.run_player_interactions(players.clone(), |_, player| player.push_entities())
+            // Everyone in the group must finish pushing before anyone picks
+            // up an item. A lone player can do both in the same turn.
+            if push_entities && players.len() > 1 {
+                self.run_player_interactions(players.to_vec(), |_, player| player.push_entities())
                     .await?;
             }
-            self.run_player_interactions(players, touch_entities)
-                .await?;
+            self.run_player_interaction_batch(
+                players.to_vec(),
+                push_entities && players.len() == 1,
+                touch_entities,
+            )
+            .await?;
         } else {
             let players = players.to_vec();
             self.run_simulation(move |world| {
@@ -768,12 +773,24 @@ impl World {
         players: Vec<Arc<crate::entity::player::Player>>,
         work: impl Fn(&Self, &Arc<crate::entity::player::Player>) + Send + Sync + 'static,
     ) -> Result<(), super::region::RegionAccessError> {
+        self.run_player_interaction_batch(players, false, work)
+            .await
+    }
+
+    // ASYNC: A player or their vehicle can move while the region is busy.
+    async fn run_player_interaction_batch(
+        self: &Arc<Self>,
+        players: Vec<Arc<crate::entity::player::Player>>,
+        push_first: bool,
+        work: impl Fn(&Self, &Arc<crate::entity::player::Player>) + Send + Sync + 'static,
+    ) -> Result<(), super::region::RegionAccessError> {
         let mut pending: Vec<_> = players
             .into_iter()
             .enumerate()
             .filter(|(_, player)| {
                 Arc::ptr_eq(&player.world(), self) && !player.get_entity().is_removed()
             })
+            .map(|(index, player)| (index, player, push_first))
             .collect();
         let work = Arc::new(work);
         while !pending.is_empty() {
@@ -784,24 +801,32 @@ impl World {
             let work = work.clone();
             pending = self
                 .run_region_groups(items, move |world, context, mut players| {
-                    players.sort_unstable_by_key(|(index, _)| *index);
+                    players.sort_unstable_by_key(|(index, _, _)| *index);
                     let mut retry = Vec::new();
-                    for (index, player) in players {
-                        if !Arc::ptr_eq(&player.world(), world) || player.get_entity().is_removed()
+                    for (index, player, mut push) in players {
+                        while Arc::ptr_eq(&player.world(), world)
+                            && !player.get_entity().is_removed()
                         {
-                            continue;
+                            let route = world
+                                .published_member_route(player.get_entity().region_member())?;
+                            if !context.contains_route(route)
+                                || world
+                                    .player_pickup_regions(&player, Some(route))
+                                    .iter()
+                                    .any(|&other| !context.contains_route(other))
+                            {
+                                retry.push((index, player, push));
+                                break;
+                            }
+                            if !push {
+                                context.with_region(route, || work(world, &player))?;
+                                break;
+                            }
+                            context.with_region(route, || player.push_entities())?;
+                            // Entity cramming can trigger a damage callback. Check
+                            // the pickup area again without repeating the push.
+                            push = false;
                         }
-                        if world
-                            .player_interaction_regions(&player)
-                            .iter()
-                            .any(|&route| !context.contains_route(route))
-                        {
-                            retry.push((index, player));
-                            continue;
-                        }
-                        let route =
-                            world.published_member_route(player.get_entity().region_member())?;
-                        context.with_region(route, || work(world, &player))?;
                     }
                     Ok(retry)
                 })
@@ -829,19 +854,41 @@ impl World {
         &self,
         player: &Arc<crate::entity::player::Player>,
     ) -> Vec<pumpkin_scheduler::RegionRoute> {
-        let area = super::player_touch::pickup_area(player);
-        let mut routes: rustc_hash::FxHashMap<_, _> = self
-            .regions_in_box(area)
-            .into_iter()
-            .map(|route| (route.id, route))
-            .collect();
-        if let Some(route) = self
+        let published = self
             .regions()
-            .published_region_for_member(player.get_entity().region_member())
+            .published_region_for_member(player.get_entity().region_member());
+        let mut routes = self.player_pickup_regions(player, published);
+        if let Some(route) = published
+            && !routes.contains(&route)
         {
-            routes.insert(route.id, route);
+            routes.push(route);
         }
-        routes.into_values().collect()
+        routes
+    }
+
+    /// A player can pick up items within reach of their mount. Only look up
+    /// other regions if the player's region might not cover both hitboxes.
+    fn player_pickup_regions(
+        &self,
+        player: &crate::entity::player::Player,
+        published: Option<pumpkin_scheduler::RegionRoute>,
+    ) -> Vec<pumpkin_scheduler::RegionRoute> {
+        let area = super::player_touch::pickup_area(player);
+        let min = Vector2::new(
+            (area.min.x.floor() as i32) >> 4,
+            (area.min.z.floor() as i32) >> 4,
+        );
+        let max = Vector2::new(
+            (area.max.x.floor() as i32) >> 4,
+            (area.max.z.floor() as i32) >> 4,
+        );
+        let directory = self.regions();
+        if let Some(route) = published
+            && directory.covers_member_area(route, player.get_entity().region_member(), min, max)
+        {
+            return Vec::new();
+        }
+        directory.routes_in_area(min, max)
     }
 
     async fn tick_entities(
@@ -1180,6 +1227,13 @@ impl World {
     /// here keeps a block entity replaced during the entity phase from getting
     /// one last tick.
     fn tick_block_entities_in(self: &Arc<Self>, chunks: &[Vector2<i32>]) -> usize {
+        // A player's simulation distance can cover hundreds of empty chunks.
+        // For a small batch, looking up the chunks is cheaper than checking
+        // every shard of the block entity map.
+        const MIN_CHUNKS_FOR_EMPTY_CHECK: usize = 64;
+        if chunks.len() >= MIN_CHUNKS_FOR_EMPTY_CHECK && self.block_entities.is_empty() {
+            return 0;
+        }
         let mut live = Vec::new();
         for chunk in chunks {
             if let Some(entries) = self.block_entities.get(chunk) {
@@ -1272,6 +1326,73 @@ mod tests {
     use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
     use pumpkin_world::chunk::ChunkData;
     use std::sync::{Arc, atomic::Ordering};
+
+    #[tokio::test]
+    async fn a_player_moved_by_a_push_retries_only_the_pickup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_scheduler::RegionContext;
+        use std::sync::atomic::AtomicUsize;
+
+        struct MoveOnPush(Entity, Arc<AtomicUsize>);
+        impl EntityBase for MoveOnPush {
+            fn get_entity(&self) -> &Entity {
+                &self.0
+            }
+            fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+                None
+            }
+            fn cast_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn is_pushable(&self) -> bool {
+                true
+            }
+            fn push(&self, player: &dyn EntityBase) {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                player.get_entity().set_pos(Vector3::new(4104., 64., 8.));
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        let pushes = Arc::new(AtomicUsize::new(0));
+        // A second push would hit the entity at the destination.
+        for chunk in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let pos = Vector3::new(f64::from(chunk.x * 16 + 8), 64., 8.);
+            let entity = Entity::new(world.clone(), pos, &EntityType::ARMOR_STAND);
+            assert!(world.add_entity_silent(Arc::new(MoveOnPush(entity, pushes.clone()))));
+        }
+        world.level.maintain_regions_for(chunks).await?;
+        let destination = world
+            .regions()
+            .region_at(chunks[1])
+            .ok_or("Missing destination")?;
+        let pickups = Arc::new(AtomicUsize::new(0));
+        let calls = pickups.clone();
+        world
+            .run_player_interaction_batch(vec![player], true, move |_, player| {
+                assert_eq!(player.get_entity().chunk_pos.load(), chunks[1]);
+                assert!(
+                    RegionContext::current()
+                        .unwrap()
+                        .contains_route(destination)
+                );
+                calls.fetch_add(1, Ordering::Relaxed);
+            })
+            .await?;
+        assert_eq!(pushes.load(Ordering::Relaxed), 1);
+        assert_eq!(pickups.load(Ordering::Relaxed), 1);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_busy_region_keeps_its_scheduled_ticks_while_another_advances()
