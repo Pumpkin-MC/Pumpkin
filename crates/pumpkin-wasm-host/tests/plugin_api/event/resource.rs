@@ -5,22 +5,23 @@ use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_event_reads_and_writes_release_world_handles() {
-    let fixture = Fixture::new().await;
-    let world = fixture.world();
-    let pos = BlockPos::new(8, 300, 8);
-    fixture.mode("cancel").await;
-    let before = Arc::strong_count(&world);
-    for _ in 0..64 {
-        assert!(
-            fixture
-                .fire(BlockPhysicsEvent::new(world.clone(), pos, pos.east()))
-                .cancelled
+    Fixture::run(async |fixture| {
+        let world = fixture.world();
+        let pos = BlockPos::new(8, 300, 8);
+        fixture.mode("cancel").await;
+        let before = Arc::strong_count(&world);
+        for _ in 0..64 {
+            assert!(
+                fixture
+                    .fire(BlockPhysicsEvent::new(world.clone(), pos, pos.east()))
+                    .cancelled
+            );
+        }
+        assert_eq!(
+            Arc::strong_count(&world),
+            before,
+            "event world handles were retained"
         );
-    }
-    assert_eq!(
-        Arc::strong_count(&world),
-        before,
-        "event world handles were retained"
-    );
-    fixture.finish().await;
+    })
+    .await;
 }

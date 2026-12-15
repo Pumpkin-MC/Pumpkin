@@ -40,7 +40,9 @@ def main() -> None:
     scope = [argument for name in sorted(REPORT_PACKAGES) for argument in ("--package", name)]
     run("clean", "--workspace", "--profraw-only")
     environment = dict(os.environ)
-    environment["CARGO_TARGET_DIR"] = str(Path(metadata["target_directory"]) / "llvm-cov-target")
+    environment["CARGO_TARGET_DIR"] = environment.get("CARGO_LLVM_COV_TARGET_DIR") or str(
+        Path(metadata["target_directory"]) / "llvm-cov-target"
+    )
     assignments = subprocess.check_output(
         ["cargo", "llvm-cov", "show-env", "--coverage-host-only", "--export-prefix"],
         cwd=ROOT, env=environment, text=True,

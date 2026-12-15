@@ -1,6 +1,8 @@
-use pumpkin_config::TelemetryConfig;
+use pumpkin_config::{TelemetryConfig, chunk::ChunkConfig};
 use pumpkin_core::{data::VanillaData, server::Server};
 use pumpkin_util::{math::vector2::Vector2, world_seed::Seed};
+use pumpkin_world::chunk::io::{FileIO, LoadedData, file_manager::ChunkFileManager};
+use pumpkin_world::level::ChunkSaver;
 use pumpkin_world::world_info::{
     Generator, GeneratorSettings, LevelData, WorldInfoWriter, anvil::AnvilLevelInfo,
 };
@@ -101,16 +103,40 @@ async fn prepare_world(world_path: &Path) -> Result<(), Box<dyn std::error::Erro
     )
     .await?;
     let world = server.worlds.load()[0].clone();
-    let mut chunks = Vec::new();
-    for x in -1..=1 {
-        for z in -1..=1 {
-            let position = Vector2::new(x, z);
-            let chunk = world.level.get_or_fetch_chunk(position, Clone::clone).await;
-            chunks.push((position, chunk));
+    let positions: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+        .collect();
+    let mut chunks = Vec::with_capacity(positions.len());
+    for &position in &positions {
+        let chunk = world.level.get_or_fetch_chunk(position, Clone::clone).await;
+        chunks.push((position, chunk));
+    }
+    let folder = &world.level.level_folder;
+    let saved = world.level.chunk_saver.save_chunks(folder, chunks).await;
+    server.shutdown().await;
+    saved?;
+
+    // A fresh reader cannot see pending writes in the server's region cache.
+    let reader = match &server.advanced_config.world.chunk {
+        ChunkConfig::Pump => ChunkSaver::Pump(ChunkFileManager::new(())),
+        ChunkConfig::Linear => ChunkSaver::Linear(ChunkFileManager::new(())),
+        ChunkConfig::Anvil(config) => ChunkSaver::Anvil(ChunkFileManager::new(config.clone())),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(positions.len());
+    reader.fetch_chunks(folder, &positions, tx).await;
+    let mut missing = positions;
+    while let Some(result) = rx.recv().await {
+        match result {
+            LoadedData::Loaded(chunk) => missing.retain(|pos| pos.x != chunk.x || pos.y != chunk.z),
+            LoadedData::Missing(pos) => return Err(format!("missing fixture chunk {pos:?}").into()),
+            LoadedData::Error((pos, error)) => {
+                return Err(format!("failed to read fixture chunk {pos:?}: {error}").into());
+            }
         }
     }
-    world.level.write_chunks(chunks).await;
-    server.shutdown().await;
+    if !missing.is_empty() {
+        return Err(format!("fixture chunks were not read back: {missing:?}").into());
+    }
     Ok(())
 }
 

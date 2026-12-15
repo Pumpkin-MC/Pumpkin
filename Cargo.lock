@@ -3454,6 +3454,7 @@ version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
  "ed25519-dalek",
+ "futures",
  "hex",
  "hyper",
  "postcard",

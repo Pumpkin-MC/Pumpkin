@@ -1,4 +1,5 @@
 use super::{component, environment};
+use futures::FutureExt;
 use pumpkin_config::TelemetryConfig;
 use pumpkin_core::{
     data::VanillaData, entity::player::simulated_player::SimulatedPlayer, plugin::Payload,
@@ -12,7 +13,10 @@ use pumpkin_util::{
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::world::BlockFlags;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{
+    panic::{AssertUnwindSafe, resume_unwind},
+    sync::Arc,
+};
 
 const PLUGIN: &str = "protection-fixture";
 pub(crate) const SETUP_FLAGS: BlockFlags =
@@ -24,7 +28,7 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    pub(crate) async fn new() -> Self {
+    pub(crate) async fn run<T>(test: impl AsyncFnOnce(&Self) -> T) -> T {
         let guest = component::fixture_path("production-host");
         let directory = tempfile::tempdir().unwrap();
         let world = directory.path().join("primary");
@@ -38,18 +42,37 @@ impl Fixture {
         )
         .await
         .expect("fixture server");
-        server
-            .plugin_manager
-            .try_load_plugin(&server, &guest)
-            .await
-            .expect("load guest fixture");
-        assert!(
-            server.plugin_manager.is_plugin_loaded(PLUGIN),
-            "guest on_load failed"
-        );
-        Self {
+        let fixture = Self {
             server,
             _directory: directory,
+        };
+        let server = &fixture.server;
+        let result = AssertUnwindSafe(async {
+            server
+                .plugin_manager
+                .try_load_plugin(server, &guest)
+                .await
+                .expect("load guest fixture");
+            assert!(
+                server.plugin_manager.is_plugin_loaded(PLUGIN),
+                "guest on_load failed"
+            );
+            test(&fixture).await
+        })
+        .catch_unwind()
+        .await;
+
+        // Finish both cleanup steps before propagating the original test panic.
+        let unload = AssertUnwindSafe(server.plugin_manager.unload_plugin(PLUGIN))
+            .catch_unwind()
+            .await;
+        let shutdown = AssertUnwindSafe(server.shutdown()).catch_unwind().await;
+        match (result, unload, shutdown) {
+            (Err(panic), _, _) | (_, Err(panic), _) | (_, _, Err(panic)) => resume_unwind(panic),
+            (Ok(value), Ok(unloaded), Ok(())) => {
+                unloaded.expect("unload fixture");
+                value
+            }
         }
     }
 
@@ -108,15 +131,6 @@ impl Fixture {
             )
             .await
             .expect("simulated player")
-    }
-
-    pub(crate) async fn finish(self) {
-        self.server
-            .plugin_manager
-            .unload_plugin(PLUGIN)
-            .await
-            .expect("unload fixture");
-        self.server.shutdown().await;
     }
 }
 
