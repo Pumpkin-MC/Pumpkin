@@ -144,9 +144,13 @@ impl SculkShriekerBlock {
         if warning_level < MAX_WARNING_LEVEL {
             return false;
         }
-        let Some(warden) = try_spawn_mob(
+        try_spawn_mob(
             &EntityType::WARDEN,
-            WardenEntity::new,
+            |entity| {
+                let warden = WardenEntity::new(entity);
+                warden.emerge();
+                warden
+            },
             world,
             pos,
             WARDEN_SPAWN_ATTEMPTS,
@@ -154,11 +158,8 @@ impl SculkShriekerBlock {
             WARDEN_SPAWN_RANGE_Y,
             SpawnStrategy::OnTopOfCollider,
             false,
-        ) else {
-            return false;
-        };
-        warden.emerge();
-        true
+        )
+        .is_some()
     }
 
     fn play_warden_reply_sound(world: &World, pos: &BlockPos, warning_level: i32) {

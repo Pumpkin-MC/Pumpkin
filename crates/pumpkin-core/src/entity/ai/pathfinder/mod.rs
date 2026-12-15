@@ -77,7 +77,6 @@ impl PathFinder {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn find_path(
         &mut self,
         evaluator: &mut EvaluatorKind,
@@ -85,6 +84,26 @@ impl PathFinder {
         max_path_length: f32,
         reach_range: i32,
         max_visited_nodes_multiplier: f32,
+    ) -> Option<Path> {
+        self.find_path_with_distance(
+            evaluator,
+            targets,
+            max_path_length,
+            reach_range,
+            max_visited_nodes_multiplier,
+            Node::distance_to_node,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn find_path_with_distance(
+        &mut self,
+        evaluator: &mut EvaluatorKind,
+        targets: &[BlockPos],
+        max_path_length: f32,
+        reach_range: i32,
+        max_visited_nodes_multiplier: f32,
+        edge_distance: fn(&Node, &Node) -> f32,
     ) -> Option<Path> {
         self.open_set.clear();
         self.neighbors_buf.clear();
@@ -151,7 +170,7 @@ impl PathFinder {
                     if neighbor.closed {
                         continue;
                     }
-                    let distance = current.distance_to_node(&neighbor);
+                    let distance = edge_distance(&current, &neighbor);
                     neighbor.walked_dist = current.walked_dist + distance;
                     let tentative_g = current.g + distance + neighbor.cost_malus;
 
@@ -787,12 +806,17 @@ impl PathNavigation {
             );
             self.update_pathfinder_max_visited_nodes = false;
         }
-        let mut path = finder.find_path(
+        let mut path = finder.find_path_with_distance(
             &mut self.evaluator,
             targets,
             max_path_length,
             reach_range,
             self.max_visited_nodes_multiplier,
+            if entity.entity.entity_type == &pumpkin_data::entity::EntityType::WARDEN {
+                Node::distance_to_xz_node
+            } else {
+                Node::distance_to_node
+            },
         );
         self.evaluator.done();
         if let Some(on_done) = self.on_pathfinding_done {

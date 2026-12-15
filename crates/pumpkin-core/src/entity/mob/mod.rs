@@ -2315,9 +2315,7 @@ pub trait Mob: EntityBase + Send + Sync {
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             entity.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(player.as_ref()),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
@@ -3800,6 +3798,16 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         Mob::projectile_receives_side_effects_on_hit(self, was_hurt)
     }
 
+    fn ignore_explosion(&self, _: &crate::world::Explosion<'_>, _: &World) -> bool {
+        self.cast_any()
+            .downcast_ref::<warden::WardenEntity>()
+            .is_some_and(warden::WardenEntity::underground)
+    }
+
+    fn dampens_vibrations(&self) -> bool {
+        self.cast_any().is::<warden::WardenEntity>()
+    }
+
     fn is_invulnerable_to(
         &self,
         damage_type: &DamageType,
@@ -4102,9 +4110,7 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
     entity.world.load().emit_game_event_with_context(
         GameEvent::EntityInteract.name(),
         entity.pos.load(),
-        &crate::world::game_event::GameEventContext {
-            source_entity: Some(player.as_ref()),
-        },
+        &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
     );
 }
 

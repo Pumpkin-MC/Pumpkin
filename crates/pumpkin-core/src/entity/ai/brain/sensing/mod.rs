@@ -24,6 +24,7 @@ pub mod secondary_pois;
 pub mod tempting;
 pub mod villager_babies;
 pub mod villager_hostiles;
+mod warden_entity;
 
 pub use dummy::DummySensor;
 pub use hurt_by::HurtBySensor;
@@ -61,6 +62,7 @@ pub enum SensorType {
     PiglinSpecific,
     PiglinBruteSpecific,
     BreezeAttackEntity,
+    WardenEntity,
 }
 
 impl SensorType {
@@ -89,6 +91,7 @@ impl SensorType {
             Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
             Self::PiglinBruteSpecific => "minecraft:piglin_brute_specific_sensor",
             Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
+            Self::WardenEntity => "minecraft:warden_entity_sensor",
         }
     }
 
@@ -113,7 +116,8 @@ impl SensorType {
             | Self::AxolotlAttackables
             | Self::PiglinSpecific
             | Self::PiglinBruteSpecific
-            | Self::BreezeAttackEntity => DEFAULT_SCAN_RATE,
+            | Self::BreezeAttackEntity
+            | Self::WardenEntity => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
@@ -145,6 +149,7 @@ impl SensorType {
             }
             Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
             Self::PiglinBruteSpecific => Box::new(piglin_specific::PiglinBruteSpecificSensor),
+            Self::WardenEntity => Box::new(warden_entity::WardenEntitySensor),
             Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
         }
     }

@@ -1,129 +1,23 @@
 use pumpkin_data::{
-    BlockDirection,
     game_event::{GameEvent, PositionSourceType},
     particle::Particle,
-    tag::{self, Taggable},
+    tag,
 };
-use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle, ser::WritingError};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use uuid::Uuid;
 
 use super::{AllayEntity, ai};
 use crate::entity::EntityBase;
+pub(super) use crate::world::vibration::VibrationData;
+use crate::world::vibration::{
+    PARTICLE_SEND_DISTANCE, VibrationInfo, is_occluded, is_valid_vibration,
+};
 use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
 };
 
 const VIBRATION_EVENT_LISTENER_RANGE: i32 = 16;
-const PARTICLE_SEND_DISTANCE: f64 = 32.0;
-
-#[derive(Clone)]
-struct VibrationInfo {
-    event: GameEvent,
-    distance: f32,
-    pos: Vector3<f64>,
-    source: Option<Uuid>,
-    projectile_owner: Option<Uuid>,
-}
-
-impl VibrationInfo {
-    fn read_nbt(nbt: &NbtCompound) -> Option<Self> {
-        let event = GameEvent::from_name(nbt.get_string("game_event")?)?;
-        let distance = nbt.get_float("distance")?;
-        let pos = nbt.get_list("pos")?;
-        if pos.len() != 3 || !distance.is_finite() || distance < 0.0 {
-            return None;
-        }
-        let pos = Vector3::new(
-            pos[0].extract_double()?,
-            pos[1].extract_double()?,
-            pos[2].extract_double()?,
-        );
-        if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
-            return None;
-        }
-        Some(Self {
-            event,
-            distance,
-            pos,
-            source: nbt.get_uuid("source"),
-            projectile_owner: nbt.get_uuid("projectile_owner"),
-        })
-    }
-
-    fn write_nbt(&self) -> NbtCompound {
-        let mut nbt = NbtCompound::new();
-        nbt.put_string("game_event", format!("minecraft:{}", self.event.name()));
-        nbt.put_float("distance", self.distance);
-        nbt.put_list(
-            "pos",
-            vec![
-                NbtTag::Double(self.pos.x),
-                NbtTag::Double(self.pos.y),
-                NbtTag::Double(self.pos.z),
-            ],
-        );
-        if let Some(source) = self.source {
-            nbt.put_uuid("source", source);
-        }
-        if let Some(owner) = self.projectile_owner {
-            nbt.put_uuid("projectile_owner", owner);
-        }
-        nbt
-    }
-}
-
-#[derive(Default)]
-pub(super) struct VibrationData {
-    current: Option<VibrationInfo>,
-    candidate: Option<(VibrationInfo, i64)>,
-    delay: i32,
-    reload_particle: bool,
-}
-
-impl VibrationData {
-    pub(super) fn read_nbt(nbt: &NbtCompound) -> Self {
-        let Some(selector) = nbt.get_compound("selector") else {
-            return Self::default();
-        };
-        let Some(tick) = selector.get_long("tick") else {
-            return Self::default();
-        };
-        let delay = nbt.get_int("event_delay").unwrap_or(0);
-        if delay < 0 {
-            return Self::default();
-        }
-        Self {
-            current: nbt.get_compound("event").and_then(VibrationInfo::read_nbt),
-            candidate: selector
-                .get_compound("event")
-                .and_then(VibrationInfo::read_nbt)
-                .map(|event| (event, tick)),
-            delay,
-            reload_particle: true,
-        }
-    }
-
-    pub(super) fn write_nbt(&self) -> NbtCompound {
-        let mut nbt = NbtCompound::new();
-        if let Some(event) = &self.current {
-            nbt.put_compound("event", event.write_nbt());
-        }
-        let mut selector = NbtCompound::new();
-        selector.put_long(
-            "tick",
-            self.candidate.as_ref().map_or(-1, |(_, tick)| *tick),
-        );
-        if let Some((event, _)) = &self.candidate {
-            selector.put_compound("event", event.write_nbt());
-        }
-        nbt.put_compound("selector", selector);
-        nbt.put_int("event_delay", self.delay);
-        nbt
-    }
-}
 
 pub(super) struct JukeboxListener<'a>(pub(super) &'a AllayEntity);
 
@@ -179,7 +73,12 @@ impl GameEventListener for VibrationListener<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .current
             .is_some()
-            || !is_valid_vibration(event, context)
+            || !is_valid_vibration(
+                event,
+                context,
+                &tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN,
+                false,
+            )
         {
             return false;
         }
@@ -190,64 +89,19 @@ impl GameEventListener for VibrationListener<'_> {
             return false;
         }
         let time = world.get_world_age();
-        let distance = (source_position - destination).length() as f32;
         let mut data = allay
             .vibration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if data
-            .candidate
-            .as_ref()
-            .is_none_or(|(previous, tick)| *tick == time && distance < previous.distance)
-        {
-            data.candidate = Some((
-                VibrationInfo {
-                    event,
-                    distance,
-                    pos: source_position,
-                    source: context
-                        .source_entity
-                        .map(|source| source.get_entity().entity_uuid),
-                    projectile_owner: None,
-                },
-                time,
-            ));
+        if data.current.is_some() {
+            return false;
         }
+        data.offer(
+            VibrationInfo::from_context(event, source_position, destination, context),
+            time,
+        );
         true
     }
-}
-
-fn is_valid_vibration(event: GameEvent, context: &GameEventContext<'_>) -> bool {
-    if !tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN
-        .0
-        .contains(&event.name())
-    {
-        return false;
-    }
-    let Some(source) = context.source_entity else {
-        return true;
-    };
-    let ignored_while_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-        .0
-        .contains(&event.name());
-    !source.is_spectator()
-        && (!source.is_stepping_carefully() || !ignored_while_sneaking)
-        && !source.dampens_vibrations()
-}
-
-fn is_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64>) -> bool {
-    let from = BlockPos::floored_v(origin).to_centered_f64();
-    let to = BlockPos::floored_v(destination).to_centered_f64();
-    BlockDirection::all().iter().all(|direction| {
-        let nudged_source = from + direction.to_offset().to_f64() * f64::from(1.0e-5f32);
-        pumpkin_world::clip::traverse_blocks(nudged_source, to, |pos| {
-            world
-                .get_block(pos)
-                .has_tag(&tag::Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS)
-                .then_some(())
-        })
-        .is_some()
-    })
 }
 
 impl AllayEntity {
@@ -275,39 +129,18 @@ impl AllayEntity {
             .vibration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if data.current.is_none()
-            && data
-                .candidate
-                .as_ref()
-                .is_some_and(|(_, time)| *time < world.get_world_age())
-            && let Some((event, _)) = data.candidate.take()
-        {
-            data.delay = event.distance.floor() as i32;
-            self.send_vibration_particle(event.pos, data.delay);
-            data.current = Some(event);
-        }
-        if data.reload_particle {
-            if let Some(event) = &data.current {
-                let initial = event.distance.floor() as i32;
-                let alpha = 1.0 - f64::from(data.delay) / f64::from(initial);
-                let pos = event.pos.lerp(&self.get_eye_pos(), alpha);
-                if self.send_vibration_particle(pos, data.delay) {
-                    data.reload_particle = false;
-                }
-            } else {
-                data.reload_particle = false;
-            }
-        }
-        if data.current.is_none() {
+        if !data.tick(
+            world.get_world_age(),
+            self.get_eye_pos(),
+            || true,
+            |pos, delay| self.send_vibration_particle(pos, delay),
+        ) {
             return;
         }
-        data.delay = (data.delay - 1).max(0);
-        if data.delay == 0 {
-            let event = data.current.take();
-            drop(data);
-            if let Some(event) = event.filter(|event| event.event == GameEvent::NoteBlockPlay) {
-                ai::hear_noteblock(self, BlockPos::floored_v(event.pos));
-            }
+        let event = data.current.take();
+        drop(data);
+        if let Some(event) = event.filter(|event| event.event == GameEvent::NoteBlockPlay) {
+            ai::hear_noteblock(self, BlockPos::floored_v(event.pos));
         }
     }
 
@@ -394,9 +227,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin,
         );
         assert!(
@@ -416,9 +247,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin,
         );
         assert!(
@@ -447,9 +276,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin.to_centered_f64(),
         );
         allay.tick_vibration();

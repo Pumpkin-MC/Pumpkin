@@ -471,7 +471,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Returns the entity-specific data sent when a Java client starts tracking it.
     fn java_spawn_data(&self) -> VarInt {
-        self.get_entity().data.load(Ordering::Relaxed).into()
+        self.get_entity().spawn_data()
     }
 
     fn get_eye_pos(&self) -> Vector3<f64> {
@@ -3948,7 +3948,11 @@ impl Entity {
             }
         }
         if should_vibrate {
-            self.emit_own_game_event(caller, GameEvent::Step);
+            self.world.load().emit_game_event_with_context(
+                GameEvent::Step.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::new(Some(caller), Some(state)),
+            );
         }
         true
     }
@@ -4035,9 +4039,7 @@ impl Entity {
         self.world.load().emit_game_event_with_context(
             event.name(),
             self.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(caller),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(caller), None),
         );
     }
 
@@ -4508,6 +4510,13 @@ impl Entity {
         }
     }
 
+    fn spawn_data(&self) -> VarInt {
+        if self.entity_type == &EntityType::WARDEN {
+            return VarInt(i32::from(self.pose.load() == EntityPose::Emerging));
+        }
+        self.data.load(Relaxed).into()
+    }
+
     pub fn create_spawn_packet(&self) -> CSpawnEntity {
         let spawn = self.spawn_state();
         CSpawnEntity::new_packed(
@@ -4518,7 +4527,7 @@ impl Entity {
             spawn.pitch,
             spawn.yaw,
             spawn.head_yaw, // todo: head_yaw and yaw are swapped, find out why
-            self.data.load(Relaxed).into(),
+            self.spawn_data(),
             spawn.velocity,
         )
     }
@@ -4888,7 +4897,11 @@ impl Entity {
             },
             tick: VarULong(0),
         };
-        world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
+        if self.entity_type == &EntityType::WARDEN {
+            self.send_bedrock_actor_data(&packet.actor_data);
+        } else {
+            world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
+        }
     }
 
     /// Plays sound at this entity's position with the entity's sound category
@@ -4928,6 +4941,14 @@ impl Entity {
                     ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 });
             if !tracked.has_bedrock_watchers() && self_bedrock.is_none() {
+                return;
+            }
+            if let Some(warden) = tracked
+                .entity
+                .cast_any()
+                .downcast_ref::<mob::warden::WardenEntity>()
+            {
+                warden.pending_metadata.send(&tracked, Some(bedrock_meta));
                 return;
             }
             let packet = CSetActorData {
@@ -5101,8 +5122,11 @@ impl Entity {
         }
 
         self.pose.store(pose);
-        let pose = pose as i32;
         let mut bedrock_meta = SyncedActorDataList::new();
+        if self.entity_type == &EntityType::WARDEN {
+            mob::warden::set_bedrock_pose(self, pose, &mut bedrock_meta);
+        }
+        let pose = pose as i32;
         bedrock_meta.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose));
         self.refresh_dimensions_into(&mut bedrock_meta, true);
         self.set_synced_data(tracked_data::entity::DATA_POSE, VarInt(pose));
@@ -5948,9 +5972,10 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::Shear.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: player.map(|player| player.as_ref() as &dyn EntityBase),
-                },
+                &crate::world::game_event::GameEventContext::new(
+                    player.map(|player| player.as_ref() as &dyn EntityBase),
+                    None,
+                ),
             );
             world.play_sound(
                 Sound::ItemShearsSnip,
@@ -6383,12 +6408,29 @@ impl Entity {
         }
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
-            let world = self.world.load_full();
-            let block = world.get_block(&self.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+            self.land_on_block(caller, fall_distance);
         }
+    }
+
+    fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
+        let world = self.world.load_full();
+        let (block, state) = world.get_block_and_state(&self.get_on_pos_legacy());
+        world
+            .block_registry
+            .on_landed_upon(block, &world, fall_distance, caller);
+        self.emit_hit_ground(caller, &world, state);
+    }
+
+    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
+        let support = self
+            .supporting_block_pos
+            .load()
+            .map_or(state, |pos| world.get_block_state(&pos));
+        world.emit_game_event_with_context(
+            GameEvent::HitGround.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+        );
     }
 
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
