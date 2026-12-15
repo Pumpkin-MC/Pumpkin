@@ -1,5 +1,6 @@
 use pumpkin_data::block_properties::{SpeleothemThickness, VerticalDirection};
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::speleothem::SpeleothemState;
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
@@ -147,16 +148,16 @@ pub fn is_empty_or_water_or_lava(state: BlockStateId) -> bool {
 }
 
 #[must_use]
-pub fn is_base(state: BlockStateId, base_block: &Block, replaceable_blocks: &[u16]) -> bool {
+pub fn is_base(state: BlockStateId, base_block: &Block, replaceable_blocks: HolderSet) -> bool {
     let block = state.to_block();
-    block == base_block || replaceable_blocks.contains(&block.id.as_u16())
+    block == base_block || replaceable_blocks.contains(block.id.as_u16())
 }
 
 #[must_use]
 pub fn is_base_or_lava(
     state: BlockStateId,
     base_block: &Block,
-    replaceable_blocks: &[u16],
+    replaceable_blocks: HolderSet,
 ) -> bool {
     is_base(state, base_block, replaceable_blocks) || is_block(state, &Block::LAVA)
 }
@@ -165,10 +166,10 @@ pub fn place_base_block_if_possible<T: GenerationCache>(
     chunk: &mut T,
     pos: BlockPos,
     base_block: &Block,
-    replaceable_blocks: &[u16],
+    replaceable_blocks: HolderSet,
 ) -> bool {
     let block = GenerationCache::get_block_state(chunk, &pos.0).to_block();
-    if replaceable_blocks.contains(&block.id.as_u16()) {
+    if replaceable_blocks.contains(block.id.as_u16()) {
         chunk.set_block_state(&pos.0, base_block.default_state);
         true
     } else {
@@ -185,7 +186,7 @@ pub fn grow_speleothem<T: GenerationCache>(
     merged_tip: bool,
     base_block: &Block,
     pointed_block: &'static Block,
-    replaceable_blocks: &[u16],
+    replaceable_blocks: HolderSet,
     base_block_transformer: BaseBlockTransformer,
 ) {
     let base_pos = start_pos.offset(tip_direction.opposite().to_offset());

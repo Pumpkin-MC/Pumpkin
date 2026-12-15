@@ -175,7 +175,14 @@ impl PaintingEntity {
         let mut fitting_variants = Vec::new();
         let mut max_area = 0;
 
-        for &variant in PaintingVariant::all_placeable() {
+        // Vanilla `Painting.create` picks from `#minecraft:placeable` as loaded.
+        // TODO: variants a data pack adds are skipped: their size is only in the registry entry.
+        let placeable = pumpkin_data::tag::PaintingVariant::MINECRAFT_PLACEABLE.ids();
+        let variants = PaintingVariant::all();
+        for &variant in placeable
+            .iter()
+            .filter_map(|&id| variants.get(usize::from(id)))
+        {
             if Self::painting_fits(world, location, face, variant) {
                 let area = variant.width() * variant.height();
                 if area > max_area {

@@ -21,25 +21,9 @@ struct TextJson {
     translate: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct TagJson {
-    values: Vec<String>,
-}
-
 pub fn build() -> TokenStream {
     let dir = Path::new("../../assets/datapack/data/minecraft/painting_variant");
-    let tag_file =
-        Path::new("../../assets/datapack/data/minecraft/tags/painting_variant/placeable.json");
-
-    let placeable_set: Vec<String> = if tag_file.exists() {
-        let content = fs::read_to_string(tag_file).expect("read placeable.json");
-        let tag: TagJson = serde_json::from_str(&content).expect("parse placeable.json");
-        tag.values
-    } else {
-        Vec::new()
-    };
-
-    let mut paintings: BTreeMap<String, (PaintingJson, bool)> = BTreeMap::new();
+    let mut paintings: BTreeMap<String, PaintingJson> = BTreeMap::new();
 
     let mut entries = fs::read_dir(dir)
         .expect("read painting_variant dir")
@@ -57,11 +41,7 @@ pub fn build() -> TokenStream {
         let content = fs::read_to_string(&path).expect("read painting file");
         let json: PaintingJson = serde_json::from_str(&content).expect("parse painting JSON");
 
-        let is_placeable = placeable_set
-            .iter()
-            .any(|v| v == &format!("minecraft:{stem}") || v == &stem);
-
-        paintings.insert(stem, (json, is_placeable));
+        paintings.insert(stem, json);
     }
 
     let mut enum_variants = Vec::new();
@@ -72,11 +52,9 @@ pub fn build() -> TokenStream {
     let mut height_arms = Vec::new();
     let mut title_arms = Vec::new();
     let mut author_arms = Vec::new();
-    let mut is_placeable_arms = Vec::new();
     let mut all_idents = Vec::new();
-    let mut placeable_idents = Vec::new();
 
-    for (stem, (json, is_placeable)) in &paintings {
+    for (stem, json) in &paintings {
         let variant_name = format_ident!("{}", stem.to_pascal_case());
         let asset_id = &json.asset_id;
         let width = json.width;
@@ -113,14 +91,8 @@ pub fn build() -> TokenStream {
         author_arms.push(quote! {
             Self::#variant_name => #author_tokens,
         });
-        is_placeable_arms.push(quote! {
-            Self::#variant_name => #is_placeable,
-        });
 
         all_idents.push(quote! { Self::#variant_name });
-        if *is_placeable {
-            placeable_idents.push(quote! { Self::#variant_name });
-        }
     }
 
     quote! {
@@ -194,27 +166,11 @@ pub fn build() -> TokenStream {
                 }
             }
 
-            #[doc = "Returns whether this painting variant is placeable in survival mode (in `#minecraft:placeable`)."]
-            #[must_use]
-            pub const fn is_placeable(&self) -> bool {
-                match self {
-                    #( #is_placeable_arms )*
-                }
-            }
-
             #[doc = "Returns all painting variants."]
             #[must_use]
             pub const fn all() -> &'static [Self] {
                 &[
                     #( #all_idents ),*
-                ]
-            }
-
-            #[doc = "Returns all placeable painting variants."]
-            #[must_use]
-            pub const fn all_placeable() -> &'static [Self] {
-                &[
-                    #( #placeable_idents ),*
                 ]
             }
         }

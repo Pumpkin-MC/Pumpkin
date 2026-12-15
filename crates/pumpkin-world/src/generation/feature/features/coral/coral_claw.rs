@@ -16,7 +16,11 @@ impl CoralClawFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let block = CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random);
+        let Some(block) =
+            CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random)
+        else {
+            return false;
+        };
         if !CoralFeature::generate_coral_piece(chunk, block_registry, random, block, pos) {
             return false;
         }

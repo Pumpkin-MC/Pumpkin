@@ -80,7 +80,7 @@ pub fn build() -> TokenStream {
             };
             let matches = if let Some(tag) = biomes.strip_prefix('#') {
                 let tag = format_ident!("{}", tag.replace([':', '/'], "_").to_uppercase());
-                quote! { crate::tag::WorldgenBiome::#tag.0.contains(&bare) }
+                quote! { crate::tag::WorldgenBiome::#tag.values().contains(&bare) }
             } else {
                 let name = biomes.strip_prefix("minecraft:").unwrap_or(biomes);
                 quote! { bare == #name }

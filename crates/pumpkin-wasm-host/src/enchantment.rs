@@ -69,7 +69,7 @@ impl HostEnchantmentManagerWithStore<PluginHostState> for HasSelf<PluginHostStat
                 anvil_cost: vanilla.anvil_cost,
                 supported_items: vanilla
                     .supported_items
-                    .0
+                    .values()
                     .first()
                     .copied()
                     .unwrap_or("")
@@ -77,7 +77,7 @@ impl HostEnchantmentManagerWithStore<PluginHostState> for HasSelf<PluginHostStat
                 weight: vanilla.weight.max(1) as u32,
                 slots: vanilla.slots.iter().map(to_wit_slot).collect(),
                 exclusive_set: vanilla.exclusive_set.map_or_else(Vec::new, |tag| {
-                    tag.0.iter().map(|s| (*s).to_string()).collect()
+                    tag.values().iter().map(|s| (*s).to_string()).collect()
                 }),
             }));
         }

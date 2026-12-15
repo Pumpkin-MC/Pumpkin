@@ -26,7 +26,7 @@ impl WolfVariant {
             return Self::Chestnut;
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_JUNGLE
-            .0
+            .values()
             .contains(&bare)
         {
             return Self::Rusty;
@@ -35,13 +35,13 @@ impl WolfVariant {
             return Self::Snowy;
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_SAVANNA
-            .0
+            .values()
             .contains(&bare)
         {
             return Self::Spotted;
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_BADLANDS
-            .0
+            .values()
             .contains(&bare)
         {
             return Self::Striped;

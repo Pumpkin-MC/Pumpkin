@@ -36,14 +36,15 @@ impl CoralFeature {
             chunk.set_block_state(&pos.0, state);
         }
         if random.next_f32() < 0.25 {
-            let block_to_place_state =
-                Self::get_random_tag_entry(tag::Block::MINECRAFT_CORALS, random);
-            if block_registry.can_place_at(
-                Block::from_state_id(block_to_place_state.id),
-                block_to_place_state,
-                chunk,
-                &above_pos,
-            ) {
+            if let Some(block_to_place_state) =
+                Self::get_random_tag_entry(tag::Block::MINECRAFT_CORALS, random)
+                && block_registry.can_place_at(
+                    Block::from_state_id(block_to_place_state.id),
+                    block_to_place_state,
+                    chunk,
+                    &above_pos,
+                )
+            {
                 chunk.set_block_state(&above_pos.0, block_to_place_state);
             }
         } else if random.next_f32() < 0.05 {
@@ -68,8 +69,11 @@ impl CoralFeature {
             {
                 continue;
             }
-            let wall_coral =
-                Self::get_random_tag_entry_block(tag::Block::MINECRAFT_WALL_CORALS, random);
+            let Some(wall_coral) =
+                Self::get_random_tag_entry_block(tag::Block::MINECRAFT_WALL_CORALS, random)
+            else {
+                continue;
+            };
             let mut props = LadderLikeProperties::default(wall_coral);
             props.facing = dir;
             let block_state = props.to_state_id(wall_coral).to_state();
@@ -85,18 +89,21 @@ impl CoralFeature {
     pub fn get_random_tag_entry(
         tag: tag::Tag,
         random: &mut RandomGenerator,
-    ) -> &'static BlockState {
-        let block = Self::get_random_tag_entry_block(tag, random);
-        block.default_state
+    ) -> Option<&'static BlockState> {
+        Self::get_random_tag_entry_block(tag, random).map(|block| block.default_state)
     }
 
+    /// None when a data pack emptied the tag.
     pub fn get_random_tag_entry_block(
         tag: tag::Tag,
         random: &mut RandomGenerator,
-    ) -> &'static Block {
-        let values = tag.1;
+    ) -> Option<&'static Block> {
+        let values = tag.ids();
+        if values.is_empty() {
+            return None;
+        }
         let value = values[random.next_bounded_i32(values.len() as i32) as usize];
         let id = BlockId::new(value).unwrap_or(BlockId::AIR);
-        id.to_block()
+        Some(id.to_block())
     }
 }

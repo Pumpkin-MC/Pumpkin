@@ -683,10 +683,7 @@ impl BundleContentsImpl {
 
     #[must_use]
     pub fn can_item_be_in_bundle(stack: &crate::item_stack::ItemStack) -> bool {
-        !stack.is_empty()
-            && !crate::tag::Item::MINECRAFT_SHULKER_BOXES
-                .1
-                .contains(&stack.item.id)
+        !stack.is_empty() && !crate::tag::Item::MINECRAFT_SHULKER_BOXES.contains(stack.item.id)
     }
 
     fn single_item_weight(stack: &crate::item_stack::ItemStack) -> Option<WeightFraction> {

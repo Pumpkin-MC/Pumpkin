@@ -66,58 +66,6 @@ fn load_functions_recursive<S: std::hash::BuildHasher>(
     }
 }
 
-pub fn load_function_tags_from_dir<S: std::hash::BuildHasher>(
-    namespace: &str,
-    tags_dir: &Path,
-    function_tags: &mut HashMap<String, Vec<String>, S>,
-) {
-    let function_tags_dir = tags_dir.join("function");
-    let function_tags_dir_plural = tags_dir.join("functions");
-    for dir in [&function_tags_dir, &function_tags_dir_plural] {
-        if dir.is_dir() {
-            load_tags_recursive(namespace, dir, dir, function_tags);
-        }
-    }
-}
-
-fn load_tags_recursive<S: std::hash::BuildHasher>(
-    namespace: &str,
-    base_dir: &Path,
-    current_dir: &Path,
-    tags: &mut HashMap<String, Vec<String>, S>,
-) {
-    let Ok(entries) = fs::read_dir(current_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            load_tags_recursive(namespace, base_dir, &path, tags);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            && let Ok(rel_path) = path.strip_prefix(base_dir)
-        {
-            let mut stem_path = rel_path.to_string_lossy().to_string();
-            if let Some(s) = stem_path.strip_suffix(".json") {
-                stem_path = s.to_string();
-            }
-            let stem_path = stem_path.replace('\\', "/");
-            let tag_id = format!("{namespace}:{stem_path}");
-            if let Ok(content) = super::read_json_file(&path)
-                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
-                && let Some(values_arr) = val.get("values").and_then(serde_json::Value::as_array)
-            {
-                let list: Vec<String> = values_arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect();
-                tags.entry(tag_id).or_default().extend(list);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

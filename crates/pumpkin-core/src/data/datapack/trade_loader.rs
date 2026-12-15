@@ -253,6 +253,8 @@ pub fn parse_trade_allowed_types(predicate: Option<&Value>) -> Vec<VillagerType>
         .collect()
 }
 
+// TODO: resolve `villager_trade` tags with `tag_loader` on top of the built-in ones: a pack
+// file here replaces the tag instead of adding to it, and `replace` and `required` are ignored.
 #[derive(Default, Clone, Debug)]
 pub struct TradeRegistry {
     pub trades: HashMap<String, VillagerTradeDefinition>,

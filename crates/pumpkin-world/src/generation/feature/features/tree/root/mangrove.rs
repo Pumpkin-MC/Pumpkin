@@ -1,3 +1,4 @@
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::{BlockDirection, BlockState, block_properties::HorizontalFacing, fluid::Fluid};
 use pumpkin_util::{
     math::{int_provider::IntProvider, position::BlockPos},
@@ -14,8 +15,8 @@ pub struct AboveRootPlacement {
 }
 
 pub struct MangroveRootPlacement {
-    pub can_grow_through: &'static [u16],
-    pub muddy_roots_in: &'static [u16],
+    pub can_grow_through: HolderSet,
+    pub muddy_roots_in: HolderSet,
     pub muddy_roots_provider: BlockStateProvider,
     pub max_root_width: i32,
     pub max_root_length: i32,
@@ -140,7 +141,7 @@ impl MangroveRootPlacer {
             || self
                 .mangrove_root_placement
                 .can_grow_through
-                .contains(&block_id.as_u16())
+                .contains(block_id.as_u16())
     }
 
     fn place_roots<T: GenerationCache>(
@@ -155,7 +156,7 @@ impl MangroveRootPlacer {
         if self
             .mangrove_root_placement
             .muddy_roots_in
-            .contains(&existing_id.as_u16())
+            .contains(existing_id.as_u16())
         {
             let state = self.mangrove_root_placement.muddy_roots_provider.get(
                 random,

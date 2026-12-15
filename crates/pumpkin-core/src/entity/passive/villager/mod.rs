@@ -68,7 +68,7 @@ fn enchanted_book_offer_items(
     use rand::{RngExt, seq::IndexedRandom};
     use std::borrow::Cow;
 
-    let enchantment_id = *EnchantmentTag::MINECRAFT_TRADEABLE.1.choose(rng)? as u8;
+    let enchantment_id = *EnchantmentTag::MINECRAFT_TRADEABLE.ids().choose(rng)? as u8;
     let enchantment = Enchantment::from_id(enchantment_id)?;
     let level = rng.random_range(1..=enchantment.max_level);
     let mut emeralds = 2 + rng.random_range(0..5 + level * 10) + 3 * level;
@@ -116,7 +116,7 @@ fn enchant_trade_item(
     level = ((level as f32 + level as f32 * bonus).round() as i32).max(1);
 
     let mut available = EnchantmentTag::MINECRAFT_ON_TRADED_EQUIPMENT
-        .1
+        .ids()
         .iter()
         .filter_map(|id| Enchantment::from_id(*id as u8))
         .filter(|enchantment| enchantment.can_enchant(item))
@@ -691,7 +691,7 @@ impl VillagerEntity {
                     DynamicTradeModifier::RandomDyes => apply_random_dye(&mut rng, &mut output),
                     DynamicTradeModifier::RandomPotion => {
                         let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
-                            .0
+                            .values()
                             .choose(&mut rng)
                         else {
                             continue;

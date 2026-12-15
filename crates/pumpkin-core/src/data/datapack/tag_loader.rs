@@ -1,133 +1,393 @@
-use std::collections::HashMap;
+//! Data pack tags, merged and resolved the way vanilla's `TagLoader` does.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use pumpkin_data::Block;
+use pumpkin_data::entity::EntityType;
+use pumpkin_data::fluid::Fluid;
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item::Item;
+use pumpkin_data::loaded_tags::ResolvedTag;
+use pumpkin_data::poi_type::PoiType;
+use pumpkin_data::potion::Potion;
+use pumpkin_data::tag::{RegistryKey, get_latest_map};
 use serde::Deserialize;
+use tracing::error;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DynamicTagEntry {
-    pub id: String,
-    pub values: Vec<String>,
+use super::dynamic_registry_manager::DynamicRegistryManager;
+
+/// One entry of a tag file (vanilla `TagEntry`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TagEntry {
+    id: String,
+    tag: bool,
+    required: bool,
 }
 
-#[derive(Deserialize, Debug)]
-struct RawTagFile {
-    #[serde(default)]
-    replace: bool,
-    #[serde(default)]
-    values: Vec<RawTagValue>,
-}
-
-#[derive(Deserialize, Debug)]
-#[serde(untagged)]
-enum RawTagValue {
-    String(String),
-    Object { id: String },
-}
-
-pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
-    namespace: &str,
-    tags_dir: &Path,
-    tags: &mut HashMap<String, HashMap<String, DynamicTagEntry, S1>, S2>,
-) -> usize {
-    let mut total_loaded = 0;
-    let Ok(entries) = fs::read_dir(tags_dir) else {
-        return 0;
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let cat_name = entry.file_name().to_string_lossy().to_string();
-        if cat_name == "worldgen" {
-            // Worldgen tags are nested, e.g. tags/worldgen/biome
-            if let Ok(wg_entries) = fs::read_dir(&path) {
-                for wg_entry in wg_entries.flatten() {
-                    let wg_path = wg_entry.path();
-                    if wg_path.is_dir() {
-                        let sub_cat =
-                            format!("worldgen/{}", wg_entry.file_name().to_string_lossy());
-                        let category_map = tags.entry(sub_cat).or_default();
-                        let before = category_map.len();
-                        load_tag_category_recursive(namespace, &wg_path, &wg_path, category_map);
-                        total_loaded += category_map.len() - before;
-                    }
-                }
-            }
-        } else {
-            let category_map = tags.entry(cat_name).or_default();
-            let before = category_map.len();
-            load_tag_category_recursive(namespace, &path, &path, category_map);
-            total_loaded += category_map.len() - before;
+impl TagEntry {
+    fn new(id: &str, required: bool) -> Self {
+        let (id, tag) = id.strip_prefix('#').map_or((id, false), |id| (id, true));
+        Self {
+            id: full_id(id),
+            tag,
+            required,
         }
     }
 
-    total_loaded
+    /// From vanilla's `TagEntry.toString` form, as the built-in tags keep their entries.
+    fn parse(text: &str) -> Self {
+        text.strip_suffix('?')
+            .map_or_else(|| Self::new(text, true), |id| Self::new(id, false))
+    }
 }
 
-fn load_tag_category_recursive<S: std::hash::BuildHasher>(
+impl fmt::Display for TagEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.tag {
+            f.write_str("#")?;
+        }
+        f.write_str(&self.id)?;
+        if !self.required {
+            f.write_str("?")?;
+        }
+        Ok(())
+    }
+}
+
+fn full_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
+
+#[derive(Deserialize)]
+struct TagFile {
+    values: Vec<TagFileEntry>,
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TagFileEntry {
+    Id(String),
+    Full {
+        id: String,
+        #[serde(default = "required_by_default")]
+        required: bool,
+    },
+}
+
+const fn required_by_default() -> bool {
+    true
+}
+
+impl From<TagFileEntry> for TagEntry {
+    fn from(entry: TagFileEntry) -> Self {
+        match entry {
+            TagFileEntry::Id(id) => Self::new(&id, true),
+            TagFileEntry::Full { id, required } => Self::new(&id, required),
+        }
+    }
+}
+
+struct EntryWithSource {
+    entry: TagEntry,
+    source: String,
+}
+
+impl fmt::Display for EntryWithSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (from {})", self.entry, self.source)
+    }
+}
+
+/// A tag file of a pack.
+struct PackTagFile {
+    tag: String,
+    replace: bool,
+    entries: Vec<EntryWithSource>,
+}
+
+/// The tag files of the loaded packs, per registry, in load order.
+#[derive(Default)]
+pub struct PackTags {
+    files: HashMap<RegistryKey, Vec<PackTagFile>>,
+    /// Function tags (vanilla `ServerFunctionLibrary`); `functions` is the pre-1.21 directory.
+    functions: Vec<PackTagFile>,
+}
+
+impl PackTags {
+    /// Reads the tag files under a pack namespace's `tags` directory. Returns how many it read.
+    pub fn load_dir(&mut self, namespace: &str, tags_dir: &Path, source: &str) -> usize {
+        let mut loaded = 0;
+        // TODO: tags of registries without built-in tags (`mob_effect`, `jukebox_song`, ...) are
+        // not read; vanilla sends the tags of every networked and static registry.
+        for registry in RegistryKey::ALL {
+            let dir = tags_dir.join(registry.identifier_string());
+            if dir.is_dir() {
+                let files = self.files.entry(*registry).or_default();
+                loaded += read_tag_dir(files, namespace, &dir, &dir, source);
+            }
+        }
+        for sub in ["function", "functions"] {
+            let dir = tags_dir.join(sub);
+            if dir.is_dir() {
+                loaded += read_tag_dir(&mut self.functions, namespace, &dir, &dir, source);
+            }
+        }
+        loaded
+    }
+
+    /// Resolves the function tags against the functions that `exists`, to full function ids.
+    #[must_use]
+    pub fn resolve_functions(
+        &mut self,
+        exists: impl Fn(&str) -> bool,
+    ) -> HashMap<String, Vec<String>> {
+        let builders = merge(HashMap::new(), std::mem::take(&mut self.functions));
+        build(&builders, |id| exists(id).then_some(()))
+            .into_iter()
+            .map(|(tag, members)| (tag, members.into_iter().map(|(id, ())| id).collect()))
+            .collect()
+    }
+
+    /// Resolves the tags of every registry some pack has tag files for, starting from the
+    /// built-in ones. Registries that are left out keep their built-in tags.
+    #[must_use]
+    pub fn resolve(
+        self,
+        registries: &DynamicRegistryManager,
+    ) -> HashMap<RegistryKey, BTreeMap<String, ResolvedTag>> {
+        let mut resolved = HashMap::new();
+        for (registry, files) in self.files {
+            if !has_element_ids(registry) {
+                continue;
+            }
+            let builders = merge(built_in_builders(registry), files);
+            let tags = build(&builders, |id| element_id(registry, id, registries))
+                .into_iter()
+                .map(|(tag, members)| (tag, resolved_tag(members)))
+                .collect();
+            resolved.insert(registry, tags);
+        }
+        resolved
+    }
+}
+
+/// Reads the tag files under `dir`, in path order. Returns how many it read.
+fn read_tag_dir(
+    files: &mut Vec<PackTagFile>,
     namespace: &str,
     base_dir: &Path,
-    current_dir: &Path,
-    category_map: &mut HashMap<String, DynamicTagEntry, S>,
+    dir: &Path,
+    source: &str,
+) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    let mut loaded = 0;
+    for path in paths {
+        if path.is_dir() {
+            loaded += read_tag_dir(files, namespace, base_dir, &path, source);
+            continue;
+        }
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(name) = path.strip_prefix(base_dir).ok().and_then(|rel| {
+            rel.with_extension("")
+                .to_str()
+                .map(|s| s.replace('\\', "/"))
+        }) else {
+            continue;
+        };
+        let tag = format!("{namespace}:{name}");
+        let file = super::read_json_file(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|content| {
+                serde_json::from_str::<TagFile>(&content).map_err(|e| e.to_string())
+            });
+        match file {
+            Ok(file) => {
+                let entries = file
+                    .values
+                    .into_iter()
+                    .map(|entry| EntryWithSource {
+                        entry: entry.into(),
+                        source: source.to_owned(),
+                    })
+                    .collect();
+                files.push(PackTagFile {
+                    tag,
+                    replace: file.replace,
+                    entries,
+                });
+                loaded += 1;
+            }
+            Err(e) => error!(
+                "Couldn't read tag list {tag} from {} in data pack {source}: {e}",
+                path.display()
+            ),
+        }
+    }
+    loaded
+}
+
+/// The built-in tags of `registry`, as builders with their file's entries.
+fn built_in_builders(registry: RegistryKey) -> HashMap<String, Vec<EntryWithSource>> {
+    get_latest_map(registry)
+        .values()
+        .map(|tag| {
+            let entries = tag
+                .built_in_entries()
+                .iter()
+                .map(|entry| EntryWithSource {
+                    entry: TagEntry::parse(entry),
+                    source: "vanilla".to_owned(),
+                })
+                .collect();
+            (tag.name().to_owned(), entries)
+        })
+        .collect()
+}
+
+/// Adds the pack files to `builders` in load order; `replace` drops what came before.
+fn merge(
+    mut builders: HashMap<String, Vec<EntryWithSource>>,
+    files: Vec<PackTagFile>,
+) -> HashMap<String, Vec<EntryWithSource>> {
+    for file in files {
+        let entries = builders.entry(file.tag).or_default();
+        if file.replace {
+            entries.clear();
+        }
+        entries.extend(file.entries);
+    }
+    builders
+}
+
+/// A tag's members as the client and gameplay read them: vanilla names without `minecraft:`.
+fn resolved_tag(members: Vec<(String, u16)>) -> ResolvedTag {
+    let mut tag = ResolvedTag::default();
+    for (id, element) in members {
+        tag.values.push(
+            id.strip_prefix("minecraft:")
+                .map_or_else(|| id.clone(), str::to_owned),
+        );
+        tag.ids.push(element);
+    }
+    tag
+}
+
+/// Builds every tag after the tags it names (vanilla `TagLoader.build` with
+/// `DependencySorter`). A tag missing a required entry is logged and left out, and so is every
+/// tag that requires it.
+/// Members are full ids with what `element` found for them, in entry order.
+fn build<T: Copy>(
+    builders: &HashMap<String, Vec<EntryWithSource>>,
+    element: impl Fn(&str) -> Option<T>,
+) -> BTreeMap<String, Vec<(String, T)>> {
+    let mut names: Vec<&str> = builders.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut built = BTreeMap::new();
+    let mut visited = HashSet::new();
+    for name in names {
+        visit(name, builders, &element, &mut visited, &mut built);
+    }
+    built
+}
+
+fn visit<'a, T: Copy>(
+    name: &'a str,
+    builders: &'a HashMap<String, Vec<EntryWithSource>>,
+    element: &impl Fn(&str) -> Option<T>,
+    visited: &mut HashSet<&'a str>,
+    built: &mut BTreeMap<String, Vec<(String, T)>>,
 ) {
-    let Ok(entries) = fs::read_dir(current_dir) else {
+    if !visited.insert(name) {
+        return;
+    }
+    let Some(entries) = builders.get(name) else {
         return;
     };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            load_tag_category_recursive(namespace, base_dir, &path, category_map);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            && let Ok(rel_path) = path.strip_prefix(base_dir)
-        {
-            let mut stem_path = rel_path.to_string_lossy().to_string();
-            if let Some(stem) = stem_path.strip_suffix(".json") {
-                stem_path = stem.to_string();
-            }
-            let stem_path = stem_path.replace('\\', "/");
-            let tag_id = format!("{namespace}:{stem_path}");
-
-            if let Ok(content) = super::read_json_file(&path)
-                && let Ok(raw) = serde_json::from_str::<RawTagFile>(&content)
-            {
-                let mut string_values = Vec::with_capacity(raw.values.len());
-                for val in raw.values {
-                    match val {
-                        RawTagValue::String(s) => string_values.push(s),
-                        RawTagValue::Object { id } => string_values.push(id),
-                    }
+    // A tag named in a cycle is not built yet when its user is.
+    for e in entries.iter().filter(|e| e.entry.tag) {
+        if let Some((dependency, _)) = builders.get_key_value(&e.entry.id) {
+            visit(dependency, builders, element, visited, built);
+        }
+    }
+    let mut tag: Vec<(String, T)> = Vec::new();
+    let mut add = |id: &str, element: T| {
+        if !tag.iter().any(|(added, _)| added == id) {
+            tag.push((id.to_owned(), element));
+        }
+    };
+    let mut missing = Vec::new();
+    for e in entries {
+        let found = if e.entry.tag {
+            built.get(&e.entry.id).map(|dependency| {
+                for (id, element) in dependency {
+                    add(id, *element);
                 }
+            })
+        } else {
+            element(&e.entry.id).map(|element| add(&e.entry.id, element))
+        };
+        if found.is_none() && e.entry.required {
+            missing.push(e.to_string());
+        }
+    }
+    if missing.is_empty() {
+        built.insert(name.to_owned(), tag);
+    } else {
+        error!(
+            "Couldn't load tag {name} as it is missing following references: {}",
+            missing.join(", ")
+        );
+    }
+}
 
-                if raw.replace {
-                    category_map.insert(
-                        tag_id.clone(),
-                        DynamicTagEntry {
-                            id: tag_id,
-                            values: string_values,
-                        },
-                    );
-                } else {
-                    let entry =
-                        category_map
-                            .entry(tag_id.clone())
-                            .or_insert_with(|| DynamicTagEntry {
-                                id: tag_id,
-                                values: Vec::new(),
-                            });
-                    for val in string_values {
-                        if !entry.values.contains(&val) {
-                            entry.values.push(val);
-                        }
-                    }
-                }
-            }
+/// Whether the server knows the ids of `registry`'s elements, which tags are sent and checked
+/// by. Tags of the others stay built in.
+// TODO: resolve these by element name; Pumpkin reads structure tags by name already.
+const fn has_element_ids(registry: RegistryKey) -> bool {
+    !matches!(
+        registry,
+        RegistryKey::BlockSoundSet
+            | RegistryKey::VillagerTrade
+            | RegistryKey::WorldgenConfiguredFeature
+            | RegistryKey::WorldgenFlatLevelGeneratorPreset
+            | RegistryKey::WorldgenStructure
+            | RegistryKey::WorldgenWorldPreset
+    )
+}
+
+/// The id of the element `id` (full) of `registry`.
+fn element_id(registry: RegistryKey, id: &str, registries: &DynamicRegistryManager) -> Option<u16> {
+    let vanilla = || id.strip_prefix("minecraft:");
+    match registry {
+        RegistryKey::Block => Block::from_name(vanilla()?).map(|block| block.id.as_u16()),
+        RegistryKey::Item => Item::from_registry_key(vanilla()?).map(|item| item.id),
+        RegistryKey::Fluid => Fluid::from_registry_key(vanilla()?).map(|fluid| fluid.id),
+        RegistryKey::EntityType => EntityType::from_name(vanilla()?).map(|entity| entity.id),
+        RegistryKey::GameEvent => GameEvent::from_name(vanilla()?).map(|event| event as u16),
+        RegistryKey::Potion => Potion::from_name(vanilla()?).map(|potion| u16::from(potion.id)),
+        RegistryKey::PointOfInterestType => {
+            PoiType::from_name(vanilla()?).map(|poi| u16::from(poi.id()))
+        }
+        _ => {
+            let registry_id = format!("minecraft:{}", registry.identifier_string());
+            registries
+                .get_raw_id(&registry_id, id)
+                .and_then(|raw| u16::try_from(raw).ok())
         }
     }
 }
@@ -135,24 +395,184 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::BlockId;
+
+    fn entries(source: &str, entries: &[&str]) -> Vec<EntryWithSource> {
+        entries
+            .iter()
+            .map(|e| EntryWithSource {
+                entry: TagEntry::parse(e),
+                source: source.to_owned(),
+            })
+            .collect()
+    }
+
+    fn pack_file(dir: &Path, registry: &str, tag: &str, json: &str) {
+        let path = dir.join(registry).join(format!("{tag}.json"));
+        fs::create_dir_all(path.parent().expect("tag file has a parent")).expect("create dir");
+        fs::write(path, json).expect("write tag file");
+    }
 
     #[test]
-    fn parse_and_load_tags() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let tags_dir = temp.path().join("tags");
-        let block_tags = tags_dir.join("block");
-        fs::create_dir_all(&block_tags).expect("create dir");
-        fs::write(
-            block_tags.join("custom_tag.json"),
-            r#"{"replace": false, "values": ["minecraft:stone", {"id": "minecraft:dirt"}]}"#,
-        )
-        .expect("write");
+    fn resolving_the_built_in_tags_gives_the_generated_members() {
+        let registries = DynamicRegistryManager::default();
+        for &registry in RegistryKey::ALL {
+            if !has_element_ids(registry) {
+                continue;
+            }
+            let builders: HashMap<String, Vec<EntryWithSource>> = get_latest_map(registry)
+                .values()
+                .map(|tag| {
+                    let texts = tag.built_in_entries();
+                    let texts: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
+                    (tag.name().to_owned(), entries("vanilla", &texts))
+                })
+                .collect();
+            let built = build(&builders, |id| element_id(registry, id, &registries));
+            for tag in get_latest_map(registry).values() {
+                let resolved: Option<Vec<u16>> = built
+                    .get(tag.name())
+                    .map(|members| members.iter().map(|&(_, id)| id).collect());
+                assert_eq!(
+                    resolved.as_deref(),
+                    Some(tag.built_in_ids()),
+                    "{} of {registry:?}",
+                    tag.name()
+                );
+            }
+        }
+    }
 
-        let mut map: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
-        let loaded = load_tags_from_dir("custom", &tags_dir, &mut map);
-        assert_eq!(loaded, 1);
-        let block_map = map.get("block").expect("block tags");
-        let entry = block_map.get("custom:custom_tag").expect("custom_tag");
-        assert_eq!(entry.values, ["minecraft:stone", "minecraft:dirt"]);
+    #[test]
+    fn a_pack_extends_the_tags_that_include_the_tag_it_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // `minecraft:undead` includes `#minecraft:skeletons`.
+        pack_file(
+            dir.path(),
+            "entity_type",
+            "skeletons",
+            r#"{"values": ["minecraft:zombie"]}"#,
+        );
+        pack_file(
+            dir.path(),
+            "entity_type",
+            "custom",
+            r##"{"values": ["#minecraft:skeletons", {"id": "minecraft:pig", "required": false}, {"id": "other:missing", "required": false}]}"##,
+        );
+        let mut packs = PackTags::default();
+        assert_eq!(packs.load_dir("minecraft", dir.path(), "test"), 2);
+        let tags = packs.resolve(&DynamicRegistryManager::default());
+        let entity_tags = &tags[&RegistryKey::EntityType];
+        let zombie = EntityType::ZOMBIE.id;
+        assert!(entity_tags["minecraft:skeletons"].ids.contains(&zombie));
+        assert!(entity_tags["minecraft:undead"].ids.contains(&zombie));
+        let custom = &entity_tags["minecraft:custom"];
+        assert!(custom.ids.contains(&zombie) && custom.ids.contains(&EntityType::PIG.id));
+        assert!(custom.values.contains(&"pig".to_owned()));
+        assert!(!tags.contains_key(&RegistryKey::Block));
+    }
+
+    #[test]
+    fn a_replaced_tag_keeps_only_the_packs_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        pack_file(
+            dir.path(),
+            "block",
+            "logs_that_burn",
+            r#"{"replace": true, "values": ["minecraft:stone"]}"#,
+        );
+        let mut packs = PackTags::default();
+        packs.load_dir("minecraft", dir.path(), "test");
+        let tags = packs.resolve(&DynamicRegistryManager::default());
+        let block_tags = &tags[&RegistryKey::Block];
+        let stone = BlockId::STONE.as_u16();
+        assert_eq!(block_tags["minecraft:logs_that_burn"].ids, [stone]);
+        let logs = &block_tags["minecraft:logs"].ids;
+        assert!(logs.contains(&stone));
+        assert!(!logs.contains(&BlockId::OAK_LOG.as_u16()));
+    }
+
+    #[test]
+    fn a_missing_required_entry_drops_the_tag_and_the_tags_requiring_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        pack_file(
+            dir.path(),
+            "block",
+            "logs_that_burn",
+            r#"{"values": ["minecraft:no_such_block"]}"#,
+        );
+        pack_file(
+            dir.path(),
+            "block",
+            "optional_user",
+            r##"{"values": [{"id": "#minecraft:logs_that_burn", "required": false}, "minecraft:stone"]}"##,
+        );
+        let mut packs = PackTags::default();
+        packs.load_dir("minecraft", dir.path(), "test");
+        let tags = packs.resolve(&DynamicRegistryManager::default());
+        let block_tags = &tags[&RegistryKey::Block];
+        assert!(!block_tags.contains_key("minecraft:logs_that_burn"));
+        assert!(!block_tags.contains_key("minecraft:logs"));
+        assert_eq!(
+            block_tags["minecraft:optional_user"].ids,
+            [BlockId::STONE.as_u16()]
+        );
+    }
+
+    #[test]
+    fn tags_naming_each_other_are_not_built() {
+        let builders = HashMap::from([
+            ("test:a".to_owned(), entries("test", &["#test:b"])),
+            (
+                "test:b".to_owned(),
+                entries("test", &["#test:a", "minecraft:stone"]),
+            ),
+            (
+                "test:c".to_owned(),
+                entries("test", &["#test:a?", "minecraft:stone"]),
+            ),
+        ]);
+        let built = build(&builders, |id| (id == "minecraft:stone").then_some(1));
+        assert!(!built.contains_key("test:a") && !built.contains_key("test:b"));
+        assert_eq!(built["test:c"], [("minecraft:stone".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn function_tags_resolve_nested_tags_and_drop_missing_functions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        pack_file(
+            dir.path(),
+            "function",
+            "load",
+            r##"{"values": ["test:a", "#test:inner", {"id": "test:gone", "required": false}]}"##,
+        );
+        pack_file(
+            dir.path(),
+            "function",
+            "inner",
+            r#"{"values": ["test:b", "test:a"]}"#,
+        );
+        pack_file(
+            dir.path(),
+            "function",
+            "broken",
+            r#"{"values": ["test:gone"]}"#,
+        );
+        let mut packs = PackTags::default();
+        packs.load_dir("minecraft", dir.path(), "first");
+        packs.load_dir("test", dir.path(), "first");
+        // A later pack replaces `test:inner`.
+        let later = tempfile::tempdir().expect("tempdir");
+        pack_file(
+            later.path(),
+            "function",
+            "inner",
+            r#"{"replace": true, "values": ["test:c"]}"#,
+        );
+        packs.load_dir("test", later.path(), "second");
+        let tags = packs.resolve_functions(|id| ["test:a", "test:b", "test:c"].contains(&id));
+        assert_eq!(tags["minecraft:load"], ["test:a", "test:c"]);
+        assert_eq!(tags["test:inner"], ["test:c"]);
+        assert!(!tags.contains_key("test:broken"));
     }
 }

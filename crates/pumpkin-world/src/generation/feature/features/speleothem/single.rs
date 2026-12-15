@@ -1,3 +1,4 @@
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::{Block, BlockDirection, HorizontalFacingExt};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomGenerator, RandomImpl};
@@ -10,7 +11,7 @@ use crate::generation::proto_chunk::GenerationCache;
 pub struct SpeleothemFeature {
     pub base_block: &'static Block,
     pub pointed_block: &'static Block,
-    pub replaceable_blocks: &'static [u16],
+    pub replaceable_blocks: HolderSet,
     pub chance_of_taller_generation: f32,
     pub chance_of_directional_spread: f32,
     pub chance_of_spread_radius2: f32,

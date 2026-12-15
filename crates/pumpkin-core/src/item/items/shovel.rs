@@ -17,7 +17,7 @@ pub struct ShovelItem;
 
 impl ItemMetadata for ShovelItem {
     fn ids() -> Box<[u16]> {
-        tag::Item::MINECRAFT_SHOVELS.1.into()
+        tag::Item::MINECRAFT_SHOVELS.built_in_ids().into()
     }
 }
 

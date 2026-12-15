@@ -108,7 +108,7 @@ pub fn build() -> TokenStream {
     let fallback = fallback.expect("a frog variant without spawn condition");
     let biome_arms = biome_conditions.iter().map(|(_, tag, variant)| {
         quote! {
-            if crate::tag::WorldgenBiome::#tag.0.contains(&bare) {
+            if crate::tag::WorldgenBiome::#tag.values().contains(&bare) {
                 return Self::#variant;
             }
         }

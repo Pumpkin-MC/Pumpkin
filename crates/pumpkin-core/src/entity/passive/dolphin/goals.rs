@@ -139,7 +139,7 @@ impl Goal for DolphinSwimToTreasureGoal {
         let generator = world.level.world_gen();
         let origin = entity.block_pos.load();
         let wanted: Vec<_> = tag::WorldgenStructure::MINECRAFT_DOLPHIN_LOCATED
-            .0
+            .values()
             .iter()
             .filter_map(|name| StructureKeys::from_name(name))
             .collect();
