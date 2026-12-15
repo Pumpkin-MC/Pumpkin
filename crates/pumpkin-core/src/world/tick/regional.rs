@@ -951,7 +951,7 @@ impl World {
             .run_simulation(move |world| {
                 let speed = world.level_info.load().game_rules.random_tick_speed;
                 let active = world.ticking_chunks(&skipped);
-                let data = world.level.get_tick_data_except(&active, speed, &skipped);
+                let data = world.level.collect_chunk_ticks(&active, speed, &skipped);
                 // With no callbacks, weather can stay on the collection worker.
                 if data.block_ticks.is_empty()
                     && data.fluid_ticks.is_empty()
@@ -1036,7 +1036,7 @@ impl World {
                     .run_simulation(move |world| {
                         let speed = world.level_info.load().game_rules.random_tick_speed;
                         (
-                            world.level.get_tick_data_except(&chunks, speed, &skipped),
+                            world.level.collect_chunk_ticks(&chunks, speed, &skipped),
                             speed,
                         )
                     })

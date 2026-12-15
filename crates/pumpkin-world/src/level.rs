@@ -32,7 +32,7 @@ use crate::{
     tick::{OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
@@ -78,6 +78,30 @@ pub enum LoadedChunkChange {
     Unloaded(Vector2<i32>),
 }
 
+/// The world drains load events during activation. Other tick phases only
+/// need to know whether the set of loaded positions may have changed since
+/// they last read it, even if the world already drained the events.
+#[derive(Default)]
+pub(crate) struct LoadedChunkChanges {
+    pending: SegQueue<LoadedChunkChange>,
+    revision: AtomicU64,
+}
+
+impl LoadedChunkChanges {
+    pub(crate) fn push(&self, change: LoadedChunkChange) {
+        self.revision.fetch_add(1, Ordering::Release);
+        self.pending.push(change);
+    }
+}
+
+/// Positions in random tick order. Keeping only coordinates lets the level
+/// unload or replace a chunk while another region is still finishing its tick.
+struct LoadedActiveChunks {
+    active: Weak<FxHashSet<Vector2<i32>>>,
+    revision: u64,
+    positions: Arc<[Vector2<i32>]>,
+}
+
 pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
@@ -105,7 +129,8 @@ pub struct Level {
     /// here after the last player has stopped watching it.
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
-    pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) loaded_chunk_changes: Arc<LoadedChunkChanges>,
+    loaded_active_chunks: ArcSwapOption<LoadedActiveChunks>,
     pub(crate) regions: Arc<crate::region::RegionDirectory>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
@@ -428,7 +453,8 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
-            loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunk_changes: Arc::default(),
+            loaded_active_chunks: ArcSwapOption::empty(),
             regions: Arc::default(),
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -823,11 +849,32 @@ impl Level {
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> TickData {
+        self.collect_ticks(active_chunks.iter(), random_tick_speed, deferred)
+    }
+
+    /// Collects the same updates as [`Self::get_tick_data_except`] using the
+    /// loaded positions shared with weather and spawning for this tick.
+    pub fn collect_chunk_ticks(
+        &self,
+        active_chunks: &Arc<FxHashSet<Vector2<i32>>>,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
+        let loaded = self.loaded_active_chunks(active_chunks);
+        self.collect_ticks(loaded.iter(), random_tick_speed, deferred)
+    }
+
+    fn collect_ticks<'a>(
+        &self,
+        active_chunks: impl ExactSizeIterator<Item = &'a Vector2<i32>> + Clone,
+        random_tick_speed: i64,
+        deferred: &crate::region::DeferredRegions,
+    ) -> TickData {
         if let Some(scheduler) = &self.region_tick_scheduler {
             match scheduler.tick_sync_except(
                 &self.loaded_chunks,
                 &self.chunks_with_scheduled_ticks,
-                active_chunks,
+                active_chunks.clone(),
                 random_tick_speed.max(0),
                 rand::random(),
                 deferred,
@@ -843,9 +890,9 @@ impl Level {
         collect()
     }
 
-    fn get_tick_data_serial(
+    fn get_tick_data_serial<'a>(
         &self,
-        active_chunks: &FxHashSet<Vector2<i32>>,
+        active_chunks: impl ExactSizeIterator<Item = &'a Vector2<i32>>,
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> TickData {
@@ -986,8 +1033,57 @@ impl Level {
         chunk_deleted || entity_deleted
     }
 
+    /// Returns the loaded part of the simulation area in the order used to
+    /// assign random tick seeds. The world updates the area with `Arc::make_mut`,
+    /// so a weak reference identifies it until a player or forced chunk moves.
+    ///
+    /// Callers still look up the current chunk before applying an update.
+    /// Loads and unloads can happen while a worker waits for its region.
+    #[must_use]
+    pub fn loaded_active_chunks(
+        &self,
+        active: &Arc<FxHashSet<Vector2<i32>>>,
+    ) -> Arc<[Vector2<i32>]> {
+        let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
+        if let Some(saved) = self.loaded_active_chunks.load().as_ref()
+            && saved.revision == revision
+            && std::ptr::eq(saved.active.as_ptr(), Arc::as_ptr(active))
+        {
+            return saved.positions.clone();
+        }
+
+        // During exploration most of the simulation area can still be loading.
+        // Read the smaller chunk map once in that case. Filtering in active
+        // order keeps the random sequence for each chunk unchanged.
+        let positions: Arc<[_]> = if active.len() > self.loaded_chunk_count() {
+            let loaded: FxHashSet<_> = self
+                .loaded_chunks
+                .iter()
+                .map(|entry| *entry.key())
+                .collect();
+            active
+                .iter()
+                .copied()
+                .filter(|pos| loaded.contains(pos))
+                .collect()
+        } else {
+            active
+                .iter()
+                .copied()
+                .filter(|pos| self.is_chunk_loaded(pos))
+                .collect()
+        };
+        self.loaded_active_chunks
+            .store(Some(Arc::new(LoadedActiveChunks {
+                active: Arc::downgrade(active),
+                revision,
+                positions: positions.clone(),
+            })));
+        positions
+    }
+
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
-        std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+        std::iter::from_fn(|| self.loaded_chunk_changes.pending.pop())
     }
 
     #[must_use]
@@ -1629,6 +1725,39 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn loaded_positions_keep_tick_order_when_the_active_area_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let mut active = Arc::new(
+            (0..16)
+                .map(|x| Vector2::new(x, 0))
+                .collect::<FxHashSet<_>>(),
+        );
+        let expected: Vec<_> = active.iter().copied().step_by(3).collect();
+        for pos in expected.iter().rev() {
+            level
+                .loaded_chunks
+                .insert(*pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        let all = level.loaded_active_chunks(&active);
+        assert_eq!(&*all, expected.as_slice());
+        assert!(Arc::ptr_eq(&all, &level.loaded_active_chunks(&active)));
+
+        // A delayed turn gets its own selection, even if the number of loaded chunks is unchanged.
+        Arc::make_mut(&mut active).retain(|pos| *pos == expected[0]);
+        assert_eq!(&*level.loaded_active_chunks(&active), &expected[..1]);
+        assert_eq!(&*all, expected.as_slice());
+        level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn region_tick_bridge_drains_due_work_once_through_region_owners() {
