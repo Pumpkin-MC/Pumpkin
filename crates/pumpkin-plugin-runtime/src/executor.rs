@@ -795,9 +795,8 @@ where
         R: Send + 'static,
         F: FnOnce() -> R + Send + 'static,
     {
-        let context = ReentryContext::for_import()?;
         // The closure keeps running if the import is cancelled, so it keeps the admission too.
-        let lease = context.and_then(|context| self.shared.policy.lease(context));
+        let (context, lease) = self.submitter_chain()?;
         tokio::task::spawn_blocking(move || {
             let output = match context {
                 Some(context) => sync_scope(context, operation),

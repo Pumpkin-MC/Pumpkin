@@ -1087,9 +1087,10 @@ async fn abandoned_native_export_keeps_its_chain() {
 
     let handle = exporting.handle();
     let callee = other.clone();
-    exporting
+    let root = exporting
         .call_guest(move |mut guest| {
             Box::pin(async move {
+                let root = ReentryContext::current().expect("a guest call runs in a chain");
                 let export = guest.call_native_concurrent(move || {
                     let _ = gate_open.recv();
                     let blocking = handle.clone();
@@ -1100,7 +1101,9 @@ async fn abandoned_native_export_keeps_its_chain() {
                                 .spawn_blocking_in_active_context(move || {
                                     runtime.block_on(timeout(
                                         Duration::from_secs(1),
-                                        callee.call_guest(|_| Box::pin(async { Ok(()) })),
+                                        callee.call_guest(|_| {
+                                            Box::pin(async { Ok(ReentryContext::current()) })
+                                        }),
                                     ))
                                 })
                                 .await
@@ -1114,20 +1117,26 @@ async fn abandoned_native_export_keeps_its_chain() {
                     timeout(Duration::from_millis(10), export).await.is_err(),
                     "the export is still waiting for its gate"
                 );
-                Ok(())
+                Ok(root)
             })
         })
         .await
         .expect("root call");
 
     gate.send(()).expect("open the export's gate");
-    timeout(Duration::from_secs(5), finished)
+    let callee_context = timeout(Duration::from_secs(5), finished)
         .await
         .expect("abandoned export did not finish")
         .expect("export result")
         .expect("blocking host work")
         .expect("callback into another plugin waited for a new root admission")
-        .expect("callback into another plugin failed");
+        .expect("callback into another plugin failed")
+        .expect("the callback runs in a chain");
+    // Without the export's lease the callback would have taken a fresh root admission.
+    assert_eq!(
+        callee_context.chain_id, root.chain_id,
+        "the callback left the export's chain"
+    );
 
     for store in [exporting, other] {
         store
