@@ -147,15 +147,38 @@ impl Turn {
     }
 }
 
-// Combine small turns into jobs for Rayon. Each turn still acquires and
-// releases its own region, so a busy owner never holds up the rest of a job.
+const MAX_JOB_WEIGHT: usize = 256;
+
+// Equal-sized turns can be split directly into slices. Keep a second job
+// per worker so that idle workers can take turns from a busier one.
+fn uniform_job_size<T>(
+    items: &[(usize, T)],
+    workers: usize,
+    weight: impl Fn(&T) -> usize,
+) -> Option<usize> {
+    let size = weight(&items.first()?.1).max(1);
+    if !items[1..]
+        .iter()
+        .all(|(_, item)| weight(item).max(1) == size)
+    {
+        return None;
+    }
+    Some(
+        items
+            .len()
+            .div_ceil(2 * workers)
+            .min((MAX_JOB_WEIGHT / size).max(1)),
+    )
+}
+
+// When turns vary in size, keep large regions in jobs of their own.
 fn local_jobs<T>(
     mut items: &mut [(usize, T)],
     workers: usize,
     weight: impl Fn(&T) -> usize,
 ) -> Vec<&mut [(usize, T)]> {
     let total: usize = items.iter().map(|(_, item)| weight(item).max(1)).sum();
-    let target = total.div_ceil(2 * workers).clamp(1, 256);
+    let target = total.div_ceil(2 * workers).clamp(1, MAX_JOB_WEIGHT);
     let mut jobs = Vec::with_capacity(2 * workers);
     let mut size = 0;
     let mut count = 0;
@@ -216,8 +239,14 @@ where
             let _ = send.unbounded_send(job);
         };
         let workers = rayon::current_num_threads();
-        if items.len() <= 2 * workers {
+        if workers == 1 || items.len() == 1 {
+            items.iter_mut().for_each(apply);
+        } else if items.len() <= 2 * workers {
             items.par_iter_mut().with_max_len(1).for_each(apply);
+        } else if let Some(size) = uniform_job_size(&items, workers, &weight) {
+            items.par_chunks_mut(size).with_max_len(1).for_each(|job| {
+                job.iter_mut().for_each(&apply);
+            });
         } else {
             local_jobs(&mut items, workers, weight)
                 .into_par_iter()
@@ -642,7 +671,9 @@ impl TickPlan {
             .par_iter()
             .try_fold(Vec::new, |links, group| {
                 let route = group.scheduler.route();
-                if !self.entities.should_split(group.indices.len()) {
+                if group.island_schedule.is_none()
+                    || !self.entities.should_split(group.indices.len())
+                {
                     return scan(links, route, &group.indices);
                 }
                 // Check large regions in parallel too. Every island waits for
@@ -1327,6 +1358,16 @@ mod tests {
             world.remove_block_entity(&self.replacement.pos);
             world.add_block_entity(self.replacement.clone());
         }
+    }
+
+    #[test]
+    fn equal_turns_split_across_workers_without_exceeding_the_job_limit() {
+        let mut work = [(0, 1); 101];
+        assert_eq!(super::uniform_job_size(&work, 4, |&n| n), Some(13));
+        assert_eq!(super::uniform_job_size(&work, 4, |_| 32), Some(8));
+        assert_eq!(super::uniform_job_size(&work, 4, |_| 300), Some(1));
+        work[100].1 = 32;
+        assert_eq!(super::uniform_job_size(&work, 4, |&n| n), None);
     }
 
     #[test]
