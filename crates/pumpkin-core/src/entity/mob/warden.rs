@@ -6,10 +6,11 @@ use std::sync::{
 use pumpkin_data::BlockState;
 use pumpkin_data::{
     effect::StatusEffect,
-    entity::{EntityPose, EntityType},
+    entity::{EntityPose, EntityStatus, EntityType},
     potion::Effect,
     sound::{Sound, SoundCategory},
 };
+use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -31,6 +32,7 @@ const DARKNESS_DISPLAY_LIMIT: i32 = 200;
 const DARKNESS_DURATION: i32 = 260;
 const DARKNESS_RADIUS: f64 = 20.0;
 const DARKNESS_INTERVAL: i32 = 120;
+const ATTACK_IMPACT_VOLUME: f32 = 10.0;
 
 pub struct WardenEntity {
     pub mob_entity: MobEntity,
@@ -184,6 +186,21 @@ impl Mob for WardenEntity {
                 DARKNESS_RADIUS,
             );
         }
+    }
+
+    fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
+        let entity = self.get_entity();
+        entity.world.load().send_entity_status(
+            entity,
+            EntityStatus::StartAttacking,
+            ActorEventID::StartAttacking,
+        );
+        self.play_entity_sound(
+            Sound::EntityWardenAttackImpact,
+            ATTACK_IMPACT_VOLUME,
+            self.mob_entity.living_entity.get_pitch(),
+        );
+        self.mob_entity.try_attack(self, target)
     }
 
     fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
