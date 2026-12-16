@@ -1017,6 +1017,7 @@ impl GenerationSchedule {
             }
             drop(finishing);
 
+            let read_failed = holder.read_failed;
             if let Some(tmp) = holder.chunk {
                 match tmp {
                     Chunk::Level(chunk) => {
@@ -1024,12 +1025,17 @@ impl GenerationSchedule {
                             hook.before_chunk_save(&chunk, true);
                         }
                         // Save chunk to disk if dirty
-                        if chunk.is_dirty() {
+                        if !read_failed && chunk.is_dirty() {
                             chunks.push((pos, Chunk::Level(chunk)));
                         }
                     }
                     Chunk::Proto(proto) => {
-                        if !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None) {
+                        if !read_failed
+                            && !matches!(
+                                proto.stage,
+                                StagedChunkEnum::Empty | StagedChunkEnum::None
+                            )
+                        {
                             chunks.push((pos, Chunk::Proto(proto)));
                         }
                     }
@@ -1061,6 +1067,9 @@ impl GenerationSchedule {
         let hook = level.chunk_save_hook();
 
         for (pos, holder) in &mut self.chunk_map {
+            if holder.read_failed {
+                continue;
+            }
             if let Some(chunk) = &holder.chunk {
                 if let Chunk::Level(sync_chunk) = chunk
                     && let Some(hook) = hook.as_ref()
@@ -1233,7 +1242,7 @@ impl GenerationSchedule {
     #[expect(clippy::too_many_lines)]
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
         match data {
-            RecvChunk::IO(chunk) => {
+            RecvChunk::IO { chunk, read_failed } => {
                 let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
                 if holder.chunk.is_some() {
                     warn!(
@@ -1242,6 +1251,7 @@ impl GenerationSchedule {
                     );
                 }
                 debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
+                holder.read_failed = read_failed;
 
                 let stage = StagedChunkEnum::from(chunk.get_stage_id());
                 self.drop_satisfied_tasks(&mut holder, stage);
@@ -1768,6 +1778,10 @@ impl GenerationSchedule {
                             node.pos.y - write_radius,
                             write_radius << 1 | 1,
                         );
+                        cache.read_failed = self
+                            .chunk_map
+                            .get(&node.pos)
+                            .is_some_and(|holder| holder.read_failed);
 
                         if node.stage == StagedChunkEnum::Surface {
                             let mut neighborhood =
