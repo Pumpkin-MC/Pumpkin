@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, PoisonError, Weak,
     atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
@@ -343,10 +344,17 @@ impl PandaEntity {
     pub fn set_attributes(&self) {
         let living = &self.mob_entity.living_entity;
         if self.is_weak() {
-            living.set_max_health(WEAK_MAX_HEALTH);
+            living.set_max_health(
+                WEAK_MAX_HEALTH,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
+            );
         }
         if self.is_lazy() {
-            living.set_attribute_base(&Attributes::MOVEMENT_SPEED, f64::from(LAZY_MOVEMENT_SPEED));
+            living.set_attribute_base(
+                &Attributes::MOVEMENT_SPEED,
+                f64::from(LAZY_MOVEMENT_SPEED),
+                AttributeCause::Mob(AttributeMobCause::Spawn),
+            );
         }
     }
 

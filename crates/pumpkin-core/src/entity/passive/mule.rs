@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 
 use pumpkin_data::BlockState;
@@ -53,9 +54,10 @@ crate::impl_abstract_horse!(MuleEntity, {
 
     fn randomize_attributes(&self) {
         let mut rng = self.get_random();
-        self.mob_entity
-            .living_entity
-            .set_max_health(generate_max_health(|bound| rng.random_range(0..bound)));
+        self.mob_entity.living_entity.set_max_health(
+            generate_max_health(|bound| rng.random_range(0..bound)),
+            AttributeCause::Mob(AttributeMobCause::Spawn),
+        );
     }
 
     fn get_chest_equip_sound(&self) -> Sound {

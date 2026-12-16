@@ -1,5 +1,6 @@
 //! Vanilla `Mob.finalizeSpawn`: the step run on freshly created mobs before they enter the world.
 
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::Arc;
 
 use pumpkin_data::Block;
@@ -194,31 +195,36 @@ pub enum SpawnGroupData {
 impl MobEntity {
     /// Vanilla `Mob.finalizeSpawn`: random follow range bonus and left-handedness.
     pub fn finalize_spawn_base(&self) {
-        let world = self.living_entity.entity.world.load();
-        let left_handed = {
-            let mut attributes = self
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let living = &self.living_entity;
+        let world = living.entity.world.load();
+        let needs_bonus = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&Attributes::FOLLOW_RANGE.id)
+            && living
+                .get_attribute_modifier(&Attributes::FOLLOW_RANGE, RANDOM_SPAWN_BONUS_ID)
+                .is_none();
+        // Drawn first: the random lock is not held across the attribute event.
+        let (bonus, left_handed) = {
             let mut rng = world
                 .random
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(follow_range) = attributes.get_mut(&Attributes::FOLLOW_RANGE.id)
-                && !follow_range
-                    .modifiers
-                    .iter()
-                    .any(|modifier| modifier.id == RANDOM_SPAWN_BONUS_ID)
-            {
-                follow_range.add_or_replace_permanent_modifier(Modifier {
-                    id: RANDOM_SPAWN_BONUS_ID.to_string(),
-                    amount: rng.next_triangular(0.0, 0.114_850_000_000_000_01),
-                    operation: ModifierOperation::MultiplyBase,
-                });
-            }
-            rng.next_f32() < 0.05
+            let bonus = needs_bonus.then(|| rng.next_triangular(0.0, 0.114_850_000_000_000_01));
+            (bonus, rng.next_f32() < 0.05)
         };
+        if let Some(amount) = bonus {
+            living.add_permanent_attribute_modifier(
+                &Attributes::FOLLOW_RANGE,
+                Modifier {
+                    id: RANDOM_SPAWN_BONUS_ID.into(),
+                    amount,
+                    operation: ModifierOperation::AddMultipliedBase,
+                },
+                AttributeCause::Mob(AttributeMobCause::Spawn),
+            );
+        }
         self.set_left_handed(left_handed);
     }
 

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -6,7 +7,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    BucketEntityDataImpl, DataComponentImpl, EquipmentSlot, Operation, SulfurCubeContentImpl,
+    BucketEntityDataImpl, DataComponentImpl, EquipmentSlot, SulfurCubeContentImpl,
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -37,7 +38,7 @@ use crate::entity::ai::control::look_control::LookControl;
 use crate::entity::ai::control::{Control, LookControlTrait, MoveControlTrait};
 use crate::entity::ai::goal::tempt::TemptGoal;
 use crate::entity::ai::goal::{Controls, Goal};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::Modifier;
 use crate::entity::bucketable::Bucketable;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::item::ItemEntity;
@@ -202,14 +203,6 @@ fn is_food(stack: &ItemStack) -> bool {
         .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SULFUR_CUBE_FOOD)
 }
 
-const fn modifier_operation(operation: Operation) -> ModifierOperation {
-    match operation {
-        Operation::AddValue => ModifierOperation::Add,
-        Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-        Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-    }
-}
-
 pub struct SulfurCubeEntity {
     pub mob_entity: MobEntity,
     cube: CubeMobData,
@@ -258,7 +251,10 @@ impl SulfurCubeEntity {
         };
 
         sulfur_cube.register_goals();
+        // The initial size is no change for plugins to veto.
+        let initial = sulfur_cube.mob_entity.living_entity.load_nbt();
         sulfur_cube.set_size(1, false);
+        drop(initial);
 
         sulfur_cube
     }
@@ -364,20 +360,20 @@ impl SulfurCubeEntity {
             self.mob_entity.set_speed(0.0);
         }
 
-        let mut touched = Vec::new();
         for archetype in matching_archetypes(previous) {
             for modifier in archetype.attribute_modifiers {
-                self.mob_entity
-                    .living_entity
-                    .update_attribute(modifier.attribute, |instance| {
-                        instance.remove_modifier(modifier.id);
-                    });
-                if !touched
-                    .iter()
-                    .any(|attr: &Attributes| attr.id == modifier.attribute.id)
-                {
-                    touched.push(modifier.attribute.clone());
+                // A modifier the new item keeps is updated below, not removed and re-added.
+                let kept = matching_archetypes(current)
+                    .flat_map(|archetype| archetype.attribute_modifiers)
+                    .any(|new| new.attribute.id == modifier.attribute.id && new.id == modifier.id);
+                if kept {
+                    continue;
                 }
+                self.mob_entity.living_entity.remove_attribute_modifier(
+                    modifier.attribute,
+                    modifier.id,
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
+                );
             }
         }
 
@@ -404,29 +400,16 @@ impl SulfurCubeEntity {
 
         for archetype in matching_archetypes(current) {
             for modifier in archetype.attribute_modifiers {
-                self.mob_entity
-                    .living_entity
-                    .update_attribute(modifier.attribute, |instance| {
-                        instance.add_or_replace_modifier(Modifier {
-                            id: modifier.id.to_string(),
-                            amount: modifier.amount,
-                            operation: modifier_operation(modifier.operation),
-                        });
-                    });
-                if !touched
-                    .iter()
-                    .any(|attr: &Attributes| attr.id == modifier.attribute.id)
-                {
-                    touched.push(modifier.attribute.clone());
-                }
+                self.mob_entity.living_entity.add_attribute_modifier(
+                    modifier.attribute,
+                    Modifier {
+                        id: modifier.id.into(),
+                        amount: modifier.amount,
+                        operation: modifier.operation,
+                    },
+                    AttributeCause::Mob(AttributeMobCause::Behavior),
+                );
             }
-        }
-
-        if !touched.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(
-                &self.mob_entity.living_entity,
-                touched,
-            );
         }
 
         self.run_location_based_effects(matching_archetypes(current).filter(|archetype| {
@@ -714,9 +697,11 @@ impl CubeMob for SulfurCubeEntity {
     }
 
     fn set_cube_mob_health(&self, actual_size: i32) {
-        self.mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::MAX_HEALTH, f64::from(4 * actual_size));
+        self.mob_entity.living_entity.set_attribute_base(
+            &Attributes::MAX_HEALTH,
+            f64::from(4 * actual_size),
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
     }
 
     fn can_deal_damage(&self) -> bool {

@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -32,7 +33,7 @@ use crate::entity::ai::control::{Control, MoveControlTrait};
 use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::{
     Entity, EntityBase,
@@ -62,8 +63,12 @@ const ADULT_JUMP_HEIGHT: f64 = 1.5;
 const JUMP_DELAY_TICKS: i32 = 10;
 const PANIC_JUMP_DELAY_TICKS: i32 = 3;
 const JUMP_DURATION_IN_TICKS: i32 = 15;
-const EVIL_ATTACK_POWER_MODIFIER: &str = "minecraft:evil";
-const EVIL_ATTACK_POWER_INCREMENT: f64 = 5.0;
+const EVIL_ATTACK_POWER: ModifierSpec = ModifierSpec::new(
+    &Attributes::ATTACK_DAMAGE,
+    "minecraft:evil",
+    5.0,
+    ModifierOperation::AddValue,
+);
 const EVIL_ARMOR_VALUE: f64 = 8.0;
 const MORE_CARROTS_DELAY: i32 = 40;
 
@@ -192,20 +197,22 @@ impl RabbitEntity {
     pub fn set_variant(&self, variant: RabbitVariant) {
         let living = &self.mob_entity.living_entity;
         if variant == RabbitVariant::Evil {
-            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE);
+            living.set_attribute_base(
+                &Attributes::ARMOR,
+                EVIL_ARMOR_VALUE,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
             self.mob_entity
                 .goals_selector
                 .add_goal(4, Box::new(MeleeAttackGoal::new(ATTACK_SPEED_MOD, true)));
             let target_selector = &self.mob_entity.target_selector;
             target_selector.add_goal(1, Box::new(RevengeGoal::new(true).alerting_others()));
             hunting::apply(target_selector, &self.mob_entity, KILLER_BUNNY_HUNTS);
-            living.update_attribute(&Attributes::ATTACK_DAMAGE, |inst| {
-                inst.add_or_replace_modifier(Modifier {
-                    id: EVIL_ATTACK_POWER_MODIFIER.to_string(),
-                    amount: EVIL_ATTACK_POWER_INCREMENT,
-                    operation: ModifierOperation::Add,
-                });
-            });
+            living.toggle_modifier(
+                &EVIL_ATTACK_POWER,
+                true,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
             let entity = self.get_entity();
             if entity.custom_name.load().is_none() {
                 entity.set_custom_name(TextComponent::translate(
@@ -214,14 +221,12 @@ impl RabbitEntity {
                 ));
             }
         } else {
-            living.update_attribute(&Attributes::ATTACK_DAMAGE, |inst| {
-                inst.remove_modifier(EVIL_ATTACK_POWER_MODIFIER);
-            });
+            living.toggle_modifier(
+                &EVIL_ATTACK_POWER,
+                false,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
         }
-        crate::entity::attributes::send_attribute_updates_for_living(
-            living,
-            vec![Attributes::ARMOR],
-        );
 
         self.variant.store(variant.id(), Ordering::Relaxed);
         self.get_entity().set_synced_data(

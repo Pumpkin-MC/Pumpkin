@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::AttributeCause;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
@@ -17,7 +18,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -742,9 +742,6 @@ pub struct Player {
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
     pub current_block_breaking_speed: AtomicU32,
-    /// The held item's Efficiency level last synced to the client via the `mining_efficiency`
-    /// attribute. -1 means never synced
-    pub synced_mining_efficiency_level: AtomicI32,
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
@@ -1079,7 +1076,6 @@ impl Player {
             hunger_manager: HungerManager::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
-            synced_mining_efficiency_level: AtomicI32::new(-1),
             enchantment_seed: AtomicI32::new(rand::random()),
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
@@ -6278,16 +6274,17 @@ impl Player {
         }
 
         let max_health = self.living_entity.get_max_health();
-        let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
-            min_value: 0.0,
-            max_value,
-            current_value,
-            default_min_value: 0.0,
-            default_max_value: max_value,
-            default_value,
-            name: name.to_string(),
-            modifiers: Vec::new(),
-        };
+        let attribute =
+            |name: &'static str, current_value, max_value, default_value| BedrockAttribute {
+                min_value: 0.0,
+                max_value,
+                current_value,
+                default_min_value: 0.0,
+                default_max_value: max_value,
+                default_value,
+                name: name.into(),
+                modifiers: Vec::new(),
+            };
 
         self.try_enqueue_packet_editioned(
             &CSetHealth::new(
@@ -6409,8 +6406,8 @@ impl Player {
         self.send_health();
     }
 
-    pub fn set_max_health(&self, max_health: f32) {
-        self.living_entity.set_max_health(max_health);
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        self.living_entity.set_max_health(max_health, cause);
         self.send_health();
     }
 
@@ -6510,12 +6507,6 @@ impl Player {
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
         self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
-        );
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
@@ -6917,41 +6908,7 @@ impl Player {
         true
     }
 
-    /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
-    const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
-
-    fn sync_mining_efficiency(&self) {
-        let level = self
-            .inventory()
-            .held_item()
-            .get_enchantment_level(&Enchantment::EFFICIENCY);
-        if self
-            .synced_mining_efficiency_level
-            .swap(level, Ordering::Relaxed)
-            == level
-        {
-            return;
-        }
-        self.living_entity
-            .update_attribute(&Attributes::MINING_EFFICIENCY, |inst| {
-                if level > 0 {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
-                        amount: f64::from(level * level + 1),
-                        operation: ModifierOperation::Add,
-                    });
-                } else {
-                    inst.remove_modifier(Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID);
-                }
-            });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::MINING_EFFICIENCY],
-        );
-    }
-
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
-        self.sync_mining_efficiency();
         let held_item = self.inventory.held_item();
         let mut speed = held_item.get_speed(block);
         // Effi only gets applied if tool's break speed for block is alreadyabove 1 (meaning it's
@@ -7166,14 +7123,14 @@ impl Player {
 
             self.last_sent_xp.store(level, Ordering::Relaxed);
 
-            let attribute = |name: &str, current_value, max_value| BedrockAttribute {
+            let attribute = |name: &'static str, current_value, max_value| BedrockAttribute {
                 min_value: 0.0,
                 max_value,
                 current_value,
                 default_min_value: 0.0,
                 default_max_value: max_value,
                 default_value: 0.0,
-                name: name.to_string(),
+                name: name.into(),
                 modifiers: Vec::new(),
             };
             self.try_enqueue_packet_editioned(

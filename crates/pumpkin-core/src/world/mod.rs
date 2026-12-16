@@ -4665,7 +4665,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.1,
-                        name: "minecraft:movement".to_string(),
+                        name: "minecraft:movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4675,7 +4675,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 3.402_823_5E38,
                         default_value: 0.02,
-                        name: "minecraft:underwater_movement".to_string(),
+                        name: "minecraft:underwater_movement".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4685,7 +4685,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 1.0,
                         default_value: 0.08,
-                        name: "minecraft:gravity".to_string(),
+                        name: "minecraft:gravity".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4695,7 +4695,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 400.0,
                         default_value: 400.0,
-                        name: "minecraft:air".to_string(),
+                        name: "minecraft:air".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4705,7 +4705,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:health".to_string(),
+                        name: "minecraft:health".into(),
                         modifiers: Vec::new(),
                     },
                     AttributeData {
@@ -4715,7 +4715,7 @@ impl World {
                         default_min_value: 0.0,
                         default_max_value: 20.0,
                         default_value: 20.0,
-                        name: "minecraft:player.hunger".to_string(),
+                        name: "minecraft:player.hunger".into(),
                         modifiers: Vec::new(),
                     },
                 ],
@@ -4781,7 +4781,7 @@ impl World {
         self.send_player_equipment(&player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -5336,7 +5336,7 @@ impl World {
         self.send_player_equipment(player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes
@@ -5420,6 +5420,8 @@ impl World {
         // it dropped its entity data; push it again or things like the second skin layer
         // stay hidden until the next change.
         player.get_entity().refresh_synced_data();
+        // It dropped the attributes as well.
+        player.living_entity.sync_all_attributes();
 
         chunker::update_position(player);
         // Update commands
@@ -5562,6 +5564,11 @@ impl World {
             .clone();
 
         let data_kept = u8::from(alive);
+
+        // Cleared before `PlayerRespawnEvent`, so modifiers its listeners add survive.
+        if !alive {
+            player.living_entity.clear_attribute_modifiers();
+        }
 
         let server = self.server.upgrade();
         let default_world = server
@@ -5810,6 +5817,11 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
+        if !alive {
+            player
+                .living_entity
+                .apply_current_equipment_attribute_modifiers();
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
