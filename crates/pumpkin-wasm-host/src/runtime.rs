@@ -1,10 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{any::Any, fs, net::SocketAddr, path::Path, sync::Arc};
-use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Linker};
+use wasmtime::{
+    Cache, CacheConfig, Engine,
+    component::{Component, Linker},
+};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
 use crate::{
+    ApiVersion,
     concurrent_store::{self, LegacySyncReentry},
     plugin::{PluginInitError, WasmPlugin, scan_component_names},
     scheduler::TaskScheduler,
@@ -136,7 +140,7 @@ impl PluginRuntime {
         let stripped = signature::strip_pumpkin_sections(wasm_bytes);
         let wasm_bytes = stripped.as_deref().unwrap_or(wasm_bytes);
 
-        let (api_version, binding_language) = inspect_plugin(wasm_bytes)?;
+        let (package_version, api_version, binding_language) = inspect_plugin(wasm_bytes)?;
         let engine = &self.engine;
         let component = load_component(engine, wasm_bytes, &self.cache_dir)?;
 
@@ -146,12 +150,10 @@ impl PluginRuntime {
                 .instantiate_pre(&component)
                 .map_err(PluginInitError::ApiMismatch)?;
 
-            let plugin_pre =
-                crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
-
             let (plugin, store, metadata) = crate::init_plugin(
                 engine,
-                plugin_pre,
+                &instance_pre,
+                api_version,
                 &self.legacy_sync_reentry,
                 &self.cache_dir,
             )
@@ -172,7 +174,7 @@ impl PluginRuntime {
         .map_err(PluginInitError::InstantiationFailed)?;
         let wasm_plugin = Arc::new(WasmPlugin {
             plugin_instance,
-            api_version,
+            api_version: package_version,
             binding_language,
             store,
             task_scheduler: Arc::clone(&self.task_scheduler),
@@ -231,14 +233,13 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
     store_spawner: Arc<dyn RuntimeSpawner>,
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
     let path = path.as_ref();
-    let api_version = match pumpkin_native_wit::detect_native_wit_world_version(path) {
-        Some(version) if version.starts_with("0.3.") => version,
-        Some(version) => return Err(PluginInitError::UnsupportedApiVersion(version)),
-        None => {
-            return Err(PluginInitError::UnsupportedApiVersion(
-                "missing native WIT world metadata; native WIT requires 0.3.x".to_string(),
-            ));
-        }
+    let Some(package_version) = pumpkin_native_wit::detect_native_wit_world_version(path) else {
+        return Err(PluginInitError::UnsupportedApiVersion(
+            "missing native WIT world metadata; native WIT requires 0.2.x or 0.3.x".to_string(),
+        ));
+    };
+    let Some(version) = ApiVersion::from_package_version(&package_version) else {
+        return Err(PluginInitError::UnsupportedApiVersion(package_version));
     };
 
     let (wasm_plugin, metadata) = {
@@ -247,7 +248,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
                 "failed to construct concurrent Wasmtime engine for native WIT: {error}"
             )))
         })?;
-        let (plugin, store) = crate::load_native_plugin(engine, path)?;
+        let (plugin, store) = crate::load_native_plugin(engine, path, version)?;
         let plugin = Arc::new(plugin);
 
         let store =
@@ -259,7 +260,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
 
         let wasm_plugin = Arc::new(WasmPlugin {
             plugin_instance: Arc::clone(&plugin) as Arc<dyn Any + Send + Sync>,
-            api_version,
+            api_version: package_version,
             binding_language: Some("native-wit".to_string()),
             store,
             task_scheduler,
@@ -286,7 +287,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
         let metadata = wasm_plugin
             .store
             .call_guest(move |mut guest| {
-                Box::pin(async move { plugin_meta.call_get_metadata(&mut guest).await })
+                Box::pin(async move { plugin_meta.call_get_metadata(&mut guest, None).await })
             })
             .await
             .map_err(PluginInitError::CallGetMetadataFailed)?;
@@ -332,27 +333,24 @@ where
     verify_signatures.then(|| verify(wasm_bytes, path_str))
 }
 
-/// Reads the plugin's API version and detected binding language from its bytes, before choosing
-/// the engine to compile it on.
-fn inspect_plugin(wasm_bytes: &[u8]) -> Result<(String, Option<String>), PluginInitError> {
+/// Reads the plugin's package version, the API version it belongs to and the detected binding
+/// language from its bytes, before choosing the engine to compile it on.
+fn inspect_plugin(
+    wasm_bytes: &[u8],
+) -> Result<(String, ApiVersion, Option<String>), PluginInitError> {
     let names = scan_component_names(wasm_bytes)?;
-    let Some(version) = names.metadata_version else {
+    let Some(package_version) = names.metadata_version else {
         return Err(PluginInitError::UnknownApiVersion());
     };
-    // `starts_with` to ignore "minor" version differences
-    // WIT enforces semver. Will always be major.minor.patch
-    // For early/unstable release: 0.major.minor
-    let api_version = if version.starts_with("0.3.") {
-        version
-    } else {
-        return Err(PluginInitError::UnsupportedApiVersion(version));
+    let Some(api_version) = ApiVersion::from_package_version(&package_version) else {
+        return Err(PluginInitError::UnsupportedApiVersion(package_version));
     };
-    Ok((api_version, names.binding_language))
+    Ok((package_version, api_version, names.binding_language))
 }
 
 #[cfg(test)]
 fn plugin_api_version(wasm_bytes: &[u8]) -> Result<String, PluginInitError> {
-    inspect_plugin(wasm_bytes).map(|(api_version, _)| api_version)
+    inspect_plugin(wasm_bytes).map(|(package_version, ..)| package_version)
 }
 
 /// Builds the engine with component concurrency enabled.
@@ -551,7 +549,60 @@ pub async fn on_load(
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
                 let context_res = guest.with(|mut store| store.data_mut().add(context))?;
 
-                plugin.call_on_load(&mut guest, context_res).await
+                plugin.call_on_load(&mut guest, None, context_res).await
+            })
+        })
+        .await
+}
+
+/// Loads `instance`, a plugin one of `parent`'s loaders loaded. It runs in `parent`'s store,
+/// whose WASI setup and permissions stay the parent's.
+pub async fn on_load_child(
+    parent: &WasmPlugin,
+    instance: crate::PluginInstance,
+    context: Arc<Context>,
+) -> Result<Result<(), String>, wasmtime::Error> {
+    let plugin_instance = parent.plugin_instance.clone();
+    parent
+        .store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                let context_res = guest.with(|mut store| store.data_mut().add(context))?;
+                plugin
+                    .call_on_load(&mut guest, Some(instance), context_res)
+                    .await
+            })
+        })
+        .await
+}
+
+/// Unloads `instance`, see [`on_load_child`]. The store keeps running for `parent`.
+pub async fn on_unload_child(
+    parent: &WasmPlugin,
+    instance: crate::PluginInstance,
+    context: Arc<Context>,
+) -> Result<Result<(), String>, wasmtime::Error> {
+    let plugin_instance = parent.plugin_instance.clone();
+    parent
+        .store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                let (context_res, context_rep) = guest.with(|mut store| {
+                    let resource = store.data_mut().add(context)?;
+                    let rep = resource.rep();
+                    Ok::<_, wasmtime::Error>((resource, rep))
+                })?;
+                let result = plugin
+                    .call_on_unload(&mut guest, Some(instance), context_res)
+                    .await;
+                guest.with(|mut store| {
+                    let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
+                        wasmtime::component::Resource::new_own(context_rep),
+                    );
+                });
+                result
             })
         })
         .await
@@ -582,7 +633,7 @@ pub async fn on_unload(
                     Ok::<_, wasmtime::Error>((resource, rep))
                 })?;
 
-                let result = plugin.call_on_unload(&mut guest, context_res).await;
+                let result = plugin.call_on_unload(&mut guest, None, context_res).await;
 
                 guest.with(|mut store| {
                     let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
@@ -598,6 +649,7 @@ pub async fn on_unload(
 
 pub async fn handle_ipc_message(
     wasm_plugin: &WasmPlugin,
+    instance: Option<crate::PluginInstance>,
     sender: &str,
     message: &[u8],
 ) -> Result<Result<Vec<u8>, String>, wasmtime::Error> {
@@ -611,7 +663,7 @@ pub async fn handle_ipc_message(
             Box::pin(async move {
                 let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
                 plugin
-                    .call_handle_ipc_message(&mut context, sender, message)
+                    .call_handle_ipc_message(&mut context, instance, sender, message)
                     .await
             })
         })

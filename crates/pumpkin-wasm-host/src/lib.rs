@@ -3,7 +3,11 @@
 // Not warn event sending macros
 #![allow(unused_labels, deprecated)]
 
-use std::{any::Any, path::Path, sync::Arc};
+use std::{
+    any::Any,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use runtime::PluginRuntime;
 use tracing::warn;
@@ -20,15 +24,62 @@ use pumpkin_core::{
         Context, Plugin as CorePlugin, PluginFuture, PluginMetadata,
         loader::{
             HashedPluginData, LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture,
+            is_native_library_path,
         },
     },
     server::Server,
 };
 
-use crate::bindings::PluginPre;
 pub use crate::bindings::pumpkin;
 
-use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
+use pumpkin_native_wit::GuestResource;
+use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource, ResourceAny};
+
+use crate::bindings::exports::pumpkin::plugin::plugin_loader::LoaderError as WitLoaderError;
+
+/// A `plugin` resource an API v0.3 component or native library exports.
+#[derive(Clone, Copy, Debug)]
+pub enum PluginInstance {
+    Wasm(ResourceAny),
+    Native(GuestResource),
+}
+
+/// Only API v0.3 plugins export loaders; the host registers none for anything else.
+fn no_loaders() -> wasmtime::Error {
+    wasmtime::Error::msg("This plugin exports no plugin loaders")
+}
+
+fn wrong_instance() -> wasmtime::Error {
+    wasmtime::Error::msg("Plugin instance belongs to another kind of plugin")
+}
+
+/// The Wasm `plugin` resource `instance` names, or `main` when `None`.
+fn wasm_instance(
+    instance: Option<PluginInstance>,
+    main: ResourceAny,
+) -> wasmtime::Result<ResourceAny> {
+    match instance {
+        None => Ok(main),
+        Some(PluginInstance::Wasm(instance)) => Ok(instance),
+        Some(PluginInstance::Native(_)) => Err(wrong_instance()),
+    }
+}
+
+/// The native `plugin` resource `instance` names, or `main` when `None`.
+fn native_instance(
+    instance: Option<PluginInstance>,
+    main: &OnceLock<GuestResource>,
+) -> wasmtime::Result<GuestResource> {
+    match instance {
+        None => main
+            .get()
+            .copied()
+            .ok_or_else(|| wasmtime::Error::msg("Native plugin has no plugin instance yet")),
+        Some(PluginInstance::Native(instance)) => Ok(instance),
+        Some(PluginInstance::Wasm(_)) => Err(wrong_instance()),
+    }
+}
+
 use wasmtime::{Engine, Store};
 
 pub mod advancement;
@@ -71,6 +122,7 @@ pub mod state;
 pub mod status_effect;
 pub mod text;
 pub mod uuid;
+mod v0_2;
 pub mod world;
 pub mod worldgen_worker;
 
@@ -104,7 +156,7 @@ impl CorePlugin for WasmPluginHandle {
         let sender_own = sender.to_owned();
         let message_own = message.to_owned();
         Box::pin(async move {
-            runtime::handle_ipc_message(&self.0, &sender_own, &message_own)
+            runtime::handle_ipc_message(&self.0, None, &sender_own, &message_own)
                 .await
                 .map_err(|err| err.to_string())
                 .flatten()
@@ -163,17 +215,6 @@ struct NativeWitLoaderData {
 pub struct NativeWitPluginLoader {
     legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
-}
-
-fn is_native_library_path(path: &Path) -> bool {
-    let ext = path.extension().unwrap_or_default();
-    if cfg!(target_os = "windows") {
-        ext.eq_ignore_ascii_case("dll")
-    } else if cfg!(target_os = "macos") {
-        ext.eq_ignore_ascii_case("dylib")
-    } else {
-        ext.eq_ignore_ascii_case("so")
-    }
 }
 
 impl PluginLoader for NativeWitPluginLoader {
@@ -303,23 +344,85 @@ impl PluginLoader for WasmPluginLoader {
     }
 }
 
+/// The plugin API versions the host loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiVersion {
+    /// Run on the v0.3 host through the shims in [`v0_2`].
+    V0_2,
+    V0_3,
+}
+
+impl ApiVersion {
+    /// The API version a `major.minor.patch` package version belongs to.
+    #[must_use]
+    pub fn from_package_version(version: &str) -> Option<Self> {
+        // WIT package versions are `0.major.minor` while the API is unstable.
+        if version.starts_with("0.3.") {
+            Some(Self::V0_3)
+        } else if version.starts_with("0.2.") {
+            Some(Self::V0_2)
+        } else {
+            None
+        }
+    }
+}
+
 /// A plugin instance backed either by a Wasmtime component or a native (`cdylib`) WIT library.
 pub enum Plugin {
-    Wasm(Box<bindings::Plugin>),
-    Native(Arc<bindings::native::Plugin>),
+    /// The component's exports and the `plugin` resource it is loaded as.
+    Wasm(Box<bindings::Plugin>, ResourceAny),
+    /// The library's exports and the `plugin` resource `init-plugin` constructs.
+    Native(Arc<bindings::native::Plugin>, OnceLock<GuestResource>),
+    WasmV0_2(Box<bindings::v0_2::Plugin>),
+    NativeV0_2(Arc<bindings::v0_2::native::Plugin>),
+}
+
+/// Calls an export on whichever bindings back `$plugin`. Each body is written once and compiled
+/// against every API version's bindings; native calls run on the concurrent store runner.
+macro_rules! dispatch {
+    ($plugin:expr, $guest:ident, wasm |$wasm:ident| $wasm_call:expr, native |$native:ident| $native_call:expr $(,)?) => {
+        match $plugin {
+            Plugin::Wasm($wasm, _) => $wasm_call,
+            Plugin::WasmV0_2($wasm) => $wasm_call,
+            Plugin::Native($native, _) => {
+                let $native = Arc::clone($native);
+                $guest.call_native_concurrent(move || $native_call).await
+            }
+            Plugin::NativeV0_2($native) => {
+                let $native = Arc::clone($native);
+                $guest.call_native_concurrent(move || $native_call).await
+            }
+        }
+    };
+}
+
+/// Builds [`PluginMetadata`] from any API version's metadata record.
+macro_rules! plugin_metadata {
+    ($metadata:expr) => {{
+        let metadata = $metadata;
+        PluginMetadata {
+            name: metadata.name,
+            version: metadata.version,
+            authors: metadata.authors,
+            description: metadata.description,
+            dependencies: metadata.dependencies,
+            permissions: metadata.permissions,
+        }
+    }};
 }
 
 impl Plugin {
     #[must_use]
     pub const fn is_native(&self) -> bool {
-        matches!(self, Self::Native(_))
+        matches!(self, Self::Native(..) | Self::NativeV0_2(_))
     }
 
     #[must_use]
     pub fn native_library(&self) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
         match self {
-            Self::Wasm(_) => None,
-            Self::Native(plugin) => Some(plugin.library()),
+            Self::Wasm(..) | Self::WasmV0_2(_) => None,
+            Self::Native(plugin, _) => Some(plugin.library()),
+            Self::NativeV0_2(plugin) => Some(plugin.library()),
         }
     }
 
@@ -327,8 +430,10 @@ impl Plugin {
         &self,
         runner: Arc<dyn pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState>>,
     ) {
-        if let Self::Native(plugin) = self {
-            plugin.attach_concurrent_store(runner);
+        match self {
+            Self::Native(plugin, _) => plugin.attach_concurrent_store(runner),
+            Self::NativeV0_2(plugin) => plugin.attach_concurrent_store(runner),
+            Self::Wasm(..) | Self::WasmV0_2(_) => {}
         }
     }
 
@@ -337,8 +442,18 @@ impl Plugin {
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
     ) -> wasmtime::Result<()> {
         match self {
-            Self::Wasm(plugin) => guest.call(plugin.func_init_plugin(), ()).await,
-            Self::Native(plugin) => {
+            // Constructed with its `plugin` resource when instantiated.
+            Self::Wasm(..) => Ok(()),
+            Self::WasmV0_2(plugin) => guest.call(plugin.func_init_plugin(), ()).await,
+            Self::Native(plugin, main) => {
+                let plugin = Arc::clone(plugin);
+                let instance = guest
+                    .call_native_concurrent(move || plugin.call_plugin_new())
+                    .await?;
+                main.set(instance)
+                    .map_err(|_| wasmtime::Error::msg("Native plugin was already initialized"))
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || plugin.call_init_plugin())
@@ -347,45 +462,85 @@ impl Plugin {
         }
     }
 
+    /// Returns the metadata of `instance`, a plugin one of the component's loaders loaded, or of
+    /// the plugin the component is loaded as when `None`.
     pub async fn call_get_metadata(
         &self,
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        instance: Option<PluginInstance>,
     ) -> wasmtime::Result<PluginMetadata> {
-        let metadata = match self {
-            Self::Wasm(plugin) => {
+        match self {
+            Self::Wasm(plugin, main) => {
+                let this = wasm_instance(instance, *main)?;
                 guest
-                    .call(plugin.pumpkin_plugin_metadata().func_get_metadata(), ())
-                    .await?
-                    .0
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_instance()
+                            .plugin()
+                            .call_metadata(accessor, this)
+                            .await
+                    })
+                    .await
+                    .map(|metadata| plugin_metadata!(metadata))
             }
-            Self::Native(plugin) => {
+            Self::WasmV0_2(plugin) => guest
+                .call(plugin.pumpkin_plugin_metadata().func_get_metadata(), ())
+                .await
+                .map(|(metadata,)| plugin_metadata!(metadata)),
+            Self::Native(plugin, main) => {
+                let (plugin, this) = (Arc::clone(plugin), native_instance(instance, main)?);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin
+                            .call_plugin_metadata(this)
+                            .map(|metadata| plugin_metadata!(metadata))
+                    })
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
-                    .call_native_concurrent(move || plugin.call_get_metadata())
-                    .await?
+                    .call_native_concurrent(move || {
+                        plugin
+                            .call_get_metadata()
+                            .map(|metadata| plugin_metadata!(metadata))
+                    })
+                    .await
             }
-        };
-        Ok(PluginMetadata {
-            name: metadata.name,
-            version: metadata.version,
-            authors: metadata.authors,
-            description: metadata.description,
-            dependencies: metadata.dependencies,
-            permissions: metadata.permissions,
-        })
+        }
     }
 
+    /// Calls `on-load` on `instance`, see [`Self::call_get_metadata`].
     pub async fn call_on_load(
         &self,
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        instance: Option<PluginInstance>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
-            Self::Wasm(plugin) => guest
+            Self::Wasm(plugin, main) => {
+                let this = wasm_instance(instance, *main)?;
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_instance()
+                            .plugin()
+                            .call_on_load(accessor, this, context)
+                            .await
+                    })
+                    .await
+            }
+            Self::WasmV0_2(plugin) => guest
                 .call(plugin.func_on_load(), (context,))
                 .await
                 .map(|(result,)| result),
-            Self::Native(plugin) => {
+            Self::Native(plugin, main) => {
+                let (plugin, this) = (Arc::clone(plugin), native_instance(instance, main)?);
+                guest
+                    .call_native_concurrent(move || plugin.call_plugin_on_load(this, context))
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || plugin.call_on_load(context))
@@ -394,17 +549,37 @@ impl Plugin {
         }
     }
 
+    /// Calls `on-unload` on `instance`, see [`Self::call_get_metadata`].
     pub async fn call_on_unload(
         &self,
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        instance: Option<PluginInstance>,
         context: Resource<pumpkin::plugin::context::Context>,
     ) -> wasmtime::Result<Result<(), String>> {
         match self {
-            Self::Wasm(plugin) => guest
+            Self::Wasm(plugin, main) => {
+                let this = wasm_instance(instance, *main)?;
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_instance()
+                            .plugin()
+                            .call_on_unload(accessor, this, context)
+                            .await
+                    })
+                    .await
+            }
+            Self::WasmV0_2(plugin) => guest
                 .call(plugin.func_on_unload(), (context,))
                 .await
                 .map(|(result,)| result),
-            Self::Native(plugin) => {
+            Self::Native(plugin, main) => {
+                let (plugin, this) = (Arc::clone(plugin), native_instance(instance, main)?);
+                guest
+                    .call_native_concurrent(move || plugin.call_plugin_on_unload(this, context))
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || plugin.call_on_unload(context))
@@ -413,14 +588,28 @@ impl Plugin {
         }
     }
 
+    /// Hands an IPC message to `instance`, see [`Self::call_get_metadata`].
     pub async fn call_handle_ipc_message(
         &self,
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        instance: Option<PluginInstance>,
         sender: String,
         message: Vec<u8>,
     ) -> wasmtime::Result<Result<Vec<u8>, String>> {
         match self {
-            Self::Wasm(plugin) => {
+            Self::Wasm(plugin, main) => {
+                let this = wasm_instance(instance, *main)?;
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_instance()
+                            .plugin()
+                            .call_on_ipc_message(accessor, this, sender, message)
+                            .await
+                    })
+                    .await
+            }
+            Self::WasmV0_2(plugin) => {
                 let function = *plugin.func_handle_ipc_message().func();
                 guest
                     .call_func::<(String, Vec<u8>), (Result<Vec<u8>, String>,)>(
@@ -430,7 +619,15 @@ impl Plugin {
                     .await
                     .map(|(result,)| result)
             }
-            Self::Native(plugin) => {
+            Self::Native(plugin, main) => {
+                let (plugin, this) = (Arc::clone(plugin), native_instance(instance, main)?);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_plugin_on_ipc_message(this, &sender, &message)
+                    })
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || {
@@ -441,25 +638,155 @@ impl Plugin {
         }
     }
 
+    /// Asks the plugin's loader `loader` whether it loads the file at `path`.
+    pub async fn call_loader_can_load(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        loader: u32,
+        path: String,
+    ) -> wasmtime::Result<bool> {
+        match self {
+            Self::Wasm(plugin, _) => {
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_loader()
+                            .call_can_load(accessor, loader, path)
+                            .await
+                    })
+                    .await
+            }
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_can_load(loader, &path))
+                    .await
+            }
+            _ => Err(no_loaders()),
+        }
+    }
+
+    /// Has the plugin's loader `loader` load the file at `path`.
+    pub async fn call_loader_load(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        loader: u32,
+        path: String,
+    ) -> wasmtime::Result<Result<PluginInstance, WitLoaderError>> {
+        match self {
+            Self::Wasm(plugin, _) => guest
+                .call_with(|accessor| async move {
+                    plugin
+                        .pumpkin_plugin_plugin_loader()
+                        .call_load(accessor, loader, path)
+                        .await
+                })
+                .await
+                .map(|result| result.map(PluginInstance::Wasm)),
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_load(loader, &path))
+                    .await
+                    .map(|result| result.map(PluginInstance::Native))
+            }
+            _ => Err(no_loaders()),
+        }
+    }
+
+    /// Asks the plugin's loader `loader` whether its plugins unload while the server runs.
+    pub async fn call_loader_can_unload(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        loader: u32,
+    ) -> wasmtime::Result<bool> {
+        match self {
+            Self::Wasm(plugin, _) => {
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_loader()
+                            .call_can_unload(accessor, loader)
+                            .await
+                    })
+                    .await
+            }
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_can_unload(loader))
+                    .await
+            }
+            _ => Err(no_loaders()),
+        }
+    }
+
+    /// Has the plugin's loader `loader` release `instance`, after its `on-unload`.
+    pub async fn call_loader_unload(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        loader: u32,
+        instance: PluginInstance,
+    ) -> wasmtime::Result<Result<(), WitLoaderError>> {
+        match (self, instance) {
+            (Self::Wasm(plugin, _), PluginInstance::Wasm(instance)) => {
+                guest
+                    .call_with(|accessor| async move {
+                        plugin
+                            .pumpkin_plugin_plugin_loader()
+                            .call_unload(accessor, loader, instance)
+                            .await
+                    })
+                    .await
+            }
+            (Self::Native(plugin, _), PluginInstance::Native(instance)) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.call_unload(loader, instance))
+                    .await
+            }
+            (Self::Wasm(..) | Self::Native(..), _) => Err(wrong_instance()),
+            _ => Err(no_loaders()),
+        }
+    }
+
+    /// Drops the host's handle to a plugin a loader loaded, which runs its destructor.
+    pub async fn drop_instance(
+        &self,
+        guest: &mut LegacyGuestScope<'_, PluginHostState>,
+        instance: PluginInstance,
+    ) -> wasmtime::Result<()> {
+        match (self, instance) {
+            (Self::Native(plugin, _), PluginInstance::Native(instance)) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || plugin.drop_guest_resource(instance))
+                    .await
+            }
+            (_, PluginInstance::Wasm(instance)) => {
+                guest
+                    .call_with(|accessor| instance.resource_drop_concurrent(accessor))
+                    .await
+            }
+            (_, PluginInstance::Native(_)) => Err(wrong_instance()),
+        }
+    }
+
     pub async fn call_handle_task(
         &self,
         guest: &mut LegacyGuestScope<'_, PluginHostState>,
         handler_id: u32,
         server: Resource<pumpkin::plugin::server::Server>,
     ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
+        dispatch!(
+            self,
+            guest,
+            wasm | plugin
+                | guest
                     .call(plugin.func_handle_task(), (handler_id, server))
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || plugin.call_handle_task(handler_id, server))
-                    .await
-            }
-        }
+                    .await,
+            native | plugin | plugin.call_handle_task(handler_id, server),
+        )
     }
 
     pub async fn call_handle_event(
@@ -469,8 +796,10 @@ impl Plugin {
         server: Resource<pumpkin::plugin::server::Server>,
         event: Resource<pumpkin::plugin::event::Event>,
     ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
+        dispatch!(
+            self,
+            guest,
+            wasm | plugin | {
                 let function = *plugin.func_handle_event().func();
                 guest
                     .call_func::<(
@@ -479,16 +808,9 @@ impl Plugin {
                         Resource<pumpkin::plugin::event::Event>,
                     ), ()>(function, (handler_id, server, event))
                     .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_event(handler_id, server, event)
-                    })
-                    .await
-            }
-        }
+            },
+            native | plugin | plugin.call_handle_event(handler_id, server, event),
+        )
     }
 
     pub async fn call_handle_command(
@@ -500,14 +822,29 @@ impl Plugin {
         args: Resource<pumpkin::plugin::command::ConsumedArgs>,
     ) -> wasmtime::Result<Result<i32, pumpkin::plugin::command::CommandError>> {
         match self {
-            Self::Wasm(plugin) => guest
+            Self::Wasm(plugin, _) => guest
                 .call(
                     plugin.func_handle_command(),
                     (handler_id, sender, server, args),
                 )
                 .await
                 .map(|(result,)| result),
-            Self::Native(plugin) => {
+            Self::WasmV0_2(plugin) => guest
+                .call(
+                    plugin.func_handle_command(),
+                    (handler_id, sender, server, args),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_command(handler_id, sender, server, args)
+                    })
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || {
@@ -527,14 +864,29 @@ impl Plugin {
         request: pumpkin::plugin::command::SuggestionRequest,
     ) -> wasmtime::Result<pumpkin::plugin::command::CommandSuggestions> {
         match self {
-            Self::Wasm(plugin) => guest
+            Self::Wasm(plugin, _) => guest
                 .call(
                     plugin.func_handle_command_suggestion(),
                     (handler_id, sender, server, request),
                 )
                 .await
                 .map(|(result,)| result),
-            Self::Native(plugin) => {
+            Self::WasmV0_2(plugin) => guest
+                .call(
+                    plugin.func_handle_command_suggestion(),
+                    (handler_id, sender, server, request),
+                )
+                .await
+                .map(|(result,)| result),
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_command_suggestion(handler_id, sender, server, &request)
+                    })
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || {
@@ -552,24 +904,18 @@ impl Plugin {
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
     ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
+        dispatch!(
+            self,
+            guest,
+            wasm | plugin
+                | guest
                     .call(
                         plugin.func_handle_ai_goal_start(),
-                        (goal_id, server, entity),
+                        (goal_id, server, entity)
                     )
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_ai_goal_start(goal_id, server, entity)
-                    })
-                    .await
-            }
-        }
+                    .await,
+            native | plugin | plugin.call_handle_ai_goal_start(goal_id, server, entity),
+        )
     }
 
     pub async fn call_handle_ai_goal_tick(
@@ -579,21 +925,15 @@ impl Plugin {
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
     ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
+        dispatch!(
+            self,
+            guest,
+            wasm | plugin
+                | guest
                     .call(plugin.func_handle_ai_goal_tick(), (goal_id, server, entity))
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_ai_goal_tick(goal_id, server, entity)
-                    })
-                    .await
-            }
-        }
+                    .await,
+            native | plugin | plugin.call_handle_ai_goal_tick(goal_id, server, entity),
+        )
     }
 
     pub async fn call_handle_ai_goal_stop(
@@ -603,21 +943,15 @@ impl Plugin {
         server: Resource<pumpkin::plugin::server::Server>,
         entity: Resource<pumpkin::plugin::world::Entity>,
     ) -> wasmtime::Result<()> {
-        match self {
-            Self::Wasm(plugin) => {
-                guest
+        dispatch!(
+            self,
+            guest,
+            wasm | plugin
+                | guest
                     .call(plugin.func_handle_ai_goal_stop(), (goal_id, server, entity))
-                    .await
-            }
-            Self::Native(plugin) => {
-                let plugin = Arc::clone(plugin);
-                guest
-                    .call_native_concurrent(move || {
-                        plugin.call_handle_ai_goal_stop(goal_id, server, entity)
-                    })
-                    .await
-            }
-        }
+                    .await,
+            native | plugin | plugin.call_handle_ai_goal_stop(goal_id, server, entity),
+        )
     }
 
     pub async fn call_handle_generate_phase(
@@ -628,7 +962,7 @@ impl Plugin {
         buffer: Resource<pumpkin::plugin::world::ChunkBuffer>,
     ) -> wasmtime::Result<()> {
         match self {
-            Self::Wasm(plugin) => {
+            Self::Wasm(plugin, _) => {
                 guest
                     .call(
                         plugin.func_handle_generate_phase(),
@@ -636,7 +970,23 @@ impl Plugin {
                     )
                     .await
             }
-            Self::Native(plugin) => {
+            Self::WasmV0_2(plugin) => {
+                guest
+                    .call(
+                        plugin.func_handle_generate_phase(),
+                        (generator_id, phase, buffer),
+                    )
+                    .await
+            }
+            Self::Native(plugin, _) => {
+                let plugin = Arc::clone(plugin);
+                guest
+                    .call_native_concurrent(move || {
+                        plugin.call_handle_generate_phase(generator_id, phase, buffer)
+                    })
+                    .await
+            }
+            Self::NativeV0_2(plugin) => {
                 let plugin = Arc::clone(plugin);
                 guest
                     .call_native_concurrent(move || {
@@ -1097,16 +1447,12 @@ impl pumpkin::plugin::game_rules::Host for PluginHostState {}
 impl pumpkin::plugin::game_events::Host for PluginHostState {}
 impl pumpkin::plugin::potions::Host for PluginHostState {}
 impl pumpkin::plugin::entity_statuses::Host for PluginHostState {}
+impl pumpkin::plugin::metadata::Host for PluginHostState {}
 
 pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
     bindings::Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;
+    v0_2::add_to_linker(linker)?;
     Ok(())
-}
-
-pub fn prepare_plugin(
-    instance_pre: &InstancePre<PluginHostState>,
-) -> wasmtime::Result<PluginPre<PluginHostState>> {
-    PluginPre::new(instance_pre.clone())
 }
 
 /// Loads a native (`cdylib`) WIT plugin library and allocates its backing Wasmtime `Store`.
@@ -1117,18 +1463,26 @@ pub fn prepare_plugin(
 pub fn load_native_plugin(
     engine: &Engine,
     path: &Path,
+    version: ApiVersion,
 ) -> Result<(Plugin, Store<PluginHostState>), PluginInitError> {
     let store = Store::new(engine, PluginHostState::new());
-    // SAFETY: Native WIT shared libraries are explicitly placed in the server's `plugins/`
-    // directory by the server operator and validated against the host WIT world metadata.
-    let plugin = unsafe { bindings::native::Plugin::new(path) }
-        .map_err(PluginInitError::InstantiationFailed)?;
-    Ok((Plugin::Native(Arc::new(plugin)), store))
+    let plugin = match version {
+        // SAFETY: Native WIT shared libraries are explicitly placed in the server's `plugins/`
+        // directory by the server operator and validated against the host WIT world metadata.
+        ApiVersion::V0_3 => unsafe { bindings::native::Plugin::new(path) }
+            .map(|plugin| Plugin::Native(Arc::new(plugin), OnceLock::new())),
+        // SAFETY: as above.
+        ApiVersion::V0_2 => unsafe { bindings::v0_2::native::Plugin::new(path) }
+            .map(|plugin| Plugin::NativeV0_2(Arc::new(plugin))),
+    }
+    .map_err(PluginInitError::InstantiationFailed)?;
+    Ok((plugin, store))
 }
 
 pub async fn init_plugin(
     engine: &Engine,
-    plugin_pre: PluginPre<PluginHostState>,
+    instance_pre: &InstancePre<PluginHostState>,
+    version: ApiVersion,
     legacy_sync_reentry: &LegacySyncReentry,
     cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
@@ -1140,38 +1494,72 @@ pub async fn init_plugin(
         },
     );
     store.limiter(|state| &mut state.limits);
-    let plugin = legacy_sync_reentry
-        .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
-        .await
-        .map_err(PluginInitError::InstantiationFailed)?;
-
-    store
-        .run_concurrent(async |accessor| {
-            legacy_sync_reentry
-                .scope_bootstrap(plugin.call_init_plugin(accessor))
+    let (plugin, metadata) = match version {
+        // Constructs the `plugin` resource the component is loaded as, then reads its metadata
+        ApiVersion::V0_3 => {
+            let pre = bindings::PluginPre::new(instance_pre.clone())
+                .map_err(PluginInitError::ApiMismatch)?;
+            let plugin = legacy_sync_reentry
+                .scope_bootstrap(pre.instantiate_async(&mut store))
                 .await
-        })
-        .await
-        .map_err(PluginInitError::CallInitPluginFailed)?
-        .map_err(PluginInitError::CallInitPluginFailed)?;
-
-    let metadata = store
-        .run_concurrent(async |accessor| {
-            legacy_sync_reentry
-                .scope_bootstrap(plugin.pumpkin_plugin_metadata().call_get_metadata(accessor))
+                .map_err(PluginInitError::InstantiationFailed)?;
+            let instance = plugin.pumpkin_plugin_plugin_instance();
+            let main = store
+                .run_concurrent(async |accessor| {
+                    legacy_sync_reentry
+                        .scope_bootstrap(instance.plugin().call_constructor(accessor))
+                        .await
+                })
                 .await
-        })
-        .await
-        .map_err(PluginInitError::CallGetMetadataFailed)?
-        .map_err(PluginInitError::CallGetMetadataFailed)?;
-
-    let metadata = PluginMetadata {
-        name: metadata.name,
-        version: metadata.version,
-        authors: metadata.authors,
-        description: metadata.description,
-        dependencies: metadata.dependencies,
-        permissions: metadata.permissions,
+                .map_err(PluginInitError::CallInitPluginFailed)?
+                .map_err(PluginInitError::CallInitPluginFailed)?;
+            let metadata = store
+                .run_concurrent(async |accessor| {
+                    legacy_sync_reentry
+                        .scope_bootstrap(instance.plugin().call_metadata(accessor, main))
+                        .await
+                })
+                .await
+                .map_err(PluginInitError::CallGetMetadataFailed)?
+                .map_err(PluginInitError::CallGetMetadataFailed)?;
+            (
+                Plugin::Wasm(Box::new(plugin), main),
+                plugin_metadata!(metadata),
+            )
+        }
+        // Calls the `init-plugin` and `get-metadata` exports
+        ApiVersion::V0_2 => {
+            let pre = bindings::v0_2::PluginPre::new(instance_pre.clone())
+                .map_err(PluginInitError::ApiMismatch)?;
+            let plugin = legacy_sync_reentry
+                .scope_bootstrap(pre.instantiate_async(&mut store))
+                .await
+                .map_err(PluginInitError::InstantiationFailed)?;
+            store
+                .run_concurrent(async |accessor| {
+                    legacy_sync_reentry
+                        .scope_bootstrap(plugin.call_init_plugin(accessor))
+                        .await
+                })
+                .await
+                .map_err(PluginInitError::CallInitPluginFailed)?
+                .map_err(PluginInitError::CallInitPluginFailed)?;
+            let metadata = store
+                .run_concurrent(async |accessor| {
+                    legacy_sync_reentry
+                        .scope_bootstrap(
+                            plugin.pumpkin_plugin_metadata().call_get_metadata(accessor),
+                        )
+                        .await
+                })
+                .await
+                .map_err(PluginInitError::CallGetMetadataFailed)?
+                .map_err(PluginInitError::CallGetMetadataFailed)?;
+            (
+                Plugin::WasmV0_2(Box::new(plugin)),
+                plugin_metadata!(metadata),
+            )
+        }
     };
 
     store
@@ -1179,7 +1567,7 @@ pub async fn init_plugin(
         .permissions
         .clone_from(&metadata.permissions);
 
-    Ok((Plugin::Wasm(Box::new(plugin)), store, metadata))
+    Ok((plugin, store, metadata))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ pub enum PluginInitError {
     EngineCreationFailed(wasmtime::Error),
     #[error("Failed to setup linker: {0}")]
     LinkerSetupFailed(wasmtime::Error),
-    #[error("Could not identify the plugin API version (does not export pumpkin:plugin/metadata?)")]
+    #[error("Could not identify the plugin API version (exports no pumpkin:plugin interface)")]
     UnknownApiVersion(),
     #[error("Plugin is built against an unsupported version of the API: {0}")]
     UnsupportedApiVersion(String),
@@ -40,7 +40,8 @@ pub enum PluginInitError {
 /// The metadata interface identifies the API version before the component is compiled.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ComponentNames {
-    /// The version of the exported `pumpkin:plugin/metadata` interface, such as `0.3.0`.
+    /// The package version of the `pumpkin:plugin` interfaces the component exports, such as
+    /// `0.2.0`.
     pub metadata_version: Option<String>,
     /// The guest binding language inferred from the WebAssembly `producers` custom section.
     pub binding_language: Option<String>,
@@ -67,7 +68,10 @@ pub fn scan_component_names(wasm_bytes: &[u8]) -> Result<ComponentNames, PluginI
             wasmparser::Payload::ComponentExportSection(exports) if depth == 0 => {
                 for export in exports {
                     let name = export.map_err(malformed)?.name.full_name();
-                    if let Some(version) = name.strip_prefix("pumpkin:plugin/metadata@") {
+                    if let Some((_, version)) = name
+                        .strip_prefix("pumpkin:plugin/")
+                        .and_then(|interface| interface.split_once('@'))
+                    {
                         names.metadata_version = Some(version.to_owned());
                     }
                 }
