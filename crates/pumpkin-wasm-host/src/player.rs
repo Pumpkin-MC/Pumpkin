@@ -3139,7 +3139,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         player: Resource<Player>,
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
-        run_blocking(accessor, move || player.wake_up()).await
+        run_blocking(accessor, move || player.stop_sleep_in_bed(false, true)).await
     }
 
     async fn set_respawn_location_full(

@@ -14,6 +14,7 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::math::wrap_degrees;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::registry::BlockActionResult;
@@ -27,6 +28,8 @@ use crate::world::World;
 use pumpkin_data::HorizontalFacingExt;
 
 type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
+
+const STAND_UP_HEIGHT: f64 = 0.1;
 
 const NO_SLEEP_IDS: &[u16] = &[
     EntityType::BLAZE.id,
@@ -415,6 +418,28 @@ impl BedBlock {
                 || find_stand_up_position_at_offset(entity_type, world, pos, &offsets, false),
             )
         }
+    }
+
+    /// Moves a sleeper out of the bed at `bed_pos` and turns it to face the bed, as vanilla
+    /// `LivingEntity.stopSleeping` does.
+    pub fn stand_up_from_bed(
+        entity: &Entity,
+        world: &World,
+        bed_pos: &BlockPos,
+        facing: BlockDirection,
+    ) {
+        let stand_up = Self::find_stand_up_position(
+            entity.entity_type,
+            world,
+            bed_pos,
+            facing,
+            entity.yaw.load(),
+        )
+        .unwrap_or_else(|| bed_pos.up().to_f64().add_raw(0.0, STAND_UP_HEIGHT, 0.0));
+        let look_direction = bed_pos.to_f64().sub(&stand_up).normalize();
+        let yaw = wrap_degrees(look_direction.z.atan2(look_direction.x).to_degrees() as f32 - 90.0);
+        entity.set_pos(stand_up);
+        entity.set_rotation(yaw, 0.0);
     }
 
     pub fn set_occupied(

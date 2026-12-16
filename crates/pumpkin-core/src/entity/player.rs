@@ -384,6 +384,7 @@ use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
 use crate::world::{BlockBreakingProgress, World};
 use bytes::Bytes;
+use pumpkin_data::HorizontalFacingExt;
 
 use super::breath::BreathManager;
 use super::combat::{
@@ -2908,6 +2909,15 @@ impl Player {
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+
+        let world = self.world();
+        if !world.can_sleep_through_nights() {
+            self.send_system_message_raw(
+                &TextComponent::translate(pumpkin_data::translation::java::SLEEP_NOT_POSSIBLE, []),
+                true,
+            );
+        }
+        world.update_sleeping_player_list();
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3041,7 +3051,9 @@ impl Player {
         self.get_entity().set_pose(actual_pose);
     }
 
-    pub fn wake_up(&self) {
+    /// Vanilla `ServerPlayer.stopSleepInBed`. A forceful wake-up resets the sleep timer instead
+    /// of starting the wake-up countdown.
+    pub fn stop_sleep_in_bed(&self, forceful_wake_up: bool, update_level_list: bool) {
         let world = self.world();
         let Some(bed_pos) = self.sleeping_bed_pos.load() else {
             self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3058,13 +3070,36 @@ impl Player {
             server.plugin_manager.fire_blocking(&server, event);
         }
 
-        let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
-        if bed == &Block::STRAW_BED {
-            StrawBedBlock::destroy_after_use(&world, bed_pos);
-        } else if bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            crate::block::blocks::bed::BedBlock::set_occupied(
-                false, &world, bed, &bed_pos, bed_state,
-            );
+        let chunk_pos = self.living_entity.entity.chunk_pos.load();
+        world.broadcast_to_chunk(
+            chunk_pos,
+            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
+        );
+
+        // Vanilla `LivingEntity.stopSleeping`.
+        if let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos) {
+            let bed = Block::from_state_id(bed_state);
+            let is_straw_bed = bed == &Block::STRAW_BED;
+            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+                let facing = pumpkin_data::block_properties::WhiteBedLikeProperties::from_state_id(
+                    bed_state,
+                )
+                .facing
+                .to_block_direction();
+                if is_straw_bed {
+                    StrawBedBlock::destroy_after_use(&world, bed_pos);
+                } else {
+                    crate::block::blocks::bed::BedBlock::set_occupied(
+                        false, &world, bed, &bed_pos, bed_state,
+                    );
+                }
+                crate::block::blocks::bed::BedBlock::stand_up_from_bed(
+                    &self.living_entity.entity,
+                    &world,
+                    &bed_pos,
+                    facing,
+                );
+            }
         }
 
         self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3073,6 +3108,7 @@ impl Player {
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             None::<BlockPos>,
         );
+        self.sleeping_bed_pos.store(None);
 
         self.set_stat(
             statistics::StatisticCategory::Custom,
@@ -3080,14 +3116,23 @@ impl Player {
             0,
         );
 
-        let chunk_pos = self.living_entity.entity.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
-            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
-        );
+        if update_level_list {
+            world.update_sleeping_player_list();
+        }
+        self.sleeping_since.store(Some(if forceful_wake_up {
+            0
+        } else {
+            Self::FULL_SLEEP_TICKS
+        }));
 
-        self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
-        self.sleeping_bed_pos.store(None);
+        let entity = &self.living_entity.entity;
+        self.request_teleport(entity.pos.load(), entity.yaw.load(), entity.pitch.load());
+    }
+
+    /// Vanilla `Player.isSleepingLongEnough`.
+    #[must_use]
+    pub fn is_sleeping_long_enough(&self) -> bool {
+        self.is_sleeping() && self.get_sleep_timer() >= Self::FULL_SLEEP_TICKS
     }
 
     #[must_use]
@@ -5894,6 +5939,7 @@ impl Player {
                     new_list.push(player.clone());
                     new_list
                 });
+                new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);

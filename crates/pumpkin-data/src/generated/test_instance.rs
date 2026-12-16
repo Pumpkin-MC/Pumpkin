@@ -852,6 +852,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_without_johnny_name_leaves_mobs_alone.json"
         )),
+        "pumpkin:wake_up_stands_beside_bed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wake_up_stands_beside_bed.json"
+        )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
         )),
@@ -1201,6 +1204,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:vindicator_ignores_dropped_items",
         "pumpkin:vindicator_johnny_attacks_non_player_mobs",
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
+        "pumpkin:wake_up_stands_beside_bed",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",

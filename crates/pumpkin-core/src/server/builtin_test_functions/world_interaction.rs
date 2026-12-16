@@ -206,3 +206,54 @@ pub(super) async fn test_sleep_skips_daytime_thunderstorm(
         }
     })
 }
+
+pub(super) async fn test_wake_up_stands_beside_bed(test: GameTestContext) -> GameTestResult<()> {
+    use pumpkin_data::block_properties::{BedPart, HorizontalFacing, WhiteBedLikeProperties};
+
+    test.set_dimensions(5, 3, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+
+    let head_relative = BlockPos::new(2, 1, 2);
+    let foot_relative = BlockPos::new(2, 1, 3);
+    let head = test.absolute_pos(&head_relative);
+    let foot = test.absolute_pos(&foot_relative);
+    // Function tests place states unrotated, so face the bed along the rotated layout.
+    let facing = match (head.0.x - foot.0.x, head.0.z - foot.0.z) {
+        (0, -1) => HorizontalFacing::North,
+        (0, 1) => HorizontalFacing::South,
+        (1, 0) => HorizontalFacing::East,
+        _ => HorizontalFacing::West,
+    };
+    let mut bed = WhiteBedLikeProperties::default(&Block::RED_BED);
+    bed.facing = facing;
+    bed.part = BedPart::Foot;
+    test.set_block(&foot_relative, bed.to_state_id(&Block::RED_BED))
+        .await?;
+    bed.part = BedPart::Head;
+    test.set_block(&head_relative, bed.to_state_id(&Block::RED_BED))
+        .await?;
+
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Waker", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    player.stop_sleep_in_bed(false, true);
+
+    let position = player.position();
+    let block_pos = BlockPos::floored_v(position);
+    test.assert_true(!player.is_sleeping(), "Player is still sleeping")?;
+    test.assert_true(
+        block_pos != head && block_pos != foot,
+        format!("Player woke up inside the bed at {position:?}"),
+    )?;
+    test.assert_true(
+        (position.y - f64::from(head.0.y)).abs() < 1.0E-6,
+        format!("Player did not stand on the floor beside the bed at {position:?}"),
+    )?;
+    test.succeed();
+    Ok(())
+}
