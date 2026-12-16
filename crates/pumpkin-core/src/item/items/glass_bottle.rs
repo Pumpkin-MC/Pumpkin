@@ -8,13 +8,14 @@ use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::PotionContentsImpl;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Potion;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_data::{Block, BlockDirection, BlockId};
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -38,6 +39,11 @@ pub fn water_bottle() -> ItemStack {
 }
 
 pub struct GlassBottleItem;
+
+/// Vanilla `BottleItem.use`: `level.getFluidState(pos).is(FluidTags.WATER)`.
+const fn is_water_fluid(state_id: BlockStateId) -> bool {
+    Fluid::of_block_state(state_id).matches_type(&Fluid::WATER)
+}
 
 impl ItemMetadata for GlassBottleItem {
     fn ids() -> Box<[u16]> {
@@ -160,8 +166,8 @@ impl ItemBehaviour for GlassBottleItem {
 
         if !hit.is_miss {
             let hit_pos = hit.block_pos;
-            let (block, state_id) = world.get_block_and_state_id(&hit_pos);
-            if block.id == Block::WATER.id || block.is_waterlogged(state_id) {
+            let state_id = world.get_block_state_id(&hit_pos);
+            if is_water_fluid(state_id) {
                 world.play_sound(
                     Sound::ItemBottleFill,
                     SoundCategory::Neutral,
@@ -183,10 +189,14 @@ impl ItemBehaviour for GlassBottleItem {
         _block: &Block,
         _server: &Server,
     ) -> BlockActionResult {
+        // Bedrock's ClickBlock path calls use_on_block directly; Java sends UseItem after useOn returns PASS.
+        if player.client.bedrock().is_none() {
+            return BlockActionResult::Pass;
+        }
         let world = player.world();
-        let (block, state_id) = world.get_block_and_state_id(&location);
+        let state_id = world.get_block_state_id(&location);
 
-        if block.id != BlockId::WATER && !block.is_waterlogged(state_id) {
+        if !is_water_fluid(state_id) {
             return BlockActionResult::Pass;
         }
 
@@ -203,5 +213,23 @@ impl ItemBehaviour for GlassBottleItem {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_water_fluid;
+    use pumpkin_data::Block;
+    use pumpkin_data::block_properties::BubbleColumnLikeProperties;
+
+    #[test]
+    fn bottle_accepts_water_fluid_states() {
+        let bubble = BubbleColumnLikeProperties { drag: true }.to_state_id(&Block::BUBBLE_COLUMN);
+        assert!(is_water_fluid(Block::WATER.default_state.id));
+        assert!(is_water_fluid(Block::SEAGRASS.default_state.id));
+        assert!(is_water_fluid(Block::KELP.default_state.id));
+        assert!(is_water_fluid(bubble));
+        assert!(!is_water_fluid(Block::LAVA.default_state.id));
+        assert!(!is_water_fluid(Block::STONE.default_state.id));
     }
 }
