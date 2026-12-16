@@ -1,8 +1,9 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::entity::ai::control::{Control, LookControlTrait};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::attributes::{ModifierOperation, ModifierSpec};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
@@ -45,7 +46,13 @@ const PEEK_PER_TICK: f32 = 0.05;
 const MAX_TELEPORT_DISTANCE: i32 = 8;
 const OTHER_SHULKER_SCAN_RADIUS: f64 = 8.0;
 const OTHER_SHULKER_LIMIT: f32 = 5.0;
-const COVERED_ARMOR_MODIFIER_ID: &str = "minecraft:covered";
+const COVERED_ARMOR: ModifierSpec = ModifierSpec::new(
+    &Attributes::ARMOR,
+    "minecraft:covered",
+    20.0,
+    ModifierOperation::AddValue,
+)
+.permanent();
 const MAX_SCALE: f32 = 3.0;
 
 pub struct ShulkerEntity {
@@ -227,16 +234,11 @@ impl ShulkerEntity {
 
     pub fn set_raw_peek(&self, amount: u8) {
         let living = &self.mob_entity.living_entity;
-        living.update_attribute(&Attributes::ARMOR, |attribute| {
-            attribute.remove_modifier(COVERED_ARMOR_MODIFIER_ID);
-            if amount == 0 {
-                attribute.add_or_replace_permanent_modifier(Modifier {
-                    id: COVERED_ARMOR_MODIFIER_ID.into(),
-                    amount: 20.0,
-                    operation: ModifierOperation::Add,
-                });
-            }
-        });
+        living.toggle_modifier(
+            &COVERED_ARMOR,
+            amount == 0,
+            AttributeCause::Mob(AttributeMobCause::Behavior),
+        );
         self.play_entity_sound(
             if amount == 0 {
                 Sound::EntityShulkerClose
@@ -1271,10 +1273,7 @@ mod tests {
         living.entity.push_by(Vector3::new(1.0, 1.0, 1.0));
         assert_eq!(living.entity.velocity.load(), Vector3::default());
         assert!(shulker.is_collidable(None));
-        living.update_attribute(&Attributes::ARMOR, |attribute| {
-            attribute.base_value = 4.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::ARMOR, 4.0, AttributeCause::Unknown);
         shulker.set_raw_peek(0);
         shulker.set_raw_peek(0);
         assert_eq!(living.get_attribute_value(&Attributes::ARMOR), 24.0);

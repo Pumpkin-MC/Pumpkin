@@ -1,5 +1,8 @@
+use crate::entity::attributes::ModifierId;
+use crate::entity::effects::EffectSource;
+use crate::entity::effects::get_mob_effect;
+use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use pumpkin_data::game_event::GameEvent;
-use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
@@ -12,39 +15,39 @@ use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicU8,
     Ordering::{Relaxed, SeqCst},
 };
-use tracing::warn;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
-use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
-use crate::entity::NBTStorage;
+use super::{Entity, EntityBase, GearDamage};
 use crate::entity::ai::util::RandomExt;
-use crate::entity::attributes::Modifier;
-use crate::entity::attributes::ModifierOperation;
-use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
+use crate::entity::attributes::{
+    AttributeInstance, AttributeMap, apply_attributes, pack_attributes,
+};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
+use crate::entity::effects::living::{
+    LEVITATION_SPEED_PER_LEVEL, RESISTANCE_STEPS, RESISTANCE_STEPS_PER_LEVEL,
+};
+use crate::entity::effects::strength;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::{LadderLikeProperties, OakTrapdoorLikeProperties};
-use pumpkin_data::data_component_impl::Operation;
 use pumpkin_data::data_component_impl::food::{ConsumableImpl, ConsumeAnimation, ConsumeEffect};
 use pumpkin_data::data_component_impl::{
-    AttributeModifiersImpl, BlocksAttacksImpl, DeathProtectionImpl, EnchantmentsImpl,
-    EquipmentSlot, EquippableImpl, FoodImpl, UseRemainderImpl,
+    BlocksAttacksImpl, DeathProtectionImpl, EnchantmentsImpl, EquipmentSlot, EquippableImpl,
+    FoodImpl, UseRemainderImpl,
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType};
@@ -60,15 +63,15 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
 use pumpkin_protocol::{
-    codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{CSetEquipment, MetadataSerializer},
-    ser::{NetworkWriteExt, WritingError},
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetEquipment,
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use std::sync::RwLock;
+
+/// Attribute id and modifier id of each modifier an equipment slot added.
+pub(crate) type EquipmentModifierIds = FxHashMap<EquipmentSlot, Vec<(u8, ModifierId)>>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -96,6 +99,12 @@ pub struct LivingEntity {
     pub health: AtomicCell<f32>,
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
+    /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
+    pub(crate) absorption_synced: AtomicBool,
+    /// Frozen ticks the powder snow slow was last asked for, so unchanged ticks skip it.
+    pub(crate) powder_snow_slow_ticks: AtomicI32,
+    /// Set while the entity reads its saved NBT: restoring attributes asks no plugin.
+    pub(crate) loading_nbt: AtomicBool,
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
@@ -104,10 +113,12 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
-    // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
-    pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
+    /// Generation of each effect, to tell stale queued Bedrock pairing packets apart.
+    pub(crate) pairing_generations: crate::entity::effects::living::PairingGenerations,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
+    /// Run-out effects a plugin kept, not asked about again until they change.
+    pub(crate) expiration_vetoes: std::sync::Mutex<FxHashSet<&'static StatusEffect>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
@@ -161,70 +172,10 @@ pub struct LivingEntity {
     pub auto_spin_attack_item_stack: std::sync::Mutex<Option<(ItemStack, Option<EquipmentSlot>)>>,
 
     /// The attributes of the entity
-    pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
+    pub attributes: AttributeMap,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
-    equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
-}
-
-#[derive(Clone)]
-struct EffectParticle {
-    particle_id: VarInt,
-    color: Option<i32>,
-}
-
-#[derive(Clone)]
-struct EffectParticles(Vec<EffectParticle>);
-
-impl MetadataSerializer for EffectParticles {
-    fn write_metadata(
-        &self,
-        writer: &mut impl std::io::Write,
-        _version: &pumpkin_util::version::JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
-        let count = i32::try_from(self.0.len())
-            .map_err(|_| WritingError::Message("Too many effect particles".into()))?;
-        writer.write_var_int(&VarInt(count))?;
-        for particle in &self.0 {
-            writer.write_var_int(&particle.particle_id)?;
-            if let Some(color) = particle.color {
-                writer.write_i32(color)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl EffectParticle {
-    fn from_effect(effect: &Effect) -> Self {
-        let own_particle = [
-            (&StatusEffect::FREEZING, Particle::Freezing),
-            (&StatusEffect::INFESTED, Particle::Infested),
-            (&StatusEffect::OOZING, Particle::ItemSlime),
-            (&StatusEffect::WEAVING, Particle::ItemCobweb),
-            (&StatusEffect::WIND_CHARGED, Particle::SmallGust),
-            (&StatusEffect::TRIAL_OMEN, Particle::TrialOmen),
-            (&StatusEffect::RAID_OMEN, Particle::RaidOmen),
-        ]
-        .into_iter()
-        .find_map(|(effect_type, particle)| {
-            (effect.effect_type == effect_type).then_some(particle)
-        });
-
-        own_particle.map_or_else(
-            || Self {
-                particle_id: VarInt(Particle::EntityEffect as i32),
-                color: Some(
-                    (((if effect.ambient { 38 } else { 255 }) as u32) << 24
-                        | effect.effect_type.color as u32) as i32,
-                ),
-            },
-            |particle| Self {
-                particle_id: VarInt(particle as i32),
-                color: None,
-            },
-        )
-    }
+    pub(crate) equipment_attribute_modifier_ids: std::sync::Mutex<EquipmentModifierIds>,
 }
 
 pub(crate) fn is_allowed_by_team_rules(
@@ -252,13 +203,6 @@ pub(crate) fn is_allowed_by_team_rules(
 
     (own_rule != CollisionRule::PushOtherTeams && their_rule != CollisionRule::PushOtherTeams)
         || same_team
-}
-
-/// Who an instant effect came from: the potion or cloud, and who threw or placed it.
-#[derive(Clone, Copy)]
-pub struct EffectSource<'a> {
-    pub direct: &'a dyn EntityBase,
-    pub owner: Option<&'a dyn EntityBase>,
 }
 
 impl LivingEntity {
@@ -516,7 +460,7 @@ impl LivingEntity {
                     }
                     m.insert(attr.id, AttributeInstance::new(*base));
                 }
-                std::sync::RwLock::new(m)
+                AttributeMap::new(m)
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
@@ -527,6 +471,9 @@ impl LivingEntity {
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
+            absorption_synced: AtomicBool::new(false),
+            powder_snow_slow_ticks: AtomicI32::new(0),
+            loading_nbt: AtomicBool::new(false),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -535,8 +482,9 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
-            pairing_effects: std::sync::Mutex::default(),
+            pairing_generations: crate::entity::effects::living::PairingGenerations::new(),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
+            expiration_vetoes: std::sync::Mutex::new(FxHashSet::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
             equipment_slots: Arc::new(build_equipment_slots()),
@@ -655,25 +603,6 @@ impl LivingEntity {
         }
     }
 
-    pub fn remove_all_effects(&self) -> bool {
-        let effects: Vec<_> = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect();
-
-        let mut succeeded = false;
-        for effect in effects {
-            if self.remove_effect(effect) {
-                succeeded = true;
-            }
-        }
-
-        succeeded
-    }
-
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
         self.resolve_credited_player(self.last_hurt_by_player.load()?)
     }
@@ -754,7 +683,7 @@ impl LivingEntity {
         if equipment.is_empty() {
             return;
         }
-        self.apply_and_send_equipment_attribute_modifiers(equipment);
+        self.apply_equipment_attribute_modifiers(equipment);
 
         if equipment
             .iter()
@@ -787,9 +716,6 @@ impl LivingEntity {
 
         let mut armor_changed = false;
         for (slot, stack) in equipment {
-            if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
-            }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
                     pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
@@ -859,164 +785,6 @@ impl LivingEntity {
             legs: slot_desc(&EquipmentSlot::LEGS),
             feet: slot_desc(&EquipmentSlot::FEET),
             body: slot_desc(&EquipmentSlot::BODY),
-        }
-    }
-
-    /// Applies the held item's attack attribute modifiers to this entity's
-    /// attribute map and sends the changed attributes to clients. Without this
-    /// the client never sees the reduced attack speed and does not show the
-    /// crosshair attack indicator.
-    fn update_weapon_attributes(&self, stack: &ItemStack) {
-        let component = stack.get_data_component::<AttributeModifiersImpl>();
-
-        // Single pass over the item's modifiers, split by attribute.
-        let mut speed_modifiers: Vec<Modifier> = Vec::new();
-        let mut damage_modifiers: Vec<Modifier> = Vec::new();
-        for modifier in component
-            .into_iter()
-            .flat_map(|c| c.attribute_modifiers.iter())
-        {
-            let target = if modifier.r#type == &Attributes::ATTACK_SPEED {
-                &mut speed_modifiers
-            } else if modifier.r#type == &Attributes::ATTACK_DAMAGE {
-                &mut damage_modifiers
-            } else {
-                continue;
-            };
-            target.push(Modifier {
-                id: modifier.id.to_string(),
-                amount: modifier.amount,
-                operation: match modifier.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                },
-            });
-        }
-
-        let mut changed: Vec<Attributes> = Vec::new();
-        {
-            let mut attributes = self
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (attribute, modifiers) in [
-                (Attributes::ATTACK_SPEED, speed_modifiers),
-                (Attributes::ATTACK_DAMAGE, damage_modifiers),
-            ] {
-                let instance = attributes
-                    .entry(attribute.id)
-                    .or_insert_with(|| AttributeInstance::new(attribute.default_value));
-                if instance.modifiers == modifiers {
-                    continue;
-                }
-                instance.modifiers = modifiers;
-                instance.mark_dirty();
-                changed.push(attribute);
-            }
-        }
-        if !changed.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, changed);
-        }
-    }
-
-    /// Applies item `attribute_modifiers` for the given slots and notifies clients.
-    ///
-    /// The local HUD armor bar is driven by `minecraft:armor` / `minecraft:armor_toughness`
-    /// on `UPDATE_ATTRIBUTES`, not by `SET_EQUIPMENT`.
-    pub fn apply_and_send_equipment_attribute_modifiers(
-        &self,
-        equipment: &[(EquipmentSlot, ItemStack)],
-    ) {
-        let mut touched = Vec::new();
-        for (slot, stack) in equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
-        }
-        if !touched.is_empty() {
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched);
-        }
-    }
-
-    /// Re-applies modifiers from every currently equipped stack without notifying clients.
-    pub fn apply_current_equipment_attribute_modifiers(&self) {
-        let equipment = self.snapshot_equipped_stacks();
-        let mut touched = Vec::new();
-        for (slot, stack) in &equipment {
-            self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
-        }
-    }
-
-    /// Re-applies modifiers from every currently equipped stack and sends updates.
-    pub fn send_current_equipment_attribute_modifiers(&self) {
-        self.apply_and_send_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
-    }
-
-    fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
-        let guard = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .equipment
-            .iter()
-            .map(|(slot, stack)| (slot.clone(), stack.clone()))
-            .collect()
-    }
-
-    fn apply_equipment_slot_attribute_modifiers(
-        &self,
-        slot: &EquipmentSlot,
-        stack: &ItemStack,
-        touched: &mut Vec<Attributes>,
-    ) {
-        let previous = {
-            let mut map = self
-                .equipment_attribute_modifier_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.remove(slot).unwrap_or_default()
-        };
-        for (attr_id, modifier_id) in previous {
-            if let Some(attr) = attributes_by_id(attr_id) {
-                self.update_attribute(attr, |inst| inst.remove_modifier(&modifier_id));
-                push_unique_attribute(touched, attr);
-            }
-        }
-
-        if stack.is_empty() {
-            return;
-        }
-        let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() else {
-            return;
-        };
-
-        let mut applied = Vec::new();
-        for item_mod in modifiers.attribute_modifiers.iter() {
-            if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
-                continue;
-            }
-            let operation = match item_mod.operation {
-                Operation::AddValue => ModifierOperation::Add,
-                Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-            };
-            self.update_attribute(item_mod.r#type, |inst| {
-                inst.add_or_replace_modifier(Modifier {
-                    id: item_mod.id.to_string(),
-                    amount: item_mod.amount,
-                    operation,
-                });
-            });
-            applied.push((item_mod.r#type.id, item_mod.id.to_string()));
-            push_unique_attribute(touched, item_mod.r#type);
-        }
-
-        if !applied.is_empty() {
-            let mut map = self
-                .equipment_attribute_modifier_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(slot.clone(), applied);
         }
     }
 
@@ -1393,36 +1161,9 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, clamped);
     }
 
-    /// Returns the current maximum health for this entity
-    pub fn get_max_health(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_HEALTH) as f32
-    }
-
-    /// Sets the maximum health for this entity
-    pub fn set_max_health(&self, max_health: f32) {
-        // Update base attribute
-        self.set_attribute_base(&Attributes::MAX_HEALTH, max_health as f64);
-
-        // Broadcast the attribute change
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_HEALTH],
-        );
-
-        // Clamp current health to new max if needed and send metadata update
-        let current_health = self.health.load();
-        if current_health > max_health {
-            self.set_health(max_health);
-        }
-    }
-
     /// Returns the current absorption amount for this entity (yellow hearts)
     pub fn get_absorption(&self) -> f32 {
         self.absorption.load()
-    }
-
-    pub fn get_max_absorption(&self) -> f32 {
-        self.get_attribute_value(&Attributes::MAX_ABSORPTION) as f32
     }
 
     /// Sets the current absorption amount for this entity (yellow hearts)
@@ -1431,73 +1172,14 @@ impl LivingEntity {
         let new_abs = new_abs.max(0.0);
 
         // Set local state
-        self.absorption.store(new_abs);
-
-        // Broadcast attribute update for max_absorption so clients receive
-        // the updated absorption value via the attribute packet.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MAX_ABSORPTION],
-        );
+        if self.absorption.swap(new_abs).to_bits() != new_abs.to_bits() {
+            self.absorption_synced.store(true, Relaxed);
+        }
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {
             self.entity
                 .set_synced_data(tracked_data::player::DATA_PLAYER_ABSORPTION_ID, new_abs);
-        }
-    }
-
-    /// Convenience helper to mutate an attribute instance. Automatically inserts
-    /// a new instance populated from the registry base if needed.
-    pub fn update_attribute<F: FnOnce(&mut AttributeInstance)>(
-        &self,
-        attribute: &Attributes,
-        f: F,
-    ) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let inst = map.entry(attribute.id).or_insert_with(|| {
-            let base = self
-                .entity
-                .entity_type
-                .attributes
-                .iter()
-                .find(|a| a.0.id == attribute.id)
-                .map_or_else(
-                    || {
-                        tracing::debug!(
-                            "Entity type {} has no base value for attribute {}; falling back to default {}",
-                            self.entity.entity_type.resource_name,
-                            attribute.name,
-                            attribute.default_value,
-                        );
-                        attribute.default_value
-                    },
-                    |a| a.1,
-                );
-            AttributeInstance::new(base)
-        });
-
-        f(inst);
-        inst.mark_dirty();
-    }
-
-    /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
-    fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        let updated: Vec<u8> = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
-            .collect();
-        if let Some(mob) = caller.get_mob() {
-            for attribute in updated {
-                mob.get_mob_entity().on_attribute_updated(attribute);
-            }
         }
     }
 
@@ -1550,542 +1232,8 @@ impl LivingEntity {
         }
     }
 
-    /// Returns the computed value for `attribute` using the local instance, falling back
-    /// to `attribute.default_value` if no local instance exists.
-    pub fn get_attribute_value(&self, attribute: &Attributes) -> f64 {
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(&attribute.id)
-            .map_or(attribute.default_value, |instance| {
-                instance.sanitized_value(attribute)
-            })
-    }
-
-    /// Returns the base attribute value for `attribute` for this entity's type.
-    pub fn get_attribute_base(&self, attribute: &Attributes) -> f64 {
-        // Check the local base value first (could be modified)
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(instance) = map.get(&attribute.id) {
-            return instance.base_value;
-        }
-
-        // Fall back to registry base value if no local instance exists
-        self.entity
-            .entity_type
-            .attributes
-            .iter()
-            .find(|a| a.0.id == attribute.id)
-            .map_or(attribute.default_value, |a| a.1)
-    }
-
-    /// Undead: healing hurts them, harming heals them.
-    #[must_use]
-    pub fn is_inverted_heal_and_harm(&self) -> bool {
-        self.entity
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_INVERTED_HEALING_AND_HARM)
-    }
-
-    /// Vanilla `HealOrHarmMobEffect`. False for other effects.
-    /// `scale` from splash distance or 1 when drunk, `None` for an added effect,
-    /// whose heal never goes negative. With a `source`, harm is indirect magic
-    /// credited to it and its owner.
-    pub fn apply_instant_effect(
-        &self,
-        effect_type: &StatusEffect,
-        amplifier: u8,
-        scale: Option<f64>,
-        source: Option<EffectSource<'_>>,
-    ) -> bool {
-        let is_harm = if effect_type == &StatusEffect::INSTANT_DAMAGE {
-            true
-        } else if effect_type == &StatusEffect::INSTANT_HEALTH {
-            false
-        } else {
-            return false;
-        };
-        // Java's int shift: wraps the count, so high amplifiers stay in range.
-        let scaled = |base: i32| {
-            let shifted = base.wrapping_shl(u32::from(amplifier));
-            scale.map_or(shifted, |scale| (scale * f64::from(shifted) + 0.5) as i32) as f32
-        };
-        if is_harm == self.is_inverted_heal_and_harm() {
-            let amount = scaled(4);
-            self.heal(if scale.is_none() {
-                amount.max(0.0)
-            } else {
-                amount
-            });
-        } else if let Some(dyn_self) = self
-            .entity
-            .world
-            .load()
-            .get_entity_by_id(self.entity.entity_id)
-        {
-            let (damage_type, direct, owner) = source
-                .map_or((DamageType::MAGIC, None, None), |s| {
-                    (DamageType::INDIRECT_MAGIC, Some(s.direct), s.owner)
-                });
-            dyn_self.damage_with_context(&*dyn_self, scaled(6), damage_type, None, direct, owner);
-        }
-        true
-    }
-
-    /// Update or insert the base value for an attribute on this entity.
-    /// If the attribute doesn't exist locally yet, it will be inserted.
-    pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(inst) = map.get_mut(&attribute.id) {
-            inst.base_value = new_base;
-            inst.mark_dirty();
-        } else {
-            let ai = AttributeInstance::new(new_base);
-            ai.mark_dirty();
-            map.insert(attribute.id, ai);
-        }
-    }
-
-    pub fn reset_effects_and_attributes(&self) {
-        // Clear active effects and reset modified attributes
-        let effects_to_remove: Vec<_> = {
-            let lock = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.keys().copied().collect()
-        };
-
-        for effect_type in effects_to_remove {
-            self.remove_effect(effect_type);
-        }
-    }
-
     pub const fn entity_id(&self) -> i32 {
         self.entity.entity_id
-    }
-
-    // canBeAffected
-    pub(crate) fn can_be_affected(&self, effect: &StatusEffect) -> bool {
-        let entity_type = self.entity.entity_type;
-        let immunities = [
-            (
-                &StatusEffect::INFESTED,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_INFESTED,
-            ),
-            (
-                &StatusEffect::FREEZING,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_FREEZING,
-            ),
-            (
-                &StatusEffect::OOZING,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_OOZING,
-            ),
-            (
-                &StatusEffect::REGENERATION,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_REGENERATION,
-            ),
-            (
-                &StatusEffect::POISON,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_POISON,
-            ),
-            (
-                &StatusEffect::WITHER,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_WITHER,
-            ),
-            (
-                &StatusEffect::WEAKNESS,
-                &tag::EntityType::MINECRAFT_IMMUNE_TO_WEAKNESS,
-            ),
-        ];
-        !immunities
-            .iter()
-            .any(|(status, tag)| effect == *status && entity_type.has_tag(tag))
-    }
-
-    pub fn add_effect(&self, effect: Effect) -> bool {
-        self.add_effect_with_source(effect, None)
-    }
-
-    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
-        if self
-            .entity
-            .behavior
-            .as_ref()
-            .is_some_and(|behavior| !behavior.accepts_effects())
-            || !self.can_be_affected(effect.effect_type)
-        {
-            return false;
-        }
-
-        let mut effect_event =
-            crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent::new(
-                self.entity.entity_id,
-                effect.effect_type.translation_key.to_string(),
-                effect.duration,
-                effect.amplifier,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
-        }
-        if effect_event.cancelled {
-            return false;
-        }
-
-        let effect_type = effect.effect_type;
-        let amplifier = effect.amplifier;
-        let merged = self.merge_effect(effect);
-
-        if merged.changed {
-            // The client only blends in a newly added effect.
-            self.refresh_effect(&merged.active, merged.added);
-        }
-
-        // Runs on every add, after the new max absorption is in place.
-        if effect_type == &StatusEffect::ABSORPTION {
-            let granted = 4.0 * (f32::from(amplifier) + 1.0);
-            self.set_absorption(
-                self.absorption
-                    .load()
-                    .max(granted)
-                    .min(self.get_max_absorption()),
-            );
-        }
-
-        if !merged.changed {
-            return false;
-        }
-
-        if effect_type == &StatusEffect::INVISIBILITY {
-            self.entity.set_invisible(true);
-        }
-        if effect_type == &StatusEffect::GLOWING {
-            self.entity.set_glowing_from_effect(true);
-        }
-
-        if merged.added
-            && let Some(sound) = effect_type.apply_sound
-        {
-            let category = self.entity.entity_type.sound_source;
-            self.entity.world.load().play_sound_fine(
-                sound,
-                category,
-                &self.entity.pos.load(),
-                1.0,
-                1.0,
-            );
-        }
-        if merged.added
-            && let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type)
-        {
-            mob_effect.on_effect_added(self, amplifier);
-        }
-        self.trigger_effects_changed(source);
-        self.sync_effect_particles();
-
-        true
-    }
-
-    pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
-        let Ok(active) = self.active_effects.try_lock() else {
-            return Vec::new();
-        };
-        let mut identities = self
-            .pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        active
-            .values()
-            .map(|effect| {
-                let identity = identities.entry(effect.effect_type.id).or_default();
-                (effect.clone(), Arc::downgrade(identity))
-            })
-            .collect()
-    }
-
-    fn invalidate_pairing_effect(&self, effect_type: &StatusEffect) {
-        self.pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&effect_type.id);
-    }
-
-    fn merge_effect(&self, effect: Effect) -> MergedEffect {
-        let mut effects = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(current) = effects.get_mut(&effect.effect_type) else {
-            effects.insert(effect.effect_type, effect.clone());
-            return MergedEffect {
-                active: effect,
-                changed: true,
-                added: true,
-            };
-        };
-        let mut hidden_effects = self
-            .hidden_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut chain = vec![current.clone()];
-        chain.extend(
-            hidden_effects
-                .remove(&effect.effect_type)
-                .unwrap_or_default(),
-        );
-        let changed = update_effect(&mut chain, 0, &effect);
-        if changed {
-            self.invalidate_pairing_effect(effect.effect_type);
-        }
-        let mut chain = chain.into_iter();
-        if let Some(updated) = chain.next() {
-            *current = updated;
-        }
-        let hidden: Vec<_> = chain.collect();
-        if !hidden.is_empty() {
-            hidden_effects.insert(effect.effect_type, hidden);
-        }
-        MergedEffect {
-            active: current.clone(),
-            changed,
-            added: false,
-        }
-    }
-
-    fn refresh_effect(&self, effect: &Effect, added: bool) {
-        if !effect.effect_type.attribute_modifiers.is_empty() {
-            for m in effect.effect_type.attribute_modifiers {
-                let op = match m.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                };
-                let mod_inst = Modifier {
-                    id: m.id.to_string(),
-                    amount: m.base_value * (f64::from(effect.amplifier) + 1.),
-                    operation: op,
-                };
-                self.update_attribute(m.attribute, |inst| {
-                    inst.add_or_replace_permanent_modifier(mod_inst.clone());
-                });
-            }
-
-            let mut touched_attrs: Vec<pumpkin_data::attributes::Attributes> = Vec::new();
-            for m in effect.effect_type.attribute_modifiers {
-                if !touched_attrs.iter().any(|a| a.id == m.attribute.id) {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-            let touches_max_health = touched_attrs
-                .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_HEALTH.id);
-            let touches_max_absorption = touched_attrs
-                .iter()
-                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_ABSORPTION.id);
-            crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
-
-            if touches_max_health {
-                let max_health = self.get_max_health();
-                if self.health.load() > max_health {
-                    self.set_health(max_health);
-                }
-            }
-            if touches_max_absorption {
-                let max_absorption = self.get_max_absorption();
-                if self.absorption.load() > max_absorption {
-                    self.set_absorption(max_absorption);
-                }
-            }
-        }
-
-        self.send_effect_update(effect, added);
-    }
-
-    /// `added` marks a newly added effect, which the client blends in.
-    fn send_effect_update(&self, effect: &Effect, added: bool) {
-        let bedrock_event = if added {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
-        } else {
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
-        };
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
-            self.entity.entity_id,
-            effect,
-            added,
-            bedrock_event,
-        );
-        let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
-    }
-
-    /// Vanilla `onEffectUpdated` reaches only the entity's own player
-    /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
-    fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
-            self.entity.entity_id,
-            effect,
-            false,
-            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
-        );
-        if let Some(player) = self
-            .entity
-            .world
-            .load()
-            .get_player_by_id(self.entity.entity_id)
-        {
-            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
-        }
-        let passengers = self
-            .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
-            if let Some(player) = passenger.get_player() {
-                player.try_enqueue_packet_editioned(&je_packet, &be_packet);
-            }
-        }
-    }
-
-    fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
-        let world = self.entity.world.load();
-        if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
-            player.trigger_effects_changed(source);
-        }
-    }
-
-    fn sync_effect_particles(&self) {
-        let effects = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let has_effects = !effects.is_empty();
-        let particles = EffectParticles(
-            effects
-                .values()
-                .filter(|effect| effect.show_particles)
-                .map(EffectParticle::from_effect)
-                .collect(),
-        );
-        let ambient = effects
-            .values()
-            .filter(|effect| effect.show_particles)
-            .all(|effect| effect.ambient);
-        drop(effects);
-
-        self.entity
-            .set_synced_data(tracked_data::living_entity::EFFECT_PARTICLES, particles);
-        if has_effects {
-            self.entity
-                .set_synced_data(tracked_data::living_entity::EFFECT_AMBIENCE_ID, ambient);
-        }
-    }
-
-    pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
-        // Remove the effect
-        let succeeded = {
-            let mut active = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut hidden = self
-                .hidden_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            hidden.remove(&effect_type);
-            self.invalidate_pairing_effect(effect_type);
-            active.remove(&effect_type).is_some()
-        };
-
-        // Broadcast effect removal
-        self.entity
-            .world
-            .load()
-            .send_remove_mob_effect(&self.entity, effect_type);
-
-        // Remove attribute modifiers, if any
-        if !effect_type.attribute_modifiers.is_empty() {
-            let mut touched_attrs = Vec::new();
-
-            for m in effect_type.attribute_modifiers {
-                let id = m.id.to_string();
-
-                // Clean local server state
-                self.update_attribute(m.attribute, |inst| {
-                    inst.remove_modifier(&id);
-                });
-
-                // Track unique attributes for the packet update
-                if !touched_attrs
-                    .iter()
-                    .any(|a: &Attributes| a.id == m.attribute.id)
-                {
-                    touched_attrs.push(m.attribute.clone());
-                }
-            }
-
-            // Sync the clean state to the client
-            if !touched_attrs.is_empty() {
-                crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
-            }
-        }
-
-        // If absorption effect removed, clear current absorption amount and notify clients
-        if effect_type == &StatusEffect::ABSORPTION {
-            self.set_absorption(0.0);
-        }
-
-        // If health boost effect removed, clamp current health to new max and notify clients
-        if effect_type == &StatusEffect::HEALTH_BOOST {
-            let new_max = self.get_max_health();
-            if self.health.load() > new_max {
-                // Update local health and send both health and absorption metadata together
-                self.set_health(new_max.max(0.0));
-            }
-        }
-
-        // If invisible effect removed, disable invisibility
-        if effect_type == &StatusEffect::INVISIBILITY {
-            self.entity.set_invisible(false);
-        }
-
-        // If glowing effect removed, disable glowing
-        if effect_type == &StatusEffect::GLOWING {
-            self.entity.set_glowing_from_effect(false);
-        }
-
-        if succeeded {
-            self.sync_effect_particles();
-            self.trigger_effects_changed(None);
-        }
-
-        succeeded
-    }
-
-    pub fn has_effect(&self, effect: &'static StatusEffect) -> bool {
-        self.active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&effect)
-    }
-
-    pub fn get_effect(&self, effect: &'static StatusEffect) -> Option<Effect> {
-        self.active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&effect)
-            .cloned()
     }
 
     pub fn is_in_fall_damage_resetting(&self) -> (bool, &Block) {
@@ -2499,7 +1647,8 @@ impl LivingEntity {
         let levitation = self.get_effect(&StatusEffect::LEVITATION);
 
         if let Some(lev) = levitation {
-            velo.y += 0.05f64.mul_add(f64::from(lev.amplifier + 1), -velo.y) * 0.2;
+            velo.y +=
+                (strength::per_level(LEVITATION_SPEED_PER_LEVEL, lev.amplifier) - velo.y) * 0.2;
         } else {
             velo.y -= self.get_effective_gravity(caller);
 
@@ -2869,12 +2018,6 @@ impl LivingEntity {
         strength *= self.get_attribute_value(&Attributes::JUMP_STRENGTH);
         strength *= f64::from(self.entity.get_jump_velocity_multiplier());
         strength + f64::from(self.get_jump_boost_power())
-    }
-
-    #[must_use]
-    pub fn get_jump_boost_power(&self) -> f32 {
-        self.get_effect(&StatusEffect::JUMP_BOOST)
-            .map_or(0.0, |effect| 0.1 * (f32::from(effect.amplifier) + 1.0))
     }
 
     pub fn fall(&self, caller: &dyn EntityBase, height_difference: f64, ground: bool) {
@@ -3278,34 +2421,6 @@ impl LivingEntity {
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
-
-            self.trigger_on_death_mob_effects(damage_type);
-
-            // Vanilla keeps the effects until the removal, where split cubes copy them.
-            if dyn_self
-                .get_mob()
-                .is_none_or(|mob| mob.as_cube_mob().is_none())
-            {
-                self.reset_effects_and_attributes();
-            }
-        }
-    }
-
-    pub(crate) fn trigger_on_death_mob_effects(&self, damage_type: DamageType) {
-        let active_effects_vec: Vec<_> = {
-            let effects = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            effects
-                .values()
-                .map(|e| (e.effect_type, e.amplifier))
-                .collect()
-        };
-        for (effect_type, amplifier) in active_effects_vec {
-            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
-                mob_effect.on_mob_death(self, amplifier, &damage_type);
-            }
         }
     }
 
@@ -3546,108 +2661,6 @@ impl LivingEntity {
         }
     }
 
-    fn tick_effects(&self) {
-        let effect_types: Vec<&'static StatusEffect> = {
-            let Ok(effects) = self.active_effects.try_lock() else {
-                return;
-            };
-            if effects.is_empty() {
-                return;
-            }
-            effects.keys().copied().collect()
-        };
-
-        let entity_age = self.entity.tick_count.load(Relaxed);
-        let mut effects_changed = false;
-
-        for effect_type in effect_types {
-            let (mob_effect, amplifier, expired_before_tick) = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(effect) = effects.get(&effect_type) else {
-                    continue;
-                };
-                if has_remaining_duration(effect) {
-                    let tick_duration = if effect.duration == INFINITE_DURATION {
-                        entity_age
-                    } else {
-                        effect.duration
-                    };
-                    let mob_effect = crate::entity::effect::get_mob_effect(effect_type)
-                        .filter(|me| me.should_apply_effect_tick(tick_duration, effect.amplifier));
-                    (mob_effect, effect.amplifier, false)
-                } else {
-                    (None, 0, true)
-                }
-            };
-
-            if expired_before_tick {
-                self.remove_effect(effect_type);
-                continue;
-            }
-
-            if let Some(mob_effect) = mob_effect
-                && !mob_effect.apply_effect_tick(self, amplifier)
-            {
-                self.remove_effect(effect_type);
-                continue;
-            }
-
-            let mut downgraded = None;
-            let mut resent = None;
-            let mut expired = false;
-            {
-                let mut effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(effect) = effects.get_mut(&effect_type) else {
-                    continue;
-                };
-                tick_down_duration(effect);
-                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
-                    hidden.iter_mut().for_each(tick_down_duration);
-                    if effect.duration == 0 && !hidden.is_empty() {
-                        self.invalidate_pairing_effect(effect_type);
-                        *effect = hidden.remove(0);
-                        downgraded = Some(effect.clone());
-                    }
-                    if hidden.is_empty() {
-                        hidden_effects.remove(&effect_type);
-                    }
-                }
-                if !has_remaining_duration(effect) {
-                    expired = true;
-                } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
-                    resent = Some(effect.clone());
-                }
-            }
-
-            if let Some(effect) = &downgraded {
-                self.refresh_effect(effect, false);
-                self.sync_effect_particles();
-                effects_changed = true;
-            }
-            if let Some(effect) = &resent {
-                self.send_effect_to_self_and_passengers(effect);
-                effects_changed = true;
-            }
-            if expired {
-                self.remove_effect(effect_type);
-            }
-        }
-
-        if effects_changed {
-            self.trigger_effects_changed(None);
-        }
-    }
-
     /// Vanilla `LivingEntity.checkTotemDeathProtection`: checks both hands in `MAIN_HAND`,
     /// `OFF_HAND` order for `minecraft:death_protection`, consumes 1 item, sets health to `1.0`,
     /// executes `DeathProtection.death_effects`, and broadcasts entity status `35`.
@@ -3722,7 +2735,12 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects);
+            self.apply_consume_effects_slice(
+                caller,
+                &death_protection.death_effects,
+                EffectCause::Item(EffectItemCause::Totem),
+                EffectCause::Item(EffectItemCause::Totem),
+            );
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -4190,8 +3208,6 @@ impl LivingEntity {
         self.entity
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
-        self.reset_effects_and_attributes();
-
         // Fresh damage cooldown, as on a new vanilla player
         self.hurt_cooldown.store(0, Relaxed);
         self.last_damage_taken.store(0f32);
@@ -4272,38 +3288,7 @@ impl LivingEntity {
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
         nbt.put("AbsorptionAmount", NbtTag::Float(self.absorption.load()));
         nbt.put_list("attributes", pack_attributes(self));
-        {
-            let effects_vec: Vec<(Effect, Vec<Effect>)> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|effect| {
-                        let hidden = hidden_effects
-                            .get(&effect.effect_type)
-                            .cloned()
-                            .unwrap_or_default();
-                        (effect.clone(), hidden)
-                    })
-                    .collect()
-            };
-            if !effects_vec.is_empty() {
-                let mut effects_list = Vec::with_capacity(effects_vec.len());
-                for (effect, hidden) in effects_vec {
-                    let mut effect_nbt = pumpkin_nbt::compound::NbtCompound::new();
-                    effect.write_nbt(&mut effect_nbt);
-                    crate::entity::effect::write_hidden_effects(&mut effect_nbt, &hidden);
-                    effects_list.push(NbtTag::Compound(effect_nbt));
-                }
-                nbt.put("active_effects", NbtTag::List(effects_list));
-            }
-        }
+        self.write_effects_nbt(nbt);
         nbt.put_bool("FallFlying", self.entity.is_fall_flying());
         nbt.put_int(
             "current_impulse_context_reset_grace_time",
@@ -4349,48 +3334,6 @@ impl LivingEntity {
         if !equipment.child_tags.is_empty() {
             nbt.put("equipment", NbtTag::Compound(equipment));
         }
-    }
-
-    fn read_effects_nbt(&self, nbt: &NbtCompound) {
-        let mut read_effects = Vec::new();
-        for effect in nbt.get_list("active_effects").unwrap_or_default() {
-            if let NbtTag::Compound(effect_nbt) = effect {
-                if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
-                    let hidden =
-                        crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
-                    read_effects.push((effect, hidden));
-                } else {
-                    warn!("Unable to read effect from nbt");
-                }
-            }
-        }
-        let mut active_effects = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut hidden_effects = self
-            .hidden_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.pairing_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        active_effects.clear();
-        hidden_effects.clear();
-        for (effect, hidden) in read_effects {
-            if !hidden.is_empty() {
-                hidden_effects.insert(effect.effect_type, hidden);
-            }
-            active_effects.insert(effect.effect_type, effect);
-        }
-        drop(hidden_effects);
-        self.entity
-            .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
-        self.entity
-            .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
-        drop(active_effects);
-        self.sync_effect_particles();
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -4475,40 +3418,6 @@ impl LivingEntity {
         }
     }
 
-    /// Calculates damage after armor reduction, mirroring vanilla `LivingEntity.getDamageAfterArmorAbsorb`.
-    pub fn get_damage_after_armor_absorb(
-        &self,
-        caller: &dyn EntityBase,
-        damage: f32,
-        damage_type: &DamageType,
-        attacker: Option<&dyn EntityBase>,
-    ) -> f32 {
-        if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_ARMOR) {
-            return damage;
-        }
-
-        self.do_hurt_equipment(
-            *damage_type,
-            damage,
-            caller.hurt_gear_slots(GearDamage::Armor),
-        );
-        let armor = self.get_attribute_value(&Attributes::ARMOR).floor() as f32;
-        let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
-
-        let breach_level = attacker
-            .and_then(|att| {
-                let player = att.get_player()?;
-                let hand_stack = player
-                    .inventory()
-                    .get_stack_in_hand(pumpkin_util::Hand::Right);
-                let level = hand_stack.get_enchantment_level(&Enchantment::BREACH);
-                (level > 0).then_some(level as u32)
-            })
-            .unwrap_or(0);
-
-        CombatRules::get_damage_after_absorb(damage, armor, toughness, breach_level)
-    }
-
     /// Calculates damage after magic/resistance/enchantment reduction, mirroring vanilla `LivingEntity.getDamageAfterMagicAbsorb`.
     pub fn get_damage_after_magic_absorb(
         &self,
@@ -4525,11 +3434,10 @@ impl LivingEntity {
         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_RESISTANCE)
             && let Some(effect) = self.get_effect(&StatusEffect::RESISTANCE)
         {
-            let absorb_value = (i32::from(effect.amplifier) + 1) * 5;
-            let absorb = 25 - absorb_value;
-            let v = damage * absorb as f32;
+            let absorb = RESISTANCE_STEPS
+                - strength::per_level(RESISTANCE_STEPS_PER_LEVEL, effect.amplifier);
             let old_damage = damage;
-            damage = (v / 25.0).max(0.0);
+            damage = (damage * absorb as f32 / RESISTANCE_STEPS as f32).max(0.0);
             let damage_resisted = old_damage - damage;
             if damage_resisted > 0.0 {
                 if let Some(victim_player) = caller.get_player() {
@@ -4872,6 +3780,15 @@ impl LivingEntity {
             }
         }
 
+        // Taken before death, which clears the effects; vanilla runs `onMobHurt` after `die`.
+        let hurt_effects: Vec<(&'static StatusEffect, u8)> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(effect_type, effect)| (*effect_type, effect.amplifier))
+            .collect();
+
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
             if let Some(player) = caller.get_player() {
                 player.set_health(0.0);
@@ -4890,6 +3807,12 @@ impl LivingEntity {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
+        }
+
+        for (effect_type, amplifier) in hurt_effects {
+            if let Some(mob_effect) = get_mob_effect(effect_type) {
+                mob_effect.on_mob_hurt(self, amplifier, &damage_type, amount);
+            }
         }
 
         if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
@@ -5381,6 +4304,7 @@ impl EntityBase for LivingEntity {
                     EntityStatus::Poof,
                     ActorEventID::GroundDust,
                 );
+                self.trigger_on_death_mob_effects();
                 self.entity.remove();
             }
         }
@@ -5407,28 +4331,7 @@ const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
 
-pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
-pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
-
 impl LivingEntity {
-    pub fn set_sprinting(&self, is_sprinting: bool) {
-        self.entity.set_sprinting(is_sprinting);
-        self.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-            speed.remove_modifier(SPEED_MODIFIER_SPRINTING_ID);
-            if is_sprinting {
-                speed.add_or_replace_modifier(Modifier {
-                    id: SPEED_MODIFIER_SPRINTING_ID.to_string(),
-                    amount: SPEED_MODIFIER_SPRINTING_AMOUNT,
-                    operation: ModifierOperation::MultiplyTotal,
-                });
-            }
-        });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            self,
-            vec![Attributes::MOVEMENT_SPEED],
-        );
-    }
-
     #[must_use]
     pub fn get_block_speed_factor(&self) -> f32 {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
@@ -5442,19 +4345,23 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.apply_consumable_effects(caller, item);
 
         if item
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
             .is_some()
         {
             let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            // A player drinker is both source and owner, so harming deals indirect magic.
+            let drinker = caller.get_player().map(|_| EffectSource {
+                direct: caller,
+                owner: Some(caller),
+            });
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
-                1.0,
-                crate::item::potion::PotionApplicationSource::Normal,
-                None,
+                crate::item::potion::PotionContents::duration_scale(item),
+                crate::item::potion::PotionApplicationSource::Drink,
+                drinker,
                 None,
             );
         }
@@ -5462,15 +4369,15 @@ impl LivingEntity {
         if let Some(ominous) = item
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
-            self.add_effect(Effect {
-                effect_type: &StatusEffect::BAD_OMEN,
-                duration: 120_000,
-                amplifier: ominous.amplifier.clamp(0, 4) as u8,
-                ambient: false,
-                show_particles: false,
-                show_icon: true,
-                blend: false,
-            });
+            self.add_effect(
+                Effect::new(
+                    &StatusEffect::BAD_OMEN,
+                    120_000,
+                    ominous.amplifier.clamp(0, 4) as u8,
+                )
+                .without_particles(),
+                EffectCause::Item(EffectItemCause::Food),
+            );
         }
 
         if let Some(stew) = item
@@ -5478,18 +4385,16 @@ impl LivingEntity {
         {
             for entry in stew.effects.iter() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
-                    self.add_effect(Effect {
-                        effect_type,
-                        duration: entry.duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    });
+                    self.add_effect(
+                        Effect::new(effect_type, entry.duration, 0),
+                        EffectCause::Item(EffectItemCause::Food),
+                    );
                 }
             }
         }
+
+        // Vanilla `Consumable.onConsume`: the listeners above, then the consume effects.
+        self.apply_consumable_effects(caller, item);
     }
 
     pub(crate) fn apply_use_remainder(
@@ -5582,11 +4487,30 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects);
+        // Only milk clears as `Milk`; another item with a clear effect stays `Food`.
+        let clear_cause = if item.item == &pumpkin_data::item::Item::MILK_BUCKET {
+            EffectCause::Item(EffectItemCause::Milk)
+        } else {
+            EffectCause::Item(EffectItemCause::Food)
+        };
+        self.apply_consume_effects_slice(
+            caller,
+            &consumable.effects,
+            EffectCause::Item(EffectItemCause::Food),
+            clear_cause,
+        );
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    fn apply_consume_effects_slice(&self, caller: &dyn EntityBase, effects: &[ConsumeEffect]) {
+    /// `cause` is `Food` for consumables and `Totem` for death protection; `clear_cause` is
+    /// the one for clearing every effect (`Milk` for milk).
+    fn apply_consume_effects_slice(
+        &self,
+        caller: &dyn EntityBase,
+        effects: &[ConsumeEffect],
+        cause: EffectCause,
+        clear_cause: EffectCause,
+    ) {
         for consume_effect in effects {
             match consume_effect {
                 ConsumeEffect::ApplyEffects((effects, probability)) => {
@@ -5604,24 +4528,27 @@ impl LivingEntity {
                             continue;
                         };
 
-                        self.add_effect(Effect {
-                            effect_type,
-                            duration: effect.duration,
-                            amplifier,
-                            ambient: effect.ambient,
-                            show_particles: effect.show_particles,
-                            show_icon: effect.show_icon,
-                            blend: false,
-                        });
+                        self.add_effect(
+                            Effect {
+                                effect_type,
+                                duration: effect.duration,
+                                amplifier,
+                                ambient: effect.ambient,
+                                show_particles: effect.show_particles,
+                                show_icon: effect.show_icon,
+                                blend: false,
+                            },
+                            cause,
+                        );
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes();
+                    self.remove_all_effects(clear_cause);
                 }
                 ConsumeEffect::RemoveEffects(idset) => {
                     if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
                         for effect_type in ids.iter() {
-                            self.remove_effect(effect_type);
+                            self.remove_effect(effect_type, cause);
                         }
                     }
                 }
@@ -5878,114 +4805,6 @@ fn random_teleport_coordinate(center: f64, diameter: f32, random: f64) -> f64 {
     center + (random - 0.5) * f64::from(diameter)
 }
 
-pub(crate) fn attributes_by_id(id: u8) -> Option<&'static Attributes> {
-    Attributes::ALL.iter().find(|attr| attr.id == id)
-}
-
-fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
-    if !touched.iter().any(|existing| existing.id == attr.id) {
-        touched.push(attr.clone());
-    }
-}
-
-pub(crate) const fn attribute_modifier_slot_matches(
-    modifier_slot: &AttributeModifierSlot,
-    equipment_slot: &EquipmentSlot,
-) -> bool {
-    match modifier_slot {
-        AttributeModifierSlot::Any => true,
-        AttributeModifierSlot::MainHand => matches!(equipment_slot, EquipmentSlot::MainHand(_)),
-        AttributeModifierSlot::OffHand => matches!(equipment_slot, EquipmentSlot::OffHand(_)),
-        AttributeModifierSlot::Hand => {
-            matches!(
-                equipment_slot,
-                EquipmentSlot::MainHand(_) | EquipmentSlot::OffHand(_)
-            )
-        }
-        AttributeModifierSlot::Feet => matches!(equipment_slot, EquipmentSlot::Feet(_)),
-        AttributeModifierSlot::Legs => matches!(equipment_slot, EquipmentSlot::Legs(_)),
-        AttributeModifierSlot::Chest => matches!(equipment_slot, EquipmentSlot::Chest(_)),
-        AttributeModifierSlot::Head => matches!(equipment_slot, EquipmentSlot::Head(_)),
-        AttributeModifierSlot::Armor => matches!(
-            equipment_slot,
-            EquipmentSlot::Feet(_)
-                | EquipmentSlot::Legs(_)
-                | EquipmentSlot::Chest(_)
-                | EquipmentSlot::Head(_)
-        ),
-        AttributeModifierSlot::Body => matches!(equipment_slot, EquipmentSlot::Body(_)),
-        AttributeModifierSlot::Saddle => matches!(equipment_slot, EquipmentSlot::Saddle(_)),
-    }
-}
-
-pub const INFINITE_DURATION: i32 = -1;
-const EFFECT_RESEND_INTERVAL: i32 = 600;
-
-struct MergedEffect {
-    active: Effect,
-    changed: bool,
-    added: bool,
-}
-
-const fn is_shorter_duration_than(effect: &Effect, other: &Effect) -> bool {
-    effect.duration != INFINITE_DURATION
-        && (effect.duration < other.duration || other.duration == INFINITE_DURATION)
-}
-
-/// `chain` holds the active effect followed by its hidden effects.
-fn update_effect(chain: &mut Vec<Effect>, index: usize, take_over: &Effect) -> bool {
-    let mut changed = false;
-    if take_over.amplifier > chain[index].amplifier {
-        if is_shorter_duration_than(take_over, &chain[index]) {
-            let hidden = chain[index].clone();
-            chain.insert(index + 1, hidden);
-        }
-        chain[index].amplifier = take_over.amplifier;
-        chain[index].duration = take_over.duration;
-        changed = true;
-    } else if is_shorter_duration_than(&chain[index], take_over) {
-        if take_over.amplifier == chain[index].amplifier {
-            chain[index].duration = take_over.duration;
-            changed = true;
-        } else if index + 1 == chain.len() {
-            chain.push(take_over.clone());
-        } else {
-            update_effect(chain, index + 1, take_over);
-        }
-    }
-
-    let effect = &mut chain[index];
-    if (!take_over.ambient && effect.ambient) || changed {
-        effect.ambient = take_over.ambient;
-        changed = true;
-    }
-    if take_over.show_particles != effect.show_particles {
-        effect.show_particles = take_over.show_particles;
-        changed = true;
-    }
-    if take_over.show_icon != effect.show_icon {
-        effect.show_icon = take_over.show_icon;
-        changed = true;
-    }
-    changed
-}
-
-/// Vanilla `MobEffectInstance.endsWithin`.
-#[must_use]
-pub(crate) const fn ends_within(duration: i32, ticks: i32) -> bool {
-    duration != INFINITE_DURATION && duration <= ticks
-}
-
-const fn has_remaining_duration(effect: &Effect) -> bool {
-    effect.duration == INFINITE_DURATION || effect.duration > 0
-}
-
-const fn tick_down_duration(effect: &mut Effect) {
-    if effect.duration > 0 {
-        effect.duration -= 1;
-    }
-}
-
 /// Mirrors vanilla's strict `random < probability` consume-effect gate.
 const fn consume_effect_probability_applies(probability: f32, random: f32) -> bool {
     random < probability
@@ -6071,6 +4890,7 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::api::events::entity::AttributeCause;
     #[tokio::test]
     async fn mounted_shulker_scale_relocates_until_rider_position_is_restored()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -6088,10 +4908,7 @@ mod tests {
         let living = shulker.get_living_entity().ok_or("missing living entity")?;
         living.entity.set_pos(seat);
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < seat.y);
         crate::entity::position_rider(vehicle.as_ref(), shulker.as_ref());
@@ -6101,10 +4918,7 @@ mod tests {
         assert_eq!(living.entity.entity_dimension.load().width, 2.0);
         assert_eq!(living.entity.bounding_box.load().max.y, restored.y + 2.0);
 
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 10.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 10.0, AttributeCause::Unknown);
         living.update_scale();
         assert_eq!(living.entity.entity_dimension.load().width, 3.0);
         assert_eq!(
@@ -6120,10 +4934,7 @@ mod tests {
         world.spawn_entity(cow.clone());
         let living = cow.get_living_entity().ok_or("missing living entity")?;
         living.entity.first_tick.store(false, Relaxed);
-        living.update_attribute(&Attributes::SCALE, |attribute| {
-            attribute.base_value = 2.0;
-            attribute.mark_dirty();
-        });
+        living.set_attribute_base(&Attributes::SCALE, 2.0, AttributeCause::Unknown);
         living.update_scale();
         assert!(living.entity.pos.load().y < 64.0);
         world.level.shutdown().await;
@@ -6235,33 +5046,6 @@ mod tests {
             LivingEntity::hurt_sound_for_entity(&EntityType::ITEM),
             Sound::EntityGenericHurt
         );
-    }
-
-    #[test]
-    fn regeneration_particle_metadata_uses_vanilla_argb_color() {
-        let effect = Effect {
-            effect_type: &StatusEffect::REGENERATION,
-            duration: 200,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
-        let metadata = pumpkin_protocol::java::client::play::Metadata::new(
-            tracked_data::living_entity::EFFECT_PARTICLES,
-            EffectParticles(vec![EffectParticle::from_effect(&effect)]),
-        );
-        let mut bytes = Vec::new();
-
-        metadata
-            .write(
-                &mut bytes,
-                &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
-            )
-            .unwrap();
-
-        assert_eq!(bytes, [10, 17, 1, 28, 0xff, 0xcd, 0x5c, 0xab]);
     }
 }
 
@@ -6475,10 +5259,22 @@ mod ai_step_tests {
                 .create_path(living, Vector3::new(8.0, 64.0, 0.0), 0)
                 .is_some_and(|path| path.can_reach())
         };
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         let initial = reaches_target();
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 16.0);
-        living.set_attribute_base(&Attributes::FOLLOW_RANGE, 0.0);
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            16.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
+        living.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.refresh_dirty_attributes(&mob);
         let updated = reaches_target();
         world.level.shutdown().await;
@@ -6769,7 +5565,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.on_ground.store(true, Ordering::Relaxed);
         living.entity.set_has_no_gravity(true);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
@@ -6802,7 +5602,11 @@ mod ai_step_tests {
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
         living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1.0);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            1.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.0, 0.25, 0.0));
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         world.set_block_state(
@@ -6834,7 +5638,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
+        living.set_attribute_base(
+            &Attributes::FLYING_SPEED,
+            0.8,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));
         let mut control = FlyingMoveControl::new(20, true);
         control.set_wanted_position(0.0, 65.0, 8.0, 0.5);
@@ -6861,7 +5669,11 @@ mod ai_step_tests {
             &EntityType::DOLPHIN,
         ));
         let living = &dolphin.mob_entity.living_entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.4);
+        living.set_attribute_base(
+            &Attributes::MOVEMENT_SPEED,
+            0.4,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.touching_water.store(true, Ordering::Relaxed);
         {
             let mut navigator = dolphin
@@ -6922,7 +5734,11 @@ mod ai_step_tests {
         let world = world(&folder);
         let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
         let living = &mob.mob.living_entity;
-        living.set_attribute_base(&Attributes::AIR_DRAG_MODIFIER, 0.0);
+        living.set_attribute_base(
+            &Attributes::AIR_DRAG_MODIFIER,
+            0.0,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.set_has_no_gravity(true);
         living.entity.velocity.store(Vector3::new(1.0, 1.0, 1.0));
         living.travel_in_air(&mob);
@@ -7130,7 +5946,11 @@ mod player_wall_tests {
         assert_eq!(living.entity.pos.load(), position);
 
         // Bounciness 0.5 sends half of it back, sneaking suppresses that
-        living.set_attribute_base(&Attributes::BOUNCINESS, 0.5);
+        living.set_attribute_base(
+            &Attributes::BOUNCINESS,
+            0.5,
+            crate::plugin::api::events::entity::AttributeCause::Unknown,
+        );
         living.entity.velocity.store(Vector3::new(0.5, 0.0, 0.0));
         living.make_move(&living);
         assert_eq!(living.entity.velocity.load().x, -0.25);
@@ -7215,147 +6035,6 @@ mod player_wall_tests {
     }
 
     #[tokio::test]
-    async fn weaker_longer_effect_takes_over_when_the_stronger_one_runs_out() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-        use pumpkin_nbt::compound::NbtCompound;
-
-        let regeneration = |duration, amplifier| Effect {
-            effect_type: &StatusEffect::REGENERATION,
-            duration,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
-
-        assert!(living.add_effect(regeneration(200, 1)));
-        // The weaker effect only queues behind the active one, so nothing visibly changes.
-        assert!(!living.add_effect(regeneration(300, 0)));
-        let active = living.get_effect(&StatusEffect::REGENERATION);
-        assert_eq!(
-            active.map(|effect| (effect.amplifier, effect.duration)),
-            Some((1, 200))
-        );
-
-        let mut nbt = NbtCompound::new();
-        living.write_living_nbt(&mut nbt);
-        let restored = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
-        restored.read_living_nbt_non_mut(&nbt);
-
-        let mut states = Vec::new();
-        for entity in [&living, &restored] {
-            for _ in 0..200 {
-                entity.tick_effects();
-            }
-            states.push(
-                entity
-                    .get_effect(&StatusEffect::REGENERATION)
-                    .map(|effect| (effect.amplifier, effect.duration)),
-            );
-        }
-        for _ in 0..100 {
-            living.tick_effects();
-        }
-        let expired = !living.has_effect(&StatusEffect::REGENERATION);
-        world.level.shutdown().await;
-
-        assert_eq!(states, [Some((0, 100)), Some((0, 100))]);
-        assert!(expired);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn absorption_fills_up_to_its_own_new_max() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-
-        let absorption = |amplifier| Effect {
-            effect_type: &StatusEffect::ABSORPTION,
-            duration: 2400,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
-
-        living.add_effect(absorption(0));
-        let first = living.get_absorption();
-        living.add_effect(absorption(3));
-        let upgraded = living.get_absorption();
-        living.absorption.store(2.0);
-        living.add_effect(absorption(0));
-        let topped_up = living.get_absorption();
-        world.level.shutdown().await;
-
-        assert_eq!((first, upgraded, topped_up), (4.0, 16.0, 4.0));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn instant_and_absorption_effects_end_on_their_own_tick() -> TestResult {
-        use pumpkin_data::{effect::StatusEffect, potion::Effect};
-
-        let effect = |effect_type, duration| Effect {
-            effect_type,
-            duration,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PIG,
-        ));
-        living.health.store(5.0);
-
-        living.add_effect(effect(&StatusEffect::INSTANT_HEALTH, 1));
-        let before_tick = (
-            living.health.load(),
-            living.has_effect(&StatusEffect::INSTANT_HEALTH),
-        );
-        living.tick_effects();
-        let after_tick = (
-            living.health.load(),
-            living.has_effect(&StatusEffect::INSTANT_HEALTH),
-        );
-
-        living.add_effect(effect(&StatusEffect::ABSORPTION, 2400));
-        living.set_absorption(0.0);
-        living.tick_effects();
-        let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);
-        world.level.shutdown().await;
-
-        assert_eq!(before_tick, (5.0, true));
-        assert_eq!(after_tick, (9.0, false));
-        assert!(!absorption_left);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn resistance_caps_at_level_five_instead_of_overflowing() -> TestResult {
         use crate::entity::mob::bat::BatEntity;
         use pumpkin_data::{damage::DamageType, effect::StatusEffect, potion::Effect};
@@ -7372,15 +6051,10 @@ mod player_wall_tests {
         // Each level is stronger than the last, so every `add_effect` replaces the previous one.
         let mut after_resistance = Vec::new();
         for amplifier in [0, 1, 3, 4, 5, 50, 255] {
-            living.add_effect(Effect {
-                effect_type: &StatusEffect::RESISTANCE,
-                duration: 600,
-                amplifier,
-                ambient: false,
-                show_particles: false,
-                show_icon: false,
-                blend: false,
-            });
+            living.add_effect(
+                Effect::new(&StatusEffect::RESISTANCE, 600, amplifier).hidden(),
+                crate::plugin::api::events::entity::EffectCause::Unknown,
+            );
             after_resistance.push(living.get_damage_after_magic_absorb(
                 10.0,
                 &DamageType::MOB_ATTACK,

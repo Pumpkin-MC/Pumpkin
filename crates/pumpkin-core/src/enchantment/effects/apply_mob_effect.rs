@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::sync::Arc;
 
 use pumpkin_data::effect::StatusEffect;
@@ -76,25 +77,17 @@ impl ApplyMobEffect {
         };
         let amplifier = (amp_f.round() as i32).max(0) as u8;
 
-        let effect = Effect {
-            effect_type: selected,
-            duration: ticks,
-            amplifier,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let effect = Effect::new(selected, ticks, amplifier);
 
         let target_player = world.get_player_by_id(entity.entity_id);
         if let Some(target_player) = target_player {
-            target_player.add_effect(effect);
+            target_player.add_effect(effect, EffectCause::Enchantment);
         } else if let Some(living) = world
             .get_entity_by_id(entity.entity_id)
             .as_deref()
             .and_then(crate::entity::EntityBase::get_living_entity)
         {
-            living.add_effect(effect);
+            living.add_effect(effect, EffectCause::Enchantment);
         }
     }
 }

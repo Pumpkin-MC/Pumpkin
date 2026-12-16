@@ -15,7 +15,6 @@ use pumpkin_data::data_component_impl::{
     AttackRangeImpl, AttributeModifiersImpl, EnchantmentsImpl, EquipmentSlot, KineticWeaponImpl,
     Operation, PiercingWeaponImpl, WeaponImpl,
 };
-use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -82,10 +81,7 @@ impl ItemBehaviour for SpearItem {
             return;
         };
 
-        let tps = f64::from(server.basic_config.tps);
-        let attack_delay = tps / Self::attack_speed(player, stack);
-        let elapsed = f64::from(player.last_attacked_ticks.load(Ordering::Acquire));
-        if elapsed + 5.0 < attack_delay {
+        if player.get_attack_cooldown_progress(5.0, Self::attack_speed(player, stack)) < 1.0 {
             return;
         }
 
@@ -188,10 +184,8 @@ impl SpearItem {
         let mut base_damage = base_damage;
         let mut magic_boost = Self::enchantment_damage(stack, target_entity) as f32;
         if !Self::is_using_hand(player, hand) {
-            let tps = f64::from(server.basic_config.tps);
             let charge =
-                player.get_attack_cooldown_progress(tps, 0.5, Self::attack_speed(player, stack))
-                    as f32;
+                player.get_attack_cooldown_progress(0.5, Self::attack_speed(player, stack)) as f32;
             magic_boost *= charge;
             base_damage *= charge.mul_add(charge * 0.8, 0.2);
         }
@@ -444,19 +438,14 @@ impl SpearItem {
     }
 
     fn attack_damage(player: &Player, stack: &ItemStack) -> f64 {
-        let mut damage = Self::attribute_with_item_modifier(
+        // Strength and weakness are already modifiers of `ATTACK_DAMAGE`.
+        Self::attribute_with_item_modifier(
             player,
             stack,
             &Attributes::ATTACK_DAMAGE,
             "minecraft:base_attack_damage",
-        );
-        if let Some(strength) = player.living_entity.get_effect(&StatusEffect::STRENGTH) {
-            damage += 3.0 * (f64::from(strength.amplifier) + 1.0);
-        }
-        if let Some(weakness) = player.living_entity.get_effect(&StatusEffect::WEAKNESS) {
-            damage -= 4.0 * (f64::from(weakness.amplifier) + 1.0);
-        }
-        damage.max(0.0)
+        )
+        .max(0.0)
     }
 
     fn attack_speed(player: &Player, stack: &ItemStack) -> f64 {
@@ -486,7 +475,7 @@ impl SpearItem {
                 instance
                     .modifiers
                     .iter()
-                    .any(|modifier| modifier.id == modifier_id)
+                    .any(|modifier| &*modifier.id == modifier_id)
             });
         if already_applied {
             return value;

@@ -1,3 +1,4 @@
+use pumpkin_core::plugin::events::entity::EntityAttributeChangeEvent;
 use std::sync::Arc;
 
 use pumpkin_data::{Block, entity::EntityType};
@@ -1104,6 +1105,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         pumpkin_core::plugin::events::entity::EntityPotionEffectEvent,
         get_entity_potion_effect,
         set_entity_potion_effect
+    );
+    impl_event_getter_setter!(
+        EntityAttributeChangeEvent,
+        get_entity_attribute_change,
+        set_entity_attribute_change
     );
     impl_event_getter_setter!(
         pumpkin_core::plugin::events::entity::EntitySpellCastEvent,

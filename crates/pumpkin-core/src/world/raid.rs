@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::EffectCause;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -823,19 +824,17 @@ impl Raid {
                     self.post_raid_ticks += 1;
                 } else {
                     self.status = RaidStatus::Victory;
-                    let effect = Effect {
-                        effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
-                        duration: 48000,
-                        amplifier: (self.raid_omen_level - 1).max(0) as u8,
-                        ambient: false,
-                        show_particles: false,
-                        show_icon: true,
-                        blend: true,
-                    };
+                    let effect = Effect::new(
+                        &StatusEffect::HERO_OF_THE_VILLAGE,
+                        48000,
+                        (self.raid_omen_level - 1).max(0) as u8,
+                    )
+                    .without_particles()
+                    .blend();
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone());
+                            player.add_effect(effect.clone(), EffectCause::Raid);
                             player.increment_stat(
                                 pumpkin_data::statistic::StatisticCategory::Custom,
                                 pumpkin_data::statistic::CustomStatistic::RaidWin as i32,

@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Weak,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
@@ -56,6 +56,8 @@ pub struct CreeperEntity {
     pub charged: AtomicBool,
     dropped_skulls: AtomicBool,
 }
+
+const CLOUD_POTION_DURATION_SCALE: f32 = 0.25;
 
 impl CreeperEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
@@ -157,7 +159,7 @@ impl CreeperEntity {
             living.entity.pos.load(),
             &EntityType::AREA_EFFECT_CLOUD,
         );
-        world.spawn_entity(AreaEffectCloudEntity::create(
+        let mut cloud = AreaEffectCloudEntity::build(
             cloud,
             ItemStack::EMPTY.clone(),
             effects,
@@ -167,7 +169,9 @@ impl CreeperEntity {
             10,
             -0.5,
             0,
-        ));
+        );
+        cloud.potion_duration_scale = Mutex::new(CLOUD_POTION_DURATION_SCALE);
+        world.spawn_entity(Arc::new(cloud));
     }
 
     pub fn explode(&self) {
@@ -191,9 +195,7 @@ impl CreeperEntity {
             crate::world::ExplosionInteraction::Mob,
         );
         self.spawn_lingering_cloud();
-        self.mob_entity
-            .living_entity
-            .trigger_on_death_mob_effects(DamageType::PLAYER_EXPLOSION);
+        self.mob_entity.living_entity.trigger_on_death_mob_effects();
         entity.remove();
     }
 }
@@ -477,6 +479,7 @@ mod tests {
     use crate::entity::ai::{goal::Goal, test_support};
     use crate::entity::item::ItemEntity;
     use crate::entity::r#type::from_type;
+    use crate::plugin::api::events::entity::EffectCause;
     use pumpkin_data::{dimension::Dimension, effect::StatusEffect, potion::Effect};
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -565,15 +568,18 @@ mod tests {
         assert!(EntityBase::interact(&*creeper, &player, &mut charge));
         assert_eq!(charge.item_count, 1);
 
-        creeper.mob_entity.living_entity.add_effect(Effect {
-            effect_type: &StatusEffect::SPEED,
-            duration: 400,
-            amplifier: 1,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        creeper.mob_entity.living_entity.add_effect(
+            Effect {
+                effect_type: &StatusEffect::SPEED,
+                duration: 400,
+                amplifier: 1,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Unknown,
+        );
         // Exercise the fuse and discard path without destroying blocks around the fixture.
         let mut saved = NbtCompound::new();
         saved.put_bool("ignited", true);

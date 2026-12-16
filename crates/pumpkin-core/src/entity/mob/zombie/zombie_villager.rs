@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -205,17 +206,15 @@ impl ZombieVillagerEntity {
         self.conversion_starter.store(starter);
         self.conversion_time.store(ticks, Ordering::Relaxed);
         self.set_converting(true);
-        living.remove_effect(&StatusEffect::WEAKNESS);
-        living.add_effect(Effect {
-            effect_type: &StatusEffect::STRENGTH,
-            duration: ticks,
+        living.remove_effect(
+            &StatusEffect::WEAKNESS,
+            EffectCause::Mob(EffectMobCause::Conversion),
+        );
+        living.add_effect(
             // min(difficulty - 1, 0) is 0 everywhere but Peaceful.
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+            Effect::new(&StatusEffect::STRENGTH, ticks, 0),
+            EffectCause::Mob(EffectMobCause::Conversion),
+        );
         entity.world.load().send_entity_status(
             entity,
             EntityStatus::ZombieConverting,
@@ -330,15 +329,10 @@ impl ZombieVillagerEntity {
                     );
                 }
 
-                villager.mob_entity.living_entity.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: Self::NAUSEA_DURATION,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                villager.mob_entity.living_entity.add_effect(
+                    Effect::new(&StatusEffect::NAUSEA, Self::NAUSEA_DURATION, 0),
+                    EffectCause::Mob(EffectMobCause::Conversion),
+                );
                 if !entity.is_silent() {
                     world.sync_world_event(
                         WorldEvent::SoundZombieConverted,

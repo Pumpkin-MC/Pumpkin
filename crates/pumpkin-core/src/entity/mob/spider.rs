@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -194,15 +195,10 @@ fn finalize_spider_spawn(
     });
 
     if let SpawnGroupData::SpiderEffects(Some(effect_type)) = &group_data {
-        mob.living_entity.add_effect(Effect {
-            effect_type,
-            duration: -1,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        mob.living_entity.add_effect(
+            Effect::new(effect_type, -1, 0),
+            EffectCause::Mob(EffectMobCause::SpiderSpawn),
+        );
     }
     group_data
 }

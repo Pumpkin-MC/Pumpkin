@@ -381,6 +381,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:light_weighted_pressure_plate_counts_entities" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/light_weighted_pressure_plate_counts_entities.json"
         )),
+        "pumpkin:lingering_cloud_applies_effect_after_waiting" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/lingering_cloud_applies_effect_after_waiting.json"
+        )),
         "pumpkin:list_counts_visible_simulated_players" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/list_counts_visible_simulated_players.json"
         )),
@@ -1035,6 +1038,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:lever_toggles_power",
         "pumpkin:lever_wall_and_ceiling_orientations",
         "pumpkin:light_weighted_pressure_plate_counts_entities",
+        "pumpkin:lingering_cloud_applies_effect_after_waiting",
         "pumpkin:list_counts_visible_simulated_players",
         "pumpkin:loot_entity_context_and_nested_tables",
         "pumpkin:magma_cube_leaps_in_lava",

@@ -103,8 +103,8 @@ macro_rules! define_mob_wrapper {
             }
 
             /// Updates the underlying data record for this mob.
-            pub fn set_data(&self, data: $data_ty) -> bool {
-                self.mob.set_mob_data(MobData::$variant(data))
+            pub async fn set_data(&self, data: $data_ty) -> bool {
+                self.mob.set_mob_data(MobData::$variant(data)).await
             }
         }
 
@@ -171,10 +171,10 @@ impl Sheep<'_> {
     }
 
     /// Sets the fleece dye color of this sheep.
-    pub fn set_color(&self, color: DyeColor) {
+    pub async fn set_color(&self, color: DyeColor) {
         if let Some(mut data) = self.get_data() {
             data.color = color;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -185,10 +185,10 @@ impl Sheep<'_> {
     }
 
     /// Sets whether this sheep is sheared.
-    pub fn set_sheared(&self, sheared: bool) {
+    pub async fn set_sheared(&self, sheared: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_sheared = sheared;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -208,10 +208,10 @@ impl Wolf<'_> {
     }
 
     /// Sets whether this wolf is tamed.
-    pub fn set_tamed(&self, tamed: bool) {
+    pub async fn set_tamed(&self, tamed: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_tamed = tamed;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -222,10 +222,10 @@ impl Wolf<'_> {
     }
 
     /// Sets the owner of this wolf by UUID.
-    pub fn set_owner(&self, owner: Option<Uuid>) {
+    pub async fn set_owner(&self, owner: Option<Uuid>) {
         if let Some(mut data) = self.get_data() {
             data.owner = owner;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -236,10 +236,10 @@ impl Wolf<'_> {
     }
 
     /// Orders this wolf to sit or stand.
-    pub fn set_sitting(&self, sitting: bool) {
+    pub async fn set_sitting(&self, sitting: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_sitting = sitting;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -250,10 +250,10 @@ impl Wolf<'_> {
     }
 
     /// Sets the collar dye color of this wolf.
-    pub fn set_collar_color(&self, color: DyeColor) {
+    pub async fn set_collar_color(&self, color: DyeColor) {
         if let Some(mut data) = self.get_data() {
             data.collar_color = color;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -273,10 +273,10 @@ impl Cat<'_> {
     }
 
     /// Sets whether this cat is tamed.
-    pub fn set_tamed(&self, tamed: bool) {
+    pub async fn set_tamed(&self, tamed: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_tamed = tamed;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -287,10 +287,10 @@ impl Cat<'_> {
     }
 
     /// Sets the owner UUID of this cat.
-    pub fn set_owner(&self, owner: Option<Uuid>) {
+    pub async fn set_owner(&self, owner: Option<Uuid>) {
         if let Some(mut data) = self.get_data() {
             data.owner = owner;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -301,10 +301,10 @@ impl Cat<'_> {
     }
 
     /// Orders this cat to sit or stand.
-    pub fn set_sitting(&self, sitting: bool) {
+    pub async fn set_sitting(&self, sitting: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_sitting = sitting;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -315,10 +315,10 @@ impl Cat<'_> {
     }
 
     /// Sets the collar dye color of this cat.
-    pub fn set_collar_color(&self, color: DyeColor) {
+    pub async fn set_collar_color(&self, color: DyeColor) {
         if let Some(mut data) = self.get_data() {
             data.collar_color = color;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -339,10 +339,10 @@ impl Villager<'_> {
     }
 
     /// Sets the profession of this villager.
-    pub fn set_profession(&self, profession: VillagerProfession) {
+    pub async fn set_profession(&self, profession: VillagerProfession) {
         if let Some(mut data) = self.get_data() {
             data.profession = profession;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -353,10 +353,10 @@ impl Villager<'_> {
     }
 
     /// Sets the trading level of this villager (1-5).
-    pub fn set_level(&self, level: u8) {
+    pub async fn set_level(&self, level: u8) {
         if let Some(mut data) = self.get_data() {
             data.level = level;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -367,10 +367,10 @@ impl Villager<'_> {
     }
 
     /// Sets the trading experience points of this villager.
-    pub fn set_experience(&self, experience: u32) {
+    pub async fn set_experience(&self, experience: u32) {
         if let Some(mut data) = self.get_data() {
             data.experience = experience;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -390,10 +390,10 @@ impl Creeper<'_> {
     }
 
     /// Sets whether this creeper is powered/charged.
-    pub fn set_powered(&self, powered: bool) {
+    pub async fn set_powered(&self, powered: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_powered = powered;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -404,10 +404,10 @@ impl Creeper<'_> {
     }
 
     /// Sets the fuse duration of this creeper in ticks.
-    pub fn set_fuse(&self, fuse: i32) {
+    pub async fn set_fuse(&self, fuse: i32) {
         if let Some(mut data) = self.get_data() {
             data.fuse = fuse;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -418,10 +418,10 @@ impl Creeper<'_> {
     }
 
     /// Sets whether this creeper is ignited.
-    pub fn set_ignited(&self, ignited: bool) {
+    pub async fn set_ignited(&self, ignited: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_ignited = ignited;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -432,10 +432,10 @@ impl Creeper<'_> {
     }
 
     /// Sets the explosion radius of this creeper.
-    pub fn set_explosion_radius(&self, radius: u8) {
+    pub async fn set_explosion_radius(&self, radius: u8) {
         if let Some(mut data) = self.get_data() {
             data.explosion_radius = radius;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -455,10 +455,10 @@ impl Slime<'_> {
     }
 
     /// Sets the size scale of this slime.
-    pub fn set_size(&self, size: i32) {
+    pub async fn set_size(&self, size: i32) {
         if let Some(mut data) = self.get_data() {
             data.size = size;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -478,10 +478,10 @@ impl Enderman<'_> {
     }
 
     /// Sets the carried block state ID for this enderman.
-    pub fn set_carried_block(&self, block_state: Option<u16>) {
+    pub async fn set_carried_block(&self, block_state: Option<u16>) {
         if let Some(mut data) = self.get_data() {
             data.carried_block_state = block_state;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -513,10 +513,10 @@ impl IronGolem<'_> {
     }
 
     /// Sets whether this iron golem is considered player-created.
-    pub fn set_player_created(&self, created: bool) {
+    pub async fn set_player_created(&self, created: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_player_created = created;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -536,10 +536,10 @@ impl Fox<'_> {
     }
 
     /// Sets whether this fox is sitting.
-    pub fn set_sitting(&self, sitting: bool) {
+    pub async fn set_sitting(&self, sitting: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_sitting = sitting;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -550,10 +550,10 @@ impl Fox<'_> {
     }
 
     /// Sets whether this fox is sleeping.
-    pub fn set_sleeping(&self, sleeping: bool) {
+    pub async fn set_sleeping(&self, sleeping: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_sleeping = sleeping;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -564,10 +564,10 @@ impl Fox<'_> {
     }
 
     /// Sets whether this fox is crouching.
-    pub fn set_crouching(&self, crouching: bool) {
+    pub async fn set_crouching(&self, crouching: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_crouching = crouching;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -588,10 +588,10 @@ impl Shulker<'_> {
     }
 
     /// Sets the attached block direction of this shulker.
-    pub fn set_attached_face(&self, face: BlockDirection) {
+    pub async fn set_attached_face(&self, face: BlockDirection) {
         if let Some(mut data) = self.get_data() {
             data.attached_face = face;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -602,10 +602,10 @@ impl Shulker<'_> {
     }
 
     /// Sets the raw peek amount of this shulker (0-100).
-    pub fn set_peek_amount(&self, amount: u8) {
+    pub async fn set_peek_amount(&self, amount: u8) {
         if let Some(mut data) = self.get_data() {
             data.peek_amount = amount;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -616,10 +616,10 @@ impl Shulker<'_> {
     }
 
     /// Sets or removes the custom dye color of this shulker.
-    pub fn set_color(&self, color: Option<DyeColor>) {
+    pub async fn set_color(&self, color: Option<DyeColor>) {
         if let Some(mut data) = self.get_data() {
             data.color = color;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -639,10 +639,10 @@ impl Zombie<'_> {
     }
 
     /// Sets whether this zombie is a baby.
-    pub fn set_baby(&self, baby: bool) {
+    pub async fn set_baby(&self, baby: bool) {
         if let Some(mut data) = self.get_data() {
             data.is_baby = baby;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -653,10 +653,10 @@ impl Zombie<'_> {
     }
 
     /// Sets whether this zombie can break doors.
-    pub fn set_can_break_doors(&self, can_break: bool) {
+    pub async fn set_can_break_doors(&self, can_break: bool) {
         if let Some(mut data) = self.get_data() {
             data.can_break_doors = can_break;
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }
@@ -693,10 +693,10 @@ impl Ageable<'_> {
     }
 
     /// Sets whether this animal is a baby.
-    pub fn set_baby(&self, baby: bool) {
+    pub async fn set_baby(&self, baby: bool) {
         if let Some(mut data) = self.get_data() {
             data.update_baby(baby);
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 
@@ -707,10 +707,10 @@ impl Ageable<'_> {
     }
 
     /// Sets the age of this animal in ticks.
-    pub fn set_age(&self, age: i32) {
+    pub async fn set_age(&self, age: i32) {
         if let Some(mut data) = self.get_data() {
             data.update_age(age);
-            self.set_data(data);
+            self.set_data(data).await;
         }
     }
 }

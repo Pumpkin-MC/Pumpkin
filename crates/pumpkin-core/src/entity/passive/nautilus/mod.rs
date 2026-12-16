@@ -1,5 +1,6 @@
 pub(super) mod ai;
 
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -134,15 +135,12 @@ pub(super) fn tick_abstract_nautilus(
             .living_entity
             .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
         if !has_effect || world.get_world_age() % EFFECT_REFRESH_RATE == 0 {
-            player.add_effect(Effect {
-                effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
-                duration: EFFECT_DURATION,
-                amplifier: 0,
-                ambient: true,
-                show_particles: true,
-                show_icon: true,
-                blend: true,
-            });
+            player.add_effect(
+                Effect::new(&StatusEffect::BREATH_OF_THE_NAUTILUS, EFFECT_DURATION, 0)
+                    .ambient()
+                    .blend(),
+                EffectCause::Mob(EffectMobCause::Nautilus),
+            );
         }
     }
 

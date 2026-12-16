@@ -1185,6 +1185,7 @@ impl DisjointSets {
 mod tests {
     use super::*;
     use crate::Server;
+    use crate::plugin::api::events::entity::AttributeCause;
     use crate::{
         entity::{Entity, ai::test_support, r#type::from_type},
         plugin::{EventPriority, EventRwHandler, api::events::Payload, player::PlayerChatEvent},
@@ -1828,10 +1829,11 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::ZOMBIE,
         ));
-        zombie
-            .get_mob_entity()
-            .living_entity
-            .set_attribute_base(&Attributes::FOLLOW_RANGE, 1000.0);
+        zombie.get_mob_entity().living_entity.set_attribute_base(
+            &Attributes::FOLLOW_RANGE,
+            1000.0,
+            AttributeCause::Unknown,
+        );
         let config = EntityIslandsConfig::default();
         let reports = (0..16)
             .map(|_| EntityReach::of(zombie.as_ref(), &config))

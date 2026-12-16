@@ -2,6 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::{MemoryStatus, types};
 use crate::entity::living::LivingEntity;
+use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::HorizontalFacing;
@@ -174,20 +175,12 @@ impl BellBlockEntity {
                 .map(|list| list.iter().filter_map(Weak::upgrade).collect())
                 .unwrap_or_default()
         };
-        let effect = Effect {
-            effect_type: &StatusEffect::GLOWING,
-            duration: Self::HIGHLIGHT_RAIDERS_TICKS,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: true,
-        };
+        let effect = Effect::new(&StatusEffect::GLOWING, Self::HIGHLIGHT_RAIDERS_TICKS, 0).blend();
         for entity in entities {
             if self.is_raider_within_range(entity.as_ref(), Self::SEARCH_RADIUS)
                 && let Some(living) = entity.get_living_entity()
             {
-                living.add_effect(effect.clone());
+                living.add_effect(effect.clone(), EffectCause::Block(EffectBlockCause::Bell));
             }
         }
     }

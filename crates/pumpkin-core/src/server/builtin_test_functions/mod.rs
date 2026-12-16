@@ -154,6 +154,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:shulker_bullet_damage_and_levitation", target_and_projectiles::test_shulker_bullet_damage_and_levitation);
         register_test_function("pumpkin:target_block_projectile_hit", target_and_projectiles::test_target_block_projectile_hit);
         register_test_function("pumpkin:arrow_falls_onto_block_below", target_and_projectiles::test_arrow_falls_onto_block_below);
+        register_test_function("pumpkin:lingering_cloud_applies_effect_after_waiting", target_and_projectiles::test_lingering_cloud_applies_effect_after_waiting);
         register_test_function("pumpkin:copper_bulb_toggles_and_comparator", redstone_lamps_and_bulbs::test_copper_bulb_toggles_and_comparator);
         register_test_function("pumpkin:redstone_lamp_delayed_off", redstone_lamps_and_bulbs::test_redstone_lamp_delayed_off);
         register_test_function("pumpkin:piston_and_sticky_piston", pistons::test_piston_and_sticky_piston);

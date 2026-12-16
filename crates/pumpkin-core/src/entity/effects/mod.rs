@@ -1,0 +1,175 @@
+//! Status effects and their behaviour, like `attributes` for attributes.
+
+mod absorption;
+mod bad_omen;
+pub mod freezing;
+mod heal_or_harm;
+mod hunger;
+mod infested;
+pub mod living;
+mod nbt;
+mod oozing;
+mod poison;
+mod raid_omen;
+mod regeneration;
+mod saturation;
+pub mod strength;
+mod sync;
+mod weaving;
+mod wind_charged;
+mod wither;
+
+pub(crate) use living::ends_within;
+pub use living::{EffectSource, INFINITE_DURATION};
+pub(crate) use nbt::{read_hidden_effects, write_hidden_effects};
+pub(crate) use sync::{bedrock_remove_effect_packet, effect_update_packets};
+
+use pumpkin_data::damage::DamageType;
+use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::potion::Effect;
+use pumpkin_util::GameMode;
+use pumpkin_util::math::vector3::Vector3;
+use std::sync::Arc;
+
+use crate::entity::EntityBase;
+use crate::entity::living::LivingEntity;
+use crate::entity::player::Player;
+use crate::plugin::api::events::entity::EffectCause;
+use crate::world::World;
+
+pub trait MobEffect: Send + Sync {
+    /// Returns true if `apply_effect_tick` should be called for the current tick and duration.
+    fn should_apply_effect_tick(&self, _duration: i32, _amplifier: u8) -> bool {
+        false
+    }
+
+    /// Applies periodic/tick-based effect logic on a living entity. Returning false ends the effect.
+    fn apply_effect_tick(&self, _living: &LivingEntity, _amplifier: u8) -> bool {
+        true
+    }
+
+    /// Applies an instant effect from a potion or cloud once, at `scale`; by default one tick.
+    fn apply_instantaneous_effect(
+        &self,
+        living: &LivingEntity,
+        amplifier: u8,
+        _scale: f64,
+        _source: Option<EffectSource<'_>>,
+    ) {
+        self.apply_effect_tick(living, amplifier);
+    }
+
+    /// Runs on every add the entity accepts, also when the active effect stays as it was.
+    fn on_effect_started(&self, _living: &LivingEntity, _amplifier: u8) {}
+
+    /// Called when an entity carrying this effect is hurt.
+    fn on_mob_hurt(
+        &self,
+        _living: &LivingEntity,
+        _amplifier: u8,
+        _damage_type: &DamageType,
+        _damage_amount: f32,
+    ) {
+    }
+
+    /// Vanilla `onMobRemoved` with `KILLED`: the entity is removed after dying.
+    fn on_mob_removed(&self, _living: &LivingEntity, _amplifier: u8) {}
+}
+
+static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
+static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect =
+    heal_or_harm::HealOrHarmMobEffect { is_harm: false };
+static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect =
+    heal_or_harm::HealOrHarmMobEffect { is_harm: true };
+static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
+static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
+static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
+static FREEZING: freezing::FreezingMobEffect = freezing::FreezingMobEffect;
+static HUNGER: hunger::HungerMobEffect = hunger::HungerMobEffect;
+static SATURATION: saturation::SaturationMobEffect = saturation::SaturationMobEffect;
+static BAD_OMEN: bad_omen::BadOmenMobEffect = bad_omen::BadOmenMobEffect;
+static RAID_OMEN: raid_omen::RaidOmenMobEffect = raid_omen::RaidOmenMobEffect;
+static INFESTED: infested::InfestedMobEffect = infested::InfestedMobEffect;
+static OOZING: oozing::OozingMobEffect = oozing::OozingMobEffect;
+static WEAVING: weaving::WeavingMobEffect = weaving::WeavingMobEffect;
+static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::WindChargedMobEffect;
+
+/// Effects with behaviour beyond their attribute modifiers.
+static MOB_EFFECTS: &[(&StatusEffect, &dyn MobEffect)] = &[
+    (&StatusEffect::ABSORPTION, &ABSORPTION),
+    (&StatusEffect::INSTANT_HEALTH, &INSTANT_HEALTH),
+    (&StatusEffect::INSTANT_DAMAGE, &INSTANT_DAMAGE),
+    (&StatusEffect::REGENERATION, &REGENERATION),
+    (&StatusEffect::POISON, &POISON),
+    (&StatusEffect::WITHER, &WITHER),
+    (&StatusEffect::FREEZING, &FREEZING),
+    (&StatusEffect::HUNGER, &HUNGER),
+    (&StatusEffect::SATURATION, &SATURATION),
+    (&StatusEffect::BAD_OMEN, &BAD_OMEN),
+    (&StatusEffect::RAID_OMEN, &RAID_OMEN),
+    (&StatusEffect::INFESTED, &INFESTED),
+    (&StatusEffect::OOZING, &OOZING),
+    (&StatusEffect::WEAVING, &WEAVING),
+    (&StatusEffect::WIND_CHARGED, &WIND_CHARGED),
+];
+
+/// `MOB_EFFECTS` by effect id, built at compile time: every effect ticks through this, so
+/// it is an index instead of a search comparing whole `StatusEffect`s.
+static MOB_EFFECTS_BY_ID: [Option<&dyn MobEffect>; StatusEffect::ALL.len()] = {
+    let mut table: [Option<&dyn MobEffect>; StatusEffect::ALL.len()] =
+        [None; StatusEffect::ALL.len()];
+    let mut i = 0;
+    while i < MOB_EFFECTS.len() {
+        let (effect_type, mob_effect) = MOB_EFFECTS[i];
+        table[effect_type.id as usize] = Some(mob_effect);
+        i += 1;
+    }
+    table
+};
+
+#[must_use]
+pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobEffect> {
+    MOB_EFFECTS_BY_ID
+        .get(usize::from(effect.id))
+        .copied()
+        .flatten()
+}
+
+/// Gives `effect` to survival and adventure players within `radius` that are not allied to
+/// `source` and either lack it, have a weaker one, or have one ending within `display_limit`.
+pub fn add_effect_to_players_around(
+    world: &World,
+    source: Option<&dyn EntityBase>,
+    position: Vector3<f64>,
+    radius: f64,
+    effect: &Effect,
+    display_limit: i32,
+    cause: EffectCause,
+) -> Vec<Arc<Player>> {
+    let players: Vec<_> = world
+        .get_nearby_players(position, radius)
+        .into_iter()
+        .filter(|player| {
+            matches!(
+                player.gamemode.load(),
+                GameMode::Survival | GameMode::Adventure
+            ) && source.is_none_or(|source| !source.is_allied_to(player.as_ref()))
+                && player
+                    .get_entity()
+                    .pos
+                    .load()
+                    .squared_distance_to_vec(&position)
+                    < radius * radius
+                && player.get_effect(effect.effect_type).is_none_or(|current| {
+                    current.amplifier < effect.amplifier
+                        || ends_within(current.duration, display_limit - 1)
+                })
+        })
+        .collect();
+    for player in &players {
+        player
+            .living_entity
+            .add_effect_with_source(effect.clone(), source, cause);
+    }
+    players
+}

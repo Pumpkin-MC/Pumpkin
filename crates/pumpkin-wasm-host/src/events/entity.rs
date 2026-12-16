@@ -11,10 +11,16 @@ use crate::{
     pumpkin::plugin::event::{
         AreaEffectCloudApplyEvent as AreaEffectCloudApplyEventData,
         ArrowBodyCountChangeEvent as ArrowBodyCountChangeEventData,
+        AttributeAction as WitAttributeAction, AttributeCause as WitAttributeCause,
+        AttributeItemCause as WitAttributeItemCause, AttributeMobCause as WitAttributeMobCause,
         BatToggleSleepEvent as BatToggleSleepEventData,
         CreatureSpawnEvent as CreatureSpawnEventData, CreeperPowerEvent as CreeperPowerEventData,
+        EffectAction as WitEffectAction, EffectBlockCause as WitEffectBlockCause,
+        EffectCause as WitEffectCause, EffectItemCause as WitEffectItemCause,
+        EffectMobCause as WitEffectMobCause, EffectPotionCause as WitEffectPotionCause,
         EnderDragonChangePhaseEvent as EnderDragonChangePhaseEventData,
         EntityAirChangeEvent as EntityAirChangeEventData,
+        EntityAttributeChangeEvent as EntityAttributeChangeEventData,
         EntityBreakDoorEvent as EntityBreakDoorEventData, EntityBreedEvent as EntityBreedEventData,
         EntityChangeBlockEvent as EntityChangeBlockEventData,
         EntityCombustByBlockEvent as EntityCombustByBlockEventData,
@@ -82,6 +88,10 @@ use pumpkin_core::plugin::entity::{
     creature_spawn::CreatureSpawnEvent,
     creeper_power::CreeperPowerEvent,
     ender_dragon_change_phase::EnderDragonChangePhaseEvent,
+    entity_attribute_change::{
+        AttributeAction, AttributeCause, AttributeItemCause, AttributeMobCause,
+        EntityAttributeChangeEvent,
+    },
     entity_break_door::EntityBreakDoorEvent,
     entity_change_block::EntityChangeBlockEvent,
     entity_combust::EntityCombustEvent,
@@ -101,7 +111,10 @@ use pumpkin_core::plugin::entity::{
     entity_portal_enter::EntityPortalEnterEvent,
     entity_portal_exit::EntityPortalExitEvent,
     entity_pose_change::EntityPoseChangeEvent,
-    entity_potion_effect::EntityPotionEffectEvent,
+    entity_potion_effect::{
+        EffectAction, EffectBlockCause, EffectCause, EffectItemCause, EffectMobCause,
+        EffectPotionCause, EntityPotionEffectEvent,
+    },
     entity_regain_health::EntityRegainHealthEvent,
     entity_remove::EntityRemoveEvent,
     entity_spawn::EntitySpawnEvent,
@@ -602,6 +615,164 @@ impl ToFromWasmEvent
             reason: from_wit_target_reason(data.reason),
             cancelled: data.cancelled,
         }
+    }
+}
+
+// TODO: generate these 1:1 enum mappings (both directions, payload variants included) with a
+// `wit_enum_map!` macro; the host has about 34 hand-written `to_wit_*`/`from_wit_*` pairs.
+const fn to_wit_attribute_action(value: AttributeAction) -> WitAttributeAction {
+    match value {
+        AttributeAction::SetBase => WitAttributeAction::SetBase,
+        AttributeAction::AddModifier => WitAttributeAction::AddModifier,
+        AttributeAction::RemoveModifier => WitAttributeAction::RemoveModifier,
+    }
+}
+
+const fn from_wit_attribute_action(value: WitAttributeAction) -> AttributeAction {
+    match value {
+        WitAttributeAction::SetBase => AttributeAction::SetBase,
+        WitAttributeAction::AddModifier => AttributeAction::AddModifier,
+        WitAttributeAction::RemoveModifier => AttributeAction::RemoveModifier,
+    }
+}
+
+const fn to_wit_attribute_cause(value: AttributeCause) -> WitAttributeCause {
+    match value {
+        AttributeCause::Item(cause) => WitAttributeCause::Item(match cause {
+            AttributeItemCause::Equipment => WitAttributeItemCause::Equipment,
+            AttributeItemCause::Enchantment => WitAttributeItemCause::Enchantment,
+        }),
+        AttributeCause::Mob(cause) => WitAttributeCause::Mob(match cause {
+            AttributeMobCause::Behavior => WitAttributeMobCause::Behavior,
+            AttributeMobCause::Breed => WitAttributeMobCause::Breed,
+            AttributeMobCause::Spawn => WitAttributeMobCause::Spawn,
+        }),
+        AttributeCause::Command => WitAttributeCause::Command,
+        AttributeCause::Effect => WitAttributeCause::Effect,
+        AttributeCause::Plugin => WitAttributeCause::Plugin,
+        AttributeCause::Sprint => WitAttributeCause::Sprint,
+        AttributeCause::Freeze => WitAttributeCause::Freeze,
+        AttributeCause::Unknown => WitAttributeCause::Unknown,
+    }
+}
+
+const fn from_wit_attribute_cause(value: WitAttributeCause) -> AttributeCause {
+    match value {
+        WitAttributeCause::Item(cause) => AttributeCause::Item(match cause {
+            WitAttributeItemCause::Equipment => AttributeItemCause::Equipment,
+            WitAttributeItemCause::Enchantment => AttributeItemCause::Enchantment,
+        }),
+        WitAttributeCause::Mob(cause) => AttributeCause::Mob(match cause {
+            WitAttributeMobCause::Behavior => AttributeMobCause::Behavior,
+            WitAttributeMobCause::Breed => AttributeMobCause::Breed,
+            WitAttributeMobCause::Spawn => AttributeMobCause::Spawn,
+        }),
+        WitAttributeCause::Command => AttributeCause::Command,
+        WitAttributeCause::Effect => AttributeCause::Effect,
+        WitAttributeCause::Plugin => AttributeCause::Plugin,
+        WitAttributeCause::Sprint => AttributeCause::Sprint,
+        WitAttributeCause::Freeze => AttributeCause::Freeze,
+        WitAttributeCause::Unknown => AttributeCause::Unknown,
+    }
+}
+
+const fn to_wit_effect_action(value: EffectAction) -> WitEffectAction {
+    match value {
+        EffectAction::Added => WitEffectAction::Added,
+        EffectAction::Changed => WitEffectAction::Changed,
+        EffectAction::Removed => WitEffectAction::Removed,
+        EffectAction::Cleared => WitEffectAction::Cleared,
+    }
+}
+
+const fn from_wit_effect_action(value: WitEffectAction) -> EffectAction {
+    match value {
+        WitEffectAction::Added => EffectAction::Added,
+        WitEffectAction::Changed => EffectAction::Changed,
+        WitEffectAction::Removed => EffectAction::Removed,
+        WitEffectAction::Cleared => EffectAction::Cleared,
+    }
+}
+
+const fn to_wit_effect_cause(value: EffectCause) -> WitEffectCause {
+    match value {
+        EffectCause::Potion(cause) => WitEffectCause::Potion(match cause {
+            EffectPotionCause::Drink => WitEffectPotionCause::Drink,
+            EffectPotionCause::Splash => WitEffectPotionCause::Splash,
+            EffectPotionCause::AreaEffectCloud => WitEffectPotionCause::AreaEffectCloud,
+            EffectPotionCause::Arrow => WitEffectPotionCause::Arrow,
+        }),
+        EffectCause::Item(cause) => WitEffectCause::Item(match cause {
+            EffectItemCause::Food => WitEffectItemCause::Food,
+            EffectItemCause::Milk => WitEffectItemCause::Milk,
+            EffectItemCause::Totem => WitEffectItemCause::Totem,
+        }),
+        EffectCause::Block(cause) => WitEffectCause::Block(match cause {
+            EffectBlockCause::Beacon => WitEffectBlockCause::Beacon,
+            EffectBlockCause::Bell => WitEffectBlockCause::Bell,
+            EffectBlockCause::Conduit => WitEffectBlockCause::Conduit,
+            EffectBlockCause::Contact => WitEffectBlockCause::Contact,
+        }),
+        EffectCause::Mob(cause) => WitEffectCause::Mob(match cause {
+            EffectMobCause::Attack => WitEffectMobCause::Attack,
+            EffectMobCause::Area => WitEffectMobCause::Area,
+            EffectMobCause::Axolotl => WitEffectMobCause::Axolotl,
+            EffectMobCause::Conversion => WitEffectMobCause::Conversion,
+            EffectMobCause::Dolphin => WitEffectMobCause::Dolphin,
+            EffectMobCause::Illusion => WitEffectMobCause::Illusion,
+            EffectMobCause::Nautilus => WitEffectMobCause::Nautilus,
+            EffectMobCause::SpiderSpawn => WitEffectMobCause::SpiderSpawn,
+            EffectMobCause::VillagerTrade => WitEffectMobCause::VillagerTrade,
+        }),
+        EffectCause::Command => WitEffectCause::Command,
+        EffectCause::Death => WitEffectCause::Death,
+        EffectCause::Enchantment => WitEffectCause::Enchantment,
+        EffectCause::Expiration => WitEffectCause::Expiration,
+        EffectCause::Omen => WitEffectCause::Omen,
+        EffectCause::Plugin => WitEffectCause::Plugin,
+        EffectCause::Raid => WitEffectCause::Raid,
+        EffectCause::Unknown => WitEffectCause::Unknown,
+    }
+}
+
+const fn from_wit_effect_cause(value: WitEffectCause) -> EffectCause {
+    match value {
+        WitEffectCause::Potion(cause) => EffectCause::Potion(match cause {
+            WitEffectPotionCause::Drink => EffectPotionCause::Drink,
+            WitEffectPotionCause::Splash => EffectPotionCause::Splash,
+            WitEffectPotionCause::AreaEffectCloud => EffectPotionCause::AreaEffectCloud,
+            WitEffectPotionCause::Arrow => EffectPotionCause::Arrow,
+        }),
+        WitEffectCause::Item(cause) => EffectCause::Item(match cause {
+            WitEffectItemCause::Food => EffectItemCause::Food,
+            WitEffectItemCause::Milk => EffectItemCause::Milk,
+            WitEffectItemCause::Totem => EffectItemCause::Totem,
+        }),
+        WitEffectCause::Block(cause) => EffectCause::Block(match cause {
+            WitEffectBlockCause::Beacon => EffectBlockCause::Beacon,
+            WitEffectBlockCause::Bell => EffectBlockCause::Bell,
+            WitEffectBlockCause::Conduit => EffectBlockCause::Conduit,
+            WitEffectBlockCause::Contact => EffectBlockCause::Contact,
+        }),
+        WitEffectCause::Mob(cause) => EffectCause::Mob(match cause {
+            WitEffectMobCause::Attack => EffectMobCause::Attack,
+            WitEffectMobCause::Area => EffectMobCause::Area,
+            WitEffectMobCause::Axolotl => EffectMobCause::Axolotl,
+            WitEffectMobCause::Conversion => EffectMobCause::Conversion,
+            WitEffectMobCause::Dolphin => EffectMobCause::Dolphin,
+            WitEffectMobCause::Illusion => EffectMobCause::Illusion,
+            WitEffectMobCause::Nautilus => EffectMobCause::Nautilus,
+            WitEffectMobCause::SpiderSpawn => EffectMobCause::SpiderSpawn,
+            WitEffectMobCause::VillagerTrade => EffectMobCause::VillagerTrade,
+        }),
+        WitEffectCause::Command => EffectCause::Command,
+        WitEffectCause::Death => EffectCause::Death,
+        WitEffectCause::Enchantment => EffectCause::Enchantment,
+        WitEffectCause::Expiration => EffectCause::Expiration,
+        WitEffectCause::Omen => EffectCause::Omen,
+        WitEffectCause::Plugin => EffectCause::Plugin,
+        WitEffectCause::Raid => EffectCause::Raid,
+        WitEffectCause::Unknown => EffectCause::Unknown,
     }
 }
 
@@ -1108,6 +1279,10 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
             effect_name: self.effect_name.clone(),
             duration: self.duration,
             amplifier: self.amplifier,
+            action: to_wit_effect_action(self.action),
+            cause: to_wit_effect_cause(self.cause),
+            old_duration: self.old_duration,
+            old_amplifier: self.old_amplifier,
             cancelled: self.cancelled,
         }
     }
@@ -1125,6 +1300,50 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
             effect_name: data.effect_name,
             duration: data.duration,
             amplifier: data.amplifier,
+            action: from_wit_effect_action(data.action),
+            cause: from_wit_effect_cause(data.cause),
+            old_duration: data.old_duration,
+            old_amplifier: data.old_amplifier,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl ToFromWasmEvent for EntityAttributeChangeEvent {
+    type Wit = EntityAttributeChangeEventData;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            attribute: crate::item_stack::to_wit_attribute(self.attribute),
+            action: to_wit_attribute_action(self.action),
+            cause: to_wit_attribute_cause(self.cause),
+            value: self.value,
+            modifier_id: self.modifier_id.clone(),
+            operation: self.operation.map(crate::living_entity::to_wit_modifier_op),
+            old_value: self.old_value,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+        self.value = data.value;
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            attribute: crate::living_entity::from_wit_attribute(data.attribute),
+            action: from_wit_attribute_action(data.action),
+            cause: from_wit_attribute_cause(data.cause),
+            value: data.value,
+            modifier_id: data.modifier_id,
+            operation: data
+                .operation
+                .map(crate::living_entity::from_wit_modifier_op),
+            old_value: data.old_value,
             cancelled: data.cancelled,
         }
     }

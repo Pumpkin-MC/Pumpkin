@@ -1,4 +1,5 @@
 mod shoulder;
+use crate::plugin::api::events::entity::{EffectCause, EffectItemCause};
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 use crossbeam::atomic::AtomicCell;
@@ -169,17 +170,11 @@ impl ParrotEntity {
     fn eat_cookie(&self, player: &Arc<Player>, item_stack: &mut ItemStack) {
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
 
-        self.mob_entity
-            .living_entity
-            .add_effect(pumpkin_data::potion::Effect {
-                effect_type: &StatusEffect::POISON,
-                duration: COOKIE_POISON_DURATION,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: true,
-            });
+        self.mob_entity.living_entity.add_effect(
+            pumpkin_data::potion::Effect::new(&StatusEffect::POISON, COOKIE_POISON_DURATION, 0)
+                .blend(),
+            EffectCause::Item(EffectItemCause::Food),
+        );
 
         // Damage handling re-checks invulnerability, including vanilla's
         // creative-player bypass. An invulnerable parrot fed by a survival

@@ -1,3 +1,4 @@
+use crate::entity::effects::effect_update_packets;
 use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
@@ -247,7 +248,7 @@ impl TrackedEntity {
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
                 entity.last_sent_pos.store(entity.pos.load());
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.send_minecart_steps(entity, steps, tick, rot_changed, world);
@@ -262,7 +263,7 @@ impl TrackedEntity {
                 if let Some(sync) = sync {
                     self.send_move(entity, sync, yaw, pitch, world);
                 }
-                entity.send_dirty_entity_data();
+                self.send_dirty_data(entity);
                 if let Some(sync) = sync {
                     if sync.sends_position() {
                         entity.last_sent_pos.store(pos);
@@ -352,7 +353,7 @@ impl TrackedEntity {
         rot_changed: bool,
         world: &World,
     ) {
-        entity.send_dirty_entity_data();
+        self.send_dirty_data(entity);
         let pos = entity.pos.load();
         let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
         let id = VarInt(self.entity_id);
@@ -735,6 +736,14 @@ impl TrackedEntity {
         }
     }
 
+    /// Vanilla `sendDirtyEntityData`: changed entity data, then changed attributes.
+    fn send_dirty_data(&self, entity: &Entity) {
+        entity.send_dirty_entity_data();
+        if let Some(living) = self.entity.get_living_entity() {
+            living.send_dirty_attributes();
+        }
+    }
+
     pub fn add_pairing(&self, player: &Arc<Player>) {
         if let Some(viewer) = self.insert_viewer(player) {
             self.send_pairing(&viewer);
@@ -951,19 +960,7 @@ impl TrackedEntity {
                             self.enqueue_java_pairing(client, viewer, data, None);
                         }
                     }
-                    if let Ok(effects) = living.active_effects.try_lock() {
-                        for effect in effects.values() {
-                            let (packet, _) = crate::entity::effect::effect_update_packets(
-                                self.entity_id,
-                                effect,
-                                false,
-                                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                            );
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                self.enqueue_java_pairing(client, viewer, data, None);
-                            }
-                        }
-                    }
+                    // Vanilla `ServerEntity.sendPairingData` sends no effects.
                 }
                 ClientPlatform::Bedrock(client) => {
                     self.send_bedrock_equipment(viewer, client, living);
@@ -1258,13 +1255,12 @@ impl TrackedEntity {
         living: &crate::entity::living::LivingEntity,
     ) {
         use pumpkin_protocol::bedrock::client::CMobEffect;
-        for (effect, identity) in living.bedrock_pairing_effects() {
-            let (_, packet) = crate::entity::effect::effect_update_packets(
-                self.entity_id,
-                &effect,
-                false,
-                CMobEffect::EVENT_ADD,
-            );
+        for (effect, generation) in living.bedrock_pairing_effects() {
+            let (_, Some(packet)) =
+                effect_update_packets(self.entity_id, &effect, false, CMobEffect::EVENT_ADD)
+            else {
+                continue;
+            };
             if let Ok(data) = client.serialize_packet(&packet) {
                 self.enqueue_bedrock_update(
                     viewer,
@@ -1276,7 +1272,7 @@ impl TrackedEntity {
                         let Some(current) = active.get(effect.effect_type) else {
                             return stale;
                         };
-                        if identity.strong_count() == 0 {
+                        if living.pairing_generations.get(effect.effect_type) != generation {
                             return stale;
                         }
                         // Ordinary ticking preserves identity but shortens the remaining duration.
@@ -1392,7 +1388,7 @@ impl TrackedEntity {
         use pumpkin_protocol::bedrock::client::{
             CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
             mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
-            set_actor_data::CSetActorData,
+            set_actor_data::CSetActorData, update_attributes::CUpdateAttributes,
         };
         let Ok(id) = VarUInt::read(&mut payload) else {
             return false;
@@ -1417,6 +1413,7 @@ impl TrackedEntity {
             CMoveActorDelta::PACKET_ID,
             CSetActorMotion::PACKET_ID,
             CSetActorData::PACKET_ID,
+            CUpdateAttributes::PACKET_ID,
             CMobEffect::PACKET_ID,
             CMobEquipment::PACKET_ID,
             CMobArmorEquipment::PACKET_ID,
@@ -1921,8 +1918,8 @@ impl EntityTracker {
         tracked_entities.par_iter().for_each(|tracked| {
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+            } else {
+                tracked.send_dirty_data(tracked.entity.get_entity());
             }
         });
     }

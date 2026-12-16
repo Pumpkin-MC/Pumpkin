@@ -7,8 +7,9 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
-use crate::entity::effect::add_effect_to_players_around;
+use crate::entity::effects::add_effect_to_players_around;
 use crate::entity::mob::Mob;
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 
 const EFFECT_INTERVAL: i32 = 1200;
 pub(super) const EFFECT_RADIUS: f64 = 50.0;
@@ -26,15 +27,11 @@ pub fn custom_server_ai_step(guardian: &dyn Mob) {
     }
 
     if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-        let mining_fatigue = Effect {
-            effect_type: &StatusEffect::MINING_FATIGUE,
-            duration: EFFECT_DURATION,
-            amplifier: EFFECT_AMPLIFIER,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        };
+        let mining_fatigue = Effect::new(
+            &StatusEffect::MINING_FATIGUE,
+            EFFECT_DURATION,
+            EFFECT_AMPLIFIER,
+        );
         let players = add_effect_to_players_around(
             &entity.world.load(),
             Some(guardian),
@@ -42,6 +39,7 @@ pub fn custom_server_ai_step(guardian: &dyn Mob) {
             EFFECT_RADIUS,
             &mining_fatigue,
             EFFECT_DISPLAY_LIMIT,
+            EffectCause::Mob(EffectMobCause::Area),
         );
         let packet = CGameEvent::new(
             GameEvent::PlayElderGuardianMobAppearance,

@@ -10,6 +10,7 @@ interface event {
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
     use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
     use uuid.{uuid};
+    use attributes.{attribute, modifier-operation};
     use java-dialogs.{dialog};
 
     variant serverbound-packet {
@@ -760,11 +761,171 @@ interface event {
         cancelled: bool
     }
 
+    /// What happens to the effect.
+    enum effect-action {
+        /// The entity did not have the effect yet.
+        added,
+        /// An existing effect is upgraded, refreshed or replaced by a queued weaker one.
+        changed,
+        /// A single effect is taken away.
+        removed,
+        /// Every effect is taken away at once, e.g. milk, death or totem.
+        cleared,
+    }
+
+    /// Why the effect changes, grouped by where it comes from.
+    variant effect-cause {
+        potion(effect-potion-cause),
+        item(effect-item-cause),
+        block(effect-block-cause),
+        mob(effect-mob-cause),
+        command,
+        /// Effects removed on death.
+        death,
+        /// An enchantment effect.
+        enchantment,
+        /// The effect ran out.
+        expiration,
+        /// Bad omen turning into a raid or trial omen.
+        omen,
+        plugin,
+        /// Hero of the village after a won raid.
+        raid,
+        unknown,
+    }
+
+    /// A potion reaching the entity.
+    enum effect-potion-cause {
+        drink,
+        splash,
+        /// Standing in a lingering potion cloud.
+        area-effect-cloud,
+        /// Hit by a tipped or spectral arrow.
+        arrow,
+    }
+
+    /// An item being used up.
+    enum effect-item-cause {
+        /// Eating or drinking something that is not a potion.
+        food,
+        milk,
+        /// A totem of undying.
+        totem,
+    }
+
+    /// A block or block entity.
+    enum effect-block-cause {
+        beacon,
+        /// A bell revealing raiders.
+        bell,
+        conduit,
+        /// Touching a block, e.g. a wither rose, eyeblossom or noxious gas.
+        contact,
+    }
+
+    /// Another mob, or the entity's own mob behaviour.
+    enum effect-mob-cause {
+        /// An attack, sting or bullet.
+        attack,
+        /// An area effect, e.g. elder guardian fatigue or warden darkness.
+        area,
+        /// An axolotl playing dead or rewarding its helper.
+        axolotl,
+        /// A mob converting or being cured.
+        conversion,
+        /// A dolphin's grace.
+        dolphin,
+        /// An illusioner's spell.
+        illusion,
+        /// A nautilus' breath.
+        nautilus,
+        /// Effects a spider spawns with.
+        spider-spawn,
+        /// A villager levelling up after a trade.
+        villager-trade,
+    }
+
+    /// Fired before a status effect is added, changed or removed.
+    ///
+    /// Cancelling keeps the current state. For `added` and `changed`, `duration` and `amplifier`
+    /// may be changed; for `removed` and `cleared` they show the effect being removed.
+    /// Cancelling a `removed` `expiration` keeps the effect; it fires again only once the
+    /// effect changed. When a queued weaker effect is to take over, a `changed` `expiration`
+    /// comes first: cancelling it drops the queued effect, and a cancelled `removed` `expiration`
+    /// after it keeps the active effect without bringing the queue back.
     record entity-potion-effect-event {
         entity-id: s32,
         effect-name: string,
+        /// Duration in ticks, -1 for infinite.
         duration: s32,
         amplifier: u8,
+        action: effect-action,
+        cause: effect-cause,
+        /// The effect the entity has now, if any.
+        old-duration: option<s32>,
+        old-amplifier: option<u8>,
+        cancelled: bool
+    }
+
+    /// What changes on the attribute.
+    enum attribute-action {
+        /// The base value changes.
+        set-base,
+        /// A modifier is added, or replaces one with the same id.
+        add-modifier,
+        /// A modifier is taken away.
+        remove-modifier,
+    }
+
+    /// Why the attribute changes, grouped by where it comes from.
+    variant attribute-cause {
+        item(attribute-item-cause),
+        mob(attribute-mob-cause),
+        command,
+        /// A status effect starting or ending.
+        effect,
+        plugin,
+        /// Starting or stopping to sprint.
+        sprint,
+        /// Freezing in powder snow.
+        freeze,
+        unknown,
+    }
+
+    /// An item the entity wears or holds.
+    enum attribute-item-cause {
+        /// An item put on or taken off.
+        equipment,
+        /// An enchantment, e.g. efficiency on the held tool.
+        enchantment,
+    }
+
+    /// The mob's own stats or behaviour.
+    enum attribute-mob-cause {
+        /// Behaviour, e.g. an angry enderman or a drinking witch.
+        behavior,
+        /// A foal inheriting its parents' stats.
+        breed,
+        /// Random stats or bonuses rolled when a mob spawns.
+        spawn,
+    }
+
+    /// Fired before an attribute's base value or one of its modifiers changes.
+    ///
+    /// Cancelling keeps the attribute as it is. `value` may be changed for `set-base` and
+    /// `add-modifier`.
+    record entity-attribute-change-event {
+        entity-id: s32,
+        attribute: attribute,
+        action: attribute-action,
+        cause: attribute-cause,
+        /// The new base value, or the modifier's amount.
+        value: f64,
+        /// The modifier's id and operation, for modifier actions.
+        modifier-id: option<string>,
+        operation: option<modifier-operation>,
+        /// The base value before, or the amount of the modifier being replaced or removed.
+        old-value: option<f64>,
         cancelled: bool
     }
 
@@ -2325,6 +2486,7 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        entity-attribute-change,
     }
 
     resource event {
@@ -3181,5 +3343,8 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-entity-attribute-change: func() -> result<entity-attribute-change-event>;
+        set-entity-attribute-change: func(data: entity-attribute-change-event) -> result;
     }
 }

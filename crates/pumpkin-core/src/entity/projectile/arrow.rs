@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::{EffectCause, EffectPotionCause};
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -196,15 +197,7 @@ impl ArrowEntity {
     }
 
     const fn spectral_glowing_effect() -> pumpkin_data::potion::Effect {
-        pumpkin_data::potion::Effect {
-            effect_type: &pumpkin_data::effect::StatusEffect::GLOWING,
-            duration: 200,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        }
+        pumpkin_data::potion::Effect::new(&pumpkin_data::effect::StatusEffect::GLOWING, 200, 0)
     }
 
     #[must_use]
@@ -775,7 +768,11 @@ impl ArrowEntity {
             Some(source),
         );
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
-            living.add_effect_with_source(Self::spectral_glowing_effect(), Some(source));
+            living.add_effect_with_source(
+                Self::spectral_glowing_effect(),
+                Some(source),
+                EffectCause::Potion(EffectPotionCause::Arrow),
+            );
         }
     }
 

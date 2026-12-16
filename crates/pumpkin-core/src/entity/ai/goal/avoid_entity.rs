@@ -9,7 +9,6 @@ use crate::entity::ai::util::default_random_pos;
 use crate::entity::predicate::EntityPredicate;
 use crate::entity::{EntityBase, mob::Mob};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
-use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -41,9 +40,6 @@ pub fn not_spectator(_mob: &dyn Mob, candidate: &dyn EntityBase) -> bool {
     !candidate.get_entity().is_spectator()
 }
 
-/// Threat types, each with the distance it starts the flee at.
-pub type ThreatDistances = &'static [(&'static EntityType, f64)];
-
 pub struct AvoidEntityGoal {
     goal_control: Controls,
     flee_from: TargetMatch,
@@ -58,7 +54,6 @@ pub struct AvoidEntityGoal {
     keep_when: bool,
     confirm: Option<ThreatSelector>,
     drop_target: bool,
-    per_type: Option<ThreatDistances>,
 }
 
 impl AvoidEntityGoal {
@@ -85,21 +80,6 @@ impl AvoidEntityGoal {
             keep_when: false,
             confirm: None,
             drop_target: false,
-            per_type: None,
-        }
-    }
-
-    /// Vanilla brain sensors (`VillagerHostilesSensor`): the nearest visible threat
-    /// within its own type's distance, seen like any entity, no height limit.
-    #[must_use]
-    pub fn nearest_of(threats: ThreatDistances, slow_speed: f64, fast_speed: f64) -> Self {
-        let reach = threats
-            .iter()
-            .fold(0.0, |max, &(_, dist)| f64::max(max, dist));
-        Self {
-            threat_predicate: TargetPredicate::create_non_attackable(),
-            per_type: Some(threats),
-            ..Self::new(TargetMatch::Any, reach, slow_speed, fast_speed)
         }
     }
 
@@ -140,37 +120,13 @@ impl AvoidEntityGoal {
     }
 
     fn find_threat(&self, mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
-        let living = &mob.get_mob_entity().living_entity;
-        let entity = &living.entity;
-        let pos = entity.pos.load();
+        let entity = &mob.get_mob_entity().living_entity.entity;
         let world = entity.world.load();
-        let height = if self.per_type.is_some() {
-            self.flee_distance
-        } else {
-            THREAT_SEARCH_HEIGHT
-        };
-        let area = SearchArea::from_feet(entity, self.flee_distance, height);
-        // Sensors see as far as the follow range; the per-type distance cuts it down after.
-        let sensor_predicate;
-        let predicate = if self.per_type.is_some() {
-            sensor_predicate = self
-                .threat_predicate
-                .copy()
-                .set_base_max_distance(living.get_attribute_value(&Attributes::FOLLOW_RANGE));
-            &sensor_predicate
-        } else {
-            &self.threat_predicate
-        };
+        let area = SearchArea::from_feet(entity, self.flee_distance, THREAT_SEARCH_HEIGHT);
 
         self.flee_from.find_nearest(&world, &area, |candidate| {
-            let candidate_entity = candidate.get_entity();
-            self.per_type.is_none_or(|threats| {
-                threats.iter().any(|&(threat, dist)| {
-                    threat == candidate_entity.entity_type
-                        && candidate_entity.pos.load().squared_distance_to_vec(&pos) <= dist * dist
-                })
-            }) && (self.selector)(mob, candidate)
-                && predicate.test(&world, Some(mob), candidate)
+            (self.selector)(mob, candidate)
+                && self.threat_predicate.test(&world, Some(mob), candidate)
         })
     }
 }

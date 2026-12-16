@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::{EntityReference, ProjectileOwner};
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use pumpkin_data::BlockDirection;
 use pumpkin_nbt::compound::NbtCompound;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -385,16 +386,9 @@ impl EntityBase for ShulkerBulletEntity {
                     let source_owner = self.owner.get(&world);
                     let source: &dyn EntityBase = source_owner.as_deref().unwrap_or(self);
                     living.add_effect_with_source(
-                        Effect {
-                            effect_type: &StatusEffect::LEVITATION,
-                            duration: 200,
-                            amplifier: 0,
-                            ambient: false,
-                            show_particles: true,
-                            show_icon: true,
-                            blend: false,
-                        },
+                        Effect::new(&StatusEffect::LEVITATION, 200, 0),
                         Some(source),
+                        EffectCause::Mob(EffectMobCause::Attack),
                     );
                 }
             }

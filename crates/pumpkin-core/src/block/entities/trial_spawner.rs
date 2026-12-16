@@ -22,7 +22,11 @@ use uuid::Uuid;
 
 use super::BlockEntity;
 use crate::entity::EntityBase;
+use crate::entity::effects::strength;
+use crate::plugin::api::events::entity::EffectCause;
 use crate::world::{World, game_event::GameEventContext};
+
+const TRIAL_OMEN_PER_BAD_OMEN_LEVEL: i32 = 18000;
 
 /// Flame particle type used by trial spawners for world events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -964,21 +968,22 @@ impl TrialSpawner {
                 }
             }
 
-            if let Some((player, has_bad_omen)) = ominous_player {
-                if has_bad_omen && let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) {
-                    let amplifier = i32::from(bad_omen.amplifier) + 1;
-                    let duration = 18000 * amplifier;
-                    player.remove_effect(&StatusEffect::BAD_OMEN);
-                    player.add_effect(Effect {
-                        effect_type: &StatusEffect::TRIAL_OMEN,
-                        duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: true,
-                    });
+            // A plugin stopping the conversion keeps the spawner from turning ominous.
+            let ominous_player = ominous_player.filter(|(player, has_bad_omen)| {
+                if !has_bad_omen {
+                    return true;
                 }
+                let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) else {
+                    return true;
+                };
+                let duration = TRIAL_OMEN_PER_BAD_OMEN_LEVEL * strength::level(bad_omen.amplifier);
+                player.living_entity.convert_effect(
+                    &StatusEffect::BAD_OMEN,
+                    Effect::new(&StatusEffect::TRIAL_OMEN, duration, 0).blend(),
+                    EffectCause::Omen,
+                )
+            });
+            if let Some((player, _)) = ominous_player {
                 let eye_pos = player.eye_position();
                 let eye_block_pos = BlockPos::floored(eye_pos.x, eye_pos.y, eye_pos.z);
                 world.sync_world_event(

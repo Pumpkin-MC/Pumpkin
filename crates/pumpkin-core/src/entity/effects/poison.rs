@@ -1,19 +1,15 @@
 use pumpkin_data::damage::DamageType;
 
-use crate::entity::effect::MobEffect;
+use crate::entity::effects::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
+
+const DAMAGE_INTERVAL: i32 = 25;
 
 pub struct PoisonMobEffect;
 
 impl MobEffect for PoisonMobEffect {
     fn should_apply_effect_tick(&self, tick_count: i32, amplifier: u8) -> bool {
-        // Java's `25 >> amplification` masks the shift to 5 bits, like `wrapping_shr`.
-        let interval = 25i32.wrapping_shr(u32::from(amplifier));
-        if interval > 0 {
-            tick_count % interval == 0
-        } else {
-            true
-        }
+        strength::acts_every(DAMAGE_INTERVAL, amplifier, tick_count)
     }
 
     fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {

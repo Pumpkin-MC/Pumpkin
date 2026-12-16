@@ -7,6 +7,9 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
+use crate::entity::decoration::armor_stand::ArmorStandEntity;
+use crate::plugin::api::events::entity::AttributeCause;
+use crate::plugin::api::events::entity::EffectCause;
 use core::f32;
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
@@ -17,7 +20,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
-use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::effects::{bedrock_remove_effect_packet, strength};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -297,7 +300,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::damage::DamageScaling;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::{AttributeModifiersImpl, EnchantmentsImpl, Operation};
+use pumpkin_data::data_component_impl::EnchantmentsImpl;
 use pumpkin_data::data_component_impl::{
     EquipmentSlot, EquippableImpl, GliderImpl, ToolImpl, WeaponImpl,
 };
@@ -338,10 +341,10 @@ use pumpkin_protocol::java::client::play::{
     CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
     CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
     CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    CPlayerSpawnPosition, CRemoveMobEffect, CRespawn, CSetCamera, CSetContainerContent,
+    CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+    CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage,
+    CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
     PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
@@ -478,6 +481,12 @@ pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 /// non-creative players holding a tool that can harvest the block, so callers
 /// must apply the same gating.
 pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
+/// Haste and conduit power: mining speed bonus per level.
+const DIG_SPEED_PER_LEVEL: f32 = 0.2;
+/// Mining fatigue multiplies mining speed by this once per level.
+const MINING_FATIGUE_FACTOR: f64 = 0.3;
+/// Vanilla's attack strength delay is in game ticks, whatever the server's tick rate.
+const TICKS_PER_SECOND: f64 = 20.0;
 
 const fn bedrock_container_slot(
     window_type: Option<WindowType>,
@@ -726,6 +735,9 @@ pub struct Player {
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
+    /// The bad omen whose conversion a plugin cancelled, by its effect generation; asked
+    /// again once the omen changes or the player leaves where it converts.
+    pub(crate) bad_omen_veto: AtomicCell<Option<u32>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
     pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
     /// The item currently being held by the player.
@@ -742,9 +754,6 @@ pub struct Player {
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
     pub current_block_breaking_speed: AtomicU32,
-    /// The held item's Efficiency level last synced to the client via the `mining_efficiency`
-    /// attribute. -1 means never synced
-    pub synced_mining_efficiency_level: AtomicI32,
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
@@ -1079,13 +1088,13 @@ impl Player {
             hunger_manager: HungerManager::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
-            synced_mining_efficiency_level: AtomicI32::new(-1),
             enchantment_seed: AtomicI32::new(rand::random()),
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
+            bad_omen_veto: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
@@ -1878,30 +1887,13 @@ impl Player {
             self.living_entity
                 .get_attribute_value(&Attributes::ATTACK_DAMAGE)
         };
-        let base_attack_speed = 4.0;
 
         let mut damage_multiplier = 1.0;
-        let mut add_speed = 0.0;
         let mut extra_ench_damage = 0.0;
         let mut knockback_level = 0u32;
 
         {
             let stack = &item_stack;
-            if stack.is_empty() {
-                // Vanilla fist: base_attack_speed = -2.4
-                add_speed = -2.4;
-            } else if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
-                // Only attack speed is read from the item here.
-                // Attack damage is already  part of `base_damage` via the held item's live
-                // ATTACK_DAMAGE modifier, re-adding it here would double it.
-                for item_mod in modifiers.attribute_modifiers.iter() {
-                    if item_mod.operation == Operation::AddValue
-                        && item_mod.id == "minecraft:base_attack_speed"
-                    {
-                        add_speed = item_mod.amount;
-                    }
-                }
-            }
             if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
                 for (enchantment, level) in enchantments.enchantment.iter() {
                     enchantment.modify_damage_against(
@@ -1916,7 +1908,10 @@ impl Player {
             }
         }
 
-        let attack_speed = base_attack_speed + add_speed;
+        // The held item's attack speed is already a modifier of the attribute.
+        let attack_speed = self
+            .living_entity
+            .get_attribute_value(&Attributes::ATTACK_SPEED);
 
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if !is_bedrock
@@ -1925,11 +1920,7 @@ impl Player {
             )
             && min_charge.charge > 0.0
         {
-            let charge_progress = self.get_attack_cooldown_progress(
-                f64::from(server.basic_config.tps),
-                5.0,
-                attack_speed,
-            );
+            let charge_progress = self.get_attack_cooldown_progress(5.0, attack_speed);
             if (charge_progress as f32) < min_charge.charge {
                 return;
             }
@@ -1937,7 +1928,7 @@ impl Player {
         let attack_cooldown_progress = if is_bedrock {
             1.0
         } else {
-            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed)
+            self.get_attack_cooldown_progress(0.5, attack_speed)
         };
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
@@ -1954,19 +1945,7 @@ impl Player {
         // Modify the added damage based on the multiplier.
         let mut damage = base_damage * damage_multiplier;
         damage += extra_ench_damage * attack_cooldown_progress;
-
-        if let Some(strength) = self
-            .living_entity
-            .get_effect(&pumpkin_data::effect::StatusEffect::STRENGTH)
-        {
-            damage += 3.0 * (f64::from(strength.amplifier) + 1.0);
-        }
-        if let Some(weakness) = self
-            .living_entity
-            .get_effect(&pumpkin_data::effect::StatusEffect::WEAKNESS)
-        {
-            damage -= 4.0 * (f64::from(weakness.amplifier) + 1.0);
-        }
+        // Strength and weakness are already modifiers of `ATTACK_DAMAGE`.
         damage = damage.max(0.0);
 
         let pos = victim_entity.pos.load();
@@ -2089,34 +2068,60 @@ impl Player {
                 AttackType::Sweeping => {
                     combat::spawn_sweep_particle(attacker_entity, &world);
 
-                    let mut sweep_damage = 1.0;
-                    if let Some(enchantments) = item_stack.get_data_component::<EnchantmentsImpl>()
-                    {
-                        for (enchantment, level) in enchantments.enchantment.iter() {
-                            if **enchantment == Enchantment::SWEEPING_EDGE {
-                                sweep_damage +=
-                                    damage as f32 * (*level as f32 / (*level as f32 + 1.0));
+                    // Vanilla `Player.doSweepAttack`; sweeping edge is a modifier of the ratio.
+                    let sweep_damage = (self
+                        .living_entity
+                        .get_attribute_value(&Attributes::SWEEPING_DAMAGE_RATIO)
+                        as f32)
+                        .mul_add(base_damage as f32, 1.0);
+                    let search_box = victim_entity.bounding_box.load().expand(1.0, 0.25, 1.0);
+                    let attacker_pos = attacker_entity.pos.load();
+                    for other_victim in world.get_all_at_box(&search_box) {
+                        let other = other_victim.get_entity();
+                        if other.entity_id == victim_entity.entity_id
+                            || other.entity_id == attacker_entity.entity_id
+                            || other_victim.get_living_entity().is_none()
+                            || (self as &dyn EntityBase).is_allied_to(other_victim.as_ref())
+                            || other_victim
+                                .cast_any()
+                                .downcast_ref::<ArmorStandEntity>()
+                                .is_some_and(ArmorStandEntity::is_marker)
+                            || attacker_pos.squared_distance_to_vec(&other.pos.load()) >= 9.0
+                        {
+                            continue;
+                        }
+                        let mut enchanted = 0.0;
+                        if let Some(enchantments) =
+                            item_stack.get_data_component::<EnchantmentsImpl>()
+                        {
+                            for (enchantment, level) in enchantments.enchantment.iter() {
+                                enchantment.modify_damage_against(
+                                    *level,
+                                    &mut enchanted,
+                                    Some(other.entity_type),
+                                );
                             }
                         }
-                    }
-
-                    let search_box = BoundingBox::new(
-                        Vector3::new(pos.x - 1.0, pos.y - 0.5, pos.z - 1.0),
-                        Vector3::new(pos.x + 1.0, pos.y + 0.5, pos.z + 1.0),
-                    );
-                    let victims = world.get_all_at_box(&search_box);
-                    for other_victim in victims {
-                        if other_victim.get_entity().entity_id != victim_entity.entity_id
-                            && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                            && other_victim.damage_with_context(
-                                other_victim.as_ref(),
-                                sweep_damage,
-                                DamageType::PLAYER_ATTACK,
-                                None,
-                                Some(self),
-                                Some(self),
-                            )
-                        {
+                        let damage =
+                            (sweep_damage + enchanted as f32) * attack_cooldown_progress as f32;
+                        if other_victim.damage_with_context(
+                            other_victim.as_ref(),
+                            damage,
+                            DamageType::PLAYER_ATTACK,
+                            None,
+                            Some(self),
+                            Some(self),
+                        ) {
+                            // Vanilla knocks each back by 0.4; `handle_knockback` halves.
+                            // Off in the config like the main victim's knockback.
+                            if config.knockback {
+                                combat::handle_knockback(
+                                    attacker_entity,
+                                    other_victim.as_ref(),
+                                    0.8,
+                                    damage,
+                                );
+                            }
                             crate::enchantment::EnchantmentHelper::on_post_attack(
                                 self,
                                 other_victim.as_ref(),
@@ -4039,7 +4044,6 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
-        self.tick_raid_omen();
         self.tick_maps(server);
 
         // Anti-spam counter decay
@@ -4516,12 +4520,12 @@ impl Player {
         }
     }
 
-    pub fn get_attack_cooldown_progress(&self, tps: f64, base_time: f64, attack_speed: f64) -> f64 {
-        let x = f64::from(self.last_attacked_ticks.load(Ordering::Acquire)) + base_time;
-
-        let progress_per_tick = tps / attack_speed;
-        let progress = x / progress_per_tick;
-        progress.clamp(0.0, 1.0)
+    /// Vanilla `getAttackStrengthScale`: the charge after `last_attacked_ticks` plus `base_time`,
+    /// with a full charge taking `20 / attack_speed` ticks.
+    pub fn get_attack_cooldown_progress(&self, base_time: f64, attack_speed: f64) -> f64 {
+        let ticks = f64::from(self.last_attacked_ticks.load(Ordering::Acquire)) + base_time;
+        let delay = 1.0 / attack_speed * TICKS_PER_SECOND;
+        (ticks / delay).clamp(0.0, 1.0)
     }
 
     pub async fn fire_packet_sent<P: Send + Sync + std::any::Any>(
@@ -6266,16 +6270,17 @@ impl Player {
         }
 
         let max_health = self.living_entity.get_max_health();
-        let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
-            min_value: 0.0,
-            max_value,
-            current_value,
-            default_min_value: 0.0,
-            default_max_value: max_value,
-            default_value,
-            name: name.to_string(),
-            modifiers: Vec::new(),
-        };
+        let attribute =
+            |name: &'static str, current_value, max_value, default_value| BedrockAttribute {
+                min_value: 0.0,
+                max_value,
+                current_value,
+                default_min_value: 0.0,
+                default_max_value: max_value,
+                default_value,
+                name: name.into(),
+                modifiers: Vec::new(),
+            };
 
         self.try_enqueue_packet_editioned(
             &CSetHealth::new(
@@ -6344,61 +6349,13 @@ impl Player {
         }
     }
 
-    // TODO: port vanilla `BadOmenMobEffect` (peaceful/raid level checks, player pos, no fallback).
-    pub fn tick_raid_omen(&self) {
-        if self.is_spectator() {
-            return;
-        }
-
-        if let Some(bad_omen) = self.get_effect(&StatusEffect::BAD_OMEN)
-            && !self.has_effect(&StatusEffect::RAID_OMEN)
-        {
-            let world = self.world();
-            if !world.dimension.can_start_raid {
-                return;
-            }
-            let player_pos = self.living_entity.entity.block_pos.load();
-            let pos_f64 = self.living_entity.entity.pos.load();
-
-            let village_pos = world
-                .is_village(&player_pos)
-                .then_some(player_pos)
-                .or_else(|| {
-                    world.raids.try_lock().ok().and_then(|raids| {
-                        raids
-                            .get_nearby_raid(&player_pos, 64.0 * 64.0)
-                            .map(|r| r.center)
-                    })
-                });
-
-            if let Some(pos) = village_pos {
-                if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
-                    let bad_omen_amplifier = bad_omen.amplifier;
-                    p.living_entity.remove_effect(&StatusEffect::BAD_OMEN);
-                    p.set_raid_omen_position(pos);
-                    let effect = Effect {
-                        effect_type: &StatusEffect::RAID_OMEN,
-                        duration: 600,
-                        amplifier: bad_omen_amplifier,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: true,
-                    };
-                    p.add_effect(effect);
-                }
-                world.play_sound(Sound::BlockBellResonate, SoundCategory::Neutral, &pos_f64);
-            }
-        }
-    }
-
     pub fn set_health(&self, health: f32) {
         self.living_entity.set_health(health);
         self.send_health();
     }
 
-    pub fn set_max_health(&self, max_health: f32) {
-        self.living_entity.set_max_health(max_health);
+    pub fn set_max_health(&self, max_health: f32, cause: AttributeCause) {
+        self.living_entity.set_max_health(max_health, cause);
         self.send_health();
     }
 
@@ -6498,12 +6455,6 @@ impl Player {
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
         self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
-        );
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {
@@ -6905,41 +6856,7 @@ impl Player {
         true
     }
 
-    /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
-    const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
-
-    fn sync_mining_efficiency(&self) {
-        let level = self
-            .inventory()
-            .held_item()
-            .get_enchantment_level(&Enchantment::EFFICIENCY);
-        if self
-            .synced_mining_efficiency_level
-            .swap(level, Ordering::Relaxed)
-            == level
-        {
-            return;
-        }
-        self.living_entity
-            .update_attribute(&Attributes::MINING_EFFICIENCY, |inst| {
-                if level > 0 {
-                    inst.add_or_replace_modifier(Modifier {
-                        id: Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID.to_string(),
-                        amount: f64::from(level * level + 1),
-                        operation: ModifierOperation::Add,
-                    });
-                } else {
-                    inst.remove_modifier(Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID);
-                }
-            });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::MINING_EFFICIENCY],
-        );
-    }
-
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
-        self.sync_mining_efficiency();
         let held_item = self.inventory.held_item();
         let mut speed = held_item.get_speed(block);
         // Effi only gets applied if tool's break speed for block is alreadyabove 1 (meaning it's
@@ -6953,26 +6870,28 @@ impl Player {
         if self.living_entity.has_effect(&StatusEffect::HASTE)
             || self.living_entity.has_effect(&StatusEffect::CONDUIT_POWER)
         {
-            speed *= ((self.get_haste_amplifier() + 1) as f32).mul_add(0.2, 1.0);
+            speed *= 1.0 + strength::per_level(DIG_SPEED_PER_LEVEL, self.get_haste_amplifier());
         }
         // Fatigue
         if let Some(fatigue) = self.living_entity.get_effect(&StatusEffect::MINING_FATIGUE) {
-            let fatigue_speed = match fatigue.amplifier {
-                0 => 0.3,
-                1 => 0.09,
-                2 => 0.0027,
-                _ => 8.1E-4,
-            };
-            speed *= fatigue_speed;
+            speed *= strength::per_level_pow(MINING_FATIGUE_FACTOR, fatigue.amplifier) as f32;
         }
-        // TODO: Handle when in water
+        speed *= self
+            .living_entity
+            .get_attribute_value(&Attributes::BLOCK_BREAK_SPEED) as f32;
+        if self.living_entity.entity.is_submerged_in_water() {
+            speed *= self
+                .living_entity
+                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED)
+                as f32;
+        }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
         speed
     }
 
-    fn get_haste_amplifier(&self) -> u32 {
+    fn get_haste_amplifier(&self) -> u8 {
         let mut i = 0;
         let mut j = 0;
         if let Some(effect) = self.living_entity.get_effect(&StatusEffect::HASTE) {
@@ -6981,7 +6900,7 @@ impl Player {
         if let Some(effect) = self.living_entity.get_effect(&StatusEffect::CONDUIT_POWER) {
             j = effect.amplifier;
         }
-        u32::from(i.max(j))
+        i.max(j)
     }
 
     pub fn send_message(
@@ -7154,14 +7073,14 @@ impl Player {
 
             self.last_sent_xp.store(level, Ordering::Relaxed);
 
-            let attribute = |name: &str, current_value, max_value| BedrockAttribute {
+            let attribute = |name: &'static str, current_value, max_value| BedrockAttribute {
                 min_value: 0.0,
                 max_value,
                 current_value,
                 default_min_value: 0.0,
                 default_max_value: max_value,
                 default_value: 0.0,
-                name: name.to_string(),
+                name: name.into(),
                 modifiers: Vec::new(),
             };
             self.try_enqueue_packet_editioned(
@@ -7404,13 +7323,18 @@ impl Player {
         self.set_experience(new_level, progress, points);
     }
 
-    pub fn add_effect(&self, effect: Effect) -> bool {
-        self.living_entity.add_effect(effect)
+    pub fn add_effect(&self, effect: Effect, cause: EffectCause) -> bool {
+        self.living_entity.add_effect(effect, cause)
     }
 
-    pub fn add_effect_with_source(&self, effect: Effect, source: &dyn EntityBase) -> bool {
+    pub fn add_effect_with_source(
+        &self,
+        effect: Effect,
+        source: &dyn EntityBase,
+        cause: EffectCause,
+    ) -> bool {
         self.living_entity
-            .add_effect_with_source(effect, Some(source))
+            .add_effect_with_source(effect, Some(source), cause)
     }
 
     pub fn has_effect(&self, effect_type: &'static StatusEffect) -> bool {
@@ -7444,17 +7368,7 @@ impl Player {
     }
 
     pub fn send_active_effects(&self) {
-        let effects: Vec<_> = self
-            .living_entity
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
-        for effect in &effects {
-            self.send_effect(effect);
-        }
+        self.living_entity.send_active_effects_to(self);
     }
 
     /**
@@ -7462,58 +7376,34 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+        let (je_packet, be_packet) = crate::entity::effects::effect_update_packets(
             self.entity_id(),
             effect,
             effect.blend,
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        match &be_packet {
+            Some(be_packet) => self.try_enqueue_packet_editioned(&je_packet, be_packet),
+            None => self.try_send_client_packet(&je_packet),
+        }
     }
 
-    pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
-        let effect_id = VarInt(i32::from(effect_type.id));
-        self.try_send_client_packet(
-            &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
-                self.entity_id().into(),
-                effect_id,
-            ),
-        );
-
-        self.living_entity.remove_effect(effect_type)
-
-        // TODO broadcast metadata
+    pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
+        if self.living_entity.has_effect(effect_type) {
+            return self.living_entity.remove_effect(effect_type, cause);
+        }
+        // Clears an effect shown only through `send_effect`, which the server does not track.
+        let je_packet =
+            CRemoveMobEffect::new(self.entity_id().into(), VarInt(i32::from(effect_type.id)));
+        match bedrock_remove_effect_packet(self.entity_id(), effect_type) {
+            Some(be_packet) => self.try_enqueue_packet_editioned(&je_packet, &be_packet),
+            None => self.try_send_client_packet(&je_packet),
+        }
+        false
     }
 
-    pub fn remove_all_effects(&self) -> bool {
-        let mut succeeded = false;
-        let mut effect_list = vec![];
-        let effects: Vec<_> = self
-            .living_entity
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect();
-        for effect in effects {
-            effect_list.push(effect);
-            let effect_id = VarInt(i32::from(effect.id));
-            self.try_send_client_packet(
-                &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
-                    self.entity_id().into(),
-                    effect_id,
-                ),
-            );
-            succeeded = true;
-        }
-
-        // Need to remove effects afterward here because there would be a deadlock if this is done in the for loop.
-        for effect in effect_list {
-            self.living_entity.remove_effect(effect);
-        }
-
-        succeeded
+    pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
+        self.living_entity.remove_all_effects(cause)
     }
 
     /// Add experience levels to the player.
@@ -9050,6 +8940,11 @@ impl EntityBase for Player {
             container_id: 119,
         };
         let armor = self.living_entity.bedrock_armor_packet(&[]);
+        // `AddPlayer` has no attribute list.
+        let attributes = self
+            .living_entity
+            .bedrock_pairing_attributes_packet()
+            .map(|packet| client.serialize_packet(&packet));
         for data in [
             client.serialize_packet(&player_list),
             client.serialize_packet(&add_player),
@@ -9058,6 +8953,7 @@ impl EntityBase for Player {
             client.serialize_packet(&armor),
         ]
         .into_iter()
+        .chain(attributes)
         .flatten()
         {
             send(data);
@@ -9086,13 +8982,19 @@ impl EntityBase for Player {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
-        let ticks = if entity.invulnerable.load(Ordering::Relaxed) {
-            1
-        } else {
-            ticks
-        };
-        if entity.fire_ticks.load(Ordering::Relaxed) < ticks as i32 {
-            entity.fire_ticks.store(ticks as i32, Ordering::Relaxed);
+        // Vanilla `LivingEntity.igniteForTicks`, then `Player.setRemainingFireTicks`.
+        let ticks = (f64::from(ticks)
+            * self
+                .living_entity
+                .get_attribute_value(&Attributes::BURNING_TIME))
+        .ceil() as i32;
+        if entity.fire_ticks.load(Ordering::Relaxed) < ticks {
+            let ticks = if entity.invulnerable.load(Ordering::Relaxed) {
+                ticks.min(1)
+            } else {
+                ticks
+            };
+            entity.fire_ticks.store(ticks, Ordering::Relaxed);
         }
     }
 

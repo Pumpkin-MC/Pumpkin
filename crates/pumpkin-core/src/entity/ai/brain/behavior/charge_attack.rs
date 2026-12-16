@@ -97,12 +97,8 @@ impl ChargeAttack {
             return;
         }
 
-        let speed_level = living
-            .get_effect(&StatusEffect::SPEED)
-            .map_or(0, |effect| i32::from(effect.amplifier) + 1);
-        let slowness_level = living
-            .get_effect(&StatusEffect::SLOWNESS)
-            .map_or(0, |effect| i32::from(effect.amplifier) + 1);
+        let speed_level = living.effect_level(&StatusEffect::SPEED);
+        let slowness_level = living.effect_level(&StatusEffect::SLOWNESS);
         let effect_bonus = 0.25 * (speed_level - slowness_level) as f32;
         let move_speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED) as f32;
         let factor = (speed * move_speed).clamp(0.2, 2.0) + effect_bonus;

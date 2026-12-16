@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 
 use pumpkin_data::attributes::Attributes;
@@ -25,7 +26,8 @@ pub struct Property {
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct AttributeModifier {
-    pub id: String,
+    /// Borrowed for the fixed ids of code and data, so a sync copies no string.
+    pub id: Cow<'static, str>,
     pub amount: f64,
     pub operation: i8,
 }
@@ -53,7 +55,7 @@ impl Property {
 
 impl AttributeModifier {
     #[must_use]
-    pub const fn new(id: String, amount: f64, operation: i8) -> Self {
+    pub const fn new(id: Cow<'static, str>, amount: f64, operation: i8) -> Self {
         Self {
             id,
             amount,
@@ -64,7 +66,7 @@ impl AttributeModifier {
     #[must_use]
     pub fn from_uuid(uuid: uuid::Uuid, amount: f64, operation: i8) -> Self {
         Self {
-            id: uuid.to_string(),
+            id: Cow::Owned(uuid.to_string()),
             amount,
             operation,
         }
@@ -390,7 +392,7 @@ impl<'a> ServerPacket<'a> for CUpdateAttributes {
                 };
                 let amount = bytebuf.get_f64_be()?;
                 let operation = bytebuf.get_u8()? as i8;
-                modifiers.push(AttributeModifier::new(id, amount, operation));
+                modifiers.push(AttributeModifier::new(Cow::Owned(id), amount, operation));
             }
 
             properties.push(Property::new(id, value, modifiers));
@@ -409,7 +411,11 @@ mod tests {
     use pumpkin_data::packet::clientbound::play::UPDATE_ATTRIBUTES;
     use pumpkin_util::version::JavaMinecraftVersion;
 
-    use crate::{ClientPacket, VarInt, packet::MultiVersionJavaPacket, ser::NetworkReadExt};
+    use std::borrow::Cow;
+
+    use crate::{
+        ClientPacket, ServerPacket, VarInt, packet::MultiVersionJavaPacket, ser::NetworkReadExt,
+    };
 
     use super::{AttributeModifier, CUpdateAttributes, Property};
 
@@ -420,7 +426,7 @@ mod tests {
                 VarInt(i32::from(Attributes::ARMOR.id)),
                 0.0,
                 vec![AttributeModifier::new(
-                    "minecraft:armor.chestplate".to_string(),
+                    "minecraft:armor.chestplate".into(),
                     8.0,
                     0,
                 )],
@@ -481,5 +487,27 @@ mod tests {
     fn armor_attribute_encodes_for_26_4() {
         let version = JavaMinecraftVersion::V_26_4;
         assert_armor_attribute_payload(&encoded_armor_attributes(version), version);
+    }
+
+    #[test]
+    fn borrowed_modifier_id_round_trips_for_26_4() {
+        let version = JavaMinecraftVersion::V_26_4;
+        let bytes = encoded_armor_attributes(version);
+        let packet = CUpdateAttributes::read(&mut bytes.as_slice(), &version).unwrap();
+
+        assert_eq!(packet.entity_id, VarInt(1));
+        let [property] = packet.properties.as_slice() else {
+            panic!("expected one property, got {}", packet.properties.len());
+        };
+        assert_eq!(property.id, VarInt(i32::from(Attributes::ARMOR.id)));
+        assert_eq!(property.value.to_bits(), 0.0f64.to_bits());
+        let [modifier] = property.modifiers.as_slice() else {
+            panic!("expected one modifier, got {}", property.modifiers.len());
+        };
+        // Written from a borrowed id, read back as an owned one with the same text.
+        assert!(matches!(modifier.id, Cow::Owned(_)));
+        assert_eq!(modifier.id, "minecraft:armor.chestplate");
+        assert_eq!(modifier.amount.to_bits(), 8.0f64.to_bits());
+        assert_eq!(modifier.operation, 0);
     }
 }

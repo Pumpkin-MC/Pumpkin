@@ -82,6 +82,45 @@ impl AttributeModifierSlot {
     }
 }
 
+fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
+    let effects: Vec<TokenStream> = val
+        .and_then(serde_json::Value::as_array)
+        .map(|effects| {
+            effects
+                .iter()
+                .map(|effect| {
+                    let attribute = format_ident!(
+                        "{}",
+                        effect["attribute"]
+                            .as_str()
+                            .unwrap()
+                            .strip_prefix("minecraft:")
+                            .unwrap()
+                            .to_uppercase()
+                    );
+                    let id = effect["id"].as_str().unwrap();
+                    let amount = parse_level_based_value(&effect["amount"]);
+                    let operation = match effect["operation"].as_str().unwrap() {
+                        "add_value" => quote! { Operation::AddValue },
+                        "add_multiplied_base" => quote! { Operation::AddMultipliedBase },
+                        "add_multiplied_total" => quote! { Operation::AddMultipliedTotal },
+                        other => panic!("unknown attribute operation {other}"),
+                    };
+                    quote! {
+                        EnchantmentAttributeEffect {
+                            attribute: &Attributes::#attribute,
+                            id: #id,
+                            amount: #amount,
+                            operation: #operation,
+                        }
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    quote! { &[#(#effects),*] }
+}
+
 fn parse_level_based_value(val: &serde_json::Value) -> TokenStream {
     if let Some(num) = val.as_f64() {
         let num_f32 = num as f32;
@@ -1155,6 +1194,7 @@ pub fn build() -> TokenStream {
             parse_optional_value_effect(effects_map.get("minecraft:crossbow_charge_time"));
         let location_changed =
             parse_conditional_entity_effects(effects_map.get("minecraft:location_changed"));
+        let attributes = parse_attribute_effects(effects_map.get("minecraft:attributes"));
         let prevent_armor_change = effects_map.contains_key("minecraft:prevent_armor_change");
         let prevent_equipment_drop = effects_map.contains_key("minecraft:prevent_equipment_drop");
 
@@ -1183,6 +1223,7 @@ pub fn build() -> TokenStream {
                 trident_spin_attack_strength: #trident_spin_attack_strength,
                 crossbow_charge_time: #crossbow_charge_time,
                 location_changed: #location_changed,
+                attributes: #attributes,
                 prevent_armor_change: #prevent_armor_change,
                 prevent_equipment_drop: #prevent_equipment_drop,
             }
@@ -1275,7 +1316,9 @@ pub fn build() -> TokenStream {
         use crate::tag::DamageType as DamageTypeTag;
         use crate::tag::EntityType as EntityTypeTag;
         use crate::tag::{RegistryKey, Tag, Taggable};
+        use crate::attributes::Attributes;
         use crate::data_component_impl::EnchantmentsImpl;
+        use crate::data_component_impl::Operation;
         use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
         use pumpkin_util::text::TextComponent;
         use pumpkin_util::text::color::NamedColor;
@@ -1646,8 +1689,20 @@ pub fn build() -> TokenStream {
             pub trident_spin_attack_strength: Option<EnchantmentValueEffect>,
             pub crossbow_charge_time: Option<EnchantmentValueEffect>,
             pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+            /// Attribute modifiers while the item is in one of the enchantment's slots.
+            pub attributes: &'static [EnchantmentAttributeEffect],
             pub prevent_armor_change: bool,
             pub prevent_equipment_drop: bool,
+        }
+
+        /// Vanilla `EnchantmentAttributeEffect`: a modifier whose amount depends on the level.
+        #[derive(Clone, Debug)]
+        pub struct EnchantmentAttributeEffect {
+            pub attribute: &'static Attributes,
+            /// Gets a `/<slot>` suffix per equipment slot, like vanilla's `idForSlot`.
+            pub id: &'static str,
+            pub amount: LevelBasedValue,
+            pub operation: Operation,
         }
 
         pub struct Enchantment {

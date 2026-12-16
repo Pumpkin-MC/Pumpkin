@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:lingering_cloud_applies_effect_after_waiting",
+  "max_ticks": 60,
+  "setup_ticks": 0
+}

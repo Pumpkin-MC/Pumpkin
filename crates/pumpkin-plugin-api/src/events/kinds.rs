@@ -293,6 +293,7 @@ event_kinds! {
         EntityPlaceEvent => EntityPlace, get_entity_place, set_entity_place;
         EntityPoseChangeEvent => EntityPoseChange, get_entity_pose_change, set_entity_pose_change;
         EntityPotionEffectEvent => EntityPotionEffect, get_entity_potion_effect, set_entity_potion_effect;
+        EntityAttributeChangeEvent => EntityAttributeChange, get_entity_attribute_change, set_entity_attribute_change;
         EntitySpellCastEvent => EntitySpellCast, get_entity_spell_cast, set_entity_spell_cast;
         EntityTargetLivingEntityEvent => EntityTargetLivingEntity, get_entity_target_living_entity, set_entity_target_living_entity;
         ItemSpawnEvent => ItemSpawn, get_item_spawn, set_item_spawn;

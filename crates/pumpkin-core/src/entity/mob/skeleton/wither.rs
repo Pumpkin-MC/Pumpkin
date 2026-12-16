@@ -1,3 +1,5 @@
+use crate::plugin::api::events::entity::{AttributeCause, AttributeMobCause};
+use crate::plugin::api::events::entity::{EffectCause, EffectMobCause};
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
@@ -88,26 +90,20 @@ impl Mob for WitherSkeletonEntity {
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
         let group_data = super::finalize_skeleton_spawn(self, world, group_data);
-        self.entity
-            .mob_entity
-            .living_entity
-            .set_attribute_base(&Attributes::ATTACK_DAMAGE, SPAWN_ATTACK_DAMAGE);
+        self.entity.mob_entity.living_entity.set_attribute_base(
+            &Attributes::ATTACK_DAMAGE,
+            SPAWN_ATTACK_DAMAGE,
+            AttributeCause::Mob(AttributeMobCause::Spawn),
+        );
         group_data
     }
 
     fn on_attack(&self, target: &dyn EntityBase) {
         if let Some(living) = target.get_living_entity() {
             living.add_effect_with_source(
-                Effect {
-                    effect_type: &StatusEffect::WITHER,
-                    duration: 200,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                },
+                Effect::new(&StatusEffect::WITHER, 200, 0),
                 Some(self),
+                EffectCause::Mob(EffectMobCause::Attack),
             );
         }
     }

@@ -14,8 +14,7 @@ pub struct CMobEffect {
     /// Runtime entity ID of the target actor.
     pub target_runtime_id: VarULong,
 
-    // TODO: Event enum
-    /// Effect action event (Add, Modify, or Remove).
+    /// `EVENT_ADD`, `EVENT_MODIFY` or `EVENT_REMOVE`.
     pub event_id: u8,
 
     /// Status effect type identifier.

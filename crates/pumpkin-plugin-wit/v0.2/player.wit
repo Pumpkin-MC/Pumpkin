@@ -1005,7 +1005,7 @@ interface player {
         /// Returns whether the player is currently sprinting.
         is-sprinting: func() -> bool;
         /// Sets whether the player is sprinting.
-        set-sprinting: func(sprinting: bool);
+        set-sprinting: async func(sprinting: bool);
 
         /// Returns whether the player is currently on the ground.
         is-on-ground: func() -> bool;
@@ -1068,9 +1068,9 @@ interface player {
         /// Gives a status effect to the player.
         add-effect: async func(effect: status-effect-instance);
         /// Removes a status effect from the player.
-        remove-effect: func(effect: status-effect-type);
+        remove-effect: async func(effect: status-effect-type);
         /// Clears all active status effects from the player.
-        clear-effects: func();
+        clear-effects: async func();
         /// Checks if a status effect is currently applied to the player.
         has-effect: func(effect: status-effect-type) -> bool;
         /// Returns the status effect instance applied to the player, if any.
@@ -1202,7 +1202,7 @@ interface player {
         /// Returns the player's maximum health.
         get-max-health: func () -> f32;
         /// Sets the player's maximum health.
-        set-max-health: func (max-health: f32);
+        set-max-health: async func (max-health: f32);
         /// Returns the player's food level (0-20).
         get-food-level: func () -> u8;
         /// Sets the player's food level.
