@@ -906,7 +906,7 @@ impl Server {
             ));
         }
 
-        world_to_unload.shutdown().await;
+        let result = world_to_unload.shutdown().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
@@ -924,7 +924,7 @@ impl Server {
             new_list
         });
 
-        Ok(())
+        result.map_err(|err| format!("Unloaded world '{name}' with a save error: {err}"))
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1038,10 +1038,15 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            world.save().await;
+            if let Err(err) = world.save().await {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
         }
 
-        self.management_hub.broadcast_server_saved();
+        if result.is_ok() {
+            self.management_hub.broadcast_server_saved();
+        }
 
         result
     }
@@ -1433,7 +1438,9 @@ impl Server {
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
-            world.shutdown().await;
+            if let Err(err) = world.shutdown().await {
+                error!("Failed to save dimension during shutdown: {err}");
+            }
         }
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
@@ -2393,7 +2400,7 @@ mod tests {
         drop(player);
         assert!(weak.upgrade().is_none());
         for world in server.worlds.load().iter() {
-            world.shutdown().await;
+            world.shutdown().await?;
         }
         Ok(())
     }

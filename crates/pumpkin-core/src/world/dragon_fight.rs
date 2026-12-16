@@ -268,7 +268,7 @@ impl DragonFight {
         if !self.gateways.is_empty() {
             data.put("gateways", NbtTag::IntArray(self.gateways.clone()));
         }
-        if !self.respawn_crystals.is_empty() {
+        if self.is_respawning() && !self.respawn_crystals.is_empty() {
             data.put_list(
                 "respawn_crystals",
                 self.respawn_crystals
@@ -356,8 +356,10 @@ impl DragonFight {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
 
-        // 3. Respawn sequence
-        if let Some(stage) = fight.respawn_stage {
+        // A checkpoint must not split a pillar rebuild or the final crystal cleanup.
+        if let Some(stage) = fight.respawn_stage
+            && let Ok(_step) = world.dimension_data_save_lock.try_lock()
+        {
             let time = fight.respawn_time;
             fight.respawn_time = time.saturating_add(1);
             let crystals = fight.respawn_crystals.clone();
@@ -575,10 +577,24 @@ impl DragonFight {
 
     pub(super) fn arena_chunks(&self) -> impl Iterator<Item = Vector2<i32>> + use<> {
         let center = self.origin.chunk_position();
-        (-ARENA_SIZE_CHUNKS..=ARENA_SIZE_CHUNKS).flat_map(move |dx| {
-            (-ARENA_SIZE_CHUNKS..=ARENA_SIZE_CHUNKS)
-                .map(move |dz| Vector2::new(center.x + dx, center.y + dz))
-        })
+        // A discovered podium can straddle the arena boundary. Include crystals whose
+        // hitboxes overlap the four placement blocks, even in an adjacent chunk.
+        let podium = self.exit_portal_location.into_iter().flat_map(move |pos| {
+            let min = pos.add(-5, 0, -5).chunk_position();
+            let max = pos.add(5, 0, 5).chunk_position();
+            (min.x..=max.x)
+                .flat_map(move |x| (min.y..=max.y).map(move |z| Vector2::new(x, z)))
+                .filter(move |p| {
+                    (p.x - center.x).abs() > ARENA_SIZE_CHUNKS
+                        || (p.y - center.y).abs() > ARENA_SIZE_CHUNKS
+                })
+        });
+        (-ARENA_SIZE_CHUNKS..=ARENA_SIZE_CHUNKS)
+            .flat_map(move |dx| {
+                (-ARENA_SIZE_CHUNKS..=ARENA_SIZE_CHUNKS)
+                    .map(move |dz| Vector2::new(center.x + dx, center.y + dz))
+            })
+            .chain(podium)
     }
     pub(super) const fn has_players(&self) -> bool {
         !self.bossbar_players.is_empty()
@@ -954,8 +970,16 @@ impl DragonFight {
                             for crystal in &live_crystals {
                                 crystal.set_beam_target(Some(spike_target));
                             }
-                        } else {
-                            Self::regenerate_spike(world, spike, origin_target);
+                        } else if !Self::regenerate_spike(
+                            fight_mutex,
+                            world,
+                            spike,
+                            origin_target,
+                            crystals,
+                        ) {
+                            for crystal in &live_crystals {
+                                crystal.set_beam_target(None);
+                            }
                         }
                     } else if flag {
                         lock().set_respawn_stage(DragonRespawnStage::SummoningDragon);
@@ -993,7 +1017,14 @@ impl DragonFight {
             DragonRespawnStage::End => {}
         }
     }
-    fn regenerate_spike(world: &Arc<World>, spike: &EndSpike, origin_target: BlockPos) {
+
+    fn regenerate_spike(
+        fight_mutex: &Mutex<Self>,
+        world: &Arc<World>,
+        spike: &EndSpike,
+        origin_target: BlockPos,
+        crystals: &[Uuid],
+    ) -> bool {
         let top = BlockPos::new(spike.center_x, spike.height, spike.center_z);
         for pos in BlockPos::between_closed(top.add(-10, -10, -10), top.add(10, 10, 10)) {
             let state = world.get_block_state_id(&pos);
@@ -1015,7 +1046,37 @@ impl DragonFight {
         let mut cache = WorldGenerationCache::new(world.clone(), &top);
         EndSpikeFeature::gen_spike(spike, &mut cache);
         cache.apply();
-        Self::spawn_spike_crystal(world, spike, Some(origin_target));
+
+        let crystal_entity = Entity::new(
+            world.clone(),
+            Vector3::new(
+                spike.center_x as f64 + 0.5,
+                (spike.height + 1) as f64,
+                spike.center_z as f64 + 0.5,
+            ),
+            &EntityType::END_CRYSTAL,
+        );
+        crystal_entity.set_rotation(rand::random::<f32>() * 360.0, 0.0);
+        let crystal = Arc::new(EndCrystalEntity::new(crystal_entity));
+        crystal.get_entity().set_invulnerable(true);
+        crystal.set_beam_target(Some(origin_target));
+        let lock = || {
+            fight_mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let current = |fight: &Self| {
+            fight.respawn_stage == Some(DragonRespawnStage::SummoningPillars)
+                && fight.respawn_crystals == crystals
+        };
+        if world.spawn_entity_with(crystal, || current(&lock())) {
+            return true;
+        }
+        let fight = lock();
+        if current(&fight) {
+            Self::abort_respawn_sequence(fight, world);
+        }
+        false
     }
 
     fn clear_spike_beams(world: &Arc<World>, spikes: &[EndSpike]) {
@@ -1085,24 +1146,6 @@ impl DragonFight {
         }
     }
 
-    // ── Crystal spawning ──────────────────────────────────────────────────────
-
-    fn spawn_spike_crystal(world: &Arc<World>, spike: &EndSpike, beam: Option<BlockPos>) {
-        let crystal_entity = Entity::new(
-            world.clone(),
-            Vector3::new(
-                spike.center_x as f64 + 0.5,
-                (spike.height + 1) as f64,
-                spike.center_z as f64 + 0.5,
-            ),
-            &EntityType::END_CRYSTAL,
-        );
-        crystal_entity.set_rotation(rand::random::<f32>() * 360.0, 0.0);
-        let crystal = Arc::new(EndCrystalEntity::new(crystal_entity));
-        crystal.get_entity().set_invulnerable(beam.is_some());
-        crystal.set_beam_target(beam);
-        world.spawn_entity(crystal);
-    }
     fn portal_location(&mut self, world: &Arc<World>) -> BlockPos {
         *self.exit_portal_location.get_or_insert_with(|| {
             let mut y = world.get_heightmap_height(
@@ -1322,7 +1365,7 @@ mod tests {
         let path = minecraft_data_dir(&end).join(SAVE_FILE);
         let original = std::fs::read(&path)?;
         let world = world_in_dimension(&folder, Dimension::THE_END);
-        world.save_dimension_data().await;
+        world.save_dimension_data(false).await?;
         assert_eq!(std::fs::read(&path)?, original);
 
         std::fs::write(&path, b"corrupt")?;

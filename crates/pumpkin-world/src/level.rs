@@ -1109,6 +1109,39 @@ impl Level {
         .unwrap_or(Block::VOID_AIR.default_state.id)
     }
 
+    /// Persist loaded terrain and entity records before publishing dependent dimension data.
+    pub async fn save_chunk_snapshot(
+        &self,
+        positions: &[Vector2<i32>],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let hook = self.chunk_save_hook();
+        let mut terrain = Vec::new();
+        let mut entities = Vec::new();
+        for &pos in positions {
+            if let Some(chunk) = self
+                .loaded_chunks
+                .get(&pos)
+                .map(|entry| entry.value().clone())
+            {
+                if let Some(hook) = &hook {
+                    hook.before_chunk_save(&chunk, false);
+                }
+                terrain.push((pos, chunk));
+            }
+            if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
+                entities.push((pos, chunk));
+            }
+        }
+        self.chunk_saver
+            .save_chunks(&self.level_folder, terrain)
+            .await?;
+        self.chunk_saver.sync_regions(positions).await?;
+        self.entity_saver
+            .save_chunks(&self.level_folder, entities)
+            .await?;
+        self.entity_saver.sync_regions(positions).await
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
@@ -1305,7 +1338,7 @@ impl Level {
     pub fn live_entity_chunk_positions(&self) -> Vec<Vector2<i32>> {
         self.loaded_entity_chunks
             .iter()
-            .filter(|entry| entry.value().live.load(Ordering::Relaxed))
+            .filter(|entry| entry.value().live.load(Ordering::Acquire))
             .map(|entry| *entry.key())
             .collect()
     }

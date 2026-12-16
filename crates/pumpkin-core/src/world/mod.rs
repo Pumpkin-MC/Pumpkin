@@ -1171,12 +1171,9 @@ impl World {
         dx <= radius && dz <= radius
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
-        self.save_dimension_data().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+        let result = self.save_dimension_data(true).await;
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -1198,6 +1195,7 @@ impl World {
         }
 
         self.level.shutdown().await;
+        result
     }
 
     pub(crate) fn queue_portal_teleport(
@@ -3136,8 +3134,11 @@ impl World {
                     self.level.level_channel.notify();
                     if self.dragon_fight.is_some() {
                         let world = self.clone();
-                        self.level
-                            .spawn_task(async move { world.save_dimension_data().await });
+                        self.level.spawn_task(async move {
+                            if let Err(error) = world.save_dimension_data(false).await {
+                                error!("Failed to autosave dimension: {error}");
+                            }
+                        });
                     }
                 }
             }
@@ -9999,7 +10000,7 @@ impl World {
         }
     }
 
-    async fn save_dimension_data(&self) {
+    async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
@@ -10011,39 +10012,85 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_save_data()
         };
+        let mut arena = Vec::new();
+        let mut finished_ritual = false;
         let dragon_data = self.dragon_fight.as_ref().map(|fight| {
-            fight
+            let fight = fight
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .save()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Keep the last ritual's IDs until its crystal removals have reached disk.
+            if fight.is_respawning() || !fight.respawn_crystals.is_empty() {
+                finished_ritual = !fight.is_respawning();
+                arena.extend(fight.arena_chunks());
+            }
+            fight.save()
         });
+        // Only chunks already active before the entity snapshot may be saved as empty.
+        if save_all_entities {
+            let live = self.level.live_entity_chunk_positions();
+            let entities = self.entities.load_full();
+            self.save_entities_by_chunk(&entities, live, false).await;
+        } else if !arena.is_empty() {
+            let positions: FxHashSet<_> = arena
+                .iter()
+                .copied()
+                .filter(|pos| {
+                    self.level
+                        .get_entity_chunk_sync(pos)
+                        .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+                })
+                .collect();
+            let entities: Vec<_> = self
+                .entities
+                .load()
+                .iter()
+                .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
+                .cloned()
+                .collect();
+            self.save_entities_by_chunk(&entities, positions, false)
+                .await;
+        }
+        let snapshot = if arena.is_empty() {
+            Ok(())
+        } else {
+            self.level
+                .save_chunk_snapshot(&arena)
+                .await
+                .map_err(|err| format!("Failed to save dragon arena: {err}"))
+        };
+        if finished_ritual
+            && snapshot.is_ok()
+            && let Some(fight) = &self.dragon_fight
+        {
+            let mut fight = fight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !fight.is_respawning() {
+                fight.respawn_crystals.clear();
+            }
+        }
         let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
-            if let Some(data) = dragon_data
-                && let Err(error) = pumpkin_world::world_info::data_files::write_saved_data(
+        tokio::task::spawn_blocking(move || {
+            let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
+                .map_err(|err| format!("Failed to save raids: {err}"));
+            snapshot?;
+            if let Some(data) = dragon_data {
+                pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
                     dragon_fight::SAVE_FILE,
                     data,
                 )
-            {
-                warn!("Failed to save dragon fight: {error}");
+                .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
+            raids
         })
         .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save raids: {error}"),
-            Err(error) => warn!("Failed to save raids: {error}"),
-        }
+        .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
-    pub async fn save(&self) {
+    pub async fn save(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
-        self.save_dimension_data().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+        let result = self.save_dimension_data(true).await;
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -10085,6 +10132,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, save_event).await;
         }
+        result
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -12913,7 +12961,7 @@ mod tests {
         world.add_block_entity(chest.clone());
 
         // Persist the initial empty chest so `chunk.is_dirty()` becomes false.
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13012,7 +13060,7 @@ mod tests {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13091,7 +13139,7 @@ mod tests {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13123,7 +13171,7 @@ mod tests {
         assert_eq!(stack.item_count, 5);
 
         for w in server.worlds.load().iter() {
-            w.shutdown().await;
+            w.shutdown().await?;
         }
         Ok(())
     }
