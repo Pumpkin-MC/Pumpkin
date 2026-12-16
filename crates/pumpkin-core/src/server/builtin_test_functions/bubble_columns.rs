@@ -45,3 +45,43 @@ pub(super) async fn test_bubble_column_upward_and_downward(
         .then_succeed();
     Ok(())
 }
+
+pub(super) async fn test_bubble_column_forms_under_existing_water(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(7, 7, 5).await?;
+    test.build_floor(7, 5, &Block::STONE).await?;
+
+    for y in 1..=4 {
+        test.set_block_default(&BlockPos::new(1, y, 2), &Block::WATER)
+            .await?;
+        test.set_block_default(&BlockPos::new(3, y, 2), &Block::WATER)
+            .await?;
+    }
+
+    let expected_upward =
+        BubbleColumnLikeProperties { drag: false }.to_state_id(&Block::BUBBLE_COLUMN);
+    let expected_downward =
+        BubbleColumnLikeProperties { drag: true }.to_state_id(&Block::BUBBLE_COLUMN);
+
+    test.start_sequence()
+        .then_idle(21)
+        .then_execute(move |test| async move {
+            test.set_block_default(&BlockPos::new(1, 0, 2), &Block::SOUL_SAND)
+                .await?;
+            test.set_block_default(&BlockPos::new(3, 0, 2), &Block::MAGMA_BLOCK)
+                .await
+        })
+        .then_idle(24)
+        .then_execute(move |test| async move {
+            for y in 1..=4 {
+                test.assert_block_state(&BlockPos::new(1, y, 2), expected_upward)
+                    .await?;
+                test.assert_block_state(&BlockPos::new(3, y, 2), expected_downward)
+                    .await?;
+            }
+            Ok(())
+        })
+        .then_succeed();
+    Ok(())
+}

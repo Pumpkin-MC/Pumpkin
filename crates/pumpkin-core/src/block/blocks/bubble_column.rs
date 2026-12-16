@@ -3,15 +3,15 @@ use std::sync::Arc;
 use pumpkin_data::block_properties::BubbleColumnLikeProperties;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{Block, BlockId, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::{
-    BlockBehaviour, BlockMetadata, OnEntityCollisionArgs, OnNeighborUpdateArgs,
-    OnScheduledTickArgs, PlacedArgs,
+    BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
+    OnNeighborUpdateArgs, OnScheduledTickArgs, PlacedArgs,
 };
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
@@ -130,6 +130,25 @@ fn reconcile_action(
 
 fn schedule_reconcile(world: &Arc<World>, position: BlockPos, delay: u8) {
     world.schedule_block_tick(&Block::BUBBLE_COLUMN, position, delay, TickPriority::Normal);
+}
+
+fn update_column(world: &Arc<World>, position: BlockPos, target_state: BlockStateId) {
+    if world.get_block_state_id(&position) != target_state {
+        world.set_block_state(&position, target_state, BlockFlags::NOTIFY_LISTENERS);
+    }
+    // Vanilla still walks upward when `position` already matches; an upper matching block stops.
+    let mut pos = position.up();
+    loop {
+        let state = world.get_block_state_id(&pos);
+        let block = Block::from_state_id(state);
+        if (block != &Block::BUBBLE_COLUMN && !is_source_water_state(state))
+            || state == target_state
+        {
+            return;
+        }
+        world.set_block_state(&pos, target_state, BlockFlags::NOTIFY_LISTENERS);
+        pos = pos.up();
+    }
 }
 
 fn bubble_column_vertical_velocity(
@@ -254,6 +273,27 @@ impl BlockBehaviour for BubbleColumnBlock {
         }
     }
 
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        // Vanilla `LiquidBlock.updateShape`: a source water block whose lower neighbour becomes
+        // soul sand/magma schedules the 20 tick check that turns it into a bubble column.
+        if args.block == &Block::WATER
+            && args.direction == BlockDirection::Down
+            && is_source_water_state(args.state_id)
+            && kind_from_support(Block::from_state_id(args.neighbor_state_id)).is_some()
+        {
+            args.world.schedule_block_tick(
+                &Block::BUBBLE_COLUMN,
+                *args.position,
+                CREATE_DELAY_TICKS,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
+    }
+
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let state = args.world.get_block_state_id(args.position);
         let block = Block::from_state_id(state);
@@ -267,18 +307,10 @@ impl BlockBehaviour for BubbleColumnBlock {
 
         match reconcile_action(block, state, below_block, below_state) {
             ReconcileAction::SetBubble(kind) => {
-                let new_state = bubble_column_state(kind);
-                args.world
-                    .set_block_state(args.position, new_state, BlockFlags::NOTIFY_ALL);
-                schedule_reconcile(args.world, args.position.up(), CREATE_DELAY_TICKS);
+                update_column(args.world, *args.position, bubble_column_state(kind));
             }
             ReconcileAction::RestoreWater => {
-                args.world.set_block_state(
-                    args.position,
-                    source_water_state(),
-                    BlockFlags::NOTIFY_ALL,
-                );
-                schedule_reconcile(args.world, args.position.up(), REMOVE_DELAY_TICKS);
+                update_column(args.world, *args.position, source_water_state());
             }
             ReconcileAction::Stop => {}
         }
