@@ -241,6 +241,7 @@ pub struct PlayerAdvancement {
     pub progress_changed: HashSet<&'static Advancement>,
     pub manager: Arc<AdvancementManager>,
     pub path: PathBuf,
+    load_failed: bool,
     pub last_selected_tab: Option<&'static Advancement>,
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
@@ -289,6 +290,7 @@ impl PlayerAdvancement {
         let mut pa = Self {
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
+            load_failed: false,
             manager,
             player: Weak::new(),
             is_first_packet: true,
@@ -419,12 +421,20 @@ impl PlayerAdvancement {
         self.load()
     }
 
+    pub(crate) fn serialize_for_save(&self) -> Result<Option<String>, AdvancementDataError> {
+        if !self.is_save_enabled() || self.load_failed {
+            return Ok(None);
+        }
+        to_string_pretty(self)
+            .map(Some)
+            .map_err(AdvancementDataError::Json)
+    }
+
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        if !self.is_save_enabled() {
+        let Some(json) = self.serialize_for_save()? else {
             return Ok(());
-        }
-        let json = to_string_pretty(self).map_err(AdvancementDataError::Json)?;
+        };
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
@@ -440,15 +450,26 @@ impl PlayerAdvancement {
 
     /// Loads the player's advancement progress from disk.
     pub fn load(&mut self) -> Result<(), AdvancementDataError> {
-        if !self.path.exists() || !self.is_save_enabled() {
+        if !self.is_save_enabled() {
             self.register_all_listeners();
             return Ok(());
         }
 
-        let json = read(&self.path).map_err(AdvancementDataError::Io)?;
+        // Don't replace data we couldn't read or understand.
+        self.load_failed = true;
+        let json = match read(&self.path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.load_failed = false;
+                self.register_all_listeners();
+                return Ok(());
+            }
+            Err(error) => return Err(AdvancementDataError::Io(error)),
+        };
 
         let loaded_data: HashMap<String, AdvancementProgress> =
             serde_json::from_slice(&json).map_err(AdvancementDataError::Json)?;
+        self.load_failed = false;
 
         self.progress.clear();
         for (advancement_id, mut progress) in loaded_data {
@@ -833,6 +854,40 @@ mod tests {
         assert!(!content.is_empty(), "Saved file should not be empty");
         let _: HashMap<String, AdvancementProgress> =
             serde_json::from_str(&content).expect("Saved content should be valid JSON");
+    }
+
+    #[tokio::test]
+    async fn failed_load_preserves_vanilla_advancement_file() {
+        let temp_dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let vanilla = br#"{
+  "minecraft:adventure/adventuring_time": {
+    "criteria": {"minecraft:taiga": "2026-12-16 02:05:20 +0100"},
+    "done": false
+  },
+  "DataVersion": 5136
+}"#;
+        std::fs::write(&pa.path, vanilla).unwrap();
+
+        assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
+        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        pa.save().await.unwrap();
+
+        assert_eq!(std::fs::read(&pa.path).unwrap(), vanilla);
+
+        std::fs::write(&pa.path, b"{}").unwrap();
+        pa.reload().unwrap();
+        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        pa.save().await.unwrap();
+
+        pa.reload().unwrap();
+        assert!(
+            pa.progress
+                .map
+                .get(Advancement::STORY_ROOT)
+                .is_some_and(AdvancementProgress::is_done)
+        );
     }
 
     #[tokio::test]
