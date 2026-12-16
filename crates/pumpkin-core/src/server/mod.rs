@@ -1308,22 +1308,27 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
-
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let mut locked = false;
+        let mut updated = false;
+        self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                updated = false;
+                return (**current_info).clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            locked = new_info.difficulty_locked;
+            updated = true;
+            new_info
+        });
+        if !updated {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1371,11 +1376,13 @@ impl Server {
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let mut difficulty = self.level_info.load().difficulty;
+        self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            difficulty = new_info.difficulty;
+            new_info
+        });
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -52,14 +50,13 @@ impl CommandExecutor for SetIntExecutor {
 
         let server = context.server();
         let game_rule_guard = server.lock_game_rules();
-        let current_info = server.level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        server.level_info.store(Arc::new(new_info));
+        server.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
         drop(game_rule_guard);
 
         let value_component = TextComponent::text(arg_value.to_string());
@@ -85,14 +82,13 @@ impl CommandExecutor for SetBoolExecutor {
 
         let server = context.server();
         let game_rule_guard = server.lock_game_rules();
-        let current_info = server.level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        server.level_info.store(Arc::new(new_info));
+        server.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
         server.on_game_rule_changed(&self.0, &GameRuleValue::Bool(arg_value));
         drop(game_rule_guard);
 

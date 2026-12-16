@@ -1347,36 +1347,60 @@ impl World {
     }
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "callers construct a new game rule value"
+    )]
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         let server = self.server.upgrade();
         let game_rule_guard = server.as_ref().map(|server| server.lock_game_rules());
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
-            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+        let (int_value, bool_value) = match value {
+            GameRuleValue::Int(value) => (Some(value), None),
+            GameRuleValue::Bool(value) => (None, Some(value)),
+        };
+        let immediate_respawn = if *rule == GameRule::ImmediateRespawn {
+            bool_value
+        } else {
+            None
+        };
+        let mut applied = false;
+        self.level_info.rcu(|current_info| {
+            if !current_info.is_game_rule_enabled(rule) {
+                warn!("Tried to set invalid game rule '{rule}'");
+                applied = false;
+                return (**current_info).clone();
+            }
+            let mut new_info = (**current_info).clone();
+            match new_info.game_rules.get_mut(rule) {
+                GameRuleValue::Int(target) => {
+                    let Some(val) = int_value else {
+                        applied = false;
+                        return (**current_info).clone();
+                    };
+                    if rule
+                        .int_bounds()
+                        .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+                    {
+                        warn!("Game rule {rule} value {val} is out of range");
+                        applied = false;
+                        return (**current_info).clone();
+                    }
+                    *target = val;
+                }
+                GameRuleValue::Bool(target) => {
+                    let Some(val) = bool_value else {
+                        applied = false;
+                        return (**current_info).clone();
+                    };
+                    *target = val;
+                }
+            }
+            applied = true;
+            new_info
+        });
+        if !applied {
             return false;
         }
-        let immediate_respawn = match (&value, rule) {
-            (GameRuleValue::Bool(enabled), GameRule::ImmediateRespawn) => Some(*enabled),
-            _ => None,
-        };
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
-                    return false;
-                }
-                *target = val;
-            }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
-            _ => return false,
-        }
-        self.level_info.store(Arc::new(new_info));
         if let Some(enabled) = immediate_respawn
             && let Some(server) = server.as_ref()
         {
