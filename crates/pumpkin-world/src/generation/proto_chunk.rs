@@ -184,7 +184,7 @@ pub struct ProtoChunk {
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pending_template_entities: Vec<(NbtCompound, bool)>,
-    entities_generated: bool,
+    pub(crate) entities_generated: bool,
     // Relighting shares this batch with the loaded chunk so consumed spawns cannot be replayed.
     pub(crate) generation_entities: Arc<Mutex<Vec<super::entity::GeneratedEntity>>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
@@ -541,6 +541,11 @@ impl ProtoChunk {
     }
 
     pub(crate) fn store_generation_metadata(&mut self) {
+        // Relighting can lower the saved stage without undoing the spawn pass.
+        if self.entities_generated && self.stage < StagedChunkEnum::Spawn {
+            self.preserved_tags
+                .put_bool("PumpkinEntitiesGenerated", true);
+        }
         // Vanilla groups these stages under Terrain. Both disk formats retain extra root tags.
         let stage = match self.stage {
             StagedChunkEnum::Surface => Some("surface"),
@@ -627,7 +632,15 @@ impl ProtoChunk {
                 })
                 .collect();
         }
-        proto_chunk.entities_generated = saved_stage >= StagedChunkEnum::Spawn;
+        proto_chunk.entities_generated = saved_stage >= StagedChunkEnum::Spawn
+            || proto_chunk
+                .preserved_tags
+                .get_bool("PumpkinEntitiesGenerated")
+                .unwrap_or(false);
+        proto_chunk
+            .preserved_tags
+            .child_tags
+            .remove("PumpkinEntitiesGenerated");
         // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
         // (older builds wrote them transposed), and the light pass reads them as column tops.
         if saved_stage >= StagedChunkEnum::Carvers {
