@@ -2,6 +2,8 @@ package pumpkin:plugin@0.3.0;
 
 @since(version = 0.1.0)
 interface status-effect {
+    // TODO: Copies vanilla's `mob_effect` registry, so a Minecraft update that changes it changes
+    // this enum, which is breaking.
     enum status-effect-type {
         speed,
         slowness,

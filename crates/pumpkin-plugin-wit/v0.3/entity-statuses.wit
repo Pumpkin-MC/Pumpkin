@@ -2,6 +2,8 @@ package pumpkin:plugin@0.3.0;
 
 @since(version = 0.1.0)
 interface entity-statuses {
+  // TODO: Copies vanilla's `EntityEvent`, so a Minecraft update that changes it changes this enum,
+  // which is breaking.
   enum entity-status {
     armadillo-peek,
     armorstand-wobble,

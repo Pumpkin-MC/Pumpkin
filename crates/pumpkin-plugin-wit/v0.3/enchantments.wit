@@ -5,6 +5,8 @@ interface enchantments {
   use registry.{registry-id};
   use text.{text-component};
 
+  // TODO: Copies vanilla's `EquipmentSlotGroup`, so a Minecraft update that changes it changes this
+  // enum, which is breaking.
   /// Equipment slot where an enchantment is active.
   enum attribute-modifier-slot {
     any,

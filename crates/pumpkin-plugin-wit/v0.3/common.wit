@@ -114,6 +114,8 @@ interface common {
         unknown,
     }
 
+    // TODO: Copies vanilla's `Pose`, so a Minecraft update that changes it changes this enum, which
+    // is breaking.
     /// Represents the various poses an entity can be in.
     enum entity-pose {
         standing,
@@ -136,6 +138,8 @@ interface common {
         inhaling,
     }
 
+    // TODO: Copies the languages the client ships, so a Minecraft update that changes it changes
+    // this enum, which is breaking.
     /// All Minecraft-supported locales.
     enum locale {
         af-za,

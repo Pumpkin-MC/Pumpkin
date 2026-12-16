@@ -13,6 +13,8 @@ interface scoreboard {
         fixed(text-component),
     }
 
+    // TODO: Copies vanilla's `DisplaySlot`, so a Minecraft update that changes it changes this
+    // enum, which is breaking.
     enum display-slot {
         player-list,
         sidebar,

@@ -3,6 +3,8 @@ package pumpkin:plugin@0.3.0;
 @since(version = 0.1.0)
 interface sounds {
   use registry.{registry-id};
+  // TODO: Copies vanilla's `SoundSource`, so a Minecraft update that changes it changes this enum,
+  // which is breaking.
   enum sound-category {
     master,
     music,

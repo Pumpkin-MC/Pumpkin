@@ -42,6 +42,8 @@ interface command {
         values: list<command-suggestion>,
     }
 
+    // TODO: Copies vanilla's `command_argument_type` registry, so a Minecraft update that changes
+    // it changes this variant, which is breaking.
     variant argument-type {
         %bool,
         float(tuple<option<f32>, option<f32>>),
@@ -203,6 +205,8 @@ interface command {
         notches20,
     }
 
+    // TODO: Copies vanilla's `SoundSource`, so a Minecraft update that changes it changes this
+    // enum, which is breaking.
     enum sound-category {
         master,
         music,

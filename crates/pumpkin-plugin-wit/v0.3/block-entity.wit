@@ -367,6 +367,8 @@ interface block-entity {
         get-block-entity: func() -> block-entity;
     }
 
+    // TODO: Copies vanilla's `block_entity_type` registry, so a Minecraft update that changes it
+    // changes this variant, which is breaking.
     variant block-entity-type {
         command-block-entity(command-block-entity),
         sign-block-entity(sign-block-entity),

@@ -41,6 +41,9 @@ pub fn main() {
     fs::create_dir_all(WIT_OUT_DIR).expect("Failed to create WIT output directory");
 
     type BuildFn = fn() -> String;
+    // TODO: The packets follow the protocol, so a Minecraft update that changes a packet changes
+    // v0.3's shape, which is breaking. v0.2 shares v0.3's packet types, so it also needs its own
+    // copy of the old packets, or a conversion, once they differ.
     let build_functions: Vec<(BuildFn, &str)> = vec![
         (java_packet::build, "java-packets.wit"),
         (bedrock_packet::build, "bedrock-packets.wit"),
