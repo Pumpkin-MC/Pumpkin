@@ -3231,14 +3231,14 @@ mod tests {
             Some(&bow),
         ));
 
-        let CriterionConditions::KilledByArrow(whos_pillager) = CriterionConditions::from(
+        let CriterionConditions::KilledByArrow(pillager_kill) = CriterionConditions::from(
             Advancement::ADVENTURE_WHOS_THE_PILLAGER_NOW.criteria_definitions[0].conditions,
         ) else {
-            panic!("expected KilledByArrow for whos_the_pillager_now");
+            panic!("expected KilledByArrow for kill_pillager");
         };
-        assert!(whos_pillager.matches(&[victim(&EntityType::PILLAGER)], Some(&crossbow)));
-        assert!(!whos_pillager.matches(&[victim(&EntityType::ZOMBIE)], Some(&crossbow)));
-        assert!(!whos_pillager.matches(&[victim(&EntityType::PILLAGER)], Some(&bow)));
+        assert!(pillager_kill.matches(&[victim(&EntityType::PILLAGER)], Some(&crossbow)));
+        assert!(!pillager_kill.matches(&[victim(&EntityType::ZOMBIE)], Some(&crossbow)));
+        assert!(!pillager_kill.matches(&[victim(&EntityType::PILLAGER)], Some(&bow)));
 
         let CriterionConditions::KilledByArrow(arbalistic) = CriterionConditions::from(
             Advancement::ADVENTURE_ARBALISTIC.criteria_definitions[0].conditions,
