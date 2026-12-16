@@ -178,6 +178,10 @@ impl ItemEntity {
             .clamp(0, i32::from(u8::MAX)) as u8
     }
 
+    pub(super) fn set_extended_lifetime(&self) {
+        self.item_age.store(-LIFETIME, Ordering::Relaxed);
+    }
+
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
         self.pickup_delay
             .store(i32::from(pickup_delay), Ordering::Relaxed);
@@ -533,7 +537,7 @@ impl ItemEntity {
         let entity = &self.entity;
 
         entity.move_entity(caller, move_velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         // air drag
         let air_drag = 0.98;

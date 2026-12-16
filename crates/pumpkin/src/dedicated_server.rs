@@ -113,10 +113,6 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     print_support_links_and_warning();
 
-    let upgrade_started = Instant::now();
-    crate::world_upgrade::check(&exec_dir.join(config.basic.get_world_path()));
-    let upgrade_time = upgrade_started.elapsed();
-
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
     ));
@@ -138,10 +134,7 @@ pub async fn run(options: DedicatedServerOptions) {
     });
     let plugin_wait_time = pumpkin_server.init_plugins().await;
 
-    let time_elapsed = time
-        .elapsed()
-        .saturating_sub(plugin_wait_time)
-        .saturating_sub(upgrade_time);
+    let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
     info!(
         "Started server; took {}",

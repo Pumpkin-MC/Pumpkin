@@ -39,9 +39,23 @@ pub fn get_random_swimmable_pos(
     max_horizontal_distance: i32,
     max_vertical_distance: i32,
 ) -> Option<Vector3<f64>> {
+    get_random_swimmable_pos_with_brain(mob, max_horizontal_distance, max_vertical_distance, None)
+}
+
+#[must_use]
+pub fn get_random_swimmable_pos_with_brain(
+    mob: &dyn Mob,
+    max_horizontal_distance: i32,
+    max_vertical_distance: i32,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let world = mob.get_entity().world.load();
-    let mut target =
-        default_random_pos::get_pos(mob, max_horizontal_distance, max_vertical_distance);
+    let mut target = default_random_pos::get_pos_with_brain(
+        mob,
+        max_horizontal_distance,
+        max_vertical_distance,
+        brain,
+    );
     let mut count = 0;
     while let Some(pos) = target {
         let (block, state) = world.get_block_and_state(&pos.to_block_pos());
@@ -53,7 +67,12 @@ pub fn get_random_swimmable_pos(
             break;
         }
         count += 1;
-        target = default_random_pos::get_pos(mob, max_horizontal_distance, max_vertical_distance);
+        target = default_random_pos::get_pos_with_brain(
+            mob,
+            max_horizontal_distance,
+            max_vertical_distance,
+            brain,
+        );
     }
     target
 }

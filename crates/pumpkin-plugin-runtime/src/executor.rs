@@ -697,6 +697,19 @@ where
         F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
+        self.call_guest_from_packet_writer(None, call).await
+    }
+
+    /// Queues a guest call and carries the writer identity to any reentrant host imports.
+    pub async fn call_guest_from_packet_writer<R, F>(
+        &self,
+        packet_writer: Option<u64>,
+        call: F,
+    ) -> wasmtime::Result<R>
+    where
+        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        R: Send + 'static,
+    {
         if let Some(message) = self.shared.guest_call_failure.message() {
             return Err(wasmtime::Error::msg(format!(
                 "Wasm plugin store failed during a guest call: {message}"
@@ -720,7 +733,10 @@ where
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
             result,
-            context,
+            context: ReentryContext {
+                packet_writer: packet_writer.or(context.packet_writer),
+                ..context
+            },
             reentry: Arc::clone(&self.shared.reentry),
             guest_call_failure: Arc::clone(&self.shared.guest_call_failure),
             root_admission,

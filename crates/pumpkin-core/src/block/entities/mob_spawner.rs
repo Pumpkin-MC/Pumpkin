@@ -6,8 +6,10 @@ use std::sync::{
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use rand::RngExt;
 
+use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
 use crate::{
     block::entities::BlockEntity, entity::EntityBase, entity::mob::spawn::finalize_spawn,
     world::World,
@@ -15,7 +17,6 @@ use crate::{
 
 const DELAY_TAG: &str = "Delay";
 
-#[derive(Clone, Copy)]
 pub(crate) struct SpawnerParams {
     pub delay: i32,
     pub min_delay: i32,
@@ -25,6 +26,7 @@ pub(crate) struct SpawnerParams {
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
     pub entity_type: Option<&'static EntityType>,
+    pub entity_nbt: Option<Arc<NbtCompound>>,
 }
 
 pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
@@ -38,7 +40,7 @@ pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtComp
 
     if let Some(entity_type) = params.entity_type {
         let mut spawn_entry = NbtCompound::new();
-        let mut entity_nbt = NbtCompound::new();
+        let mut entity_nbt = params.entity_nbt.as_deref().cloned().unwrap_or_default();
         entity_nbt.put_string("id", format!("minecraft:{}", entity_type.resource_name));
         spawn_entry.put_compound("entity", entity_nbt);
         nbt.put_compound("SpawnData", spawn_entry);
@@ -46,6 +48,11 @@ pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtComp
 }
 
 pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
+    fn entity_tag(data: &NbtCompound) -> Option<&NbtCompound> {
+        let entity = data.get_compound("entity").unwrap_or(data);
+        entity.get_string("id").map(|_| entity)
+    }
+
     let get_num = |name: &str| {
         nbt.get_short(name)
             .map(i32::from)
@@ -65,32 +72,21 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
     let required_player_range = get_num("RequiredPlayerRange")
         .unwrap_or(MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE);
 
-    let entity_type = nbt
+    let entity = nbt
         .get_compound("SpawnData")
-        .and_then(|data| {
-            data.get_compound("entity")
-                .and_then(|entity| entity.get_string("id"))
-                .or_else(|| data.get_string("id"))
-        })
+        .and_then(entity_tag)
         .or_else(|| {
-            nbt.get_list("SpawnPotentials")
-                .and_then(|list| list.first())
-                .and_then(|tag| tag.extract_compound())
-                .and_then(|entry| {
-                    entry
-                        .get_compound("data")
-                        .and_then(|data| {
-                            data.get_compound("entity")
-                                .and_then(|entity| entity.get_string("id"))
-                                .or_else(|| data.get_string("id"))
-                        })
-                        .or_else(|| {
-                            entry
-                                .get_compound("entity")
-                                .and_then(|entity| entity.get_string("id"))
-                        })
-                })
-        })
+            let entry = nbt
+                .get_list("SpawnPotentials")?
+                .first()?
+                .extract_compound()?;
+            entry
+                .get_compound("data")
+                .and_then(entity_tag)
+                .or_else(|| entity_tag(entry))
+        });
+    let entity_type = entity
+        .and_then(|tag| tag.get_string("id"))
         .or_else(|| nbt.get_string("EntityId"))
         .and_then(EntityType::from_name);
 
@@ -103,6 +99,10 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
         max_nearby_entities,
         required_player_range,
         entity_type,
+        entity_nbt: entity
+            .filter(|tag| tag.child_tags.len() > 1)
+            .cloned()
+            .map(Arc::new),
     }
 }
 
@@ -133,6 +133,65 @@ fn is_near_player(world: &World, position: BlockPos, required_player_range: i32)
     })
 }
 
+pub(super) fn spawn_position(
+    entity_nbt: Option<&NbtCompound>,
+    spawner_pos: BlockPos,
+    spawn_range: i32,
+) -> Vector3<f64> {
+    let mut rng = rand::rng();
+    entity_nbt
+        .and_then(|tag| tag.get_list("Pos"))
+        .and_then(|pos| {
+            let [x, y, z] = pos else { return None };
+            Some(Vector3::new(
+                x.as_numeric_double()?,
+                y.as_numeric_double()?,
+                z.as_numeric_double()?,
+            ))
+        })
+        .filter(|pos| pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite())
+        .unwrap_or_else(|| {
+            Vector3::new(
+                f64::from(spawner_pos.0.x)
+                    + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
+                    + 0.5,
+                f64::from(spawner_pos.0.y + rng.random_range(0..3) - 1),
+                f64::from(spawner_pos.0.z)
+                    + (rng.random::<f64>() - rng.random::<f64>()) * f64::from(spawn_range)
+                    + 0.5,
+            )
+        })
+}
+
+pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn EntityBase>]) -> bool {
+    let Some((root, passengers)) = entities.split_first() else {
+        return false;
+    };
+    if entities.iter().any(|entity| {
+        world
+            .get_entity_by_uuid(entity.get_entity().entity_uuid)
+            .is_some()
+    }) || !world.spawn_entity(root.clone())
+    {
+        return false;
+    }
+    // Parents come first. A cancelled spawn must not leave a saved rider or spawn its children.
+    for passenger in passengers {
+        let Some(vehicle) = passenger.get_entity().get_vehicle() else {
+            continue;
+        };
+        let parent = vehicle.get_entity();
+        if world.get_entity_by_id(parent.entity_id).is_some() {
+            let id = passenger.get_entity().entity_id;
+            if !world.spawn_entity(passenger.clone()) {
+                parent.remove_passenger_sync(id);
+            }
+        }
+    }
+
+    true
+}
+
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,
@@ -159,66 +218,53 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     }
 
-    let inflate = f64::from(params.spawn_range);
-    let search_box = pumpkin_util::math::boundingbox::BoundingBox::new(
-        Vector3::new(
-            f64::from(position.0.x) - inflate,
-            f64::from(position.0.y) - inflate,
-            f64::from(position.0.z) - inflate,
-        ),
-        Vector3::new(
-            f64::from(position.0.x + 1) + inflate,
-            f64::from(position.0.y + 1) + inflate,
-            f64::from(position.0.z + 1) + inflate,
-        ),
-    );
-    let nearby_count = world
-        .entities
-        .load()
-        .iter()
-        .filter(|e| {
-            let ent = e.get_entity();
-            ent.entity_type.id == entity_type.id && ent.bounding_box.load().intersects(&search_box)
-        })
-        .count();
-
-    if nearby_count as i32 >= params.max_nearby_entities {
-        reset_spawner_delay(delay, params.min_delay, params.max_delay, on_reset);
-        return;
-    }
-
-    let spawn_range = params.spawn_range;
-    let mut spawned_any = false;
-    let mut cancelled_any = false;
+    let search_box = BoundingBox::from_block(&position).expand_all(f64::from(params.spawn_range));
+    let entity_nbt = params.entity_nbt.as_deref();
+    let mut reset_delay = false;
     for _ in 0..params.spawn_count {
-        let pos = position.0;
-
-        let spawn_pos = Vector3::new(
-            f64::from(pos.x)
-                + (rand::random::<f64>() - rand::random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-            f64::from(pos.y + rand::random_range(0..3) - 1),
-            f64::from(pos.z)
-                + (rand::random::<f64>() - rand::random::<f64>()) * f64::from(spawn_range)
-                + 0.5,
-        );
-        if !world.is_space_empty(entity_type.get_spawn_bounding_box(
-            spawn_pos.x,
-            spawn_pos.y,
-            spawn_pos.z,
-        )) || !crate::entity::r#type::check_spawn_rules(
-            entity_type,
-            world.as_ref(),
-            &BlockPos::floored_v(spawn_pos),
-            world.is_thundering(),
-            crate::entity::mob::spawn::EntitySpawnReason::Spawner,
-        ) {
+        let spawn_pos = spawn_position(entity_nbt, position, params.spawn_range);
+        let spawn_block_pos = BlockPos::floored_v(spawn_pos);
+        if !World::is_valid(spawn_block_pos) {
             continue;
         }
-        let entity =
-            crate::entity::r#type::from_type(entity_type, spawn_pos, world, uuid::Uuid::new_v4());
-        let yaw = rand::random::<f32>() * 360.0;
-        entity.get_entity().set_rotation(yaw, 0.0);
+        let spawn_box = entity_type.get_spawn_bounding_box(spawn_pos.x, spawn_pos.y, spawn_pos.z);
+        if !world.is_space_empty(spawn_box)
+            || !world.no_entity_collision(None, spawn_box)
+            || !crate::entity::r#type::check_spawn_rules(
+                entity_type,
+                world.as_ref(),
+                &spawn_block_pos,
+                world.is_thundering(),
+                crate::entity::mob::spawn::EntitySpawnReason::Spawner,
+            )
+        {
+            continue;
+        }
+        if world
+            .get_entities_of_type_at_box(&search_box, |ty| ty.id == entity_type.id)
+            .len() as i32
+            >= params.max_nearby_entities
+        {
+            reset_spawner_delay(delay, params.min_delay, params.max_delay, on_reset);
+            return;
+        }
+        let entity = entity_nbt.map_or_else(
+            || from_type(entity_type, spawn_pos, world, uuid::Uuid::new_v4()),
+            |tag| load_entity(entity_type, spawn_pos, tag, world),
+        );
+        let entities = self_and_passengers(&entity);
+        for loaded in &entities {
+            loaded.get_entity().set_pos(spawn_pos);
+        }
+        entity
+            .get_entity()
+            .set_rotation(rand::random::<f32>() * 360.0, 0.0);
+        if entity
+            .get_mob()
+            .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
+        {
+            continue;
+        }
 
         let mut event = crate::plugin::api::events::entity::spawner_spawn::SpawnerSpawnEvent::new(
             entity.get_entity().entity_id,
@@ -228,22 +274,26 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
-            cancelled_any = true;
+            reset_delay = true;
             continue;
         }
 
-        // TODO: support SpawnData NBT (`entity` tag, custom_spawn_rules, equipment).
-        finalize_spawn(
-            &entity,
-            world,
-            crate::entity::mob::spawn::EntitySpawnReason::Spawner,
-            None,
-        );
-        world.spawn_entity(entity);
+        if entity_nbt.is_none() {
+            finalize_spawn(
+                &entity,
+                world,
+                crate::entity::mob::spawn::EntitySpawnReason::Spawner,
+                None,
+            );
+        }
+        if !spawn_with_passengers(world, &entities) {
+            reset_delay = true;
+            break;
+        }
         world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, position, 0);
-        spawned_any = true;
+        reset_delay = true;
     }
-    if spawned_any || cancelled_any {
+    if reset_delay {
         reset_spawner_delay(delay, params.min_delay, params.max_delay, on_reset);
     }
 }
@@ -258,6 +308,7 @@ pub struct MobSpawnerBlockEntity {
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
     pub entity_type: AtomicCell<Option<&'static EntityType>>,
+    entity_nbt: Option<Arc<NbtCompound>>,
 }
 
 impl MobSpawnerBlockEntity {
@@ -289,6 +340,7 @@ impl MobSpawnerBlockEntity {
             max_nearby_entities: Self::DEFAULT_MAX_NEARBY_ENTITIES,
             required_player_range: Self::DEFAULT_REQUIRED_PLAYER_RANGE,
             entity_type: AtomicCell::new(entity_type),
+            entity_nbt: None,
         }
     }
 
@@ -302,6 +354,7 @@ impl MobSpawnerBlockEntity {
             max_nearby_entities: self.max_nearby_entities,
             required_player_range: self.required_player_range,
             entity_type: self.entity_type.load(),
+            entity_nbt: self.entity_nbt.clone(),
         }
     }
 
@@ -344,6 +397,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
             max_nearby_entities: params.max_nearby_entities,
             required_player_range: params.required_player_range,
             entity_type: AtomicCell::new(params.entity_type),
+            entity_nbt: params.entity_nbt,
         }
     }
 
@@ -384,5 +438,59 @@ impl BlockEntity for MobSpawnerBlockEntity {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::GameMode;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn configured_slime_keeps_its_size_after_reload() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let _player = server
+            .spawn_simulated_player(
+                &world,
+                "SpawnerTest",
+                Vector3::new(3.5, 64.0, 8.5),
+                GameMode::Survival,
+            )
+            .await?;
+
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:slime".to_string());
+        entity.put_int("Size", 2);
+        entity.put_list("Pos", vec![10.5.into(), 64.0.into(), 8.5.into()]);
+        let mut data = NbtCompound::new();
+        data.put_compound("entity", entity);
+        let mut tag = NbtCompound::new();
+        tag.put_compound("SpawnData", data);
+        tag.put_short("Delay", 0);
+        tag.put_short("SpawnCount", 1);
+        let mut saved = NbtCompound::new();
+        MobSpawnerBlockEntity::from_nbt(&tag, pos).write_nbt(&mut saved);
+        MobSpawnerBlockEntity::from_nbt(&saved, pos).tick(&world);
+
+        let entities = world.entities.load_full();
+        let slime = entities
+            .iter()
+            .find_map(|entity| entity.get_mob()?.as_cube_mob())
+            .ok_or("No slime spawned")?;
+        assert_eq!(slime.get_size(), 3);
+        assert_eq!(slime.get_entity().pos.load(), Vector3::new(10.5, 64.0, 8.5));
+        server.shutdown().await;
+        Ok(())
     }
 }

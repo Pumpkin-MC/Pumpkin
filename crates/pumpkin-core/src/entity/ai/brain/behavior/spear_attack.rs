@@ -144,12 +144,13 @@ impl Behavior for SpearAttack {
             );
             if target_dist_sq < self.target_in_range_radius_sq || tick.mob.is_navigator_idle() {
                 let distance = target_dist_sq.sqrt();
-                let new_away_pos = land_random_pos::get_pos_away_between(
+                let new_away_pos = land_random_pos::get_pos_away_between_with_brain(
                     tick.mob,
                     f64::from(MIN_REPOSITION_DISTANCE) + mount_distance - distance,
                     f64::from(MAX_REPOSITION_DISTANCE) + mount_distance - distance,
                     7,
                     target_pos,
+                    Some(&*tick.state),
                 );
                 tick.state
                     .set_optional(types::SPEAR_CHARGE_POSITION, new_away_pos);

@@ -48,6 +48,7 @@ const fn facing_to_horizontal(direction: BlockDirection) -> u8 {
 }
 
 pub struct PaintingEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     pub entity: Entity,
     variant_id: AtomicU32,
 }
@@ -61,6 +62,7 @@ impl PaintingEntity {
     #[must_use]
     pub const fn new_with_variant(entity: Entity, variant: PaintingVariant) -> Self {
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
             variant_id: AtomicU32::new(variant.id()),
         }
@@ -214,7 +216,7 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
-    fn drop_and_remove(&self, caused_by: Option<&dyn EntityBase>) {
+    fn drop_painting(&self, caused_by: Option<&dyn EntityBase>) {
         let entity = &self.entity;
         let world = entity.world.load();
         world.play_sound(
@@ -232,8 +234,6 @@ impl PaintingEntity {
         if !is_creative {
             world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::PAINTING));
         }
-
-        entity.remove();
     }
 }
 
@@ -317,14 +317,21 @@ impl EntityBase for PaintingEntity {
 
     fn damage_with_context(
         &self,
-        caller: &dyn EntityBase,
+        _caller: &dyn EntityBase,
         _amount: f32,
-        _damage_type: DamageType,
+        damage_type: DamageType,
         _position: Option<Vector3<f64>>,
         _source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
-        self.drop_and_remove(Some(caller));
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || super::mob_damage_blocked(&self.entity, cause)
+        {
+            return false;
+        }
+        if super::kill_with_damage(self, &self.last_damage, cause) {
+            self.drop_painting(cause);
+        }
         true
     }
 

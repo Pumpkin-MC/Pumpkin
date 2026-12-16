@@ -453,6 +453,12 @@ impl JavaClient {
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
+        // A handler calling back into this client cannot wait for its own writer. Checked
+        // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
+        // chunks count as deferred.
+        if self.writer_in_transform.load(Ordering::Acquire) {
+            return outcome;
+        }
         let player = self.player.load_full();
         let Some(player) = player.as_ref() else {
             return outcome;
@@ -555,10 +561,6 @@ impl JavaClient {
     }
 
     async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
-        // A handler calling back into this client cannot wait for its own writer.
-        if self.writer_in_transform.load(Ordering::Acquire) {
-            return Err(DeliveryFailure::Deferred);
-        }
         if !uses_chunk_batches {
             return Ok(());
         }
@@ -1211,6 +1213,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
+                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
                 server.spawn_task(async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
@@ -1233,6 +1236,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
+                // TODO: commands write the world off-tick, racing tick read-then-write; run them in the tick
                 server.spawn_task(async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
@@ -1726,6 +1730,21 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct CountChunkSend(AtomicUsize);
+
+    impl EventRwHandler<ChunkSend> for CountChunkSend {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut ChunkSend,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            })
+        }
+    }
+
+    #[derive(Default)]
     struct StallChunkBatch {
         saw_chunk: AtomicBool,
         entered: Notify,
@@ -1840,6 +1859,47 @@ mod tests {
         handler.cancel_chunk.store(false, Ordering::Relaxed);
         timeout(deadline, world.send_center_chunk(&player)).await?;
         assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn center_chunk_deferred_by_a_running_handler_skips_chunk_send()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "DeferredCenter")?;
+        let center = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+        player.chunk_sender.lock().unwrap().enqueue_chunk(center);
+
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let blocker = Arc::new(CenterChunkHandler {
+            entered: Notify::new(),
+            resume: Notify::new(),
+            cancel_chunk: AtomicBool::new(false),
+        });
+        let chunk_sends = Arc::new(CountChunkSend::default());
+        server
+            .plugin_manager
+            .register_blocking(blocker.clone(), EventPriority::Normal, None);
+        server
+            .plugin_manager
+            .register_blocking(chunk_sends.clone(), EventPriority::Normal, None);
+
+        let deadline = Duration::from_secs(3);
+        assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
+        timeout(deadline, blocker.entered.notified()).await?;
+        timeout(deadline, world.send_center_chunk(&player)).await?;
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        // The chunk stays pending, so the batch path fires `ChunkSend` for it later.
+        assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);
+
+        blocker.resume.notify_one();
         server.shutdown().await;
         Ok(())
     }
