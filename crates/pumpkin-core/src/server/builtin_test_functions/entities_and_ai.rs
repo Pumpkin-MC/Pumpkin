@@ -1,4 +1,7 @@
-use pumpkin_data::Block;
+use pumpkin_data::{
+    Block,
+    block_properties::{DispenserLikeProperties, Facing},
+};
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::{
@@ -440,6 +443,45 @@ async fn assert_stays_when_player_is_far(
     test.start_sequence()
         .then_idle(10)
         .then_execute(move |test| async move { test.assert_entity_present(entity).await })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_wither_summoning(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(5, 6, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let base = BlockPos::new(2, 1, 2);
+    test.set_block_default(&base, &Block::SOUL_SOIL).await?;
+    for x in 1..=3 {
+        test.set_block_default(&BlockPos::new(x, 2, 2), &Block::SOUL_SAND)
+            .await?;
+    }
+    for x in 1..=2 {
+        test.set_block_default(&BlockPos::new(x, 3, 2), &Block::WITHER_SKELETON_SKULL)
+            .await?;
+    }
+    let dispenser = BlockPos::new(3, 4, 2);
+    let mut props = DispenserLikeProperties::default(&Block::DISPENSER);
+    props.facing = Facing::Down;
+    test.set_block(&dispenser, props.to_state_id(&Block::DISPENSER))
+        .await?;
+    test.set_container_item(&dispenser, 0, "minecraft:wither_skeleton_skull", 1)
+        .await?;
+    test.set_block_default(&BlockPos::new(3, 5, 2), &Block::REDSTONE_BLOCK)
+        .await?;
+    test.start_sequence()
+        .then_idle(5)
+        .then_execute(move |test| async move {
+            test.assert_entities_present("minecraft:wither", 1).await?;
+            test.assert_block_present(&base, &Block::AIR).await?;
+            for x in 1..=3 {
+                for y in 2..=3 {
+                    test.assert_block_present(&BlockPos::new(x, y, 2), &Block::AIR)
+                        .await?;
+                }
+            }
+            Ok(())
+        })
         .then_succeed();
     Ok(())
 }

@@ -7423,7 +7423,7 @@ async fn bedrock_boat_placement_rejects_a_different_boat_in_the_same_slot() -> T
         player.get_stat(StatisticCategory::Used, i32::from(Item::OAK_BOAT.id)),
         0
     );
-    bedrock_boat_click(&player, 0, &chest_boat)?;
+    bedrock_boat_interaction(&player, 0, &chest_boat, 0)?;
     assert_eq!(placed(), 1);
     assert!(player.inventory().held_item().is_empty());
     assert_eq!(
@@ -11096,21 +11096,11 @@ async fn vehicle_vibration_resonates_at_adjacent_amethyst() -> TestResult {
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
     world.add_block_entity(first.clone());
     world.add_block_entity(second.clone());
-    *world
-        .active_chunks
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(
-        (-1..=1)
-            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
-            .collect(),
-    );
-    world.emit_game_event_at_block(
+    super::vehicle_tests::activate_sensor_chunks(&world);
+    world.emit_game_event_with_context(
         GameEvent::EntityPlace.name(),
         origin,
-        &GameEventContext {
-            source_entity: Some(rider.as_ref()),
-        },
-        Some(&Block::STONE),
+        &GameEventContext::new(Some(rider.as_ref()), Some(Block::STONE.default_state)),
     );
     for _ in 0..4 {
         world

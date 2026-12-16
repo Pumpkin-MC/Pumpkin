@@ -9,7 +9,9 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use super::{AllayEntity, ai};
 use crate::entity::EntityBase;
 pub(super) use crate::world::vibration::VibrationData;
-use crate::world::vibration::{PARTICLE_SEND_DISTANCE, VibrationInfo, is_occluded};
+use crate::world::vibration::{
+    PARTICLE_SEND_DISTANCE, VibrationInfo, is_occluded, is_valid_vibration,
+};
 use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
@@ -71,7 +73,12 @@ impl GameEventListener for VibrationListener<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .current
             .is_some()
-            || !is_valid_vibration(event, context)
+            || !is_valid_vibration(
+                event,
+                context,
+                &tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN,
+                false,
+            )
         {
             return false;
         }
@@ -82,41 +89,19 @@ impl GameEventListener for VibrationListener<'_> {
             return false;
         }
         let time = world.get_world_age();
-        let distance = (source_position - destination).length() as f32;
         let mut data = allay
             .vibration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if data
-            .candidate
-            .as_ref()
-            .is_none_or(|(previous, tick)| *tick == time && distance < previous.distance)
-        {
-            data.candidate = Some((
-                VibrationInfo {
-                    event,
-                    distance,
-                    pos: source_position,
-                    source: context
-                        .source_entity
-                        .map(|source| source.get_entity().entity_uuid),
-                    projectile_owner: None,
-                },
-                time,
-            ));
+        if data.current.is_some() {
+            return false;
         }
+        data.offer(
+            VibrationInfo::from_context(event, source_position, destination, context),
+            time,
+        );
         true
     }
-}
-
-fn is_valid_vibration(event: GameEvent, context: &GameEventContext<'_>) -> bool {
-    if !tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN
-        .0
-        .contains(&event.name())
-    {
-        return false;
-    }
-    crate::world::vibration::valid_source(event, context)
 }
 
 impl AllayEntity {
@@ -242,9 +227,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin,
         );
         assert!(
@@ -264,9 +247,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin,
         );
         assert!(
@@ -295,9 +276,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-            &GameEventContext {
-                source_entity: None,
-            },
+            &GameEventContext::new(None, None),
             origin.to_centered_f64(),
         );
         allay.tick_vibration();

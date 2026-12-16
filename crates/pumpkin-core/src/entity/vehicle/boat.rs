@@ -887,9 +887,7 @@ impl BoatEntity {
             world.emit_game_event_with_context(
                 GameEvent::ContainerOpen.name(),
                 self.vehicle.entity.pos.load(),
-                &GameEventContext {
-                    source_entity: Some(player.as_ref()),
-                },
+                &GameEventContext::new(Some(player.as_ref()), None),
             );
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
@@ -1191,9 +1189,7 @@ impl EntityBase for BoatEntity {
             entity.world.load().emit_game_event_with_context(
                 GameEvent::Splash.name(),
                 entity.pos.load(),
-                &GameEventContext {
-                    source_entity: driver.as_deref(),
-                },
+                &GameEventContext::new(driver.as_deref(), None),
             );
         }
     }

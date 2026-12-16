@@ -153,9 +153,7 @@ impl BoatItem {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             hit_vec,
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(player),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(player), None),
         );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
         finish_placement_inventory(player, slot_index, &stack, &consumed, gamemode);

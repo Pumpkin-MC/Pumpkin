@@ -3,7 +3,7 @@ use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -356,6 +356,7 @@ pub struct World {
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     pub level_info: Arc<ArcSwap<LevelData>>,
+    pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
     /// A map of active entities within the world, keyed by their unique UUID.
@@ -383,6 +384,9 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
+    handling_tick: std::sync::atomic::AtomicBool,
+    /// Block ticks drained for the current tick that have not yet run (vanilla `LevelTicks.toRunThisTickSet`).
+    pending_block_ticks_this_tick: DashSet<(BlockPos, pumpkin_data::BlockId)>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
@@ -424,6 +428,7 @@ pub struct World {
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
+    wet_vein_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -450,7 +455,11 @@ impl Eq for World {}
 
 struct BlockChange {
     previous: BlockStateId,
-    outgoing_heart: Option<Arc<dyn BlockEntity>>,
+    outgoing_entity: Option<Arc<dyn BlockEntity>>,
+}
+
+fn detach_before_callbacks(block: &Block) -> bool {
+    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -594,6 +603,7 @@ impl World {
             uuid: Uuid::new_v4(),
             level,
             level_info,
+            metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
@@ -617,6 +627,8 @@ impl World {
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+            handling_tick: std::sync::atomic::AtomicBool::new(false),
+            pending_block_ticks_this_tick: DashSet::new(),
             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
@@ -645,6 +657,7 @@ impl World {
             block_entities: DashMap::new(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
+            wet_vein_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
@@ -652,6 +665,271 @@ impl World {
         }
     }
 
+    fn finish_sculk_veins(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
+        if loaded.is_empty() && self.wet_vein_retries.is_empty() {
+            return;
+        }
+        let Some(water) = self.block_registry.get_pumpkin_fluid(Fluid::WATER.id) else {
+            return;
+        };
+        let mut owners = FxHashSet::default();
+        // Drain before processing, so a competing writer costs at most one retry per tick.
+        while let Some(owner) = self.wet_vein_retries.pop() {
+            owners.insert(owner);
+        }
+        for pos in loaded {
+            for x in pos.x - 1..=pos.x + 1 {
+                for z in pos.y - 1..=pos.y + 1 {
+                    owners.insert(ChunkPos::new(x, z));
+                }
+            }
+        }
+        for owner in owners {
+            if let Some(chunk) = self.level.read_chunk_sync(&owner, Arc::clone) {
+                self.finish_chunk_veins(&chunk, |pos| {
+                    water.on_scheduled_tick(self, &Fluid::WATER, &pos);
+                });
+            }
+        }
+    }
+
+    fn finish_chunk_veins(self: &Arc<Self>, chunk: &Arc<ChunkData>, tick_water: impl Fn(BlockPos)) {
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+
+        // Skip the common case without a reservation. The tick and /forceload
+        // can both consume load notices, so only copy the queue under reservation.
+        let data = || {
+            chunk
+                .custom_data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if !data().child_tags.contains_key(VeinRules::PENDING_VEINS) {
+            return;
+        }
+        let Some(_owner) = self.level.reserve_vein_owner(chunk) else {
+            // Another flow may be using this owner as its outlet.
+            self.wet_vein_retries.push(ChunkPos::new(chunk.x, chunk.z));
+            return;
+        };
+        let (mut pending, mut ticked) = {
+            let data = data();
+            let Some(pending) = data.get_long_array(VeinRules::PENDING_VEINS) else {
+                return;
+            };
+            (
+                pending.to_vec(),
+                data.get_long_array(Self::TICKED_VEINS)
+                    .unwrap_or_default()
+                    .as_chunks::<2>()
+                    .0
+                    .to_vec(),
+            )
+        };
+        let previous_ticks = ticked.len();
+        let mut completed = 0;
+        for &packed in &pending {
+            let pos = BlockPos::from_i64(packed);
+            if pos.chunk_position() == ChunkPos::new(chunk.x, chunk.z)
+                && self.is_in_build_limit(pos)
+                && !self.finish_wet_vein(chunk, pos, &mut ticked, &tick_water)
+            {
+                // Later fluid ticks can change the faces this entry still needs to check.
+                break;
+            }
+            ticked.retain(|&[mark, _]| mark != packed);
+            completed += 1;
+        }
+        if completed != 0 || previous_ticks != ticked.len() {
+            pending.drain(..completed);
+            let mut data = data();
+            for (key, positions) in [
+                (VeinRules::PENDING_VEINS, pending),
+                (Self::TICKED_VEINS, ticked.into_flattened()),
+            ] {
+                if positions.is_empty() {
+                    data.child_tags.remove(key);
+                } else {
+                    data.put(key, NbtTag::LongArray(positions));
+                }
+            }
+            chunk.mark_dirty(true);
+        }
+    }
+
+    // Pairs of position and original face mask when a nested break left water.
+    // Zero means no residual water to remove. Never persist registry ordinals.
+    const TICKED_VEINS: &str = "pumpkin:sculk_vein_fluid_ticked";
+
+    fn tick_vein_water(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        initial: BlockStateId,
+        region: &[(ChunkPos, Arc<ChunkData>)],
+        ticked: &mut Vec<[i64; 2]>,
+        tick_water: &impl Fn(BlockPos),
+    ) -> Option<i64> {
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+        if let Some(&[_, faces]) = ticked.iter().find(|mark| mark[0] == pos.as_long()) {
+            return Some(faces);
+        }
+        // An outlet can be in a different chunk. Keep the loaded fluid search
+        // area published until the callback has written its chosen outlets.
+        let mut neighbors = Vec::new();
+        for (key, chunk) in region {
+            if *key != pos.chunk_position() {
+                neighbors.push(self.level.reserve_vein_owner(chunk)?);
+            }
+        }
+        tick_water(pos);
+        let current = self.get_block_state_id_if_loaded(&pos);
+        if current == Some(initial) {
+            // Java ticks liquid blocks after their fluid. For sculk growth,
+            // the neighbor shape pass schedules water without changing the block.
+            if initial == Block::WATER.default_state.id {
+                if let Some(handler) = self.block_registry.get_pumpkin_block(Block::WATER.id) {
+                    handler.on_scheduled_tick(OnScheduledTickArgs {
+                        world: self,
+                        block: &Block::WATER,
+                        position: &pos,
+                    });
+                }
+            } else if initial.to_block_id() != Block::SCULK_VEIN.id {
+                self.update_from_neighbor_shapes(initial, &pos);
+            }
+        }
+        drop(neighbors);
+        let faces = if initial.to_block_id() == Block::SCULK_VEIN.id
+            && current == Some(Block::WATER.default_state.id)
+        {
+            BlockDirection::all()
+                .into_iter()
+                .filter(|&face| VeinRules::has_face(initial, face))
+                .fold(0i64, |mask, face| mask | (1 << face.to_index()))
+        } else {
+            0
+        };
+        ticked.push([pos.as_long(), faces]);
+        Some(faces)
+    }
+
+    fn loaded_vein_region(
+        &self,
+        owner: &Arc<ChunkData>,
+        pos: BlockPos,
+    ) -> Option<Vec<(ChunkPos, Arc<ChunkData>)>> {
+        // The fluid search reaches slope_find_distance + 1. Include the
+        // neighbors of its outlets for nested shape updates.
+        let reach = i32::from(
+            Fluid::WATER
+                .flow_in(self.dimension.fast_lava)
+                .slope_find_distance,
+        ) + 2;
+        let mut region = Vec::with_capacity(4);
+        for x in (pos.0.x - reach) >> 4..=(pos.0.x + reach) >> 4 {
+            for z in (pos.0.z - reach) >> 4..=(pos.0.z + reach) >> 4 {
+                let key = ChunkPos::new(x, z);
+                let chunk = self.level.read_chunk_sync(&key, Arc::clone)?;
+                if key == pos.chunk_position() && !Arc::ptr_eq(&chunk, owner) {
+                    return None;
+                }
+                region.push((key, chunk));
+            }
+        }
+        Some(region)
+    }
+
+    fn finish_wet_vein(
+        self: &Arc<Self>,
+        owner: &Arc<ChunkData>,
+        pos: BlockPos,
+        ticked: &mut Vec<[i64; 2]>,
+        tick_water: &impl Fn(BlockPos),
+    ) -> bool {
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+
+        let Some(initial) = self.get_block_state_id_if_loaded(&pos) else {
+            return false;
+        };
+        let source = Block::WATER.default_state.id;
+        let wet = |state: BlockStateId| {
+            state.to_block_id() == Block::SCULK_VEIN.id && state.is_waterlogged()
+        };
+        if !VeinRules::needs_water_tick(initial) {
+            return true;
+        }
+        let Some(region) = self.loaded_vein_region(owner, pos) else {
+            return false;
+        };
+        let still_loaded = || {
+            region.iter().all(|(key, chunk)| {
+                self.level
+                    .read_chunk_sync(key, |current| Arc::ptr_eq(chunk, current))
+                    == Some(true)
+            })
+        };
+        let Some(residual) = self.tick_vein_water(pos, initial, &region, ticked, tick_water) else {
+            self.wet_vein_retries.push(pos.chunk_position());
+            return false;
+        };
+        if !still_loaded() {
+            return false;
+        }
+        let Some(current) = self.get_block_state_id_if_loaded(&pos) else {
+            return false;
+        };
+        // Nested flow can already have removed a subset of the original
+        // faces. Never restore one, or replace a new block placed by a callback.
+        let supported = |face: BlockDirection| {
+            let support = pos.offset(face.to_offset());
+            self.get_block_state_id_if_loaded(&support)
+                .is_some_and(|id| VeinRules::supports_face(id.to_state(), face))
+        };
+        let updated = if current == source && residual != 0 {
+            if BlockDirection::all()
+                .into_iter()
+                .any(|face| residual & (1 << face.to_index()) != 0 && supported(face))
+            {
+                return still_loaded();
+            }
+            BlockStateId::AIR
+        } else if wet(current)
+            && wet(initial)
+            && BlockDirection::all().into_iter().all(|face| {
+                !VeinRules::has_face(current, face) || VeinRules::has_face(initial, face)
+            })
+        {
+            VeinRules::supported_state(current, supported)
+        } else {
+            return true;
+        };
+        if !still_loaded() {
+            return false;
+        }
+        // This chunk may already be visible outside simulation distance.
+        if updated != current
+            && self
+                .set_block_state_if(
+                    &pos,
+                    updated,
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
+                    |observed| observed == current,
+                )
+                .is_none()
+        {
+            self.wet_vein_retries.push(pos.chunk_position());
+            return false;
+        }
+        if !still_loaded() {
+            return false;
+        }
+        if updated != BlockStateId::AIR && self.get_block_state_id_if_loaded(&pos) == Some(updated)
+        {
+            let flow = Fluid::WATER.flow_in(self.dimension.fast_lava);
+            self.schedule_fluid_tick(&Fluid::WATER, pos, flow.tick_delay, TickPriority::Normal);
+        }
+        true
+    }
     #[expect(
         clippy::too_many_lines,
         reason = "active chunk tracking combines players and force tickets"
@@ -753,7 +1031,7 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| player.get_entity().chunk_pos.load()),
         );
-        for pos in loaded_for_poi {
+        for &pos in &loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
         for pos in &migrations[..activated] {
@@ -776,6 +1054,9 @@ impl World {
             self.migrate_pending_block_entities(pos);
         }
 
+        // A newly loaded neighbor can unblock a pending fluid tick even outside
+        // simulation distance. No tracker or chunk guard may span fluid callbacks.
+        self.finish_sculk_veins(&loaded_for_poi);
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
@@ -1184,6 +1465,10 @@ impl World {
         }
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
+                // A clean unload also makes saved listeners eligible for promotion again.
+                chunk
+                    .block_entity_snapshot_revision
+                    .fetch_add(1, Ordering::Release);
                 for entity in block_entities {
                     let pos = entity.get_position();
                     if live
@@ -1452,6 +1737,13 @@ impl World {
             level_time.send_time(self);
         }
         true
+    }
+
+    /// Returns true while the world is inside its scheduled-tick / block-event phase,
+    /// matching vanilla `ServerLevel.isHandlingTick`.
+    #[must_use]
+    pub fn is_handling_tick(&self) -> bool {
+        self.handling_tick.load(Ordering::Relaxed)
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
@@ -2499,7 +2791,9 @@ impl World {
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
+        self.handling_tick.store(true, Ordering::Relaxed);
         self.tick_chunks();
+        self.handling_tick.store(false, Ordering::Relaxed);
         let chunk_elapsed = t_chunks.elapsed();
 
         let players = self.players.load();
@@ -2725,7 +3019,9 @@ impl World {
         if self.moving_blocks.is_empty() {
             block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
         } else {
@@ -2734,11 +3030,18 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
+        }
+        for be in &block_entities {
+            if be.game_event_listener().is_some() {
+                be.tick(self);
+            }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
@@ -3185,32 +3488,35 @@ impl World {
             .clone();
         let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
 
-        // 1. Parallel Block Ticks via Rayon
-        let world = self.clone();
-        tick_data
-            .block_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let block = world.get_block(&pos);
-                    let scheduled_block = scheduled_tick.value;
-                    // Bubble columns schedule their first tick while the block is still water.
-                    let pending_bubble_column =
-                        scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
-                    if block.id != scheduled_block.id && !pending_bubble_column {
-                        continue;
-                    }
-                    if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
-                        pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                            world: &world,
-                            block,
-                            position: &pos,
-                        });
-                    }
-                }
-            });
+        // 1. Ordered Block Ticks (vanilla `LevelTicks.runCollectedTicks` runs in
+        // `(TickPriority, sub_tick_order)` order; running chunks in parallel breaks priority
+        // ordering and `will_block_tick_this_tick` whenever more than 32 ticks are due).
+        self.pending_block_ticks_this_tick.clear();
+        for scheduled_tick in &tick_data.block_ticks {
+            self.pending_block_ticks_this_tick
+                .insert((scheduled_tick.position, scheduled_tick.value.id));
+        }
+        for scheduled_tick in &tick_data.block_ticks {
+            let pos = scheduled_tick.position;
+            let scheduled_block = scheduled_tick.value;
+            self.pending_block_ticks_this_tick
+                .remove(&(pos, scheduled_block.id));
+            let block = self.get_block(&pos);
+            // Bubble columns schedule their first tick while the block is still water.
+            let pending_bubble_column =
+                scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
+            if block.id != scheduled_block.id && !pending_bubble_column {
+                continue;
+            }
+            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
+                pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                    world: self,
+                    block,
+                    position: &pos,
+                });
+            }
+        }
+        self.pending_block_ticks_this_tick.clear();
 
         // 2. Parallel Fluid Ticks via Rayon
         let world = self.clone();
@@ -5246,7 +5552,9 @@ impl World {
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
         chunker::update_position(player);
-        self.send_center_chunk(player).await;
+        if !self.send_center_chunk(player).await {
+            return;
+        }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.send_initial_teleport(position, yaw, pitch);
@@ -5804,6 +6112,9 @@ impl World {
 
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
+                        if !destination.can_enter_chunk(player, position).await {
+                            return;
+                        }
                         debug!(
                             "Cross-dimension respawn: {} -> {}",
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
@@ -5844,6 +6155,10 @@ impl World {
             || (self.clone(), position, yaw, pitch),
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
+
+        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+            return;
+        }
 
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
@@ -5943,7 +6258,9 @@ impl World {
 
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
-        target_world.send_center_chunk(player).await;
+        if !target_world.send_center_chunk(player).await {
+            return;
+        }
 
         // Send teleport packet after at least the center chunk was delivered
         player.request_teleport(position, yaw, pitch);
@@ -6644,17 +6961,34 @@ impl World {
         );
     }
 
+    // A kick can be cancelled, so check the destination before detaching from the old world.
+    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            || self
+                .level
+                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
+                .await
+                .is_some()
+    }
+
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) {
+    pub async fn send_center_chunk(&self, player: &Player) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return;
+            return true;
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let chunk = self
+        let Some(chunk) = self
             .level
-            .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
-            .await;
+            .try_get_or_fetch_chunk(center_chunk, Arc::clone)
+            .await
+        else {
+            player.kick(
+                crate::net::DisconnectReason::Kicked,
+                &TextComponent::text("Could not load the destination chunk."),
+            );
+            return false;
+        };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         if java_client
@@ -6673,6 +7007,7 @@ impl World {
                 sender.mark_sent_out_of_band(center_chunk);
             }
         }
+        true
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
@@ -6854,11 +7189,20 @@ impl World {
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        self.spawn_entity_with(entity, || true)
+    }
+
+    /// Runs the final placement check after plugin approval and before tracking the entity.
+    pub(crate) fn spawn_entity_with(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        before_spawn: impl FnOnce() -> bool,
+    ) -> bool {
         if self.entity_spawn_cancelled(entity.as_ref()) {
             return false;
         }
         entity.init_data_tracker();
-        self.add_entity_silent(entity)
+        self.add_entity_with(entity, before_spawn)
     }
 
     /// Publishes a placed vehicle after its spawn veto and source commit.
@@ -6937,14 +7281,36 @@ impl World {
         self.spawn_entity(entity)
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
+        self.add_entity_with(entity, || true)
+    }
+
+    #[expect(clippy::needless_pass_by_value)]
+    fn add_entity_with(
+        &self,
+        entity: Arc<dyn EntityBase>,
+        before_spawn: impl FnOnce() -> bool,
+    ) -> bool {
         let base = entity.get_entity();
         // Prevent reentrant or concurrent same-UUID spawns through tracking and rider registration.
         // The live registration map below rejects sequential duplicates.
         let Some(_pending_uuid) = self.try_claim_entity_uuid(base.entity_uuid) else {
             return false;
         };
+        // The summon callback can run neighbor updates and plugins. Reject duplicates
+        // before consuming blocks and release the registration lock before the callback.
+        if base.is_removed()
+            || self
+                .entity_registrations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&base.entity_uuid)
+        {
+            return false;
+        }
+        if !before_spawn() {
+            return false;
+        }
         loop {
             let current = self.entities.load_full();
             let mut next = (*current).clone();
@@ -6995,7 +7361,7 @@ impl World {
     }
 
     /// Returns whether this call claimed the entity's removal.
-    fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+    pub(crate) fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
         self.remove_entity_with_reason(entity, RemovalReason::Discarded)
     }
 
@@ -7312,9 +7678,43 @@ impl World {
             .write_block_state_if(position, block_state_id, |_| true)
             .unwrap_or(BlockChange {
                 previous: Block::AIR.default_state.id,
-                outgoing_heart: None,
+                outgoing_entity: None,
             });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+    }
+
+    /// Defers block entity removal and shape updates until every summon cell is cleared.
+    pub(crate) fn clear_summon_blocks(
+        self: &Arc<Self>,
+        cells: &[(BlockPos, BlockStateId)],
+    ) -> bool {
+        // Competing summons must claim the same solid cell first, regardless of orientation.
+        let mut ordered = cells.to_vec();
+        ordered.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
+        let air = BlockStateId::AIR;
+        let mut changes: Vec<(BlockPos, BlockChange)> = Vec::with_capacity(ordered.len());
+        for (pos, expected) in ordered {
+            let Some(change) = self.write_block_state_if(&pos, air, |state| state == expected)
+            else {
+                // No callbacks have run. Leave any intervening placement alone.
+                for (pos, change) in changes {
+                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                }
+                return false;
+            };
+            changes.push((pos, change));
+        }
+        // A shape update can run plugins that place a new block entity in a cleared cell.
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        for (pos, change) in changes {
+            self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE);
+        }
+        for &(pos, previous) in cells {
+            if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
+                self.update_block_neighbors(&pos, previous, air, flags);
+            }
+        }
+        true
     }
 
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
@@ -7355,7 +7755,7 @@ impl World {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
-                let mut outgoing_heart = None;
+                let mut outgoing_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,
                     relative.y,
@@ -7366,9 +7766,9 @@ impl World {
                             return false;
                         }
                         // A later placement can win before the removal callback runs.
-                        // Capture only the departing heart while the section is write-locked.
-                        if old.to_block() == &Block::CREAKING_HEART
-                            && block_state_id.to_block() != &Block::CREAKING_HEART
+                        // Detach before a heart or shrieker callback can install a replacement.
+                        if detach_before_callbacks(old.to_block())
+                            && old.to_block() != block_state_id.to_block()
                         {
                             let mut pending = chunk
                                 .pending_block_entities
@@ -7390,7 +7790,7 @@ impl World {
                                         entities.is_empty()
                                     });
                             }
-                            outgoing_heart =
+                            outgoing_entity =
                                 removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
                             self.custom_block_entity_data.remove(position);
                         }
@@ -7403,7 +7803,7 @@ impl World {
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,
-                    outgoing_heart,
+                    outgoing_entity,
                 })
             })
             .flatten()
@@ -7451,9 +7851,10 @@ impl World {
         let is_new_block = old_block != new_block;
         let block_moved = flags.contains(BlockFlags::MOVED);
 
-        if let Some(heart) = change.outgoing_heart {
+        if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                heart.on_block_replaced(self, position);
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
+                entity.on_block_replaced(self, position);
             }
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
                 return replaced_block_state_id;
@@ -7461,7 +7862,7 @@ impl World {
             if current.to_block() != new_block
                 || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
             {
-                // The nested write only saw the intermediate state, not the outgoing heart.
+                // The nested write only saw the intermediate state, not the departing block entity.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
@@ -7476,12 +7877,13 @@ impl World {
             block_state_id = current;
         }
         if is_new_block
-            && old_block != &Block::CREAKING_HEART
+            && !detach_before_callbacks(old_block)
             && old_block.has_block_entity()
             && old_block.block_entity_type != new_block.block_entity_type
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }
             self.remove_block_entity(position);
@@ -7620,7 +8022,18 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None, None)
+        self.break_block_inner(position, cause, flags, None, None, None)
+    }
+
+    /// Direct player mining, excluding secondary breaks such as the other half of a door.
+    pub(crate) fn mine_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        flags: BlockFlags,
+        tool: &ItemStack,
+    ) -> Option<BlockStateId> {
+        self.break_block_inner(position, Some(player), flags, None, None, Some(tool))
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -7635,7 +8048,7 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected), breaker)
+        self.break_block_inner(position, None, flags, Some(expected), breaker, None)
     }
 
     fn reject_protected_break(&self, cause: Option<&Arc<Player>>, position: &BlockPos) -> bool {
@@ -7653,6 +8066,39 @@ impl World {
         false
     }
 
+    fn player_will_destroy(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        broken_block_state: &'static BlockState,
+        cause: Option<&Arc<Player>>,
+        mining: bool,
+    ) -> Option<&'static BlockState> {
+        let broken_block_state =
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+                self,
+                position,
+                broken_block,
+                broken_block_state,
+                cause,
+            );
+
+        // Block.playerWillDestroy runs after the break veto and before removal.
+        if let Some(player) = cause.filter(|_| mining) {
+            self.emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+                position.to_centered_f64(),
+                &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
+            );
+            if self.get_block_state_id(position) != broken_block_state.id
+                || !Arc::ptr_eq(&player.world(), self)
+            {
+                return None;
+            }
+        }
+        Some(broken_block_state)
+    }
+
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -7660,6 +8106,7 @@ impl World {
         flags: BlockFlags,
         expected: Option<BlockStateId>,
         breaker: Option<&dyn EntityBase>,
+        mining_tool: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
         if self.reject_protected_break(cause, position) {
             return None;
@@ -7682,17 +8129,17 @@ impl World {
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
-                self,
-                position,
-                broken_block,
-                broken_block_state,
-                cause,
-            );
-
+        let broken_block_state = self.player_will_destroy(
+            position,
+            broken_block,
+            broken_block_state,
+            cause,
+            mining_tool.is_some(),
+        )?;
         let infested = broken_block.id.host_by_infested().is_some();
-        let tool = cause.map(|player| player.inventory().held_item());
+        let tool = mining_tool
+            .cloned()
+            .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
         let params = loot::LootContextParameters {
@@ -7807,7 +8254,7 @@ impl World {
             },
         )?;
         // A death or drop listener can place a new heart, even with the same state.
-        if let Some(entity) = change.outgoing_heart.as_deref() {
+        if let Some(entity) = change.outgoing_entity.as_deref() {
             on_removed(entity);
         }
         Some((
@@ -8268,6 +8715,13 @@ impl World {
 
     pub fn is_block_tick_scheduled(&self, block_pos: &BlockPos, block: &Block) -> bool {
         self.level.is_block_tick_scheduled(block_pos, block)
+    }
+
+    /// Returns whether `(block_pos, block)` is queued to run later in the current tick
+    /// (vanilla `LevelTicks.willTickThisTick`).
+    pub fn will_block_tick_this_tick(&self, block_pos: &BlockPos, block: &Block) -> bool {
+        self.pending_block_ticks_this_tick
+            .contains(&(*block_pos, block.id))
     }
 
     pub fn is_fluid_tick_scheduled(&self, block_pos: &BlockPos, fluid: &Fluid) -> bool {
@@ -10070,9 +10524,7 @@ impl World {
         self.emit_game_event_with_context(
             event_key,
             position,
-            &game_event::GameEventContext {
-                source_entity: None,
-            },
+            &game_event::GameEventContext::new(None, None),
         );
     }
 
@@ -10081,16 +10533,6 @@ impl World {
         event_key: impl Into<String>,
         position: Vector3<f64>,
         context: &game_event::GameEventContext<'_>,
-    ) {
-        self.emit_game_event_at_block(event_key, position, context, None);
-    }
-
-    pub(crate) fn emit_game_event_at_block(
-        &self,
-        event_key: impl Into<String>,
-        position: Vector3<f64>,
-        context: &game_event::GameEventContext<'_>,
-        affected: Option<&Block>,
     ) {
         let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
             event_key.into(),
@@ -10103,10 +10545,7 @@ impl World {
             return;
         }
         if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
-            let dampened = affected.is_some_and(|block| {
-                block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
-            });
-            self.post_game_event(kind, event.position, context, dampened);
+            self.post_game_event(kind, event.position, context);
         }
     }
 
@@ -11283,6 +11722,560 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_wet_veins_keep_order_across_a_missing_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let edge = BlockPos::new(5, 64, 8);
+        let inner = BlockPos::new(7, 64, 8);
+        let order = [edge, inner, edge];
+        for pos in [edge, inner] {
+            chunk.set_block_absolute_y(pos.0.x as usize, 64, 8, Block::WATER.default_state.id);
+        }
+        chunk.custom_data.lock().unwrap().put(
+            VeinRules::PENDING_VEINS,
+            NbtTag::LongArray(order.map(|pos| pos.as_long()).to_vec()),
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(edge.chunk_position(), chunk.clone());
+        let visited = std::cell::RefCell::new(Vec::new());
+        world.finish_chunk_veins(&chunk, |pos| visited.borrow_mut().push(pos));
+        assert!(visited.borrow().is_empty());
+
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(-1, 0), ChunkData::empty_sync(-1, 0));
+        world.finish_chunk_veins(&chunk, |pos| visited.borrow_mut().push(pos));
+        assert_eq!(visited.into_inner(), order);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::WaterLikeProperties;
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+        use rustc_hash::FxHashSet;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let source = Block::WATER.default_state.id;
+        let first = BlockPos::new(8, 64, 0);
+        let second = BlockPos::new(8, 64, -16);
+        let owner = ChunkData::empty_sync(0, 0);
+        let north = ChunkData::empty_sync(0, -1);
+        let outlet = ChunkData::empty_sync(0, -2);
+        for (chunk, pos) in [(&owner, first), (&north, second)] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos.chunk_position(), chunk.clone());
+            chunk.set_block_absolute_y(8, 64, 0, source);
+            chunk.custom_data.lock().unwrap().put(
+                VeinRules::PENDING_VEINS,
+                NbtTag::LongArray(vec![pos.as_long()]),
+            );
+        }
+        let loaded = Vector2::new(0, -2);
+        world.finish_chunk_veins(&owner, |_| {
+            // The last neighbor arrives while the first flow has north reserved.
+            world.level.loaded_chunks.insert(loaded, outlet.clone());
+            world.finish_sculk_veins(&FxHashSet::from_iter([loaded]));
+            assert_eq!(
+                world.get_block_state_id(&second.down()),
+                Block::AIR.default_state.id
+            );
+        });
+        world.finish_sculk_veins(&FxHashSet::default());
+        let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
+        assert_eq!(world.get_block_state_id(&second.down()), falling);
+        assert!(
+            north
+                .custom_data
+                .lock()
+                .unwrap()
+                .get_long_array(VeinRules::PENDING_VEINS)
+                .is_none()
+        );
+        assert!(world.wet_vein_retries.is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_rechecks_discharged_water_after_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{
+            BubbleColumnLikeProperties, SculkSensorLikeProperties, SculkShriekerLikeProperties,
+            WaterLikeProperties,
+        };
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+        use rustc_hash::FxHashSet;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let owner = Vector2::new(0, 0);
+        let mut sensor = SculkSensorLikeProperties::default(&Block::SCULK_SENSOR);
+        sensor.waterlogged = true;
+        let sensor = sensor.to_state_id(&Block::SCULK_SENSOR);
+        let mut shrieker = SculkShriekerLikeProperties::default(&Block::SCULK_SHRIEKER);
+        shrieker.waterlogged = true;
+        shrieker.can_summon = true;
+        let shrieker = shrieker.to_state_id(&Block::SCULK_SHRIEKER);
+        let source = Block::WATER.default_state.id;
+        let east = WaterLikeProperties { level: 1 }.to_state_id(&Block::WATER);
+        let bubble = BubbleColumnLikeProperties { drag: true }.to_state_id(&Block::BUBBLE_COLUMN);
+        let magma = Block::MAGMA_BLOCK.default_state.id;
+        let stone = Block::STONE.default_state.id;
+        let sculk = Block::SCULK.default_state.id;
+        // One save before the first fluid tick. Enclosed growths cannot get a
+        // neighbor update from an outlet, so only shape processing schedules water.
+        let cases = [
+            (64, sensor, sculk, sensor, east),
+            (68, shrieker, sculk, shrieker, east),
+            (72, source, magma, bubble, east),
+            (76, source, stone, source, east),
+            (80, sensor, sculk, sensor, stone),
+            (84, shrieker, sculk, shrieker, stone),
+        ];
+        let mut marks = Vec::new();
+        for (y, initial, floor, _, outlet) in cases {
+            chunk.set_block_absolute_y(8, y, 8, initial);
+            chunk.set_block_absolute_y(8, y - 1, 8, floor);
+            for (x, z) in [(7, 8), (8, 7), (8, 9)] {
+                chunk.set_block_absolute_y(x, y, z, sculk);
+            }
+            if outlet == stone {
+                chunk.set_block_absolute_y(9, y, 8, stone);
+                chunk.set_block_absolute_y(8, y + 1, 8, stone);
+            }
+            marks.push(BlockPos::new(8, y, 8).as_long());
+        }
+        chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .put(VeinRules::PENDING_VEINS, NbtTag::LongArray(marks));
+        let saved = chunk.internal_to_pump_bytes()?;
+        let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
+        world.level.loaded_chunks.insert(owner, resumed.clone());
+        world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+        for (y, _, _, expected, outlet) in cases {
+            let pos = BlockPos::new(8, y, 8);
+            assert_eq!(world.get_block_state_id(&pos), expected);
+            assert_eq!(world.get_block_state_id(&pos.east()), outlet);
+            if outlet == stone {
+                assert!(world.is_fluid_tick_scheduled(&pos, &pumpkin_data::fluid::Fluid::WATER));
+            }
+        }
+        world.finish_chunk_veins(&resumed, |_| panic!("already processed after loading"));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_resumes_after_neighbor_unload_without_ticking_twice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::GlowLichenLikeProperties;
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 0);
+        let owner = pos.chunk_position();
+        let neighbor = pos.north().chunk_position();
+        let north = ChunkData::empty_sync(0, -1);
+        north.set_block_absolute_y(8, 64, 15, Block::STONE.default_state.id);
+        for (encode, retain, discharged) in [
+            |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+            ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
+        ]
+        .into_iter()
+        .flat_map(|encode| {
+            [
+                (encode, true, false),
+                (encode, false, false),
+                (encode, false, true),
+            ]
+        }) {
+            world.level.loaded_chunks.insert(neighbor, north.clone());
+            let chunk = ChunkData::empty_sync(0, 0);
+            let mut wet = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            wet.north = retain;
+            wet.down = true;
+            wet.waterlogged = true;
+            let initial = if discharged {
+                Block::WATER.default_state.id
+            } else {
+                wet.to_state_id(&Block::SCULK_VEIN)
+            };
+            chunk.set_block_absolute_y(8, 64, 0, initial);
+            chunk.custom_data.lock().unwrap().put(
+                VeinRules::PENDING_VEINS,
+                NbtTag::LongArray(vec![pos.as_long()]),
+            );
+            world.level.loaded_chunks.insert(owner, chunk.clone());
+            world.finish_chunk_veins(&chunk, |target| {
+                let water = &pumpkin_data::fluid::Fluid::WATER;
+                world
+                    .block_registry
+                    .get_pumpkin_fluid(water.id)
+                    .unwrap()
+                    .on_scheduled_tick(&world, water, &target);
+                world.level.loaded_chunks.remove(&neighbor);
+            });
+            wet.down = false;
+            let supported = if retain {
+                wet.to_state_id(&Block::SCULK_VEIN)
+            } else {
+                Block::WATER.default_state.id
+            };
+            assert_eq!(world.get_block_state_id(&pos), supported);
+            assert_eq!(world.get_block(&pos.down()), &Block::WATER);
+            let saved = encode(&chunk)?;
+            world.level.loaded_chunks.remove(&owner);
+            world.level.loaded_chunks.insert(neighbor, north.clone());
+            let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
+            world.level.loaded_chunks.insert(owner, resumed.clone());
+            world.finish_chunk_veins(&resumed, |_| {
+                panic!("flow already completed before unloading")
+            });
+            assert_eq!(
+                world.get_block_state_id(&pos),
+                if retain || discharged {
+                    supported
+                } else {
+                    Block::AIR.default_state.id
+                }
+            );
+            assert!(
+                resumed
+                    .custom_data
+                    .lock()
+                    .unwrap()
+                    .get_long_array(VeinRules::PENDING_VEINS)
+                    .is_none()
+            );
+            if !retain {
+                continue;
+            }
+            resumed.custom_data.lock().unwrap().put(
+                VeinRules::PENDING_VEINS,
+                NbtTag::LongArray(vec![pos.as_long()]),
+            );
+            world.finish_chunk_veins(&resumed, |_| {
+                resumed.set_block_absolute_y(8, 64, 0, Block::STONE.default_state.id);
+            });
+            assert_eq!(world.get_block(&pos), &Block::STONE);
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_handles_partial_face_removal_and_discharge()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{GlowLichenLikeProperties, WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+        use rustc_hash::FxHashSet;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let pos = BlockPos::new(8, 64, 8);
+        let owner = pos.chunk_position();
+        world.level.loaded_chunks.insert(owner, chunk.clone());
+        let mut wet = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+        wet.waterlogged = true;
+        wet.north = true;
+        wet.down = true;
+        let air = Block::AIR.default_state.id;
+        let source = Block::WATER.default_state.id;
+        let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
+        for (initial, expected) in [(wet.to_state_id(&Block::SCULK_VEIN), air), (source, source)] {
+            chunk.set_block_absolute_y(8, 64, 8, initial);
+            chunk.set_block_absolute_y(8, 63, 8, air);
+            chunk.custom_data.lock().unwrap().put(
+                VeinRules::PENDING_VEINS,
+                NbtTag::LongArray(vec![pos.as_long()]),
+            );
+            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            assert_eq!(world.get_block_state_id(&pos.down()), falling);
+            assert_eq!(world.get_block_state_id(&pos), expected);
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn generated_wet_vein_defers_only_its_owner_unload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{GlowLichenLikeProperties, WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+        use std::{sync::atomic::Ordering, time::Duration};
+
+        let folder = tempfile::tempdir()?;
+        let pos = BlockPos::new(3960, 160, 2472);
+        let owner = pos.chunk_position();
+        let other = Vector2::new(owner.x + 1, owner.y);
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        set_test_ticket(&world, owner, true);
+        set_test_ticket(&world, other, true);
+        let chunk = world.level.get_or_fetch_chunk(owner, Arc::clone).await;
+        world.level.get_or_fetch_chunk(other, |_| ()).await;
+        let mut wet = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+        wet.down = true;
+        wet.waterlogged = true;
+        chunk.set_block_absolute_y(8, 160, 8, wet.to_state_id(&Block::SCULK_VEIN));
+        chunk.set_block_absolute_y(8, 159, 8, Block::AIR.default_state.id);
+        chunk.custom_data.lock().unwrap().put(
+            VeinRules::PENDING_VEINS,
+            NbtTag::LongArray(vec![pos.as_long()]),
+        );
+        chunk.mark_dirty(true);
+
+        // Pause after the fluid changes the world, before the final shape write.
+        let (flowed, mut barrier) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let worker = world.clone();
+        let flow = tokio::task::spawn_blocking(move || {
+            worker.finish_chunk_veins(&chunk, |target| {
+                let water = &pumpkin_data::fluid::Fluid::WATER;
+                worker
+                    .block_registry
+                    .get_pumpkin_fluid(water.id)
+                    .unwrap()
+                    .on_scheduled_tick(&worker, water, &target);
+                flowed.send(()).unwrap();
+                paused.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+        });
+        tokio::time::timeout(Duration::from_secs(5), barrier.recv())
+            .await?
+            .ok_or("missing water update")?;
+        set_test_ticket(&world, owner, false);
+        set_test_ticket(&world, other, false);
+        world.level.should_unload.store(true, Ordering::Relaxed);
+        world.level.level_channel.notify();
+        wait_until(Duration::from_secs(5), || {
+            !world.level.is_chunk_loaded(&other)
+        })
+        .await?;
+        assert!(world.level.is_chunk_loaded(&owner));
+        resume.send(())?;
+        flow.await?;
+        wait_until(Duration::from_secs(5), || {
+            !world.level.is_chunk_loaded(&owner)
+        })
+        .await?;
+        server.shutdown().await;
+
+        let reopened = crate::entity::ai::test_support::server(&folder).await?;
+        let next = reopened
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing reopened overworld")?;
+        set_test_ticket(&next, owner, true);
+        let resumed = next.level.get_or_fetch_chunk(owner, Arc::clone).await;
+        assert!(
+            resumed
+                .custom_data
+                .lock()
+                .unwrap()
+                .get_long_array(VeinRules::PENDING_VEINS)
+                .is_none()
+        );
+        assert_eq!(next.get_block_state_id(&pos), Block::AIR.default_state.id);
+        assert_eq!(
+            next.get_block_state_id(&pos.down()),
+            WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER)
+        );
+        reopened.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_releases_neighbors_after_reservation_conflict()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(0, 64, 0);
+        let owner = ChunkData::empty_sync(0, 0);
+        let north = ChunkData::empty_sync(0, -1);
+        let west = ChunkData::empty_sync(-1, 0);
+        let corner = ChunkData::empty_sync(-1, -1);
+        for chunk in [&owner, &corner, &west, &north] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(chunk.x, chunk.z), chunk.clone());
+        }
+        owner.set_block_absolute_y(0, 64, 0, Block::WATER.default_state.id);
+        owner.custom_data.lock().unwrap().put(
+            VeinRules::PENDING_VEINS,
+            NbtTag::LongArray(vec![pos.as_long()]),
+        );
+        let conflict = world.level.reserve_vein_owner(&north).unwrap();
+        world.finish_chunk_veins(&owner, |_| panic!("flow started without its neighbors"));
+        assert!(world.level.reserve_vein_owner(&west).is_some());
+        assert!(world.level.reserve_vein_owner(&corner).is_some());
+        drop(conflict);
+
+        let called = std::cell::Cell::new(false);
+        world.finish_chunk_veins(&owner, |_| {
+            assert!(world.level.reserve_vein_owner(&north).is_none());
+            assert!(!called.replace(true));
+        });
+        assert!(called.get());
+        assert!(world.level.reserve_vein_owner(&north).is_some());
+        assert!(world.level.reserve_vein_owner(&owner).is_some());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{GlowLichenLikeProperties, WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::{
+            chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
+        };
+        use rustc_hash::FxHashSet;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 0);
+        let owner = pos.chunk_position();
+        let neighbor = pos.north().chunk_position();
+        for hole in [true, false] {
+            for retain in [true, false] {
+                let chunk = ChunkData::empty_sync(0, 0);
+                let mut vein = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+                vein.waterlogged = true;
+                vein.down = hole || retain;
+                vein.north = !hole || retain;
+                let initial = vein.to_state_id(&Block::SCULK_VEIN);
+                chunk.set_block_absolute_y(8, 64, 0, initial);
+                let stone = Block::STONE.default_state.id;
+                let air = Block::AIR.default_state.id;
+                chunk.set_block_absolute_y(7, 64, 0, stone);
+                chunk.set_block_absolute_y(8, 64, 1, stone);
+                if !hole {
+                    chunk.set_block_absolute_y(8, 63, 0, stone);
+                    chunk.set_block_absolute_y(9, 63, 0, stone);
+                }
+                chunk.custom_data.lock().unwrap().put(
+                    VeinRules::PENDING_VEINS,
+                    NbtTag::LongArray(vec![pos.as_long()]),
+                );
+                world.level.loaded_chunks.insert(owner, chunk.clone());
+                world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+                assert_eq!(world.get_block_state_id(&pos), initial);
+                assert_eq!(world.get_block_state_id(&pos.east()), air);
+
+                let saved = chunk.internal_to_bytes();
+                let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
+                world.level.loaded_chunks.insert(owner, resumed.clone());
+                let north = ChunkData::empty_sync(0, -1);
+                if hole {
+                    north.set_block_absolute_y(8, 64, 15, stone);
+                } else {
+                    north.set_block_absolute_y(8, 63, 15, stone);
+                }
+                world.level.loaded_chunks.insert(neighbor, north);
+                let outlet = if hole { pos.down() } else { pos.east() };
+                world.set_block_light_level(&outlet, 12);
+                assert_eq!(world.get_block_light_level(&outlet), Some(12));
+                world.forced_chunks.lock().unwrap().insert(neighbor);
+                world.update_active_chunks();
+
+                let water = WaterLikeProperties {
+                    level: if hole { 8 } else { 1 },
+                }
+                .to_state_id(&Block::WATER);
+                vein.down = !hole;
+                vein.north = hole;
+                assert_eq!(
+                    world.get_block_state_id(&pos),
+                    if retain {
+                        vein.to_state_id(&Block::SCULK_VEIN)
+                    } else {
+                        air
+                    }
+                );
+                assert_eq!(
+                    world.get_block_state_id(&pos.down()),
+                    if hole { water } else { stone }
+                );
+                assert_eq!(
+                    world.get_block_state_id(&pos.north()),
+                    if hole { stone } else { water }
+                );
+                assert_eq!(
+                    world.get_block_state_id(&pos.east()),
+                    if hole { air } else { water }
+                );
+                world.level.light_engine.drain_queued(&world.level);
+                assert_eq!(world.get_block_light_level(&outlet), Some(0));
+                assert!(
+                    resumed
+                        .custom_data
+                        .lock()
+                        .unwrap()
+                        .get_long_array(VeinRules::PENDING_VEINS)
+                        .is_none()
+                );
+                resumed.set_block_absolute_y(8, 64, 0, initial);
+                world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+                assert_eq!(world.get_block_state_id(&pos), initial);
+                world.forced_chunks.lock().unwrap().remove(&neighbor);
+                world.update_active_chunks();
+                world.level.loaded_chunks.remove(&neighbor);
+                world.level.loaded_chunks.remove(&owner);
+            }
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn heart_replacement_keeps_the_updated_furnace_state()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::FurnaceLikeProperties;
@@ -11345,6 +12338,35 @@ mod tests {
                 .get_live_block_entity(&pos)
                 .is_some_and(|live| std::sync::Arc::ptr_eq(&live, &nested))
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn summon_updates_support_only_after_the_last_write_succeeds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let arm = BlockPos::new(7, 65, 8);
+        let other = BlockPos::new(9, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(arm.chunk_position(), ChunkData::empty_sync(0, 0));
+        let iron = Block::IRON_BLOCK.default_state.id;
+        let torch = Block::TORCH.default_state.id;
+        world.set_block_state(&arm, iron, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&arm.up(), torch, BlockFlags::NOTIFY_ALL);
+        let cells = [(arm, iron), (other, iron)];
+        assert!(!world.clear_summon_blocks(&cells));
+        assert_eq!(world.get_block_state_id(&arm), iron);
+        assert_eq!(world.get_block_state_id(&arm.up()), torch);
+
+        world.set_block_state(&other, iron, BlockFlags::NOTIFY_ALL);
+        assert!(world.clear_summon_blocks(&cells));
+        assert!(world.get_block_state(&arm.up()).is_air());
         world.level.shutdown().await;
         Ok(())
     }
@@ -11474,7 +12496,6 @@ mod tests {
                 TickPriority::Normal,
             );
             assert!(chunk.is_dirty());
-            world.tick_chunks();
             let due = world
                 .level
                 .get_tick_data(&rustc_hash::FxHashSet::default(), 0);
@@ -12131,7 +13152,7 @@ mod tests {
             .bossbar_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(uuid::Uuid::new_v4());
+            .push(std::sync::Weak::new());
         world.entities.store(Arc::new(vec![wither.clone()]));
         wither.get_entity().remove();
         let empty = wither

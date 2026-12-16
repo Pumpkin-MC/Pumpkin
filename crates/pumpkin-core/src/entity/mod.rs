@@ -296,12 +296,6 @@ fn read_legacy_direction(nbt: &NbtCompound, key: &str) -> Option<BlockDirection>
 pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
     if entity_type.id == EntityType::EXPERIENCE_ORB.id {
         "minecraft:xp_orb"
-    } else if entity_type.boat.is_some() {
-        if vehicle::boat::is_chest_boat(entity_type) {
-            "minecraft:chest_boat"
-        } else {
-            "minecraft:boat"
-        }
     } else if entity_type.id == EntityType::FISHING_BOBBER.id {
         "minecraft:fishing_hook"
     } else if entity_type.id == EntityType::EVOKER_FANGS.id {
@@ -314,6 +308,12 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
         "minecraft:eye_of_ender_signal"
     } else if entity_type.id == EntityType::ZOMBIE_VILLAGER.id {
         "minecraft:zombie_villager_v2"
+    } else if entity_type.boat.is_some() {
+        if crate::entity::vehicle::boat::is_chest_boat(entity_type) {
+            "minecraft:chest_boat"
+        } else {
+            "minecraft:boat"
+        }
     } else {
         entity_type.resource_name
     }
@@ -612,7 +612,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Returns the entity-specific data sent when a Java client starts tracking it.
     fn java_spawn_data(&self) -> VarInt {
-        self.get_entity().data.load(Ordering::Relaxed).into()
+        self.get_entity().spawn_data()
     }
 
     fn get_eye_pos(&self) -> Vector3<f64> {
@@ -1398,6 +1398,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn can_ride(&self, vehicle: &dyn EntityBase) -> bool {
         let entity = self.get_entity();
         !entity.is_sneaking()
+            && entity
+                .behavior
+                .as_ref()
+                .is_none_or(|behavior| behavior.can_ride())
             && entity.riding_cooldown.load(Ordering::Relaxed) <= 0
             && self.get_mob().is_none_or(|mob| mob.mob_can_ride(vehicle))
     }
@@ -1932,8 +1936,8 @@ pub fn leashable_in_area(
 
 /// Rotates `vector` around the Y axis.
 pub(crate) fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
-    let cos = f64::from(angle.cos());
-    let sin = f64::from(angle.sin());
+    let cos = f64::from(pumpkin_util::math::cos(angle));
+    let sin = f64::from(pumpkin_util::math::sin(angle));
     Vector3::new(
         vector.x * cos + vector.z * sin,
         vector.y,
@@ -2300,9 +2304,17 @@ pub struct Entity {
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
 
-/// Overrides needed by position and size APIs that operate directly on `Entity`.
+/// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
 /// Implementations own shared state, without a reference back to the entity.
 pub(crate) trait EntityBehavior: Send + Sync {
+    fn accepts_effects(&self) -> bool {
+        true
+    }
+
+    fn can_ride(&self) -> bool {
+        true
+    }
+
     fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
         position
     }
@@ -4529,13 +4541,10 @@ impl Entity {
             }
         }
         if should_vibrate {
-            self.world.load().emit_game_event_at_block(
+            self.world.load().emit_game_event_with_context(
                 GameEvent::Step.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: Some(caller),
-                },
-                Some(state.id.to_block()),
+                &crate::world::game_event::GameEventContext::new(Some(caller), Some(state)),
             );
         }
         true
@@ -4642,9 +4651,7 @@ impl Entity {
         self.world.load().emit_game_event_with_context(
             event.name(),
             self.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(caller),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(caller), None),
         );
     }
 
@@ -5135,6 +5142,13 @@ impl Entity {
         }
     }
 
+    fn spawn_data(&self) -> VarInt {
+        if self.entity_type == &EntityType::WARDEN {
+            return VarInt(i32::from(self.pose.load() == EntityPose::Emerging));
+        }
+        self.data.load(Relaxed).into()
+    }
+
     pub fn create_spawn_packet(&self) -> CSpawnEntity {
         let spawn = self.spawn_state();
         CSpawnEntity::new_packed(
@@ -5145,7 +5159,7 @@ impl Entity {
             spawn.pitch,
             spawn.yaw,
             spawn.head_yaw, // todo: head_yaw and yaw are swapped, find out why
-            self.data.load(Relaxed).into(),
+            self.spawn_data(),
             spawn.velocity,
         )
     }
@@ -5538,7 +5552,11 @@ impl Entity {
             },
             tick: VarULong(0),
         };
-        world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
+        if self.entity_type == &EntityType::WARDEN {
+            self.send_bedrock_actor_data(&packet.actor_data);
+        } else {
+            world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
+        }
     }
 
     /// Plays sound at this entity's position with the entity's sound category
@@ -5578,6 +5596,14 @@ impl Entity {
                     ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 });
             if !tracked.has_bedrock_watchers() && self_bedrock.is_none() {
+                return;
+            }
+            if let Some(warden) = tracked
+                .entity
+                .cast_any()
+                .downcast_ref::<mob::warden::WardenEntity>()
+            {
+                warden.pending_metadata.send(&tracked, Some(bedrock_meta));
                 return;
             }
             let packet = CSetActorData {
@@ -5724,6 +5750,22 @@ impl Entity {
     }
 
     fn send_bedrock_pose(&self, world: &Arc<World>, pose: EntityPose) {
+        if self.entity_type == &EntityType::WARDEN {
+            let mut data = SyncedActorDataList::new();
+            mob::warden::set_bedrock_pose(self, pose, &mut data);
+            data.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose as i32));
+            let dimensions = self.entity_dimension.load();
+            data.set(
+                entity_data_key::WIDTH,
+                MetadataValue::Float(dimensions.width),
+            );
+            data.set(
+                entity_data_key::HEIGHT,
+                MetadataValue::Float(dimensions.height),
+            );
+            self.send_bedrock_actor_data(&data);
+            return;
+        }
         // Size can change independently of the pose in an outgoing packet observer.
         self.send_bedrock_dimensions(world, self.entity_dimension.load());
         let mut data = SyncedActorDataList::new();
@@ -6921,9 +6963,10 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::Shear.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: player.map(|player| player.as_ref() as &dyn EntityBase),
-                },
+                &crate::world::game_event::GameEventContext::new(
+                    player.map(|player| player.as_ref() as &dyn EntityBase),
+                    None,
+                ),
             );
             world.play_sound(
                 Sound::ItemShearsSnip,
@@ -7365,12 +7408,29 @@ impl Entity {
         }
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
-            let world = self.world.load_full();
-            let block = world.get_block(&self.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+            self.land_on_block(caller, fall_distance);
         }
+    }
+
+    fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
+        let world = self.world.load_full();
+        let (block, state) = world.get_block_and_state(&self.get_on_pos_legacy());
+        world
+            .block_registry
+            .on_landed_upon(block, &world, fall_distance, caller);
+        self.emit_hit_ground(caller, &world, state);
+    }
+
+    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
+        let support = self
+            .supporting_block_pos
+            .load()
+            .map_or(state, |pos| world.get_block_state(&pos));
+        world.emit_game_event_with_context(
+            GameEvent::HitGround.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+        );
     }
 
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
@@ -7427,21 +7487,37 @@ impl Entity {
     }
 
     pub fn spawn_at_location(&self, stack: ItemStack) {
-        self.spawn_at_location_with_offset(stack, Vector3::default());
+        self.try_spawn_at_location(stack);
+    }
+
+    pub(crate) fn try_spawn_at_location(&self, stack: ItemStack) -> bool {
+        self.spawn_at_location_with_lifetime(stack, Vector3::default(), false)
     }
 
     pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
+        self.spawn_at_location_with_lifetime(stack, offset, false);
+    }
+
+    fn spawn_at_location_with_lifetime(
+        &self,
+        stack: ItemStack,
+        offset: Vector3<f64>,
+        extended: bool,
+    ) -> bool {
         if stack.is_empty() || stack.is_broken() {
-            return;
+            return false;
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         let item_entity = ItemEntity::new(entity, stack);
-        world.spawn_entity(Arc::new(item_entity));
+        if extended {
+            item_entity.set_extended_lifetime();
+        }
+        world.spawn_entity(Arc::new(item_entity))
     }
 
     pub fn has_passengers(&self) -> bool {
@@ -8063,9 +8139,7 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::EntityMount.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: Some(passenger),
-                },
+                &crate::world::game_event::GameEventContext::new(Some(passenger), None),
             );
             if still_boarded() {
                 self.notify_started_riding(world, &still_boarded);
@@ -8920,9 +8994,7 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::EntityDismount.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: Some(rider),
-                },
+                &crate::world::game_event::GameEventContext::new(Some(rider), None),
             );
         }
         // The destination mount publishes the riding flags and, for another boat, the new seat.
@@ -9097,9 +9169,10 @@ impl Entity {
                 world.emit_game_event_with_context(
                     GameEvent::EntityDismount.name(),
                     exit_position,
-                    &crate::world::game_event::GameEventContext {
-                        source_entity: Some(passenger.as_ref()),
-                    },
+                    &crate::world::game_event::GameEventContext::new(
+                        Some(passenger.as_ref()),
+                        None,
+                    ),
                 );
             }
 
@@ -10171,6 +10244,18 @@ mod tests {
         assert_eq!(
             entity_type_to_bedrock_identifier(&EntityType::ZOMBIE_VILLAGER),
             "minecraft:zombie_villager_v2"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_BOAT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::BAMBOO_RAFT),
+            "minecraft:boat"
+        );
+        assert_eq!(
+            entity_type_to_bedrock_identifier(&EntityType::OAK_CHEST_BOAT),
+            "minecraft:chest_boat"
         );
         assert_eq!(entity_type_to_bedrock_identifier(&EntityType::COW), "cow");
     }

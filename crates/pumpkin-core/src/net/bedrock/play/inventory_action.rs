@@ -63,7 +63,7 @@ impl VehicleBlockClick<'_> {
         }
     }
 
-    fn handle(&self, vehicle_click: bool, minecart_click: bool) -> bool {
+    fn handle(&self, minecart_click: bool) -> bool {
         let Self {
             player,
             server,
@@ -160,8 +160,10 @@ impl VehicleBlockClick<'_> {
                 )
                 .is_some();
         }
-        if vehicle_click {
-            return false;
+        if let Some(boat) = server.item_registry.boat_item(source.get_item().id) {
+            let (yaw, pitch) = player.rotation();
+            return held.are_equal(source)
+                && boat.place_from_hand_in_world(source, player, yaw, pitch, *hand, world);
         }
 
         self.use_offhand_item(held, &hit)
@@ -367,7 +369,7 @@ impl BedrockClient {
                 slot,
                 source: held,
             }
-            .handle(vehicle_click, minecart.is_some()),
+            .handle(minecart.is_some()),
         )
     }
 

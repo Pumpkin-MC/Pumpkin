@@ -77,6 +77,21 @@ pub fn activate_origin_chunk(world: &World) {
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
 }
 
+pub(super) fn activate_sensor_chunks(world: &World) {
+    let chunks = (-1..=1).flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)));
+    for pos in chunks.clone() {
+        world
+            .level
+            .loaded_chunks
+            .entry(pos)
+            .or_insert_with(|| ChunkData::empty_sync(pos.x, pos.y));
+    }
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(chunks.collect());
+}
+
 pub(super) fn mark_origin_chunk_sent(player: &crate::entity::player::Player) {
     player
         .chunk_sender

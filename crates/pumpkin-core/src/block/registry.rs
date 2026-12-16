@@ -641,6 +641,19 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+        self.placement_target_with_state(world, player, placed_block, use_item_on, location, face)
+            .map(|(pos, face, replacing, _)| (pos, face, replacing))
+    }
+
+    fn placement_target_with_state(
+        &self,
+        world: &World,
+        player: &Player,
+        placed_block: &Block,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
         let clicked_block_pos = BlockPos(location.0);
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
@@ -668,7 +681,12 @@ impl BlockRegistry {
         };
 
         if let Some(replacing) = replace_clicked_block {
-            return Some((clicked_block_pos, face.opposite(), replacing));
+            return Some((
+                clicked_block_pos,
+                face.opposite(),
+                replacing,
+                clicked_block_state.id,
+            ));
         }
 
         let block_pos = BlockPos(location.0 + face.to_offset());
@@ -697,7 +715,14 @@ impl BlockRegistry {
             })
         };
 
-        replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
+        replace_previous_block.map(|replacing| {
+            (
+                block_pos,
+                face.opposite(),
+                replacing,
+                previous_block_state.id,
+            )
+        })
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -814,13 +839,12 @@ impl BlockRegistry {
             return Err(BlockPlacingError::BlockOutOfWorld);
         }
 
-        let Some((final_block_pos, final_face, replacing)) =
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
+        let Some((final_block_pos, final_face, replacing, expected)) = self
+            .placement_target_with_state(&world, player, placed_block, use_item_on, location, face)
         else {
             return Ok(None);
         };
 
-        let target_state = world.get_block_state_id(&final_block_pos);
         if world.is_in_spawn_protection(player, &final_block_pos) {
             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -931,7 +955,7 @@ impl BlockRegistry {
                     &final_block_pos,
                     new_state,
                     BlockFlags::NOTIFY_ALL,
-                    |current| current == target_state && commit_item(),
+                    |current| current == expected && current != new_state && commit_item(),
                 )
                 .is_none()
         {
@@ -993,6 +1017,14 @@ impl BlockRegistry {
             },
         );
 
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockPlace.name(),
+            final_block_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player.as_ref()),
+                Some(world.get_block_state(&final_block_pos)),
+            ),
+        );
         Ok(Some((final_block_pos, new_state)))
     }
     #[allow(clippy::expect_used)]

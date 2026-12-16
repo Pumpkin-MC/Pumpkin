@@ -77,6 +77,7 @@ pub trait BlockEntity: Any + Send + Sync {
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
+    fn pre_remove_side_effects(&self, _world: &Arc<World>, _state: BlockStateId) {}
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 

@@ -220,27 +220,9 @@ impl ShipwreckPiece {
             return;
         }
 
-        if let Some(existing) = chunk.pending_block_entities.iter_mut().find(|nbt| {
-            nbt.get_int("x") == Some(chest_pos.x)
-                && nbt.get_int("y") == Some(chest_pos.y)
-                && nbt.get_int("z") == Some(chest_pos.z)
-        }) {
-            existing.put_string("LootTable", (*loot_table).to_string());
-            let mut rng =
-                LegacyRand::from_seed(hash_block_pos(chest_pos.x, chest_pos.y, chest_pos.z) as u64);
-            existing.put_long("LootTableSeed", rng.next_i64());
-        } else {
-            let mut chest_nbt = NbtCompound::new();
-            chest_nbt.put_string("id", "minecraft:chest".to_string());
-            chest_nbt.put_int("x", chest_pos.x);
-            chest_nbt.put_int("y", chest_pos.y);
-            chest_nbt.put_int("z", chest_pos.z);
-            chest_nbt.put_string("LootTable", (*loot_table).to_string());
-            let mut rng =
-                LegacyRand::from_seed(hash_block_pos(chest_pos.x, chest_pos.y, chest_pos.z) as u64);
-            chest_nbt.put_long("LootTableSeed", rng.next_i64());
-            chunk.add_block_entity(chest_nbt);
-        }
+        let mut rng =
+            LegacyRand::from_seed(hash_block_pos(chest_pos.x, chest_pos.y, chest_pos.z) as u64);
+        chunk.set_structure_chest_loot(chest_pos, loot_table, rng.next_i64());
     }
 }
 

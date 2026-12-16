@@ -1224,24 +1224,17 @@ impl BedrockClient {
         }
     }
 
-    pub(crate) fn try_enqueue_temporary_list_entry<T>(
+    pub(crate) fn try_enqueue_with_replacement<T>(
         &self,
         data: Bytes,
         lock_if_current: impl FnOnce() -> Option<T>,
-        replaces_entry: impl Fn(&Bytes) -> bool,
+        replaces_packet: impl Fn(&Bytes) -> bool,
         filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
-        // Foreign IDs are opaque. A translator can cancel ADD and send its replacement as an extra.
         self.try_enqueue_packet_data_inner(
             data,
             true,
-            |extras| {
-                if self.is_current_protocol() {
-                    extras.iter().any(&replaces_entry)
-                } else {
-                    !extras.is_empty()
-                }
-            },
+            |extras| extras.iter().any(replaces_packet),
             |_| lock_if_current(),
             filter_stale,
         )

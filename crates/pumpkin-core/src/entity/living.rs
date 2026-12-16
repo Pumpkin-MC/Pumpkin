@@ -1218,9 +1218,10 @@ impl LivingEntity {
             world.emit_game_event_with_context(
                 event.name(),
                 self.entity.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: Some(actor.as_deref().unwrap_or(self)),
-                },
+                &crate::world::game_event::GameEventContext::new(
+                    Some(actor.as_deref().unwrap_or(self)),
+                    None,
+                ),
             );
         }
     }
@@ -1970,7 +1971,7 @@ impl LivingEntity {
     }
 
     // canBeAffected
-    fn can_be_affected(&self, effect: &Effect) -> bool {
+    pub(crate) fn can_be_affected(&self, effect: &StatusEffect) -> bool {
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -2004,7 +2005,7 @@ impl LivingEntity {
         ];
         !immunities
             .iter()
-            .any(|(status, tag)| effect.effect_type == *status && entity_type.has_tag(tag))
+            .any(|(status, tag)| effect == *status && entity_type.has_tag(tag))
     }
 
     pub fn add_effect(&self, effect: Effect) -> bool {
@@ -2012,7 +2013,13 @@ impl LivingEntity {
     }
 
     pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
-        if !self.can_be_affected(&effect) {
+        if self
+            .entity
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| !behavior.accepts_effects())
+            || !self.can_be_affected(effect.effect_type)
+        {
             return false;
         }
 
@@ -3243,8 +3250,8 @@ impl LivingEntity {
         if !ground && height_difference >= 0.0 {
             return;
         }
-        let prevent_fall_damage =
-            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
+        let reset = self.should_prevent_fall_damage();
+        let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
         // Vanilla `Entity.checkFallDamage` counts the landing move too.
         if height_difference < 0.0 {
             if !prevent_fall_damage {
@@ -3273,14 +3280,17 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0 || prevent_fall_damage {
-                return;
+            if !prevent_fall_damage && fall_distance > 0.0 {
+                self.entity.land_on_block(caller, fall_distance);
+            } else if !reset
+                && prevent_fall_damage
+                && (fall_distance > 0.0 || height_difference < 0.0)
+            {
+                // Nearby climbable blocks suppress damage even on a solid landing.
+                let world = self.entity.world.load_full();
+                let state = world.get_block_state(&self.entity.get_on_pos_legacy());
+                self.entity.emit_hit_ground(caller, &world, state);
             }
-            let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
         }
     }
 
@@ -3635,22 +3645,7 @@ impl LivingEntity {
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
 
-            // Trigger on_mob_death for active status effects
-            let active_effects_vec: Vec<_> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|e| (e.effect_type, e.amplifier))
-                    .collect()
-            };
-            for (effect_type, amplifier) in active_effects_vec {
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
-                    mob_effect.on_mob_death(self, amplifier, &damage_type);
-                }
-            }
+            self.trigger_on_death_mob_effects(damage_type);
 
             // Vanilla keeps the effects until the removal, where split cubes copy them.
             if dyn_self
@@ -3658,6 +3653,24 @@ impl LivingEntity {
                 .is_none_or(|mob| mob.as_cube_mob().is_none())
             {
                 self.reset_effects_and_attributes();
+            }
+        }
+    }
+
+    pub(crate) fn trigger_on_death_mob_effects(&self, damage_type: DamageType) {
+        let active_effects_vec: Vec<_> = {
+            let effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            effects
+                .values()
+                .map(|e| (e.effect_type, e.amplifier))
+                .collect()
+        };
+        for (effect_type, amplifier) in active_effects_vec {
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.on_mob_death(self, amplifier, &damage_type);
             }
         }
     }

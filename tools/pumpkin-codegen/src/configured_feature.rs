@@ -1078,7 +1078,14 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:sequence" => {
-            quote! { ConfiguredFeature::NoOp }
+            let features = config["features"].as_array().unwrap();
+            // Both 26.4 sculk sequences begin with a patch followed by a simple
+            // block or overlay. Other sequences still depend on unsupported features.
+            if config["features"][0]["feature"]["type"] != "minecraft:sculk_patch" {
+                return quote! { ConfiguredFeature::NoOp };
+            }
+            let children = features.iter().map(value_to_placed_feature_wrapper);
+            quote! { ConfiguredFeature::Sequence(OverlayFeature { features: vec![#(#children),*] }) }
         }
         "minecraft:stepped_column_cluster" => {
             let block = value_to_block_state_provider(&config["block"]);
@@ -1183,8 +1190,6 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             let spread_attempts = config["spread_attempts"].as_u64().unwrap() as i32;
             let growth_rounds = config["growth_rounds"].as_u64().unwrap() as i32;
             let spread_rounds = config["spread_rounds"].as_u64().unwrap() as i32;
-            let extra_rare_growths = value_to_int_provider(&config["extra_rare_growths"]);
-            let catalyst_chance = config["catalyst_chance"].as_f64().unwrap() as f32;
             quote! {
                 ConfiguredFeature::SculkPatch(crate::generation::feature::features::sculk_patch::SculkPatchFeature {
                     charge_count: #charge_count,
@@ -1192,8 +1197,6 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                     spread_attempts: #spread_attempts,
                     growth_rounds: #growth_rounds,
                     spread_rounds: #spread_rounds,
-                    extra_rare_growths: #extra_rare_growths,
-                    catalyst_chance: #catalyst_chance,
                 })
             }
         }
@@ -2125,7 +2128,21 @@ fn value_to_inline_placed_feature(v: &Value) -> TokenStream {
         .unwrap_or(&[]);
     let placement: Vec<TokenStream> = placement_arr
         .iter()
-        .map(value_to_placement_modifier_cf)
+        .map(|modifier| {
+            // Limit this modifier to sculk growths. Coral uses it in a
+            // separate feature composition that is not generated here.
+            if modifier["type"] == "minecraft:random_chance"
+                && matches!(
+                    v["feature"]["to_place"]["id"].as_str(),
+                    Some("minecraft:sculk_catalyst" | "minecraft:sculk_shrieker")
+                )
+            {
+                let chance = modifier["chance"].as_f64().unwrap() as f32;
+                quote! { PlacementModifier::RandomChance(#chance) }
+            } else {
+                value_to_placement_modifier_cf(modifier)
+            }
+        })
         .collect();
     quote! {
         PlacedFeature {

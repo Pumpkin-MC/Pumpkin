@@ -289,9 +289,7 @@ fn tick_spawner<F: Fn()>(
         world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::EntityPlace.name(),
             BlockPos::floored_v(spawn_pos).to_centered_f64(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(entity.as_ref()),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(entity.as_ref()), None),
         );
         reset_delay = true;
     }

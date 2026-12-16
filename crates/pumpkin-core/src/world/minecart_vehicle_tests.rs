@@ -2441,20 +2441,11 @@ async fn vehicle_vibrations_select_frequency_then_attenuate_power() -> TestResul
             .world_age += 1;
         sensor.tick(&world);
     };
-    let frequency = || {
-        *sensor
-            .last_vibration_frequency
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    };
-    let context = GameEventContext {
-        source_entity: None,
-    };
-    world.emit_game_event_at_block(
+    let frequency = || sensor.last_vibration_frequency.load(Ordering::Relaxed);
+    world.emit_game_event_with_context(
         GameEvent::EntityPlace.name(),
         source,
-        &context,
-        Some(&Block::WHITE_WOOL),
+        &GameEventContext::new(None, Some(Block::WHITE_WOOL.default_state)),
     );
     let mut tag = NbtCompound::new();
     sensor.write_nbt(&mut tag);
@@ -2464,20 +2455,17 @@ async fn vehicle_vibrations_select_frequency_then_attenuate_power() -> TestResul
             .is_some_and(|selector| selector.get("event").is_none())
     );
     for event in [GameEvent::Step, GameEvent::EntityPlace, GameEvent::Step] {
-        world.emit_game_event_at_block(event.name(), source, &context, Some(&Block::STONE));
+        world.emit_game_event_with_context(
+            event.name(),
+            source,
+            &GameEventContext::new(None, Some(Block::STONE.default_state)),
+        );
     }
     for _ in 0..4 {
         advance();
         assert_eq!(frequency(), 0);
     }
-    *world
-        .active_chunks
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(
-        (-1..=1)
-            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
-            .collect(),
-    );
+    super::vehicle_tests::activate_sensor_chunks(&world);
     advance();
     assert_eq!(frequency(), 14);
     let props = SculkSensorLikeProperties::from_state_id(world.get_block_state(&sensor_pos).id);
