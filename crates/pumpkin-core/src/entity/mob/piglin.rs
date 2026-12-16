@@ -393,23 +393,12 @@ impl Mob for PiglinEntity {
     }
 
     fn mob_metadata(&self) -> Option<MobMetadata> {
-        let mut meta = MobMetadata::new();
-        let mut any = false;
-
-        let mob_flags = i8::from(self.mob_entity.is_no_ai())
-            | (i8::from(self.mob_entity.is_left_handed()) << 1)
-            | (i8::from(self.mob_entity.is_attacking()) << 2);
-        if mob_flags != 0 {
-            meta = meta.java_byte(tracked_data::piglin::DATA_MOB_FLAGS_ID, mob_flags);
-            if self.mob_entity.is_no_ai() {
-                meta = meta.bedrock_no_ai(true);
-            }
-            any = true;
-        }
-        if self.is_immune_to_zombification() {
-            meta = meta.java_bool(tracked_data::piglin::DATA_IMMUNE_TO_ZOMBIFICATION, true);
-            any = true;
-        }
+        let base = self.abstract_piglin.metadata(
+            &self.mob_entity,
+            tracked_data::piglin::DATA_IMMUNE_TO_ZOMBIFICATION,
+        );
+        let mut any = base.is_some();
+        let mut meta = base.unwrap_or_default();
         if self.is_baby() {
             meta = meta.baby_with(tracked_data::piglin::DATA_BABY_ID, true);
             any = true;

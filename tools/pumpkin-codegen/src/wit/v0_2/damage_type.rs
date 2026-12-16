@@ -1,8 +1,7 @@
-use semver::Version;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let dir = std::path::Path::new("../../assets/datapack/data/minecraft/damage_type");
@@ -14,11 +13,6 @@ pub fn build() -> String {
         .collect();
     names.sort();
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("damage-types");
     let mut damage_type_enum = Enum::empty();
 
@@ -34,7 +28,5 @@ pub fn build() -> String {
         "damage-type",
         TypeDefKind::Enum(damage_type_enum),
     ));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

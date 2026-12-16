@@ -634,7 +634,7 @@ impl BiomePalette {
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.counts.len());
                 if raw_bits_per_entry > BIOME_NETWORK_MAX_MAP_BITS {
-                    let bits_per_entry = BIOME_NETWORK_MAX_BITS;
+                    let bits_per_entry = crate::biome::custom::direct_bits();
                     let values_per_i64 = 64 / bits_per_entry;
                     let mut packed_data =
                         Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
@@ -647,7 +647,7 @@ impl BiomePalette {
                                 let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
                                 let x = (current_idx + i) % Self::SIZE;
                                 let value = data.get(x, y, z);
-                                debug_assert!((1 << bits_per_entry) > value);
+                                debug_assert!((1u16 << bits_per_entry) > u16::from(value));
                                 acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
                             }
                         }
@@ -1102,14 +1102,8 @@ impl BlockPalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(
-        buf: &mut &[u8],
-        remap: Option<&super::format::legacy::LegacyRemap>,
-    ) -> Result<Self, super::ChunkParsingError> {
+    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
-
-        let state =
-            |raw: u16| BlockStateId::new_or_air(remap.map_or(raw, |remap| remap.block_state(raw)));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
@@ -1123,7 +1117,7 @@ impl BlockPalette {
                         "Unexpected EOF reading homogeneous block palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(state(buf.get_u16())))
+                Ok(Self::Homogeneous(BlockStateId::new_or_air(buf.get_u16())))
             }
             1 => {
                 if buf.remaining() < 2 {
@@ -1141,7 +1135,7 @@ impl BlockPalette {
                 }
                 let mut palette = Vec::with_capacity(palette_len);
                 for _ in 0..palette_len {
-                    palette.push(state(buf.get_u16()));
+                    palette.push(BlockStateId::new_or_air(buf.get_u16()));
                     buf.advance(2);
                 }
                 if palette_len == 1 {
@@ -1175,7 +1169,7 @@ impl BlockPalette {
                 let mut cube =
                     Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
-                    *slot = state(buf.get_u16());
+                    *slot = BlockStateId::new_or_air(buf.get_u16());
                 }
                 Ok(Self::from_cube(cube))
             }
@@ -1187,6 +1181,13 @@ impl BlockPalette {
 }
 
 impl BiomePalette {
+    pub(super) fn pump_ids(&self) -> &[u8] {
+        match self {
+            Self::Homogeneous(id) => std::slice::from_ref(id),
+            Self::Heterogeneous(data) => &data.palette,
+        }
+    }
+
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
 
@@ -1216,19 +1217,18 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(
+    pub(super) fn read_pump_binary(
         buf: &mut &[u8],
-        remap: Option<&super::format::legacy::LegacyRemap>,
+        biome_ids: Option<&super::format::PumpBiomeIds>,
     ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
-
-        let biome = |raw: u8| remap.map_or(raw, |remap| remap.biome(raw));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
                 "Unexpected EOF reading biome palette mode".into(),
             ));
         }
+        let resolve = |id| biome_ids.map_or(id, |ids| ids[usize::from(id)]);
         match buf.get_u8() {
             0 => {
                 if !buf.has_remaining() {
@@ -1236,7 +1236,7 @@ impl BiomePalette {
                         "Unexpected EOF reading homogeneous biome palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(biome(buf.get_u8())))
+                Ok(Self::Homogeneous(resolve(buf.get_u8())))
             }
             1 => {
                 if !buf.has_remaining() {
@@ -1256,21 +1256,22 @@ impl BiomePalette {
                 let mut counts = Vec::with_capacity(palette_len);
                 let mut count_sum = 0u32;
                 for _ in 0..palette_len {
-                    palette.push(biome(buf.get_u8()));
+                    palette.push(resolve(buf.get_u8()));
                     let c = buf.get_u16();
                     counts.push(c);
                     count_sum += u32::from(c);
                 }
                 let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
-                for (slot, &raw) in cube
+                cube.as_flattened_mut()
                     .as_flattened_mut()
-                    .as_flattened_mut()
-                    .iter_mut()
-                    .zip(&buf[..Self::VOLUME])
-                {
-                    *slot = biome(raw);
-                }
+                    .copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
+                if biome_ids.is_some() {
+                    for id in cube.as_flattened_mut().as_flattened_mut() {
+                        *id = resolve(*id);
+                    }
+                    return Ok(Self::from_cube(cube));
+                }
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
                 }
@@ -1340,7 +1341,7 @@ pub type BiomePalette = PalettedContainer<u8, 4>;
 const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
-pub(crate) const BIOME_NETWORK_MAX_BITS: u8 = 7;
+pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
@@ -1368,7 +1369,9 @@ impl SectionBiomePalette {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette};
+    use super::{
+        BiomePalette, BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette,
+    };
     use pumpkin_data::{Block, BlockStateId};
 
     #[test]
@@ -1425,7 +1428,7 @@ mod tests {
         encoded.put_u16(air.as_u16());
         encoded.put_u16(BlockPalette::VOLUME as u16);
         encoded.resize(encoded.len() + BlockPalette::VOLUME, 0);
-        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice(), None)?;
+        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice())?;
         assert!(palette.iter().all(|value| value == plate));
         assert!(palette.contains_matching(|value| value == plate));
         assert!(!palette.contains_matching(|value| value == air));
@@ -1493,6 +1496,15 @@ mod tests {
         assert_bulk_matches_mutations(|x, y, z| {
             BlockStateId::new_or_air(((y * 256 + z * 16 + x) % 300) as u16)
         });
+    }
+
+    #[test]
+    fn direct_biome_palette_keeps_the_high_bit() {
+        crate::biome::custom::register(240, "pumpkin_test:direct_palette");
+        let palette = BiomePalette::from_fn(|x, y, z| if x == 0 { 240 } else { (y * 4 + z) as u8 });
+        let network = palette.convert_network();
+        assert_eq!(network.bits_per_entry, 8);
+        assert_eq!(network.packed_data[0] & 0xffff, 240);
     }
 
     #[test]

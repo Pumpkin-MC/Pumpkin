@@ -1,9 +1,8 @@
-use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::chunk::Biome;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier, end::TheEndBiomeSupplier};
+use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
@@ -46,9 +45,21 @@ pub fn find_closest_biome_3d(
             horizontal_step,
             vertical_step,
         ),
+        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
+            hybrid.vanilla.as_deref().and_then(|generator| {
+                find_in_noise_world(
+                    generator,
+                    origin,
+                    targets,
+                    horizontal_radius,
+                    horizontal_step,
+                    vertical_step,
+                )
+            })
+        }
         // Plugin generators only expose biomes by generating a whole chunk, so
         // there is no sampler to search against.
-        WorldGenerator::Custom(_) => None,
+        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
     }
 }
 
@@ -63,17 +74,14 @@ fn find_in_noise_world(
     // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
     // so asking for a biome that cannot generate in this dimension returns
     // immediately instead of scanning the whole search radius.
-    if targets.is_disjoint(&possible_biomes(&generator.dimension)) {
+    if !targets
+        .iter()
+        .any(|id| generator.possible_biomes.contains(&u16::from(*id)))
+    {
         return None;
     }
 
-    let supplier: &dyn BiomeSupplier = if generator.dimension == Dimension::THE_END {
-        &TheEndBiomeSupplier
-    } else if generator.dimension == Dimension::THE_NETHER {
-        &MultiNoiseBiomeSupplier::NETHER
-    } else {
-        &MultiNoiseBiomeSupplier::OVERWORLD
-    };
+    let supplier = &generator.biome_supplier;
 
     let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
 
@@ -126,42 +134,6 @@ fn find_in_noise_world(
     }
 
     None
-}
-
-/// The ids of every biome the given dimension's biome source can produce.
-#[must_use]
-pub fn possible_biomes(dimension: &Dimension) -> FxHashSet<u8> {
-    let mut out = FxHashSet::default();
-    if *dimension == Dimension::THE_END {
-        // Matches the fixed set in `TheEndBiomeSupplier`.
-        for biome in [
-            &Biome::THE_END,
-            &Biome::END_HIGHLANDS,
-            &Biome::END_MIDLANDS,
-            &Biome::SMALL_END_ISLANDS,
-            &Biome::END_BARRENS,
-        ] {
-            out.insert(biome.id);
-        }
-    } else if *dimension == Dimension::THE_NETHER {
-        collect_tree_biomes(&NETHER_BIOME_SOURCE, &mut out);
-    } else {
-        collect_tree_biomes(&OVERWORLD_BIOME_SOURCE, &mut out);
-    }
-    out
-}
-
-fn collect_tree_biomes(tree: &'static BiomeTree, out: &mut FxHashSet<u8>) {
-    match tree {
-        BiomeTree::Leaf { biome, .. } => {
-            out.insert(biome.id);
-        }
-        BiomeTree::Branch { nodes, .. } => {
-            for node in *nodes {
-                collect_tree_biomes(node, out);
-            }
-        }
-    }
 }
 
 /// Y levels to probe, ordered outwards from `origin` (upwards first) and
@@ -217,7 +189,7 @@ mod test {
     fn finds_known_biome() {
         // Seed 13579 has a desert around block (-96, 4, 32); see
         // `biome::test::biome_desert`.
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(13579),
             Dimension::OVERWORLD,
         )));
@@ -236,8 +208,41 @@ mod test {
     }
 
     #[test]
+    fn searches_the_configured_biome_source() {
+        let source = crate::world_info::BiomeSource::Fixed {
+            biome: "minecraft:the_void".to_string(),
+            biome_type: "minecraft:fixed".to_string(),
+        };
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(
+            VanillaGenerator::new_with_all_settings(
+                Seed(13579),
+                Dimension::OVERWORLD,
+                None,
+                Some(&source),
+                None,
+            ),
+        ));
+        let search = |biome: &Biome| {
+            find_closest_biome_3d(
+                &world_gen,
+                BlockPos::new(-96, 4, 32),
+                &targets(&[biome]),
+                64,
+                32,
+                64,
+            )
+        };
+
+        assert!(search(&Biome::DESERT).is_none());
+        assert_eq!(
+            search(&Biome::THE_VOID).map(|(_, biome)| biome.id),
+            Some(Biome::THE_VOID.id)
+        );
+    }
+
+    #[test]
     fn short_circuits_impossible_dimension_biomes() {
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(13579),
             Dimension::OVERWORLD,
         )));

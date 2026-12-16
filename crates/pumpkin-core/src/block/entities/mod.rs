@@ -74,6 +74,10 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
+    fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
+        None
+    }
+    fn pre_remove_side_effects(&self, _world: &Arc<World>, _state: BlockStateId) {}
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
@@ -537,15 +541,13 @@ pub fn create_block_entity_for_state(
     state_id: BlockStateId,
     position: BlockPos,
 ) -> Option<Arc<dyn BlockEntity>> {
-    use pumpkin_data::BlockState;
     use pumpkin_data::block_properties::StructureblockMode;
 
-    let state = BlockState::from_id(state_id);
-    if state.block_entity_type == u16::MAX {
+    let block = Block::from_state_id(state_id);
+    if !block.has_block_entity() {
         return None;
     }
-    let block = Block::from_state_id(state_id);
-    let name = BLOCK_ENTITY_TYPES.get(state.block_entity_type as usize)?;
+    let name = BLOCK_ENTITY_TYPES.get(block.block_entity_type as usize)?;
     match *name {
         "structure_block" => {
             let mode = structure_block::StructureBlockBlockEntity::mode_from_block_state(state_id)
@@ -559,7 +561,7 @@ pub fn create_block_entity_for_state(
             true,
             block == &Block::CHAIN_COMMAND_BLOCK,
         ))),
-        _ => create_block_entity(state.block_entity_type, position),
+        _ => create_block_entity(block.block_entity_type, position),
     }
 }
 

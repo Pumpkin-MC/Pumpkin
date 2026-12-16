@@ -147,14 +147,17 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
     miner.set_held_item(Hand::Right, silk)?;
     test.set_block_default(&stone, &Block::INFESTED_STONE)
         .await?;
-    test.assert_true(player.break_block(&position), "Silk Touch mining failed")?;
+    test.assert_true(
+        player.break_block(&world, &position),
+        "Silk Touch mining failed",
+    )?;
     test.assert_entity_not_present("minecraft:silverfish")
         .await?;
 
     miner.set_held_item(Hand::Right, pickaxe)?;
     test.set_block_default(&stone, &Block::INFESTED_STONE)
         .await?;
-    test.assert_true(player.break_block(&position), "Mining failed")?;
+    test.assert_true(player.break_block(&world, &position), "Mining failed")?;
     let released = world.get_entities_of_type_at_box(&BoundingBox::from_block(&position), |kind| {
         kind == &EntityType::SILVERFISH
     });

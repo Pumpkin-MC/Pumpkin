@@ -7,6 +7,7 @@ use crate::{
         ChunkData, ChunkEntityData, ChunkReadingError,
         io::{
             Dirtiable, FileIO, LoadedData,
+            converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
         },
         palette::has_random_ticking_fluid,
@@ -89,6 +90,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
@@ -147,76 +149,128 @@ pub struct LevelFolder {
     pub poi_folder: PathBuf,
 }
 
+/// Defers unload of a generated vein's owner while its pending work is
+/// recorded, or of a neighboring chunk while water can flow into it.
+pub struct VeinOwner<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl Drop for VeinOwner<'_> {
+    fn drop(&mut self) {
+        self.level
+            .finishing_veins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.pos);
+    }
+}
+
+impl LevelFolder {
+    pub fn open(
+        root_folder: PathBuf,
+        dimension: &Dimension,
+        chunk_config: &ChunkConfig,
+    ) -> Result<Self, ChunkConversionError> {
+        let dim_folder = Level::dimension_folder(&root_folder, dimension);
+        let region_folder = dim_folder.join("region");
+        let entities_folder = dim_folder.join("entities");
+        let poi_folder = dim_folder.join("poi");
+
+        std::fs::create_dir_all(&region_folder)?;
+        std::fs::create_dir_all(&entities_folder)?;
+        std::fs::create_dir_all(&poi_folder)?;
+
+        let target_format = RegionFormat::from_config(chunk_config);
+        for folder in [&region_folder, &entities_folder] {
+            let stats = convert_folder(folder, chunk_config, true).inspect_err(|err| {
+                error!(
+                    "Failed converting region files in {} to {} format: {err}",
+                    folder.display(),
+                    target_format.name()
+                );
+            })?;
+            if stats.regions_converted > 0 {
+                info!(
+                    "Converted {} region(s) ({} chunk(s)) in {} to {} format",
+                    stats.regions_converted,
+                    stats.chunks_converted,
+                    folder.display(),
+                    target_format.name()
+                );
+            }
+        }
+
+        Ok(Self {
+            root_folder,
+            dim_folder,
+            region_folder,
+            entities_folder,
+            poi_folder,
+        })
+    }
+}
+
+struct FetchTicket<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl Drop for FetchTicket<'_> {
+    fn drop(&mut self) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.remove_force_ticket(self.pos);
+        loading.send_change();
+    }
+}
+
 impl Level {
-    #[must_use]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
-    ) -> Arc<Self> {
+    ) -> std::io::Result<Arc<Self>> {
         let settings = read_world_gen_settings(&root_folder);
         let generator = settings
             .as_ref()
             .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
             .map(|settings| &settings.generator);
         Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
+            .map_err(|err| match err {
+                ChunkConversionError::Io(err) => err,
+                other => std::io::Error::other(other),
+            })
     }
 
     /// Opens a level with the generator selected by the caller.
-    #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder_with_generator(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
         generator: Option<&Generator>,
-    ) -> Arc<Self> {
-        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
-        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
-            Some((ns, n)) => (ns, n),
-            None => ("minecraft", dimension.minecraft_name),
-        };
+    ) -> Result<Arc<Self>, ChunkConversionError> {
+        let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
+        let folder = LevelFolder::open(root_folder, world_gen.dimension(), &level_config.chunk)?;
+        Ok(Self::from_folder_with_world_generator(
+            level_config,
+            folder,
+            world_gen,
+        ))
+    }
 
-        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
-        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
-
-        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
-        let dim_folder = if canonical_dim_folder.exists() {
-            canonical_dim_folder
-        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-            && root_folder.join("region").exists()
-        {
-            root_folder.clone()
-        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-            && root_folder.join("DIM-1").join("region").exists()
-        {
-            root_folder.join("DIM-1")
-        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
-            && root_folder.join("DIM1").join("region").exists()
-        {
-            root_folder.join("DIM1")
-        } else {
-            canonical_dim_folder
-        };
-
-        let region_folder = dim_folder.join("region");
-        let entities_folder = dim_folder.join("entities");
-        let poi_folder = dim_folder.join("poi");
-
-        let _ = std::fs::create_dir_all(&region_folder);
-        let _ = std::fs::create_dir_all(&entities_folder);
-        let _ = std::fs::create_dir_all(&poi_folder);
-
-        let level_folder = Arc::new(LevelFolder {
-            root_folder,
-            dim_folder,
-            region_folder,
-            entities_folder,
-            poi_folder,
-        });
-
+    /// Resolves vanilla generation settings without opening or converting world storage.
+    #[must_use]
+    pub fn configured_generator(
+        seed: Seed,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+    ) -> Arc<WorldGenerator> {
         let mut is_flat = false;
         let mut flat_layers = Vec::new();
         let mut flat_biome = "minecraft:plains".to_string();
@@ -249,8 +303,7 @@ impl Level {
             }
         }
 
-        let seed = Seed(seed as u64);
-        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen_with_all_settings(
+        Arc::from(get_world_gen_with_all_settings(
             seed,
             dimension,
             is_flat,
@@ -259,33 +312,53 @@ impl Level {
             generator_settings_name.as_deref(),
             biome_source.as_ref(),
             structure_overrides.as_deref(),
-        ));
+        ))
+    }
+
+    /// Resolves the actual storage directory, including pre-26.2 layouts.
+    #[must_use]
+    pub fn dimension_folder(root_folder: &std::path::Path, dimension: &Dimension) -> PathBuf {
+        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
+            Some((ns, n)) => (ns, n),
+            None => ("minecraft", dimension.minecraft_name),
+        };
+
+        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
+        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
+
+        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
+        if canonical_dim_folder.exists() {
+            canonical_dim_folder
+        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
+            && root_folder.join("region").exists()
+        {
+            root_folder.to_path_buf()
+        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+            && root_folder.join("DIM-1").join("region").exists()
+        {
+            root_folder.join("DIM-1")
+        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
+            && root_folder.join("DIM1").join("region").exists()
+        {
+            root_folder.join("DIM1")
+        } else {
+            canonical_dim_folder
+        }
+    }
+
+    /// Starts the chunk scheduler with the resolved generator and storage.
+    #[must_use]
+    pub fn from_folder_with_world_generator(
+        level_config: &LevelConfig,
+        folder: LevelFolder,
+        world_gen: Arc<WorldGenerator>,
+    ) -> Arc<Self> {
+        let seed = Seed(world_gen.seed());
+        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
+        let level_folder = Arc::new(folder);
+
         if let Some(cache) = world_gen.global_structure_cache() {
             cache.ensure_strongholds_generated();
-        }
-
-        let target_format =
-            crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
-        for folder in [&level_folder.region_folder, &level_folder.entities_folder] {
-            match crate::chunk::io::converter::convert_folder(folder, &level_config.chunk, true) {
-                Ok(stats) if stats.regions_converted > 0 => {
-                    info!(
-                        "Converted {} region(s) ({} chunk(s)) in {} to {} format",
-                        stats.regions_converted,
-                        stats.chunks_converted,
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    error!(
-                        "Failed converting region files in {} to {} format: {err}",
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-            }
         }
 
         let chunk_saver = match &level_config.chunk {
@@ -326,6 +399,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
@@ -700,12 +774,14 @@ impl Level {
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
                 ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
 
-                // Remove from set if it no longer has ticks
-                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
-                }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                // Enqueue releases the queue lock before registering the chunk.
+                self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                    !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                });
+            } else if let dashmap::mapref::entry::Entry::Vacant(_entry) =
+                self.loaded_chunks.entry(pos)
+            {
+                self.chunks_with_scheduled_ticks.remove(&pos);
             }
         }
 
@@ -766,16 +842,27 @@ impl Level {
         pos: Vector2<i32>,
         f: F,
     ) -> R {
-        // Check if already in memory
+        // Preserve the infallible API without publishing or saving a replacement chunk.
+        self.try_get_or_fetch_chunk(pos, &f)
+            .await
+            .unwrap_or_else(|| f(&ChunkData::empty_sync(pos.x, pos.y)))
+    }
+
+    /// Returns None if a saved chunk cannot load, for example when its biome is unavailable.
+    pub async fn try_get_or_fetch_chunk<R, F: Fn(&SyncChunk) -> R>(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        f: F,
+    ) -> Option<R> {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
-            return res;
+            return Some(res);
         }
-        let chunk = self.fetch_chunk(pos).await;
+        let chunk = self.fetch_chunk(pos).await?;
         if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
-        f(&chunk)
+        Some(f(&chunk))
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
@@ -806,7 +893,7 @@ impl Level {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
-    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
+    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
 
         {
@@ -818,20 +905,14 @@ impl Level {
             lock.send_change();
         };
 
-        let chunk = recv
-            .await
-            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y));
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.remove_force_ticket(pos);
-            lock.send_change();
-        };
-
-        chunk
+        let _ticket = FetchTicket { level: self, pos };
+        // The scheduler drops listeners for chunks waiting on a plugin.
+        recv.await
+            .ok()?
+            .inspect_err(|err| {
+                error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
+            })
+            .ok()
     }
 
     async fn load_single_entity_chunk(
@@ -896,6 +977,13 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
+                            LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                                tracing::error!(
+                                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
+                                    pos.x,
+                                    pos.y
+                                );
+                            }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
@@ -936,6 +1024,20 @@ impl Level {
 
         match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
+            Err(err) if err.is_unsupported_data_version() => {
+                error!(
+                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
+                    pos.x, pos.y
+                );
+                // Return an uncached empty chunk so callers cannot save over the stored chunk.
+                Arc::new(ChunkEntityData {
+                    x: pos.x,
+                    z: pos.y,
+                    data: std::sync::Mutex::new(Vec::new()),
+                    live: AtomicBool::new(false),
+                    dirty: AtomicBool::new(false),
+                })
+            }
             Err(err) => {
                 if !matches!(err, ChunkReadingError::ChunkNotExist) {
                     warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
@@ -1045,6 +1147,26 @@ impl Level {
         self.loaded_chunks.contains_key(coordinates)
     }
 
+    /// Reserve before checking identity. The scheduler checks this set and
+    /// removes the published chunk in the same critical section.
+    /// Returns None if already reserved or no longer published with this
+    /// identity. Drop the reservation before awaiting other work.
+    #[must_use = "keep the reservation until the generated water update completes"]
+    pub fn reserve_vein_owner(&self, owner: &SyncChunk) -> Option<VeinOwner<'_>> {
+        let pos = Vector2::new(owner.x, owner.z);
+        if !self
+            .finishing_veins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos)
+        {
+            return None;
+        }
+        let guard = VeinOwner { level: self, pos };
+        (self.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, owner)) == Some(true))
+            .then_some(guard)
+    }
+
     pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
@@ -1064,6 +1186,13 @@ impl Level {
     }
 
     pub fn get_rough_biome(&self, position: &BlockPos) -> &'static Biome {
+        self.get_rough_biome_id(position)
+            .map_or(&Biome::THE_VOID, |id| {
+                Biome::from_id(id).unwrap_or(&Biome::PLAINS)
+            })
+    }
+
+    pub fn get_rough_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         let id = self.read_chunk_sync(&chunk_coordinate, |chunk| {
             chunk.section.get_rough_biome_absolute_y(
@@ -1072,7 +1201,7 @@ impl Level {
                 relative.z as usize,
             )
         });
-        Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+        id.flatten()
     }
 
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
@@ -1123,31 +1252,47 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
-        let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
-            let world_gen = self.world_gen.load();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
-                return Box::new([]);
-            };
-            let references = crate::ProtoChunk::structure_references_in_chunk(
-                noise_gen,
-                chunk.x,
-                chunk.z,
-                chunk.section.min_y,
-                (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                |key| {
-                    !pumpkin_data::structures::Structure::get(&key)
-                        .spawn_overrides
-                        .is_empty()
-                },
-            );
-            crate::chunk::ChunkStructureBounds::from_collectors(
-                chunk.x,
-                chunk.z,
-                references.iter().map(|(k, col)| (*k, col.as_ref())),
-            )
+        let world_gen = self.world_gen.load();
+        if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
+            && cached
+                .source
+                .as_ref()
+                .is_none_or(|source| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&world_gen)))
+        {
+            return Some(f(&cached.bounds));
+        }
+        let mut failed = false;
+        let bounds = world_gen
+            .with_structure_context(|ctx| {
+                let lookup = ctx.starts;
+                let references = crate::ProtoChunk::structure_references_in_chunk(
+                    ctx,
+                    chunk.x,
+                    chunk.z,
+                    chunk.section.min_y,
+                    (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
+                    |key| {
+                        !pumpkin_data::structures::Structure::get(&key)
+                            .spawn_overrides
+                            .is_empty()
+                    },
+                );
+                failed = lookup.failed();
+                crate::chunk::ChunkStructureBounds::from_collectors(
+                    chunk.x,
+                    chunk.z,
+                    references.iter().map(|(k, col)| (*k, col.as_ref())),
+                )
+            })
+            .unwrap_or_else(|| Box::new([]));
+        let cached = Arc::new(crate::chunk::StructureSpawnBounds {
+            source: Some(Arc::downgrade(&world_gen)),
+            bounds,
         });
-        Some(f(bounds))
+        if !failed {
+            chunk.structure_spawn_bounds.store(Some(cached.clone()));
+        }
+        Some(f(&cached.bounds))
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
@@ -1200,20 +1345,46 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
+        // SAFETY: Existing callers pass blocks from the static registry.
+        let block = unsafe { &*std::ptr::from_ref::<Block>(block) };
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, false);
+    }
+
+    /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
+    pub fn schedule_persistent_block_tick(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+    ) {
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
+    }
+
+    fn schedule_block_tick_inner(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: u8,
+        priority: TickPriority,
+        persist: bool,
+    ) {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
             priority,
-            // SAFETY: `block` is a valid reference that outlives this function call for scheduling.
-            value: unsafe { &*std::ptr::from_ref::<Block>(block) },
+            value: block,
         };
 
         let chunk_pos = block_pos.chunk_position();
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
+                if persist {
+                    chunk.mark_dirty(true);
+                }
             })
             .is_some()
         {
@@ -1278,7 +1449,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let pos = Vector2::new(0, 0);
         level.spawn_entity_generation(pos);
         let chunk = level.get_entity_chunk(pos).await;
@@ -1295,7 +1467,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
@@ -1309,7 +1482,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        )
+        .unwrap();
         let pos = Vector2::new(0, 0);
 
         level.spawn_entity_generation(pos);
@@ -1324,13 +1498,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_pump_chunk_waits_for_its_custom_biome() {
+        use crate::biome::custom;
+        use crate::chunk::palette::BiomePalette;
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let old_id = 243;
+        let new_id = 244;
+        let name = "pumpkin_test:late_pump_biome";
+        let pos = Vector2::new(0, 0);
+        let marker = Block::DIAMOND_BLOCK.default_state.id;
+        custom::register(old_id, name);
+        let saved = ChunkData::empty_sync(0, 0);
+        saved.light_populated.store(true, Ordering::Relaxed);
+        saved.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(old_id);
+        saved.set_block_absolute_y(0, 64, 0, marker);
+        saved.mark_dirty(true);
+        level.write_chunks(vec![(pos, saved)]).await;
+        level.chunk_saver.flush_all().await;
+
+        custom::register(old_id, "pumpkin_test:late_pump_reused_id");
+        let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), chunk)
+                .await
+                .expect("a missing plugin must not keep a force ticket alive")
+                .is_none()
+        );
+        assert!(!level.is_chunk_loaded(&pos));
+
+        custom::register(new_id, name);
+        let loaded = tokio::time::timeout(
+            Duration::from_secs(5),
+            level.get_or_fetch_chunk(pos, Arc::clone),
+        )
+        .await
+        .expect("saved chunk loads after its biome is registered");
+        assert_eq!(loaded.section.get_block_absolute_y(0, 64, 0), Some(marker));
+        assert_eq!(
+            loaded.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(new_id)
+        );
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn dimension_paths_26_2() {
         let temp_dir = TempDir::new().unwrap();
         let root = temp_dir.path().to_path_buf();
         let config = LevelConfig::default();
 
         let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
         assert_eq!(
             overworld_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("overworld")
@@ -1343,13 +1569,15 @@ mod tests {
                 .join("region")
         );
 
-        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        let nether_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
         assert_eq!(
             nether_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_nether")
         );
 
-        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        let end_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
         assert_eq!(
             end_level.level_folder.dim_folder,
             root.join("dimensions").join("minecraft").join("the_end")
@@ -1368,13 +1596,15 @@ mod tests {
         std::fs::create_dir_all(root.join("DIM1").join("region")).unwrap();
 
         let overworld_level =
-            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
         assert_eq!(overworld_level.level_folder.dim_folder, root);
 
-        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        let nether_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER).unwrap();
         assert_eq!(nether_level.level_folder.dim_folder, root.join("DIM-1"));
 
-        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        let end_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
         assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
     }
 }
