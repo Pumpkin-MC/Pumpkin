@@ -173,7 +173,6 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         ZombieNautilusVariantImpl,
         SalmonSizeImpl,
         ParrotVariantImpl,
-        PaintingVariantImpl,
     );
 
     macro_rules! apply_component {
@@ -208,6 +207,13 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         ChickenSoundVariantImpl,
     );
 
+    if let Some(comp) = item.get_data_component::<PaintingVariantImpl>()
+        && mob
+            .cast_any()
+            .is::<crate::entity::decoration::painting::PaintingEntity>()
+    {
+        mob.set_variant_name(&comp.value);
+    }
     if let Some(comp) = item.get_data_component::<WolfCollarImpl>()
         && let Some(color) =
             DyeColor::by_name(comp.value.strip_prefix("minecraft:").unwrap_or(&comp.value))

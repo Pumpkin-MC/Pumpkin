@@ -1099,8 +1099,8 @@ fn deserialize_component(
         DataComponent::Lore => Ok(LoreImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Rarity => Ok(RarityImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Enchantments => read_holder_component::<EnchantmentsImpl>(seq, registries),
-        DataComponent::CanPlaceOn => Ok(CanPlaceOnImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CanBreak => Ok(CanBreakImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CanPlaceOn => read_holder_component::<CanPlaceOnImpl>(seq, registries),
+        DataComponent::CanBreak => read_holder_component::<CanBreakImpl>(seq, registries),
         DataComponent::AttributeModifiers => Ok(AttributeModifiersImpl::deserialize(seq)?.to_dyn()),
         DataComponent::CustomModelData => Ok(CustomModelDataImpl::deserialize(seq)?.to_dyn()),
         DataComponent::TooltipDisplay => Ok(TooltipDisplayImpl::deserialize(seq)?.to_dyn()),
@@ -1114,7 +1114,7 @@ fn deserialize_component(
         }
         DataComponent::Food => Ok(FoodImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Consumable => Ok(ConsumableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::UseRemainder => Ok(UseRemainderImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::UseRemainder => read_holder_component::<UseRemainderImpl>(seq, registries),
         DataComponent::UseCooldown => Ok(UseCooldownImpl::deserialize(seq)?.to_dyn()),
         DataComponent::DamageResistant => Ok(DamageResistantImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Tool => Ok(ToolImpl::deserialize(seq)?.to_dyn()),
@@ -1141,8 +1141,12 @@ fn deserialize_component(
         DataComponent::MapId => Ok(MapIdImpl::deserialize(seq)?.to_dyn()),
         DataComponent::MapDecorations => Ok(MapDecorationsImpl::deserialize(seq)?.to_dyn()),
         DataComponent::MapPostProcessing => Ok(MapPostProcessingImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ChargedProjectiles => Ok(ChargedProjectilesImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BundleContents => Ok(BundleContentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ChargedProjectiles => {
+            read_holder_component::<ChargedProjectilesImpl>(seq, registries)
+        }
+        DataComponent::BundleContents => {
+            read_holder_component::<BundleContentsImpl>(seq, registries)
+        }
         DataComponent::PotionContents => Ok(PotionContentsImpl::deserialize(seq)?.to_dyn()),
         DataComponent::PotionDurationScale => {
             Ok(PotionDurationScaleImpl::deserialize(seq)?.to_dyn())
@@ -1182,11 +1186,15 @@ fn deserialize_component(
             read_holder_component::<BannerPatternsImpl>(seq, registries)
         }
         DataComponent::BaseColor => Ok(BaseColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PotDecorations => Ok(PotDecorationsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Container => Ok(ContainerImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PotDecorations => {
+            read_holder_component::<PotDecorationsImpl>(seq, registries)
+        }
+        DataComponent::Container => read_holder_component::<ContainerImpl>(seq, registries),
         DataComponent::BlockState => Ok(BlockStateImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Bees => Ok(BeesImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::SulfurCubeContent => Ok(SulfurCubeContentImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::SulfurCubeContent => {
+            read_holder_component::<SulfurCubeContentImpl>(seq, registries)
+        }
         DataComponent::Lock => Ok(LockImpl::deserialize(seq)?.to_dyn()),
         DataComponent::ContainerLoot => Ok(ContainerLootImpl::deserialize(seq)?.to_dyn()),
         DataComponent::BreakSound => Ok(BreakSoundImpl::deserialize(seq)?.to_dyn()),
@@ -1280,8 +1288,8 @@ pub fn serialize(
         DataComponent::Lore => get::<LoreImpl>(value).serialize(seq),
         DataComponent::Rarity => get::<RarityImpl>(value).serialize(seq),
         DataComponent::Enchantments => write_holder_component::<EnchantmentsImpl>(value, seq),
-        DataComponent::CanPlaceOn => get::<CanPlaceOnImpl>(value).serialize(seq),
-        DataComponent::CanBreak => get::<CanBreakImpl>(value).serialize(seq),
+        DataComponent::CanPlaceOn => write_holder_component::<CanPlaceOnImpl>(value, seq),
+        DataComponent::CanBreak => write_holder_component::<CanBreakImpl>(value, seq),
         DataComponent::AttributeModifiers => get::<AttributeModifiersImpl>(value).serialize(seq),
         DataComponent::CustomModelData => get::<CustomModelDataImpl>(value).serialize(seq),
         DataComponent::TooltipDisplay => get::<TooltipDisplayImpl>(value).serialize(seq),
@@ -1295,7 +1303,7 @@ pub fn serialize(
         }
         DataComponent::Food => get::<FoodImpl>(value).serialize(seq),
         DataComponent::Consumable => get::<ConsumableImpl>(value).serialize(seq),
-        DataComponent::UseRemainder => get::<UseRemainderImpl>(value).serialize(seq),
+        DataComponent::UseRemainder => write_holder_component::<UseRemainderImpl>(value, seq),
         DataComponent::UseCooldown => get::<UseCooldownImpl>(value).serialize(seq),
         DataComponent::DamageResistant => get::<DamageResistantImpl>(value).serialize(seq),
         DataComponent::Tool => get::<ToolImpl>(value).serialize(seq),
@@ -1320,8 +1328,10 @@ pub fn serialize(
         DataComponent::MapId => get::<MapIdImpl>(value).serialize(seq),
         DataComponent::MapDecorations => get::<MapDecorationsImpl>(value).serialize(seq),
         DataComponent::MapPostProcessing => get::<MapPostProcessingImpl>(value).serialize(seq),
-        DataComponent::ChargedProjectiles => get::<ChargedProjectilesImpl>(value).serialize(seq),
-        DataComponent::BundleContents => get::<BundleContentsImpl>(value).serialize(seq),
+        DataComponent::ChargedProjectiles => {
+            write_holder_component::<ChargedProjectilesImpl>(value, seq)
+        }
+        DataComponent::BundleContents => write_holder_component::<BundleContentsImpl>(value, seq),
         DataComponent::PotionContents => get::<PotionContentsImpl>(value).serialize(seq),
         DataComponent::PotionDurationScale => get::<PotionDurationScaleImpl>(value).serialize(seq),
         DataComponent::SuspiciousStewEffects => {
@@ -1353,11 +1363,13 @@ pub fn serialize(
         DataComponent::NoteBlockSound => get::<NoteBlockSoundImpl>(value).serialize(seq),
         DataComponent::BannerPatterns => write_holder_component::<BannerPatternsImpl>(value, seq),
         DataComponent::BaseColor => get::<BaseColorImpl>(value).serialize(seq),
-        DataComponent::PotDecorations => get::<PotDecorationsImpl>(value).serialize(seq),
-        DataComponent::Container => get::<ContainerImpl>(value).serialize(seq),
+        DataComponent::PotDecorations => write_holder_component::<PotDecorationsImpl>(value, seq),
+        DataComponent::Container => write_holder_component::<ContainerImpl>(value, seq),
         DataComponent::BlockState => get::<BlockStateImpl>(value).serialize(seq),
         DataComponent::Bees => get::<BeesImpl>(value).serialize(seq),
-        DataComponent::SulfurCubeContent => get::<SulfurCubeContentImpl>(value).serialize(seq),
+        DataComponent::SulfurCubeContent => {
+            write_holder_component::<SulfurCubeContentImpl>(value, seq)
+        }
         DataComponent::Lock => get::<LockImpl>(value).serialize(seq),
         DataComponent::ContainerLoot => get::<ContainerLootImpl>(value).serialize(seq),
         DataComponent::BreakSound => get::<BreakSoundImpl>(value).serialize(seq),
@@ -1455,6 +1467,7 @@ impl DataComponentCodec<Self> for UseCooldownImpl {
 
 fn deserialize_item_stack_template(
     seq: &mut impl NetworkReadExt,
+    registries: &SyncedRegistries,
 ) -> Result<pumpkin_data::item_stack::ItemStack, ReadingError> {
     const MAX_COMPONENTS: i32 = 256;
 
@@ -1503,7 +1516,7 @@ fn deserialize_item_stack_template(
         let id = DataComponent::try_from_id(id_val as u8)
             .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
 
-        let component_impl = deserialize(id, seq)?;
+        let component_impl = deserialize_component(id, seq, Some(registries))?;
         patch.push((id, Some(component_impl)));
     }
 
@@ -1555,8 +1568,12 @@ fn serialize_item_stack_template(
     Ok(())
 }
 
-impl DataComponentCodec<Self> for BundleContentsImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for BundleContentsImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.items.len() as i32))?;
         for item in &self.items {
             serialize_item_stack_template(item, seq)?;
@@ -1564,7 +1581,10 @@ impl DataComponentCodec<Self> for BundleContentsImpl {
         Ok(())
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         const MAX_BUNDLE_ITEMS: usize = 64;
 
         let len = seq.get_var_int()?.0 as usize;
@@ -1577,7 +1597,7 @@ impl DataComponentCodec<Self> for BundleContentsImpl {
 
         let mut items = Vec::with_capacity(len);
         for _ in 0..len {
-            items.push(deserialize_item_stack_template(seq)?);
+            items.push(deserialize_item_stack_template(seq, registries)?);
         }
         Ok(Self::new(items))
     }
@@ -1832,7 +1852,10 @@ fn serialize_adventure_predicate(
     Ok(())
 }
 
-fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtTag, ReadingError> {
+fn deserialize_adventure_predicate(
+    seq: &mut impl NetworkReadExt,
+    registries: &SyncedRegistries,
+) -> Result<NbtTag, ReadingError> {
     let count = seq.get_var_int()?.0.max(0) as usize;
     let mut preds = Vec::with_capacity(count.min(64));
     for _ in 0..count {
@@ -1868,7 +1891,7 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
         for _ in 0..exact_len {
             let comp_id = seq.get_var_int()?.0 as u8;
             if let Some(comp) = DataComponent::try_from_id(comp_id) {
-                let _ = deserialize(comp, seq)?;
+                let _ = deserialize_component(comp, seq, Some(registries))?;
             }
         }
         let partial_len = seq.get_var_int()?.0;
@@ -1880,26 +1903,40 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
     Ok(NbtTag::List(preds))
 }
 
-impl DataComponentCodec<Self> for CanPlaceOnImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for CanPlaceOnImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         serialize_adventure_predicate(&self.predicate, seq)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         Ok(Self {
-            predicate: deserialize_adventure_predicate(seq)?,
+            predicate: deserialize_adventure_predicate(seq, registries)?,
         })
     }
 }
 
-impl DataComponentCodec<Self> for CanBreakImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for CanBreakImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         serialize_adventure_predicate(&self.predicate, seq)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         Ok(Self {
-            predicate: deserialize_adventure_predicate(seq)?,
+            predicate: deserialize_adventure_predicate(seq, registries)?,
         })
     }
 }
@@ -2118,16 +2155,23 @@ impl DataComponentCodec<Self> for FoodImpl {
     }
 }
 
-impl DataComponentCodec<Self> for UseRemainderImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for UseRemainderImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         let stack = self.remainder.as_ref().ok_or_else(|| {
             WritingError::Message("UseRemainderImpl has no remainder stack".into())
         })?;
         serialize_item_stack_template(stack, seq)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let stack = deserialize_item_stack_template(seq)?;
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
+        let stack = deserialize_item_stack_template(seq, registries)?;
         Ok(Self {
             remainder: Some(stack),
         })
@@ -2635,8 +2679,12 @@ impl DataComponentCodec<Self> for MapPostProcessingImpl {
     }
 }
 
-impl DataComponentCodec<Self> for ChargedProjectilesImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for ChargedProjectilesImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.projectiles.len() as i32))?;
         for nbt in &self.projectiles {
             let stack = pumpkin_data::item_stack::ItemStack::read_item_stack(nbt)
@@ -2646,12 +2694,15 @@ impl DataComponentCodec<Self> for ChargedProjectilesImpl {
         Ok(())
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         const MAX_PROJECTILES: usize = 1024;
         let len = read_count(seq, MAX_PROJECTILES)?;
         let mut projectiles = Vec::with_capacity(len);
         for _ in 0..len {
-            let stack = deserialize_item_stack_template(seq)?;
+            let stack = deserialize_item_stack_template(seq, registries)?;
             projectiles.push(
                 stack
                     .to_nbt()
@@ -3184,8 +3235,12 @@ impl DataComponentCodec<Self> for BaseColorImpl {
     }
 }
 
-impl DataComponentCodec<Self> for PotDecorationsImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for PotDecorationsImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         for side in [&self.back, &self.left, &self.right, &self.front] {
             if let Some(stack) = side {
                 seq.write_bool(true)?;
@@ -3197,11 +3252,14 @@ impl DataComponentCodec<Self> for PotDecorationsImpl {
         Ok(())
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         let mut read_side =
             || -> Result<Option<pumpkin_data::item_stack::ItemStack>, ReadingError> {
                 if seq.get_bool()? {
-                    Ok(Some(deserialize_item_stack_template(seq)?))
+                    Ok(Some(deserialize_item_stack_template(seq, registries)?))
                 } else {
                     Ok(None)
                 }
@@ -3215,8 +3273,12 @@ impl DataComponentCodec<Self> for PotDecorationsImpl {
     }
 }
 
-impl DataComponentCodec<Self> for ContainerImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for ContainerImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.items.len() as i32))?;
         for (_slot, stack) in &self.items {
             seq.write_bool(true)?;
@@ -3225,13 +3287,16 @@ impl DataComponentCodec<Self> for ContainerImpl {
         Ok(())
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         const MAX_SIZE: usize = 256;
         let len = read_count(seq, MAX_SIZE)?;
         let mut items = Vec::with_capacity(len);
         for slot in 0..len {
             if seq.get_bool()? {
-                let stack = deserialize_item_stack_template(seq)?;
+                let stack = deserialize_item_stack_template(seq, registries)?;
                 items.push((slot as u8, stack));
             }
         }
@@ -3304,13 +3369,20 @@ impl DataComponentCodec<Self> for BeesImpl {
     }
 }
 
-impl DataComponentCodec<Self> for SulfurCubeContentImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for SulfurCubeContentImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         serialize_item_stack_template(&self.item, seq)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let item = deserialize_item_stack_template(seq)?;
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
+        let item = deserialize_item_stack_template(seq, registries)?;
         Ok(Self { item })
     }
 }
@@ -3929,11 +4001,17 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        decorations.serialize(&mut encoded).unwrap();
+        decorations
+            .serialize_with(&mut encoded, &SyncedRegistries::vanilla())
+            .unwrap();
         // Leading byte must be `true` (`1`) for `back`, not a legacy VarInt list length.
         assert_eq!(encoded[0], 1);
 
-        let decoded = PotDecorationsImpl::deserialize(&mut encoded.as_slice()).unwrap();
+        let decoded = PotDecorationsImpl::deserialize_with(
+            &mut encoded.as_slice(),
+            &SyncedRegistries::vanilla(),
+        )
+        .unwrap();
         assert_eq!(decoded, decorations);
         assert!(decoded.left.is_none());
         assert!(decoded.front.is_none());
@@ -3951,11 +4029,15 @@ mod tests {
 
         let mut empty_bytes = Vec::new();
         PotDecorationsImpl::EMPTY
-            .serialize(&mut empty_bytes)
+            .serialize_with(&mut empty_bytes, &SyncedRegistries::vanilla())
             .unwrap();
         assert_eq!(empty_bytes, [0, 0, 0, 0]);
         assert_eq!(
-            PotDecorationsImpl::deserialize(&mut empty_bytes.as_slice()).unwrap(),
+            PotDecorationsImpl::deserialize_with(
+                &mut empty_bytes.as_slice(),
+                &SyncedRegistries::vanilla()
+            )
+            .unwrap(),
             PotDecorationsImpl::EMPTY
         );
     }
@@ -4037,7 +4119,10 @@ mod tests {
 
         let stew =
             pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::MUSHROOM_STEW);
-        roundtrip(stew.get_data_component::<UseRemainderImpl>().unwrap());
+        holder_roundtrip(
+            stew.get_data_component::<UseRemainderImpl>().unwrap(),
+            &SyncedRegistries::vanilla(),
+        );
 
         let mut intangible_bytes = Vec::new();
         IntangibleProjectileImpl
@@ -4048,9 +4133,12 @@ mod tests {
         let mut arrow =
             pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::ARROW);
         arrow.set_data_component(IntangibleProjectileImpl);
-        roundtrip(&ChargedProjectilesImpl {
-            projectiles: vec![arrow.to_nbt().unwrap()],
-        });
+        holder_roundtrip(
+            &ChargedProjectilesImpl {
+                projectiles: vec![arrow.to_nbt().unwrap()],
+            },
+            &SyncedRegistries::vanilla(),
+        );
 
         roundtrip(&TooltipDisplayImpl {
             split_lines: false,
