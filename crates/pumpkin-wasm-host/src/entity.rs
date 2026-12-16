@@ -500,16 +500,18 @@ impl HostEntity for PluginHostState {
         Ok(entity.get_entity().is_in_water_or_rain())
     }
 
+    #[owner_unchecked]
     fn is_valid(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
-        let entity = self.get(&entity)?;
+        let entity = self.get_unchecked(&entity)?;
         Ok(entity.get_entity().is_alive()
             && entity
                 .get_living_entity()
                 .is_none_or(|l| !l.dead.load(std::sync::atomic::Ordering::Relaxed)))
     }
 
+    #[owner_unchecked]
     fn is_dead(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
-        let entity = self.get(&entity)?;
+        let entity = self.get_unchecked(&entity)?;
         Ok(entity.get_entity().is_removed()
             || entity
                 .get_living_entity()

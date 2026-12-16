@@ -40,7 +40,6 @@ struct OriginState {
 }
 
 /// Wasmtime runs host imports outside the caller's future. Task groups preserve the
-///
 /// originating invocation when calls interleave. Without that context, a resumed import
 /// could inherit region access from a different invocation.
 #[derive(Clone, Default)]
@@ -73,10 +72,8 @@ impl TaskGroupHook for InvocationOrigins {
         if region.is_some() {
             self.0.enabled.store(true, Ordering::Release);
         }
-        // Keep unowned calls on the existing path until a region invocation appears.
-        if !self.0.enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
+        // A task group started before the first regional call can resume
+        // afterwards. Record its origin now so it keeps its original access.
         let context =
             ReentryContext::current().map(|reentry| InvocationContext { reentry, region });
         self.0
@@ -92,9 +89,6 @@ impl TaskGroupHook for InvocationOrigins {
     }
 
     fn handle_enter(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        if !self.0.enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
         self.0
             .contexts
             .lock()
@@ -104,9 +98,6 @@ impl TaskGroupHook for InvocationOrigins {
     }
 
     fn handle_exit(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        if !self.0.enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
         let mut groups = self
             .0
             .contexts
@@ -119,9 +110,6 @@ impl TaskGroupHook for InvocationOrigins {
     }
 
     fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        if !self.0.enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
         let mut groups = self
             .0
             .contexts

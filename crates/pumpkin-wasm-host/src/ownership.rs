@@ -23,6 +23,7 @@ enum Target {
     Unresolved,
     Entity(Weak<dyn EntityBase>),
     Block(Weak<World>, Vector2<i32>),
+    BlockUpdate(Weak<World>, BlockPos),
     Area(Weak<World>, Vector2<i32>, Vector2<i32>),
 }
 
@@ -52,11 +53,17 @@ impl ResourceOwner {
         Self(Target::Block(Arc::downgrade(world), chunk))
     }
 
+    pub(crate) fn block_update(world: &Arc<World>, pos: BlockPos) -> Self {
+        Self(Target::BlockUpdate(Arc::downgrade(world), pos))
+    }
+
     pub(crate) fn area(world: &Arc<World>, min: BlockPos, max: BlockPos) -> Self {
+        let a = min.chunk_position();
+        let b = max.chunk_position();
         Self(Target::Area(
             Arc::downgrade(world),
-            min.chunk_and_chunk_relative_position().0,
-            max.chunk_and_chunk_relative_position().0,
+            Vector2::new(a.x.min(b.x), a.y.min(b.y)),
+            Vector2::new(a.x.max(b.x), a.y.max(b.y)),
         ))
     }
 
@@ -88,6 +95,33 @@ impl ResourceOwner {
                 let route = world.regions().region_at(*chunk);
                 (world, route)
             }
+            Target::BlockUpdate(world, pos) => {
+                let world = world
+                    .upgrade()
+                    .ok_or_else(|| wasmtime::Error::msg("World is no longer available"))?;
+                // Neighbor updates can reach loaded chunks outside the target chunk.
+                let min = BlockPos::new(
+                    pos.0.x.saturating_sub(17),
+                    pos.0.y,
+                    pos.0.z.saturating_sub(17),
+                );
+                let max = BlockPos::new(
+                    pos.0.x.saturating_add(17),
+                    pos.0.y,
+                    pos.0.z.saturating_add(17),
+                );
+                let routes = world
+                    .regions()
+                    .block_update_owners(
+                        pos.chunk_position(),
+                        min.chunk_position(),
+                        max.chunk_position(),
+                    )
+                    .ok_or_else(|| {
+                        wasmtime::Error::msg("A region needed for this block update is unavailable")
+                    })?;
+                return Ok((world, OwnerRoutes::Many(routes)));
+            }
             Target::Area(world, min, max) => {
                 let world = world
                     .upgrade()
@@ -116,7 +150,9 @@ impl ResourceOwner {
             Ok(target) => target,
             Err(error) => {
                 let world = match &self.0 {
-                    Target::Block(world, _) | Target::Area(world, ..) => world.upgrade(),
+                    Target::Block(world, _)
+                    | Target::BlockUpdate(world, _)
+                    | Target::Area(world, ..) => world.upgrade(),
                     Target::Entity(entity) => entity
                         .upgrade()
                         .filter(|entity| !entity.get_entity().is_removed())

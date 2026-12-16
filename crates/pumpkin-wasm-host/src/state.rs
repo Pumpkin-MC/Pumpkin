@@ -204,6 +204,19 @@ impl PluginHostState {
             .or_else(|| T::owner(item)))
     }
 
+    pub(crate) fn owner_block_update(
+        &self,
+        world: &Resource<crate::pumpkin::plugin::world::World>,
+        pos: pumpkin_util::math::position::BlockPos,
+    ) -> wasmtime::Result<Option<crate::ownership::ResourceOwner>> {
+        self.regional()
+            .then(|| {
+                self.get_unchecked(world)
+                    .map(|world| crate::ownership::ResourceOwner::block_update(world, pos))
+            })
+            .transpose()
+    }
+
     pub(crate) fn owner_at(
         &self,
         world: &Resource<crate::pumpkin::plugin::world::World>,

@@ -34,7 +34,8 @@ impl ReentryPolicy {
 
     /// Allows unrelated plugin calls to run concurrently. A plugin waiting for a
     /// region must leave the region free to call back into another plugin.
-    /// Each Store still runs one call at a time.
+    /// Guest calls can interleave across awaits in the same Store. Synchronous
+    /// borrows of Store data still run one at a time.
     #[must_use]
     pub fn concurrent() -> Self {
         Self {

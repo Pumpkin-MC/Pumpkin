@@ -3362,10 +3362,14 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
         let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
-        run_blocking(accessor, move || {
-            player.break_block(&player.world(), &internal_pos)
-        })
-        .await
+        let world = player.world();
+        let owner = world
+            .server
+            .upgrade()
+            .filter(|server| server.advanced_config.world.region_tick_scheduler)
+            .map(|_| crate::ownership::ResourceOwner::block_update(&world, internal_pos));
+        let _access = crate::ownership::enter(owner.as_ref())?;
+        run_blocking(accessor, move || player.break_block(&world, &internal_pos)).await
     }
 
     async fn swing_hand(

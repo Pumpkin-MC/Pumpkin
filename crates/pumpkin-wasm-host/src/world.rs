@@ -149,27 +149,34 @@ fn update_border(
         CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
         CSetBorderWarningDistance,
     };
-    let update = world
+    world
         .level
-        .coordinate_world_sync(|| change(&mut world.worldborder.lock_ignore_poison()))
-        .map_err(wasmtime::Error::msg)?;
-    match update {
-        BorderUpdate::Center(x, z) => world.broadcast_packet_all(&CSetBorderCenter::new(x, z)),
-        BorderUpdate::Diameter(previous, current, Some(speed)) => {
-            world.broadcast_packet_all(&CSetBorderLerpSize::new(previous, current, speed.into()));
-        }
-        BorderUpdate::Diameter(_, current, None) => {
-            world.broadcast_packet_all(&CSetBorderSize::new(current));
-        }
-        BorderUpdate::WarningDistance(distance) => {
-            world.broadcast_packet_all(&CSetBorderWarningDistance::new(distance.into()));
-        }
-        BorderUpdate::WarningDelay(delay) => {
-            world.broadcast_packet_all(&CSetBorderWarningDelay::new(delay.into()));
-        }
-        BorderUpdate::None => (),
-    }
-    Ok(())
+        .coordinate_world_sync(|| {
+            let update = change(&mut world.worldborder.lock_ignore_poison());
+            match update {
+                BorderUpdate::Center(x, z) => {
+                    world.broadcast_packet_all(&CSetBorderCenter::new(x, z));
+                }
+                BorderUpdate::Diameter(previous, current, Some(speed)) => {
+                    world.broadcast_packet_all(&CSetBorderLerpSize::new(
+                        previous,
+                        current,
+                        speed.into(),
+                    ));
+                }
+                BorderUpdate::Diameter(_, current, None) => {
+                    world.broadcast_packet_all(&CSetBorderSize::new(current));
+                }
+                BorderUpdate::WarningDistance(distance) => {
+                    world.broadcast_packet_all(&CSetBorderWarningDistance::new(distance.into()));
+                }
+                BorderUpdate::WarningDelay(delay) => {
+                    world.broadcast_packet_all(&CSetBorderWarningDelay::new(delay.into()));
+                }
+                BorderUpdate::None => (),
+            }
+        })
+        .map_err(wasmtime::Error::msg)
 }
 
 const fn position_block(pos: WitPosition) -> BlockPos {
@@ -2136,7 +2143,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         in_active_context(accessor, world.save()).await
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn set_block(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2152,7 +2159,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         set_block_state_with_store(accessor, world, pos, default_state_id, update_flags).await
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn set_block_by_id(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2167,7 +2174,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         set_block_state_with_store(accessor, world, pos, default_state_id, update_flags).await
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn set_block_by_name(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2183,7 +2190,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(true)
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn set_block_state(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2252,7 +2259,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         Ok(world.level.delete_chunk(pos).await)
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn break_block(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2272,7 +2279,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn break_block_as(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2298,7 +2305,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         .await
     }
 
-    #[owner_area(world, BlockPos::new(pos.x.saturating_sub(17), pos.y, pos.z.saturating_sub(17)), BlockPos::new(pos.x.saturating_add(17), pos.y, pos.z.saturating_add(17)))]
+    #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]
     async fn break_block_naturally(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2556,8 +2563,9 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         self.add(world)
     }
 
+    #[owner_unchecked]
     fn is_loaded(&mut self, chunk: Resource<WitChunk>) -> wasmtime::Result<bool> {
-        let (_, chunk_data) = self.get(&chunk)?;
+        let (_, chunk_data) = self.get_unchecked(&chunk)?;
         Ok(chunk_data.upgrade().is_some())
     }
 

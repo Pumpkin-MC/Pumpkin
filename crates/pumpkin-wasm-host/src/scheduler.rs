@@ -289,22 +289,10 @@ async fn call_task(
         .call_guest(move |mut guest| {
             Box::pin(async move {
                 let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                let (server_resource, server_rep) = guest.with(|mut store| {
-                    let resource = store.data_mut().add(server)?;
-                    let rep = resource.rep();
-                    Ok::<_, wasmtime::Error>((resource, rep))
-                })?;
-                let result = instance
+                let server_resource = guest.with(|mut store| store.data_mut().add(server))?;
+                instance
                     .call_handle_task(&mut guest, handler_id, server_resource)
-                    .await;
-                guest.with(|mut store| {
-                    store.data_mut().discard_to_be_removed(&Resource::<
-                        crate::pumpkin::plugin::server::Server,
-                    >::new_own(
-                        server_rep
-                    ));
-                });
-                result
+                    .await
             })
         })
         .await

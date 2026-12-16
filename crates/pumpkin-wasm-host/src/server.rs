@@ -812,7 +812,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
 
-        in_active_context(accessor, server.unload_world(&name)).await
+        Box::pin(in_active_context(accessor, server.unload_world(&name))).await
     }
 
     async fn save_all(
@@ -821,7 +821,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
 
-        in_active_context(accessor, server.save_all()).await
+        Box::pin(in_active_context(accessor, server.save_all())).await
     }
 
     async fn broadcast_message(
@@ -862,7 +862,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 pumpkin_core::plugin::permissions::SERVER_SHUTDOWN
             )));
         }
-        if save && let Err(error) = in_active_context(accessor, server.save_all()).await? {
+        if save && let Err(error) = Box::pin(in_active_context(accessor, server.save_all())).await?
+        {
             return Ok(Err(error));
         }
         server.stop();

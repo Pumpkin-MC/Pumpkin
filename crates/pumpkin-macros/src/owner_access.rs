@@ -109,6 +109,8 @@ fn position_owners(method: &mut syn::ImplItemFn, owners: &mut Vec<TokenStream>) 
             quote! { owner_at }
         } else if attr.path().is_ident("owner_chunk") {
             quote! { owner_chunk }
+        } else if attr.path().is_ident("owner_block_update") {
+            quote! { owner_block_update }
         } else if attr.path().is_ident("owner_area") {
             quote! { owner_area }
         } else {
