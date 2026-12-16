@@ -65,6 +65,21 @@ impl ChunkListener {
         rx
     }
 
+    pub(super) fn has_pending_requests(&self) -> bool {
+        !self
+            .single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    pub(super) fn cancel_blocked(&self, blocked: &super::HashSetType<ChunkPos>) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(pos, _)| !blocked.contains(pos));
+    }
+
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
         {
             let mut single = self

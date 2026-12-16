@@ -149,8 +149,13 @@ impl PluginRuntime {
             let plugin_pre =
                 crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
 
-            let (plugin, store, metadata) =
-                crate::init_plugin(engine, plugin_pre, &self.legacy_sync_reentry).await?;
+            let (plugin, store, metadata) = crate::init_plugin(
+                engine,
+                plugin_pre,
+                &self.legacy_sync_reentry,
+                &self.cache_dir,
+            )
+            .await?;
             (
                 Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
                 store,

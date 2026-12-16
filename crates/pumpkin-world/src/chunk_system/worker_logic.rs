@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -16,7 +17,12 @@ use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
     IO(Chunk),
+    MissingCustomBiome(Box<str>),
     Generation(Cache),
+    NoiseFailed(
+        Cache,
+        std::sync::Weak<crate::generation::generator::WorldGenerator>,
+    ),
     GenerationFailure {
         pos: ChunkPos,
         stage: StagedChunkEnum,
@@ -183,6 +189,17 @@ pub async fn io_read_work(
                         break;
                     }
                 }
+                LoadedData::Error((
+                    pos,
+                    ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
+                )) => {
+                    if send
+                        .send((pos, RecvChunk::MissingCustomBiome(name)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
                     if send
                         .send((
@@ -326,17 +343,16 @@ pub fn run_generation(
     };
     // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cache.advance(
-            stage,
-            &level.world_gen.load(),
-            portal_ref,
-            &level.lighting_config,
-        );
-        cache // Return cache on success
+        let generator = level.world_gen.load();
+        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
+            RecvChunk::Generation(cache)
+        } else {
+            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
+        }
     }));
 
     match result {
-        Ok(cache) => RecvChunk::Generation(cache),
+        Ok(result) => result,
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<&str>()
@@ -403,7 +419,8 @@ mod tests {
             dir.path().to_path_buf(),
             42,
             pumpkin_data::dimension::Dimension::OVERWORLD,
-        );
+        )
+        .expect("open test level");
         (level, dir)
     }
 

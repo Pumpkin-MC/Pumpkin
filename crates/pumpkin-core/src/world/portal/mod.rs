@@ -92,12 +92,11 @@ impl PortalType {
                         let platform_pos = BlockPos::new(100, 49, 0);
 
                         // Ensure chunks covering the platform are loaded/generated
-                        let center_chunk =
-                            Vector2::new(platform_pos.0.x >> 4, platform_pos.0.z >> 4);
-                        dest_world
-                            .level
-                            .get_or_fetch_chunk(center_chunk, |_| ())
-                            .await;
+                        let center = platform_pos.chunk_position();
+                        let north = platform_pos.add(0, 0, -2).chunk_position();
+                        for pos in [center, north] {
+                            dest_world.level.try_get_or_fetch_chunk(pos, |_| ()).await?;
+                        }
 
                         // Generate/regenerate the obsidian platform (5x5 obsidian at Y=48, and 5x5x3 air above it)
                         for dx in -2..=2 {
@@ -206,7 +205,10 @@ impl PortalType {
                     for dx in -1..=1 {
                         for dz in -1..=1 {
                             let chunk_pos = Vector2::new(center_chunk.x + dx, center_chunk.y + dz);
-                            dest_world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+                            dest_world
+                                .level
+                                .try_get_or_fetch_chunk(chunk_pos, |_| ())
+                                .await?;
                         }
                     }
 
