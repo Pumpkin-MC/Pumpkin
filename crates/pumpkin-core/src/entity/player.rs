@@ -714,6 +714,9 @@ pub struct Player {
     pub sleeping_bed_pos: AtomicCell<Option<BlockPos>>,
     /// Whether the player is ignored when calculating the percentage of sleeping players needed to skip the night.
     pub sleeping_ignored: AtomicBool,
+    /// Set while `PlayerBedLeaveEvent` runs, so a handler that teleports the player does not
+    /// fire it again for the same wake.
+    firing_bed_leave_event: AtomicBool,
     /// Manages the player's breath level
     pub breath_manager: BreathManager,
     /// Manages the player's hunger level.
@@ -1121,6 +1124,7 @@ impl Player {
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
+            firing_bed_leave_event: AtomicBool::new(false),
             // We want this to be an impossible watched section so that `chunker::update_position`
             // will mark chunks as watched for a new join rather than a respawn.
             // (We left shift by one so we can search around that chunk)
@@ -3063,13 +3067,17 @@ impl Player {
         };
 
         let position_before_event = self.position();
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
-            let event = crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
-                player_arc, bed_pos,
-            );
-            server.plugin_manager.fire_blocking(&server, event);
+        if !self.firing_bed_leave_event.swap(true, Ordering::Relaxed) {
+            if let Some(server) = world.server.upgrade()
+                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            {
+                let event =
+                    crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
+                        player_arc, bed_pos,
+                    );
+                server.plugin_manager.fire_blocking(&server, event);
+            }
+            self.firing_bed_leave_event.store(false, Ordering::Relaxed);
         }
         // Keep the position when a bed-leave handler moved the player.
         let moved_by_handler = self.position() != position_before_event;
@@ -3099,7 +3107,6 @@ impl Player {
 
         // Vanilla `connection.teleport` in `ServerPlayer.stopSleepInBed`.
         self.send_position_correction();
-        self.sync_position_to_trackers();
     }
 
     /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
@@ -3130,6 +3137,7 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
+        self.sync_position_to_trackers();
     }
 
     /// Sends observers the absolute position, so their following relative moves start from it.
