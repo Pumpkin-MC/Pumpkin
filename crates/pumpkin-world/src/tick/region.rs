@@ -93,6 +93,7 @@ struct ChunkTickBatch {
     position: Vector2<i32>,
     chunk: SyncChunk,
     random_ticks: bool,
+    resample_random_ticks: bool,
     scheduled: bool,
     seed: u64,
     samples: std::ops::Range<usize>,
@@ -301,13 +302,24 @@ impl RegionTickScheduler {
         speed: i64,
         seed: u64,
     ) -> Result<TickData, SchedulerError> {
-        let _tick_guard = self
+        let tick_guard = self
             .tick_lock
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| SchedulerError::Stopped)?;
-        let result = self.run_tick(loaded, scheduled, active, speed, seed).await;
+        // A cancelled caller can leave sampling jobs on the CPU pool. The last
+        // job releases the permit so shutdown also waits for those jobs.
+        let result = self
+            .run_tick(
+                loaded,
+                scheduled,
+                active,
+                speed,
+                seed,
+                &Arc::new(tick_guard),
+            )
+            .await;
         if result.is_err() {
             self.clear_owners();
         }
@@ -321,6 +333,7 @@ impl RegionTickScheduler {
         active: &FxHashSet<Vector2<i32>>,
         speed: i64,
         seed: u64,
+        tick_guard: &Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<TickData, SchedulerError> {
         let (pending_batches, random_chunk_count) = self.collect_batches(
             &loaded,
@@ -332,7 +345,7 @@ impl RegionTickScheduler {
         )?;
         let mut pending = Vec::with_capacity(pending_batches.len());
         for (owner, batch, cost) in pending_batches {
-            let task = schedule_tick(&owner, batch, cost, speed)?;
+            let task = schedule_tick(&owner, batch, cost, speed, tick_guard)?;
             pending.push((owner, task));
         }
         // No region consumes scheduled queues until every read-only calculation succeeds.
@@ -542,14 +555,14 @@ impl RegionTickScheduler {
         let mut ticks = TickData::default();
         for (owner, batch) in &mut batches {
             let committed = owner.step(owner.route(), None, |_, _token| {
-                commit_ticks(batch, loaded, scheduled, speed, &mut ticks);
+                commit_ticks(batch, loaded, scheduled, &mut ticks);
             });
             if let Err(err) = committed {
                 // The stopped owner did not run the update. Apply this batch before returning.
                 owner.stop();
                 let route = owner.route();
                 tracing::warn!("Region tick owner {route:?} stopped before commit: {err}");
-                commit_ticks(batch, loaded, scheduled, speed, &mut ticks);
+                commit_ticks(batch, loaded, scheduled, &mut ticks);
             }
         }
         ticks
@@ -571,15 +584,20 @@ impl RegionTickScheduler {
                 let cursor = &mut cells[index].next_chunk;
                 let input = &batch.chunks[*cursor];
                 *cursor += 1;
-                ticks
-                    .random_ticks
-                    .extend_from_slice(&batch.samples[input.samples.clone()]);
+                if input.resample_random_ticks {
+                    // A replacement can have more sections than the sample buffer
+                    // can hold. Sample it here to preserve the original tick order.
+                    sample_seeded(&input.chunk, speed, input.seed, &mut ticks.random_ticks);
+                } else {
+                    ticks
+                        .random_ticks
+                        .extend_from_slice(&batch.samples[input.samples.clone()]);
+                }
             }
             for (cell, (_, mut batch)) in cells.iter_mut().zip(batches) {
                 cell.next_chunk = 0;
                 batch.chunks.clear();
                 batch.samples.clear();
-                // A chunk reloaded during sampling can have more ticking sections.
                 if let Some(permit) = &batch.memory_permit {
                     batch.trim_sample_buffer(permit.bytes);
                 }
@@ -657,6 +675,7 @@ fn collect_tick_inputs<'a>(
                 count,
                 ChunkTickBatch {
                     samples: 0..0,
+                    resample_random_ticks: false,
                     position: *position,
                     chunk: chunk.value().clone(),
                     random_ticks: true,
@@ -675,6 +694,7 @@ fn collect_tick_inputs<'a>(
                 count,
                 ChunkTickBatch {
                     samples: 0..0,
+                    resample_random_ticks: false,
                     position,
                     chunk: chunk.value().clone(),
                     random_ticks: false,
@@ -703,6 +723,7 @@ fn schedule_tick(
     batch: RegionTickBatch,
     cost: TickBatchCost,
     speed: i64,
+    tick_guard: &Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<TickTask, SchedulerError> {
     // Tiny plugin-free calculations can finish in the owner's current turn.
     // Suspending through Tokio and Rayon costs more than sampling these batches.
@@ -718,6 +739,7 @@ fn schedule_tick(
             batch,
             TickWorkerPool::get()?,
             speed,
+            tick_guard.clone(),
         ))))
     }
 }
@@ -771,6 +793,7 @@ async fn submit_tick(
     batch: RegionTickBatch,
     cpu: &'static TickWorkerPool,
     speed: i64,
+    tick_guard: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<RegionTickBatch, SchedulerError> {
     let route = owner.route();
     let revision = owner.step(route, None, |_, token| token.revision())?;
@@ -783,6 +806,7 @@ async fn submit_tick(
     let batch = cpu
         .executor
         .run_single_threaded(move || {
+            let _tick_guard = tick_guard;
             let _permit = permit;
             sample_chunks(batch, speed)
         })
@@ -794,7 +818,6 @@ fn commit_ticks(
     batch: &mut RegionTickBatch,
     loaded: &LoadedChunks,
     scheduled: &DashSet<Vector2<i32>>,
-    speed: i64,
     ticks: &mut TickData,
 ) {
     for input in &mut batch.chunks {
@@ -803,10 +826,9 @@ fn commit_ticks(
         }
         if let Some(current) = loaded.get(&input.position) {
             if input.random_ticks && !Arc::ptr_eq(current.value(), &input.chunk) {
-                // A replaced chunk cannot use samples from the former instance.
-                let start = batch.samples.len();
-                sample_seeded(current.value(), speed, input.seed, &mut batch.samples);
-                input.samples = start..batch.samples.len();
+                input.chunk = current.value().clone();
+                input.samples = 0..0;
+                input.resample_random_ticks = true;
             }
             if input.scheduled {
                 collect_scheduled(current.value(), scheduled, input.position, ticks);
@@ -1359,6 +1381,7 @@ mod tests {
                 scheduled: true,
                 seed: 0,
                 samples: 0..samples.len(),
+                resample_random_ticks: false,
             }],
             samples,
             memory_permit: None,
@@ -1366,7 +1389,8 @@ mod tests {
         let replacement = ChunkData::empty_sync(0, 0);
         loaded.insert(position, replacement);
         let mut ticks = TickData::default();
-        commit_ticks(&mut batch, &loaded, &scheduled, 1, &mut ticks);
+        commit_ticks(&mut batch, &loaded, &scheduled, &mut ticks);
+        assert!(batch.chunks[0].resample_random_ticks);
         assert!(batch.chunks[0].samples.is_empty());
         assert!(ticks.block_ticks.is_empty());
         assert!(old.block_ticks.has_ticks());
