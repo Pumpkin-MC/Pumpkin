@@ -2247,7 +2247,8 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         accessor.add_res((world, Arc::downgrade(&chunk)))
     }
 
-    #[owner_chunk(world, x, z)]
+    // An unloaded chunk may have no region. The chunk scheduler serializes
+    // deletion with saves and new loads at this position.
     async fn delete_chunk(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,

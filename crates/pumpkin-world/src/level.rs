@@ -168,6 +168,7 @@ pub struct Level {
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
+    pub(crate) pending_deletions: SegQueue<(Vector2<i32>, oneshot::Sender<bool>)>,
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
     pub chunk_listener: Arc<ChunkListener>,
@@ -473,6 +474,7 @@ impl Level {
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
+            pending_deletions: SegQueue::new(),
             level_channel: level_channel.clone(),
             thread_tracker,
             chunk_listener: listener.clone(),
@@ -1027,9 +1029,26 @@ impl Level {
     }
 
     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    /// Returns `false` if the chunk is in use, missing, or the level is shutting down.
     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
+        if self.is_chunk_loaded(&pos) || self.cancel_token.is_cancelled() {
+            return false;
+        }
+        let (send, result) = oneshot::channel();
+        self.pending_deletions.push((pos, send));
+        self.level_channel.notify();
+        select! {
+            deleted = result => deleted.unwrap_or(false),
+            () = self.cancel_token.cancelled() => false,
+        }
+    }
+
+    /// Called by the chunk writer after earlier saves and before the next load.
+    pub(crate) async fn delete_stored_chunk(&self, pos: Vector2<i32>) -> bool {
+        if self.is_chunk_loaded(&pos)
+            || self.loaded_entity_chunks.contains_key(&pos)
+            || self.pending_entity_generations.contains_key(&pos)
+        {
             return false;
         }
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
@@ -1939,6 +1958,39 @@ mod tests {
         let cached = level.get_entity_chunk(pos).await;
         assert!(Arc::ptr_eq(&first, &cached));
         assert_eq!(cached.data.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unloaded_chunk_needs_no_gameplay_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = TempDir::new()?;
+        let config = LevelConfig {
+            region_tick_scheduler: true,
+            ..Default::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let pos = Vector2::new(320, 16);
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        chunk.mark_dirty(true);
+        level.write_chunks(vec![(pos, chunk.clone())]).await;
+        level.chunk_saver.flush_all().await;
+        assert!(level.is_chunk_generated(pos).await);
+        level.loaded_chunks.insert(pos, chunk);
+        assert!(!level.delete_chunk(pos).await);
+        level.loaded_chunks.remove(&pos);
+        assert!(level.regions().region_at(pos).is_none());
+        assert!(tokio::time::timeout(Duration::from_secs(5), level.delete_chunk(pos)).await?);
+        assert!(!level.is_chunk_generated(pos).await);
+        assert!(!level.delete_chunk(pos).await);
+        assert!(!level.is_chunk_loaded(&pos));
+        level.shutdown().await;
+        assert!(!level.delete_chunk(pos).await);
+        Ok(())
     }
 
     #[tokio::test]

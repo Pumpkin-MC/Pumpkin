@@ -273,8 +273,15 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The writer processes unload saves and deletions in order. Reads of the
+/// same position wait until its last queued write finishes.
+pub enum ChunkWrite {
+    Save(Vec<(ChunkPos, Chunk)>),
+    Delete(ChunkPos, tokio::sync::oneshot::Sender<bool>),
+}
+
 pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+    mut recv: tokio::sync::mpsc::Receiver<ChunkWrite>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
@@ -287,7 +294,13 @@ pub async fn io_write_work(
             last_flush = Instant::now();
         }
         let data = match received {
-            Ok(Some(data)) => data,
+            Ok(Some(ChunkWrite::Save(data))) => data,
+            Ok(Some(ChunkWrite::Delete(pos, reply))) => {
+                let deleted = level.delete_stored_chunk(pos).await;
+                release_chunk_writes(&lock, [pos]);
+                let _ = reply.send(deleted);
+                continue;
+            }
             Ok(None) => break,
             Err(_) => continue,
         };
