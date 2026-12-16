@@ -3134,6 +3134,11 @@ impl World {
                 if autosave > 0 && level_time.world_age % autosave == 0 {
                     self.level.should_save.store(true, Relaxed);
                     self.level.level_channel.notify();
+                    if self.dragon_fight.is_some() {
+                        let world = self.clone();
+                        self.level
+                            .spawn_task(async move { world.save_dimension_data().await });
+                    }
                 }
             }
             level_time.time_of_day
@@ -12949,6 +12954,37 @@ mod tests {
         assert_eq!(stack.item_count, 12);
 
         reopened.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
+        use super::dragon_fight::SAVE_FILE;
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_END);
+        world
+            .dragon_fight
+            .as_ref()
+            .ok_or("missing fight")?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .previously_killed = true;
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age = world.level.autosave_ticks as i64 - 1;
+        world.tick_environment();
+
+        let end = &world.level.level_folder.dim_folder;
+        let path = minecraft_data_dir(end).join(SAVE_FILE);
+        wait_until(std::time::Duration::from_secs(5), || path.exists()).await?;
+        let saved = read_saved_data(end, SAVE_FILE)?.ok_or("missing fight save")?;
+        assert_eq!(saved.get_bool("previously_killed"), Some(true));
         Ok(())
     }
 

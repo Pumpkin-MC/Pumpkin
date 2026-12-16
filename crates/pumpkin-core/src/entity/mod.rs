@@ -5647,14 +5647,17 @@ impl Entity {
     /// No colliding block between the two eye positions (vanilla's default sight check).
     #[must_use]
     pub fn has_line_of_sight(&self, other: &Self) -> bool {
+        let world = self.world.load();
+        if !Arc::ptr_eq(&world, &other.world.load()) {
+            return false;
+        }
         let from = self.get_eye_pos();
         let to = other.get_eye_pos();
         let distance_sq = from.squared_distance_to_vec(&to);
         if distance_sq.is_nan() || distance_sq > 128.0 * 128.0 {
             return false;
         }
-        self.world
-            .load_full()
+        world
             .clip(&pumpkin_world::clip::ClipContext::new(
                 from,
                 to,
@@ -8282,6 +8285,8 @@ mod cross_dimension_teleport_tests {
         assert!(end_world.add_entity_silent(dragon.clone()));
         assert!(!dragon.can_use_portal());
         assert!(!wither.can_use_portal());
+        assert!(dragon.get_entity().has_line_of_sight(new_vex.get_entity()));
+        assert!(!dragon.get_entity().has_line_of_sight(holder.get_entity()));
         dragon.teleport(start, None, None, overworld.clone());
         assert!(end_world.get_entity_by_uuid(dragon_uuid).is_some());
         assert!(overworld.get_entity_by_uuid(dragon_uuid).is_none());

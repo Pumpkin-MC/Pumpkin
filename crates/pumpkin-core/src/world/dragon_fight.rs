@@ -15,9 +15,10 @@ use pumpkin_util::{
     random::{RandomImpl, legacy_rand::LegacyRand},
 };
 use pumpkin_world::{
-    chunk::ChunkHeightmapType, chunk_system::ChunkLoading,
+    chunk::ChunkHeightmapType,
+    chunk_system::ChunkLoading,
     generation::feature::features::end_spike::EndSpikeFeature,
-    world_info::data_files::read_saved_data,
+    world_info::{WorldInfoError, data_files::read_saved_data},
 };
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info};
@@ -148,15 +149,41 @@ impl DragonFight {
         level: &super::Level,
         dimension: &super::Dimension,
     ) -> Option<Mutex<Self>> {
-        (dimension.minecraft_name == super::Dimension::THE_END.minecraft_name)
-            .then(|| Mutex::new(Self::load(&level.level_folder.dim_folder, level.seed.0)))
+        if dimension.minecraft_name != super::Dimension::THE_END.minecraft_name {
+            return None;
+        }
+
+        let folder = &level.level_folder.dim_folder;
+        match Self::load(folder, level.seed.0) {
+            Ok(fight) => Some(Mutex::new(fight)),
+            Err(error) => {
+                tracing::warn!(
+                    "Dragon fight disabled, failed to load {}: {error}",
+                    folder.display()
+                );
+                None
+            }
+        }
     }
 
-    fn load(folder: &std::path::Path, seed: u64) -> Self {
+    fn load(folder: &std::path::Path, seed: u64) -> Result<Self, WorldInfoError> {
         let mut fight = Self::new_with_seed(seed, BlockPos::new(0, 0, 0));
-        let Some(data) = read_saved_data(folder, SAVE_FILE) else {
-            return fight;
+        let Some(data) = read_saved_data(folder, SAVE_FILE)? else {
+            return Ok(fight);
         };
+        let invalid = |field: &str| {
+            WorldInfoError::DeserializationError(format!("invalid {field} in {SAVE_FILE}"))
+        };
+        for key in [
+            "needs_state_scanning",
+            "dragon_killed",
+            "previously_killed",
+            "respawn_time",
+        ] {
+            if data.get(key).is_some() && data.get_numeric_int(key).is_none() {
+                return Err(invalid(key));
+            }
+        }
         fight.needs_state_scanning =
             data.get_numeric_byte("needs_state_scanning").unwrap_or(1) != 0;
         fight.dragon_killed = data.get_numeric_byte("dragon_killed").unwrap_or_default() != 0;
@@ -172,7 +199,8 @@ impl DragonFight {
             Some("summoning_pillars") => Some(DragonRespawnStage::SummoningPillars),
             Some("summoning_dragon") => Some(DragonRespawnStage::SummoningDragon),
             Some("end") => Some(DragonRespawnStage::End),
-            _ => None,
+            None if data.get("respawn_stage").is_none() => None,
+            _ => return Err(invalid("respawn_stage")),
         };
         fight.respawn_time = data
             .get_numeric_int("respawn_time")
@@ -197,14 +225,21 @@ impl DragonFight {
         if !gateways.is_empty() {
             fight.gateways = gateways;
         }
-        fight.respawn_crystals = data
-            .get_list("respawn_crystals")
-            .unwrap_or_default()
-            .iter()
-            .filter_map(NbtTag::extract_uuid)
-            .collect();
-        fight
+        if data.get("respawn_crystals").is_some() {
+            let crystals = data
+                .get_list("respawn_crystals")
+                .ok_or_else(|| invalid("respawn_crystals"))?;
+            fight.respawn_crystals = crystals
+                .iter()
+                .map(|tag| {
+                    tag.extract_uuid()
+                        .ok_or_else(|| invalid("respawn_crystals"))
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(fight)
     }
+
     pub(super) fn save(&self) -> NbtCompound {
         let mut data = NbtCompound::new();
         data.put_bool("needs_state_scanning", self.needs_state_scanning);
@@ -576,10 +611,14 @@ impl DragonFight {
                 .map(|e| e.get_entity().entity_uuid)
         };
 
-        uuid.or_else(|| Self::create_new_dragon(world, origin))
+        uuid.or_else(|| {
+            let dragon = Self::create_new_dragon(world, origin);
+            let uuid = dragon.get_entity().entity_uuid;
+            world.spawn_entity(dragon).then_some(uuid)
+        })
     }
 
-    fn create_new_dragon(world: &Arc<World>, origin: BlockPos) -> Option<Uuid> {
+    fn create_new_dragon(world: &Arc<World>, origin: BlockPos) -> Arc<dyn EntityBase> {
         let uuid = Uuid::new_v4();
         let position = Vector3::new(
             origin.0.x as f64,
@@ -603,7 +642,7 @@ impl DragonFight {
             dragon.get_entity().set_rotation(yaw, 0.0);
         }
 
-        world.spawn_entity(dragon).then_some(uuid)
+        dragon
     }
 
     pub fn update_dragon(living: &crate::entity::living::LivingEntity, killed: bool) -> bool {
@@ -809,32 +848,49 @@ impl DragonFight {
         }
     }
 
-    fn finish_respawn(fight_mutex: &Mutex<Self>, world: &Arc<World>) {
-        let (origin, players) = {
-            let mut fight = fight_mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            fight.respawn_time = 0;
-            fight.respawn_stage = None;
-            fight.dragon_killed = false;
-            (fight.origin, fight.bossbar_players.clone())
-        };
-        if let Some(uuid) = Self::create_new_dragon(world, origin) {
+    fn finish_respawn(fight_mutex: &Mutex<Self>, world: &Arc<World>, crystals: &[Uuid]) -> bool {
+        let lock = || {
             fight_mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .dragon_uuid = Some(uuid);
-            for player in world
-                .players
-                .load()
-                .iter()
-                .filter(|p| players.contains(&p.gameprofile.id))
-            {
-                player.trigger_advancement(AdvancementTrigger::SummonedEntity {
-                    entity_type: format!("minecraft:{}", EntityType::ENDER_DRAGON.resource_name),
-                });
+        };
+        let origin = lock().origin;
+        let dragon = Self::create_new_dragon(world, origin);
+        let uuid = dragon.get_entity().entity_uuid;
+        let current = |fight: &Self| {
+            fight.respawn_stage == Some(DragonRespawnStage::SummoningDragon)
+                && fight.respawn_crystals == crystals
+        };
+        // A spawn handler can destroy a crystal before the dragon is registered.
+        if !world.spawn_entity_with(dragon, || {
+            let mut fight = lock();
+            if !current(&fight) {
+                return false;
             }
+            fight.dragon_uuid = Some(uuid);
+            fight.dragon_killed = false;
+            fight.respawn_stage = None;
+            fight.respawn_time = 0;
+            true
+        }) {
+            let fight = lock();
+            if current(&fight) {
+                Self::abort_respawn_sequence(fight, world);
+            }
+            return false;
         }
+        let players = lock().bossbar_players.clone();
+        for player in world
+            .players
+            .load()
+            .iter()
+            .filter(|p| players.contains(&p.gameprofile.id))
+        {
+            player.trigger_advancement(AdvancementTrigger::SummonedEntity {
+                entity_type: format!("minecraft:{}", EntityType::ENDER_DRAGON.resource_name),
+            });
+        }
+        true
     }
 
     fn tick_respawn_stage(
@@ -908,7 +964,12 @@ impl DragonFight {
             }
             DragonRespawnStage::SummoningDragon => {
                 if time >= 100 {
-                    Self::finish_respawn(fight_mutex, world);
+                    if !Self::finish_respawn(fight_mutex, world, crystals) {
+                        for crystal in &live_crystals {
+                            crystal.set_beam_target(None);
+                        }
+                        return;
+                    }
                     let spikes = lock().spikes;
                     Self::clear_spike_beams(world, &spikes);
                     for crystal in &live_crystals {
@@ -1125,6 +1186,80 @@ impl DragonFight {
 mod tests {
     use super::*;
     use pumpkin_world::world_info::data_files::write_saved_data;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dragon_fight_veto_restores_portal_without_consuming_crystals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::ai::test_support,
+            plugin::{
+                BoxFuture, EventRwHandler, Payload,
+                api::events::{
+                    Cancellable, EventPriority, block::block_break::BlockBreakEvent,
+                    entity::entity_spawn::EntitySpawnEvent,
+                },
+            },
+            server::Server,
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::chunk::ChunkData;
+
+        struct Cancel;
+        impl<E: Payload + Cancellable> EventRwHandler<E> for Cancel {
+            fn handle<'a>(&'a self, _: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+                Box::pin(async move { event.set_cancelled(true) })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let portal = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(portal.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&portal, Block::STONE.default_state.id, BlockFlags::empty());
+        let crystal = Arc::new(EndCrystalEntity::new(Entity::new(
+            world.clone(),
+            portal.add(3, 1, 0).to_f64(),
+            &EntityType::END_CRYSTAL,
+        )));
+        assert!(world.spawn_entity(crystal.clone()));
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(Cancel),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<BlockBreakEvent, _>(Arc::new(Cancel), EventPriority::Normal, None);
+        let ids = [crystal.get_entity().entity_uuid];
+        let stage = DragonRespawnStage::SummoningDragon;
+        let fight = Mutex::new(DragonFight {
+            dragon_killed: true,
+            exit_portal_location: Some(portal),
+            respawn_stage: Some(stage),
+            respawn_crystals: ids.to_vec(),
+            ..DragonFight::new()
+        });
+        DragonFight::tick_respawn_stage(&fight, &world, stage, 0, &ids);
+        assert!(crystal.beam_target().is_some());
+        DragonFight::tick_respawn_stage(&fight, &world, stage, 100, &ids);
+        assert!(crystal.beam_target().is_none());
+        let fight = fight
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(fight.dragon_killed && !fight.is_respawning());
+        assert!(!crystal.get_entity().is_removed());
+        assert_eq!(world.get_block(&portal.east()), &Block::END_PORTAL);
+        assert_eq!(world.get_block(&portal), &Block::STONE);
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dragon_fight_first_beam_and_abort() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support::world_in_dimension;
@@ -1173,6 +1308,28 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn dragon_fight_keeps_failed_save_intact() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::{level::Level, world_info::data_files::minecraft_data_dir};
+
+        let folder = tempfile::tempdir()?;
+        let end = Level::dimension_folder(folder.path(), &Dimension::THE_END);
+        let mut data = NbtCompound::new();
+        data.put_string("respawn_stage", "unknown".into());
+        write_saved_data(&end, SAVE_FILE, data)?;
+        let path = minecraft_data_dir(&end).join(SAVE_FILE);
+        let original = std::fs::read(&path)?;
+        let world = world_in_dimension(&folder, Dimension::THE_END);
+        world.save_dimension_data().await;
+        assert_eq!(std::fs::read(&path)?, original);
+
+        std::fs::write(&path, b"corrupt")?;
+        assert!(DragonFight::load(&end, 42).is_err());
+        Ok(())
+    }
+
     #[test]
     fn dragon_fight_resumes_mid_pillar_with_recorded_crystals()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1188,14 +1345,14 @@ mod tests {
         data.put_list("respawn_crystals", vec![NbtTag::uuid(id)]);
         data.put("gateways", NbtTag::IntArray(vec![2, 6]));
         write_saved_data(folder.path(), SAVE_FILE, data)?;
-        let mut fight = DragonFight::load(folder.path(), 42);
+        let mut fight = DragonFight::load(folder.path(), 42)?;
         assert_eq!(
             fight.respawn_stage,
             Some(DragonRespawnStage::SummoningPillars)
         );
         assert_eq!(fight.gateways.pop(), Some(6));
         write_saved_data(folder.path(), SAVE_FILE, fight.save())?;
-        let loaded = DragonFight::load(folder.path(), 42);
+        let loaded = DragonFight::load(folder.path(), 42)?;
         assert!(loaded.dragon_killed && loaded.previously_killed && !loaded.needs_state_scanning);
         assert_eq!(loaded.respawn_time, 79);
         assert_eq!(

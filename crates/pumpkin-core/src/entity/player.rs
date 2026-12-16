@@ -3743,11 +3743,7 @@ impl Player {
                 self.camera_target_id.store(None);
             } else {
                 let world = self.world();
-                let target = world
-                    .get_player_by_id(camera_id)
-                    .map(|p| Arc::clone(&p) as Arc<dyn EntityBase>)
-                    .or_else(|| world.get_entity_by_id(camera_id));
-                if let Some(target) = target {
+                if let Some(target) = world.get_entity_or_part(camera_id) {
                     let target_pos = target.get_entity().pos.load();
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {

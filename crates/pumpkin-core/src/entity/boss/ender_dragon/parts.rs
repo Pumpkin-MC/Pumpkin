@@ -118,7 +118,23 @@ mod tests {
         let hits = world.get_entities_at_box(&tip);
         assert_eq!(hits.len(), 1);
         assert!(Arc::ptr_eq(&hits[0], &tail));
+        let spectator = server
+            .spawn_simulated_player(
+                &world,
+                "Spectator",
+                parent.pos.load(),
+                pumpkin_util::GameMode::Spectator,
+            )
+            .await?;
+        let player = spectator.player();
+        player.set_camera_entity_id(tail_id);
+        player.tick(&server);
+        assert_eq!(player.get_camera_entity_id(), tail_id);
+        assert_eq!(player.position(), tail.get_entity().pos.load());
+
         world.remove_entity(dragon.as_ref());
+        player.tick(&server);
+        assert_eq!(player.get_camera_entity_id(), player.entity_id());
         assert!(world.get_entity_or_part(tail_id).is_none());
         assert!(world.get_entities_at_box(&tip).is_empty());
         server.shutdown().await;

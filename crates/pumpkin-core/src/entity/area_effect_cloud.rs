@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering},
 };
 
 use crossbeam::atomic::AtomicCell;
@@ -14,6 +14,7 @@ use pumpkin_data::{
     potion::Potion,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList;
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
@@ -210,26 +211,29 @@ impl AreaEffectCloudEntity {
     }
 
     fn adjust_radius(&self, delta: f32) -> f32 {
-        let new_radius = {
-            let mut radius = self.radius.lock().unwrap_or_else(PoisonError::into_inner);
-            *radius = (*radius + delta).clamp(0.0, Self::MAX_RADIUS);
-            *radius
-        };
-        self.sync_radius(new_radius);
-        new_radius
+        let mut radius = self.radius.lock().unwrap_or_else(PoisonError::into_inner);
+        *radius = (*radius + delta).clamp(0.0, Self::MAX_RADIUS);
+        self.sync_radius(radius)
     }
 
-    fn sync_radius(&self, radius: f32) {
+    fn sync_radius(&self, radius: MutexGuard<'_, f32>) -> f32 {
+        let value = *radius;
         let mut dimensions = Entity::type_dimensions(self.entity.entity_type);
-        let width = radius * 2.0;
-        if self.entity.entity_dimension.load().width != width {
-            dimensions.width = width;
-            self.entity.set_default_dimensions(dimensions);
+        dimensions.width = value * 2.0;
+        let resized = self.entity.entity_dimension.load().width != dimensions.width;
+        let mut metadata = SyncedActorDataList::new();
+        if resized {
+            self.entity.default_dimensions.store(Some(dimensions));
+            self.entity.refresh_dimensions_into(&mut metadata, false);
         }
-        self.entity.set_synced_data(
-            pumpkin_data::tracked_data::area_effect_cloud::RADIUS,
-            radius,
-        );
+        self.entity
+            .set_synced_data(pumpkin_data::tracked_data::area_effect_cloud::RADIUS, value);
+        // Bedrock packet observers can re-enter bottle collection.
+        drop(radius);
+        if resized && self.entity.default_dimensions.load() == Some(dimensions) {
+            self.entity.send_bedrock_actor_data(&metadata);
+        }
+        value
     }
 }
 
@@ -387,9 +391,6 @@ impl EntityBase for AreaEffectCloudEntity {
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn init_data_tracker(&self) {
-        // Send initial radius and particle (color) so clients render correctly
-        let radius = *self.radius.lock().unwrap_or_else(PoisonError::into_inner);
-
         // Compute particle color
         let stack = self
             .item_stack
@@ -431,7 +432,7 @@ impl EntityBase for AreaEffectCloudEntity {
             meta,
         );
 
-        self.sync_radius(radius);
+        self.sync_radius(self.radius.lock().unwrap_or_else(PoisonError::into_inner));
 
         // Initial waiting flag
         let wait_time = *self

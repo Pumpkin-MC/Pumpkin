@@ -33,18 +33,29 @@ fn set_block(world: &Arc<World>, pos: &BlockPos, block: &Block) {
     world.set_block_state(pos, block.default_state.id, BlockFlags::NOTIFY_LISTENERS);
 }
 
-fn drop_previous_and_set_block(world: &Arc<World>, pos: &BlockPos, block: &Block) {
-    if world.get_block(pos) != block {
-        world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
-        set_block(world, pos, block);
-    }
-}
-
 /// Place the podium structure centred on `origin` into `world`.
 pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
     let ox = origin.0.x;
     let oy = origin.0.y;
     let oz = origin.0.z;
+
+    // The pillar and torches revisit cells cleared during the first pass.
+    let mut protected = Vec::new();
+    let mut drop_previous_and_set_block = |pos: &BlockPos, block: &Block| {
+        let (previous, state) = world.get_block_and_state(pos);
+        if previous == block {
+            return;
+        }
+        if !state.is_air()
+            && world
+                .break_block_if_state(pos, state.id, BlockFlags::NOTIFY_ALL, None)
+                .is_none()
+        {
+            protected.push(*pos);
+            return;
+        }
+        set_block(world, pos, block);
+    };
 
     for y in (oy - 1)..=(oy + 32) {
         for x in (ox - 4)..=(ox + 4) {
@@ -63,20 +74,20 @@ pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
                         if closer_than_2_5 {
                             set_block(world, &pos, &Block::BEDROCK);
                         } else if active {
-                            drop_previous_and_set_block(world, &pos, &Block::END_STONE);
+                            drop_previous_and_set_block(&pos, &Block::END_STONE);
                         } else {
                             set_block(world, &pos, &Block::END_STONE);
                         }
                     } else if y > oy {
                         if active {
-                            drop_previous_and_set_block(world, &pos, &Block::AIR);
+                            drop_previous_and_set_block(&pos, &Block::AIR);
                         } else {
                             set_block(world, &pos, &Block::AIR);
                         }
                     } else if !closer_than_2_5 {
                         set_block(world, &pos, &Block::BEDROCK);
                     } else if active {
-                        drop_previous_and_set_block(world, &pos, &Block::END_PORTAL);
+                        drop_previous_and_set_block(&pos, &Block::END_PORTAL);
                     } else {
                         set_block(world, &pos, &Block::AIR);
                     }
@@ -86,7 +97,10 @@ pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
     }
 
     for y in 0..4 {
-        set_block(world, &BlockPos::new(ox, oy + y, oz), &Block::BEDROCK);
+        let pos = BlockPos::new(ox, oy + y, oz);
+        if !protected.contains(&pos) {
+            set_block(world, &pos, &Block::BEDROCK);
+        }
     }
 
     let center_of_pillar_y = oy + 2;
@@ -96,12 +110,12 @@ pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
         (-1, 0, HorizontalFacing::West),
         (1, 0, HorizontalFacing::East),
     ] {
+        let pos = BlockPos::new(ox + dx, center_of_pillar_y, oz + dz);
+        if protected.contains(&pos) {
+            continue;
+        }
         let props = WallTorchLikeProperties { facing };
         let state_id = props.to_state_id(&Block::WALL_TORCH);
-        world.set_block_state(
-            &BlockPos::new(ox + dx, center_of_pillar_y, oz + dz),
-            state_id,
-            BlockFlags::NOTIFY_LISTENERS,
-        );
+        world.set_block_state(&pos, state_id, BlockFlags::NOTIFY_LISTENERS);
     }
 }

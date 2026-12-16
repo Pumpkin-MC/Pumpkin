@@ -1026,35 +1026,37 @@ fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
     })
 }
 
-pub fn read_saved_data(dimension_folder: &Path, name: &str) -> Option<NbtCompound> {
+pub fn read_saved_data(
+    dimension_folder: &Path,
+    name: &str,
+) -> Result<Option<NbtCompound>, WorldInfoError> {
     let path = minecraft_data_dir(dimension_folder).join(name);
-    let file = match File::open(&path) {
+    let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            warn!("Failed to open {}: {error}", path.display());
-            return None;
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
-    let root = match read_gzip_compound_tag(file) {
-        Ok(root) => root,
-        Err(error) => {
-            warn!("Failed to parse {}: {error}", path.display());
-            return None;
-        }
-    };
-    let Some(data) = root.get_compound("data") else {
-        warn!("{} missing 'data' compound, using defaults", path.display());
-        return None;
-    };
-    Some(data.clone())
+    let root = read_gzip_compound_tag(file)
+        .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
+    let data = root
+        .get_compound("data")
+        .ok_or_else(|| WorldInfoError::DeserializationError("missing 'data' compound".into()))?;
+    Ok(Some(data.clone()))
 }
 
 /// Reads persistent raids for one dimension from `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
 #[must_use]
 pub fn read_raids(dimension_folder: &Path) -> RaidsData {
-    let Some(data) = read_saved_data(dimension_folder, RAIDS_FILE) else {
-        return RaidsData::default();
+    let data = match read_saved_data(dimension_folder, RAIDS_FILE) {
+        Ok(Some(data)) => data,
+        Ok(None) => return RaidsData::default(),
+        Err(error) => {
+            warn!(
+                "Failed to load raids in {}: {error}",
+                dimension_folder.display()
+            );
+            return RaidsData::default();
+        }
     };
     let raids = data
         .get_list("raids")
