@@ -387,7 +387,10 @@ pub(crate) fn try_pickup_fluid_at(
     block_pos: BlockPos,
 ) -> Option<&'static Item> {
     let (pickup, target_state_id) = identify_fluid_pickup(world, block_pos)?;
-    remove_fluid_pickup(world, block_pos, pickup, target_state_id)
+    let filled = remove_fluid_pickup(world, block_pos, pickup, target_state_id)?;
+    world.play_block_sound(get_fill_sound(filled), SoundCategory::Blocks, block_pos);
+    world.emit_game_event(GameEvent::FluidPickup.name(), block_pos.to_centered_f64());
+    Some(filled)
 }
 
 /// `BucketItem.content`; mob buckets hold water except the sulfur cube.

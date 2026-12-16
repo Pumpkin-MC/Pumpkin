@@ -222,6 +222,67 @@ mod tests {
     use pumpkin_data::Block;
     use pumpkin_data::block_properties::BubbleColumnLikeProperties;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clicking_seagrass_fills_only_one_bottle() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support};
+        use pumpkin_data::{
+            BlockDirection, dimension::Dimension, item::Item, item_stack::ItemStack,
+        };
+        use pumpkin_protocol::{
+            VarInt,
+            java::server::play::{SUseItem, SUseItemOn},
+        };
+        use pumpkin_util::{
+            Hand,
+            math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+        };
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = BlockPos::new(4, 65, 6);
+        world.set_block_state(
+            &pos,
+            Block::SEAGRASS.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Bottler")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        player
+            .inventory
+            .set_held_item(ItemStack::new(3, &Item::GLASS_BOTTLE));
+        let client = player.client.java().ok_or("expected Java client")?;
+        let hand = VarInt(i32::from(Hand::Right.packet_id()));
+        let on_block = SUseItemOn {
+            hand,
+            position: pos,
+            face: VarInt(i32::from(BlockDirection::North.to_index())),
+            cursor_pos: Vector3::new(0.5, 0.62, 0.125),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+        client.handle_use_item_on(&player, &on_block, &server)?;
+        assert_eq!(player.inventory.held_item().item_count, 3);
+
+        let use_item = SUseItem {
+            hand,
+            sequence: VarInt(2),
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        client.handle_use_item(&player, &use_item, &server);
+        assert_eq!(player.inventory.held_item().item_count, 2);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn bottle_accepts_water_fluid_states() {
         let bubble = BubbleColumnLikeProperties { drag: true }.to_state_id(&Block::BUBBLE_COLUMN);
