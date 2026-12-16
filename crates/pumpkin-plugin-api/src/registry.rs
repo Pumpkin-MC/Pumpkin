@@ -101,49 +101,4 @@ impl<T: ?Sized + Send + Sync + 'static> Registry<T> {
             .get(&id)
             .map(|(owner, handler)| (*owner, Arc::clone(handler)))
     }
-
-    /// The ids of the handlers `owner` registered.
-    pub fn ids_of(&self, owner: OwnerId) -> Vec<u32> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .iter()
-            .filter(|(_, (entry_owner, _))| *entry_owner == owner)
-            .map(|(id, _)| *id)
-            .collect()
-    }
-
-    /// Removes a handler without making its ID available for another registration.
-    pub fn take(&self, id: u32) -> Option<Arc<T>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .remove(&id)
-            .map(|(_, handler)| handler)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Registry;
-    use std::sync::Arc;
-
-    #[test]
-    fn removed_ids_are_not_reused() {
-        static REGISTRY: Registry<i32> = Registry::new();
-        let registry = &REGISTRY;
-        let first = registry.register(Arc::new(10));
-        let second = registry.register(Arc::new(20));
-        assert_eq!(registry.take(first).as_deref(), Some(&10));
-        assert!(registry.take(first).is_none());
-        assert!(registry.get(first).is_none());
-        assert_eq!(registry.get(second).map(|(_, h)| *h), Some(20));
-        let third = registry.register(Arc::new(30));
-        assert!(third > second);
-        assert_eq!(registry.get(third).map(|(_, h)| *h), Some(30));
-        assert!(registry.get(u32::MAX).is_none());
-        assert!(registry.take(u32::MAX).is_none());
-    }
 }

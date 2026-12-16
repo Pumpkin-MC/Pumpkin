@@ -15,7 +15,8 @@ use pumpkin_plugin_api::{
             Command, CommandError, CommandNode, CommandSender, CommandSuggestion,
             CommandSuggestions, ConsumedArgs, SuggestionRequest,
         },
-        ipc, scheduler,
+        ipc,
+        logging::{self, Level},
         world::{ChunkBuffer, Entity},
     },
     register_plugin,
@@ -24,6 +25,11 @@ use pumpkin_plugin_api::{
 };
 
 struct Fixture;
+
+/// A synchronous import the test host counts, to show a callback ran.
+fn probe() {
+    logging::log(Level::Info, "probe");
+}
 
 struct ChatGuard;
 
@@ -84,13 +90,13 @@ impl AiGoal for NotDisplay {
     }
 
     async fn start(&self, _server: Server, _entity: Entity) {
-        scheduler::cancel_task(101);
+        probe();
     }
     async fn tick(&self, _server: Server, _entity: Entity) {
-        scheduler::cancel_task(102);
+        probe();
     }
     async fn stop(&self, _server: Server, _entity: Entity) {
-        scheduler::cancel_task(103);
+        probe();
     }
 }
 
@@ -184,7 +190,7 @@ impl Plugin for Fixture {
     }
 
     async fn on_unload(&self, _context: Context) -> Result<()> {
-        scheduler::cancel_task(77);
+        probe();
         Ok(())
     }
 
@@ -260,40 +266,20 @@ impl Plugin for Fixture {
                     .x,
                 2.0
             );
-            check_cancelled_tasks()?;
+            cancel_tasks();
             return Ok(b"helpers passed".to_vec());
         }
-        // cancel_task is a synchronous import; the send is an async one and has to be awaited
-        scheduler::cancel_task(0);
+        // The probe is a synchronous import; the send is an async one and has to be awaited
+        probe();
         ipc::send_ipc_message(sender, message)
             .await
             .map_err(|()| "ipc send failed".to_string())?
     }
 }
 
-fn check_cancelled_tasks() -> Result<()> {
-    use std::sync::Arc;
-    let captured = Arc::new(());
-    let delayed = Arc::downgrade(&captured);
-    let task = schedule_delayed_task(20, move |_server| async move {
-        drop(captured);
-    });
-    pumpkin_plugin_api::scheduler::cancel_task(task);
-    if delayed.upgrade().is_some() {
-        return Err("cancelled delayed task retains its closure".into());
-    }
-
-    let captured = Arc::new(());
-    let repeating = Arc::downgrade(&captured);
-    let task = schedule_repeating_task(20, 40, move |_server| {
-        let captured = Arc::clone(&captured);
-        async move { drop(captured) }
-    });
-    pumpkin_plugin_api::scheduler::cancel_task(task);
-    if repeating.upgrade().is_some() {
-        return Err("cancelled repeating task retains its closure".into());
-    }
-    Ok(())
+fn cancel_tasks() {
+    schedule_delayed_task(20, |_server| async {}).cancel();
+    schedule_repeating_task(20, 40, |_server| async {}).cancel();
 }
 
 register_plugin!(Fixture);

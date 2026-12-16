@@ -1,21 +1,13 @@
 //! Custom chunk generation
 //!
-//! Register a [`ChunkGenerator`] to get an id, point a world at it, and the host calls
-//! `handle-generate-phase` once per phase and chunk
+//! Register a [`ChunkGenerator`] to get an id, point a world at it, and the host calls the
+//! generator once per phase and chunk
 //!
 //! The chunk buffer arrives by value, so a generator owns it for the whole phase
 
-use std::sync::Arc;
-
 pub use crate::host::world::GenerationPhase;
 pub use crate::registries::{Biome, Biome as PluginBiome};
-use crate::{
-    host::world::ChunkBuffer,
-    owner,
-    registry::{LocalBoxFuture, Registry},
-};
-
-static CHUNK_GENERATORS: Registry<dyn ErasedChunkGenerator> = Registry::new();
+use crate::{handlers, host::world::ChunkBuffer, registry::LocalBoxFuture};
 
 /// Custom world generation logic
 ///
@@ -59,7 +51,7 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     async fn generate_features(&self, chunk: ChunkBuffer) {}
 }
 
-trait ErasedChunkGenerator: Send + Sync {
+pub(crate) trait ErasedChunkGenerator: Send + Sync {
     fn generate(&self, phase: GenerationPhase, chunk: ChunkBuffer) -> LocalBoxFuture<'_, ()>;
 }
 
@@ -83,14 +75,7 @@ impl<G: ChunkGenerator> ErasedChunkGenerator for G {
 /// world.set_chunk_generator(id);
 /// ```
 pub fn register_chunk_generator<G: ChunkGenerator>(generator: G) -> u32 {
-    CHUNK_GENERATORS.register(Arc::new(generator))
-}
-
-pub(crate) async fn dispatch(generator_id: u32, phase: GenerationPhase, chunk: ChunkBuffer) {
-    // The registry lock is released before the generator runs
-    if let Some((owner, generator)) = CHUNK_GENERATORS.get(generator_id) {
-        owner::scope(owner, generator.generate(phase, chunk)).await;
-    }
+    handlers::send_chunk_generator(Box::new(generator))
 }
 
 /// Registration helpers for custom chunk generators.

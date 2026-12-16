@@ -2,9 +2,8 @@
 //!
 //! # How an event reaches your code
 //!
-//! The server fires an event, the host calls the `handle-event(id, server, event)` export, and
-//! the dispatcher looks `id` up in the table that [`Context::register_event_handler`] filled; your
-//! [`EventHandler`] gets an [`EventRef`] to the live event and reads or edits it through that
+//! [`Context::register_event_handler`] hands your [`EventHandler`] to the server, which calls it
+//! each time it fires the event; your handler gets an [`EventRef`] to the live event and reads or edits it through that
 //!
 //! The event is a borrowed host resource, not a value that moves through the call. It stays
 //! valid for the whole callback, awaits included, and the host takes it back when the handler
@@ -24,17 +23,13 @@
 //!
 //! * [`EventHandler`] is the trait you implement
 //! * [`Context::register_event_handler`] registers it and explains `blocking`
-//! * [`unregister_event_handler`] drops a handler again
+//! * [`EventRegistration::unregister`] drops a handler again
 
-use std::{fmt, marker::PhantomData, sync::Arc};
+use std::{fmt, marker::PhantomData};
 
+pub use crate::host::context::EventRegistration;
 pub use crate::host::event::{Event, EventPriority, EventType};
-use crate::{
-    Context, Server, owner,
-    registry::{LocalBoxFuture, Registry},
-};
-
-static EVENT_HANDLERS: Registry<dyn ErasedEventHandler> = Registry::new();
+use crate::{Context, Server, handlers, registry::LocalBoxFuture};
 
 /// The host refused a read or a write of an event
 ///
@@ -174,7 +169,7 @@ pub trait EventHandler<E: EventKind>: Send + Sync + 'static {
     async fn handle(&self, server: Server, event: EventRef<'_, E>);
 }
 
-trait ErasedEventHandler: Send + Sync {
+pub(crate) trait ErasedEventHandler: Send + Sync {
     fn handle_erased<'a>(&'a self, server: Server, event: &'a Event) -> LocalBoxFuture<'a, ()>;
 }
 
@@ -189,21 +184,14 @@ impl<E: EventKind, H: EventHandler<E>> ErasedEventHandler for HandlerWrapper<E, 
     }
 }
 
-pub(crate) async fn dispatch(event_id: u32, server: Server, event: &Event) {
-    // The registry lock is released before the handler runs
-    if let Some((owner, handler)) = EVENT_HANDLERS.get(event_id) {
-        owner::scope(owner, handler.handle_erased(server, event)).await;
-    }
-}
-
 impl Context {
-    /// Registers an event handler and returns its handler id
+    /// Registers an event handler and returns its registration
     ///
-    /// The handler is stored in this crate's table under the id, and the host is told the id, the
-    /// event type, the priority and `blocking`; registering is a synchronous host call, and only
-    /// the handler is async
+    /// The server takes the handler along with the event type, the priority and `blocking`;
+    /// registering is a synchronous host call, and only the handler is async
     ///
-    /// The handler lives until [`unregister_event_handler`] is called or the plugin unloads
+    /// The handler lives until [`EventRegistration::unregister`] is called or the plugin unloads.
+    /// Dropping the registration leaves it registered
     ///
     /// `blocking` says whether the handler may edit the event, and it does not say the callback
     /// blocks an operating system thread: a blocking handler's [`EventRef::set`] changes the
@@ -225,30 +213,17 @@ impl Context {
         handler: H,
         event_priority: EventPriority,
         blocking: bool,
-    ) -> u32
+    ) -> EventRegistration
     where
         E: EventKind + 'static,
         H: EventHandler<E>,
     {
-        let id = EVENT_HANDLERS.register(Arc::new(HandlerWrapper {
+        let id = handlers::send_event(Box::new(HandlerWrapper {
             handler,
             _kind: PhantomData::<fn() -> E>,
         }));
-        self.register_event(id, E::EVENT_TYPE, event_priority, blocking);
-        id
+        self.register_event(id, E::EVENT_TYPE, event_priority, blocking)
     }
-}
-
-/// Drops the handler registered under `handler_id` and returns whether there was one
-///
-/// The handler, and everything its struct owns, is released; a dispatch already running keeps its
-/// own handle and finishes
-///
-/// The WIT has no `unregister-event`, so the host is not told: it keeps dispatching to the
-/// id until the plugin unloads, and each of those calls now does nothing. For a blocking handler
-/// that is a round trip with no effect
-pub fn unregister_event_handler(handler_id: u32) -> bool {
-    EVENT_HANDLERS.take(handler_id).is_some()
 }
 
 // Implements `EventKind` for each record and re-exports it from this module

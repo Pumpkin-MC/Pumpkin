@@ -12,17 +12,22 @@
 
 use std::{
     path::PathBuf,
+    pin::Pin,
     process::Command,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
+    task::Poll,
 };
 
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
-    Config, Engine, Store,
-    component::{Accessor, Component, Func, Instance, Linker, Val, types::ComponentItem},
+    Config, Engine, Store, StoreContextMut,
+    component::{
+        Accessor, Component, ComponentType, Func, Instance, Lift, Linker, ResourceAny, Source,
+        StreamConsumer, StreamReader, StreamResult, Val, types::ComponentItem,
+    },
 };
 
 const PLUGIN_INSTANCE: &str = "pumpkin:plugin/plugin-instance@0.3.0";
@@ -30,18 +35,20 @@ const LOADER_INSTANCE: &str = "pumpkin:plugin/plugin-loader@0.3.0";
 const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.3.0";
 const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.3.0";
 const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.3.0";
+const LOGGING_INSTANCE: &str = "pumpkin:plugin/logging@0.3.0";
+const HANDLERS_INSTANCE: &str = "pumpkin:plugin/handlers@0.3.0";
 
-const ASYNC_CALLBACKS: [&str; 10] = [
-    "handle-event",
-    "handle-command",
-    "handle-command-suggestion",
-    "handle-task",
-    "handle-ai-goal-can-start",
-    "handle-ai-goal-should-continue",
-    "handle-ai-goal-start",
-    "handle-ai-goal-tick",
-    "handle-ai-goal-stop",
-    "handle-generate-phase",
+const HANDLER_METHODS: [&str; 10] = [
+    "[method]event-handler.handle",
+    "[method]command-handler.execute",
+    "[method]suggestion-handler.suggest",
+    "[method]task-handler.run",
+    "[method]ai-goal.can-start",
+    "[method]ai-goal.should-continue",
+    "[method]ai-goal.start",
+    "[method]ai-goal.tick",
+    "[method]ai-goal.stop",
+    "[method]chunk-generator.generate",
 ];
 
 fn fixture_path() -> &'static PathBuf {
@@ -107,6 +114,26 @@ fn instance_funcs(
         .collect()
 }
 
+fn component_type_func(
+    engine: &Engine,
+    component: &Component,
+    instance: &str,
+    name: &str,
+) -> Option<wasmtime::component::types::ComponentFunc> {
+    let ty = component.component_type();
+    let (_, item) = ty.exports(engine).find(|(export, _)| *export == instance)?;
+    let ComponentItem::ComponentInstance(instance) = item.ty else {
+        return None;
+    };
+    instance
+        .exports(engine)
+        .find(|(export, _)| *export == name)
+        .and_then(|(_, item)| match item.ty {
+            ComponentItem::ComponentFunc(func) => Some(func),
+            _ => None,
+        })
+}
+
 fn is_async(funcs: &[(String, bool)], name: &str) -> bool {
     funcs
         .iter()
@@ -119,28 +146,31 @@ fn is_async(funcs: &[(String, bool)], name: &str) -> bool {
 fn component_declares_the_mixed_v0_3_world() {
     let engine = engine();
     let component = load(&engine);
-    let ty = component.component_type();
 
-    for name in ASYNC_CALLBACKS {
-        let export = ty.get_export(&engine, name).map(|export| export.ty);
-        assert!(
-            matches!(export, Some(ComponentItem::ComponentFunc(func)) if func.async_()),
-            "{name} should be an async export"
-        );
+    let handlers = instance_funcs(&engine, &component, HANDLERS_INSTANCE, false);
+    for name in HANDLER_METHODS {
+        assert!(is_async(&handlers, name), "{name} should be async");
     }
 
     // Edits go through the borrowed event resource, so nothing is returned to the host
-    let handle_event = ty
-        .get_export(&engine, "handle-event")
-        .map(|export| export.ty);
+    let handle_event = component_type_func(
+        &engine,
+        &component,
+        HANDLERS_INSTANCE,
+        "[method]event-handler.handle",
+    );
     assert!(
-        matches!(handle_event, Some(ComponentItem::ComponentFunc(func)) if func.results().len() == 0),
-        "handle-event should return nothing"
+        matches!(handle_event, Some(func) if func.results().len() == 0),
+        "handling an event should return nothing"
     );
 
     // Creating the plugin and reading its metadata stay synchronous; its lifecycle is async
     let plugin = instance_funcs(&engine, &component, PLUGIN_INSTANCE, false);
-    for sync in ["[constructor]plugin", "[method]plugin.metadata"] {
+    for sync in [
+        "[constructor]plugin",
+        "[method]plugin.handlers",
+        "[method]plugin.metadata",
+    ] {
         assert!(!is_async(&plugin, sync), "{sync} should stay synchronous");
     }
     for name in [
@@ -173,16 +203,21 @@ fn component_declares_the_mixed_v0_3_world() {
         assert!(!is_async(&gametest, sync), "{sync} should stay synchronous");
     }
 
-    // The fixture imports one async host function and one synchronous one
+    // The fixture imports one async host function and synchronous ones
     let ipc = instance_funcs(&engine, &component, IPC_INSTANCE, true);
     assert!(
         is_async(&ipc, "send-ipc-message"),
         "send-ipc-message should be an async import"
     );
+    let logging = instance_funcs(&engine, &component, LOGGING_INSTANCE, true);
+    assert!(
+        !is_async(&logging, "log"),
+        "log should be a synchronous import"
+    );
     let scheduler = instance_funcs(&engine, &component, SCHEDULER_INSTANCE, true);
     assert!(
-        !is_async(&scheduler, "cancel-task"),
-        "cancel-task should be a synchronous import"
+        !is_async(&scheduler, "[method]scheduled-task.cancel"),
+        "cancelling a task should be a synchronous import"
     );
 }
 
@@ -193,6 +228,10 @@ struct State {
     texts: std::sync::Mutex<Vec<String>>,
     custom_data: std::sync::Mutex<Option<Val>>,
     cancelled_tasks: AtomicU32,
+    // Calls to the fixture's synchronous `log` probe
+    probes: AtomicU32,
+    // The handler objects the fixture sent, by id, with their kind
+    handlers: std::sync::Mutex<std::collections::BTreeMap<u32, (&'static str, ResourceAny)>>,
     ender_chest_slots: std::sync::Mutex<Vec<(u8, bool)>>,
     // Signals that the guest entered the host import and is now waiting on it
     entered: Notify,
@@ -210,13 +249,13 @@ async fn instantiate(
     let mut linker = Linker::<Arc<State>>::new(engine);
 
     linker
-        .instance(SCHEDULER_INSTANCE)
-        .expect("failed to define the scheduler import instance")
-        .func_wrap("cancel-task", |store, (_task,): (u32,)| {
-            store.data().cancelled_tasks.fetch_add(1, Ordering::SeqCst);
+        .instance(LOGGING_INSTANCE)
+        .expect("failed to define the logging import instance")
+        .func_new("log", |store, _, _params, _| {
+            store.data().probes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
-        .expect("failed to define cancel-task");
+        .expect("failed to define log");
 
     // The reply is produced only after the test releases the host side, so the guest has to
     // suspend at its await and resume when the host completes the import
@@ -265,22 +304,86 @@ async fn instantiate(
     (store, instance)
 }
 
-fn export_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -> Func {
+fn interface_func(
+    store: &mut Store<Arc<State>>,
+    instance: &Instance,
+    interface: &str,
+    name: &str,
+) -> Func {
+    let interface = instance
+        .get_export_index(&mut *store, None, interface)
+        .expect("the interface export is missing");
+    let index = instance
+        .get_export_index(&mut *store, Some(&interface), name)
+        .expect("the method is missing");
     instance
-        .get_func(store, name)
-        .expect("the export is missing from the component")
+        .get_func(store, index)
+        .expect("failed to look up the method")
 }
 
 fn plugin_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -> Func {
-    let plugin_instance = instance
-        .get_export_index(&mut *store, None, PLUGIN_INSTANCE)
-        .expect("the plugin-instance export is missing");
-    let index = instance
-        .get_export_index(&mut *store, Some(&plugin_instance), name)
-        .expect("the plugin method is missing");
-    instance
-        .get_func(store, index)
-        .expect("failed to look up the plugin method")
+    interface_func(store, instance, PLUGIN_INSTANCE, name)
+}
+
+#[derive(ComponentType, Lift)]
+#[component(record)]
+struct NewHandler {
+    id: u32,
+    handler: Handler,
+}
+
+#[derive(ComponentType, Lift)]
+#[component(variant)]
+enum Handler {
+    #[component(name = "event")]
+    Event(ResourceAny),
+    #[component(name = "command")]
+    Command(ResourceAny),
+    #[component(name = "suggestion")]
+    Suggestion(ResourceAny),
+    #[component(name = "task")]
+    Task(ResourceAny),
+    #[component(name = "ai-goal")]
+    AiGoal(ResourceAny),
+    #[component(name = "chunk-generator")]
+    ChunkGenerator(ResourceAny),
+}
+
+impl Handler {
+    const fn split(self) -> (&'static str, ResourceAny) {
+        match self {
+            Self::Event(object) => ("event", object),
+            Self::Command(object) => ("command", object),
+            Self::Suggestion(object) => ("suggestion", object),
+            Self::Task(object) => ("task", object),
+            Self::AiGoal(object) => ("ai-goal", object),
+            Self::ChunkGenerator(object) => ("chunk-generator", object),
+        }
+    }
+}
+
+/// Keeps every handler object the fixture writes to its stream.
+struct CollectHandlers;
+
+impl StreamConsumer<Arc<State>> for CollectHandlers {
+    type Item = NewHandler;
+
+    fn poll_consume(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        mut store: StoreContextMut<Arc<State>>,
+        mut source: Source<'_, NewHandler>,
+        _finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        let mut items = Vec::with_capacity(source.remaining(&mut store)?);
+        source.read(&mut store, &mut items)?;
+        let state = Arc::clone(store.data());
+        let mut handlers = state.handlers.lock().expect("handlers");
+        for NewHandler { id, handler } in items {
+            handlers.insert(id, handler.split());
+        }
+        Poll::Ready(Ok(StreamResult::Completed))
+    }
 }
 
 fn ipc_params(plugin: &Val, sender: &str, bytes: &[u8]) -> [Val; 3] {
@@ -375,7 +478,7 @@ async fn async_handler_awaits_a_host_import_while_other_calls_proceed() {
         .expect("running the guest calls failed");
 
     // The synchronous import ran once per handled message
-    assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 2);
+    assert_eq!(state.probes.load(Ordering::SeqCst), 2);
 }
 
 struct ContextResource;
@@ -391,6 +494,8 @@ struct ItemResource;
 struct TextResource;
 struct RecipeResource;
 struct EnchantmentResource;
+struct RegistrationResource;
+struct TaskResource;
 
 #[expect(
     clippy::too_many_lines,
@@ -405,11 +510,23 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
         }};
     }
     use wasmtime::component::Resource;
-    let mut context = interface!("context", "context" => ContextResource);
+    let mut context = interface!("context", "context" => ContextResource,
+        "event-registration" => RegistrationResource);
     context
         .func_new(
             "[method]context.register-event",
-            |mut store, _, params, _| release_values(&mut store, params),
+            |mut store, _, params, results| {
+                let Val::U32(id) = params[1] else {
+                    return Err(wasmtime::Error::msg("expected a handler id"));
+                };
+                store.data().ids.lock().expect("ids").insert("event", id);
+                release_values(&mut store, params)?;
+                results[0] = Val::Resource(ResourceAny::try_from_resource(
+                    Resource::<RegistrationResource>::new_own(id),
+                    &mut store,
+                )?);
+                Ok(())
+            },
         )
         .expect("context event registration");
     context
@@ -475,12 +592,12 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
             },
         )
         .expect("command permission");
-    let mut scheduler = linker.instance(SCHEDULER_INSTANCE).expect("scheduler");
+    let mut scheduler = interface!("scheduler", "scheduled-task" => TaskResource);
     scheduler
         .func_wrap("schedule-delayed-task", |store, (id, delay): (u32, u64)| {
             assert_eq!(delay, 20);
             store.data().ids.lock().expect("ids").insert("task", id);
-            Ok((400 + id,))
+            Ok((Resource::<TaskResource>::new_own(id),))
         })
         .expect("schedule task");
     scheduler
@@ -494,10 +611,19 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
                     .lock()
                     .expect("ids")
                     .insert("repeating", id);
-                Ok((400 + id,))
+                Ok((Resource::<TaskResource>::new_own(id),))
             },
         )
         .expect("schedule repeating task");
+    scheduler
+        .func_wrap(
+            "[method]scheduled-task.cancel",
+            |store, (_task,): (Resource<TaskResource>,)| {
+                store.data().cancelled_tasks.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .expect("cancel task");
     let mut server = interface!("server", "server" => ServerResource);
     server
         .func_wrap(
@@ -734,9 +860,7 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
             },
         )
         .expect("get data");
-    let mut logging = linker
-        .instance("pumpkin:plugin/logging@0.3.0")
-        .expect("logging");
+    let mut logging = linker.instance(LOGGING_INSTANCE).expect("logging");
     logging
         .func_wrap("log-tracing", |store, (bytes,): (Vec<u8>,)| {
             assert!(!bytes.is_empty());
@@ -773,38 +897,49 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
     let on_load = plugin_func(&mut store, &instance, "[method]plugin.on-load");
     let on_unload = plugin_func(&mut store, &instance, "[method]plugin.on-unload");
     let ipc = plugin_func(&mut store, &instance, "[method]plugin.on-ipc-message");
-    let command = export_func(&mut store, &instance, "handle-command");
-    let suggest = export_func(&mut store, &instance, "handle-command-suggestion");
-    let task = export_func(&mut store, &instance, "handle-task");
-    let generate = export_func(&mut store, &instance, "handle-generate-phase");
-    let mut ai = Vec::new();
-    for hook in ["can-start", "should-continue", "start", "tick", "stop"] {
-        ai.push(export_func(
-            &mut store,
-            &instance,
-            &format!("handle-ai-goal-{hook}"),
-        ));
-    }
+    let plugin_handlers = plugin_func(&mut store, &instance, "[method]plugin.handlers");
+    let mut handler_method =
+        |name: &str| interface_func(&mut store, &instance, HANDLERS_INSTANCE, name);
+    let command = handler_method("[method]command-handler.execute");
+    let suggest = handler_method("[method]suggestion-handler.suggest");
+    let task = handler_method("[method]task-handler.run");
+    let generate = handler_method("[method]chunk-generator.generate");
+    let ai: Vec<_> = ["can-start", "should-continue", "start", "tick", "stop"]
+        .into_iter()
+        .map(|hook| handler_method(&format!("[method]ai-goal.{hook}")))
+        .collect();
     store.run_concurrent(async |accessor| {
         let mut plugin = [Val::Bool(false)];
         constructor.call_concurrent(accessor, &[], &mut plugin).await.expect("constructor");
         let plugin = &plugin[0];
+        let mut stream = [Val::Bool(false)];
+        plugin_handlers.call_concurrent(accessor, std::slice::from_ref(plugin), &mut stream).await.expect("handlers");
+        let reader = match stream {
+            [Val::Stream(stream)] => StreamReader::<NewHandler>::try_from_stream_any(stream).ok(),
+            _ => None,
+        }
+        .expect("handlers() returns a handler stream");
+        accessor.with(|mut access| reader.pipe(&mut access, CollectHandlers)).expect("pipe handlers");
+        let object = |kind: &str, id: Option<u32>| {
+            let handlers = state.handlers.lock().expect("handlers");
+            handlers.iter().find(|(key, (entry, _))| *entry == kind && id.is_none_or(|id| id == **key)).map(|(_, (_, object))| Val::Resource(*object)).expect("the fixture sent this handler")
+        };
         let mut result = [Val::Bool(false)];
         ipc.call_concurrent(accessor, &ipc_params(plugin, "helpers", b""), &mut result).await.expect("helpers");
         assert_eq!(ipc_reply(&result[0]).as_deref(), Some(&b"helpers passed"[..]), "{:?}", result[0]);
         on_load.call_concurrent(accessor, &[plugin.clone(), owned::<ContextResource>(accessor)], &mut result).await.expect("load");
         assert!(matches!(&result[0], Val::Result(Ok(None))));
         let id = |key| *state.ids.lock().expect("ids").get(key).expect("registered id");
-        command.call_concurrent(accessor, &[Val::U32(id("command")), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), owned::<ArgsResource>(accessor)], &mut result).await.expect("command");
+        command.call_concurrent(accessor, &[object("command", Some(id("command"))), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), owned::<ArgsResource>(accessor)], &mut result).await.expect("command");
         assert_eq!(result[0], Val::Result(Ok(Some(Box::new(Val::S32(1))))));
         let request = Val::Record(vec![("input".into(), Val::String("fixture f".into())), ("cursor".into(), Val::U32(9)), ("start".into(), Val::U32(8)), ("remaining".into(), Val::String("f".into()))]);
-        suggest.call_concurrent(accessor, &[Val::U32(id("suggestion")), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), request], &mut result).await.expect("suggestions");
+        suggest.call_concurrent(accessor, &[object("suggestion", Some(id("suggestion"))), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), request], &mut result).await.expect("suggestions");
         assert!(matches!(&result[0], Val::Record(fields) if fields[0].1 == Val::U32(8) && fields[1].1 == Val::U32(1)));
         for key in ["task", "task", "repeating", "repeating"] {
-            task.call_concurrent(accessor, &[Val::U32(id(key)), owned::<ServerResource>(accessor)], &mut []).await.expect("task");
+            task.call_concurrent(accessor, &[object("task", Some(id(key))), owned::<ServerResource>(accessor)], &mut []).await.expect("task");
         }
         for (index, hook) in ai.iter().enumerate() {
-            let params = [Val::U32(0), owned::<ServerResource>(accessor), owned::<EntityResource>(accessor)];
+            let params = [object("ai-goal", None), owned::<ServerResource>(accessor), owned::<EntityResource>(accessor)];
             if index < 2 {
                 hook.call_concurrent(accessor, &params, &mut result).await.expect("AI predicate");
                 assert_eq!(result[0], Val::Bool(index == 0));
@@ -813,12 +948,15 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
             }
         }
         for phase in ["biomes", "noise", "surface", "features"] {
-            generate.call_concurrent(accessor, &[Val::U32(0), Val::Enum(phase.into()), owned::<ChunkResource>(accessor)], &mut []).await.expect("generation");
+            generate.call_concurrent(accessor, &[object("chunk-generator", None), Val::Enum(phase.into()), owned::<ChunkResource>(accessor)], &mut []).await.expect("generation");
         }
         on_unload.call_concurrent(accessor, &[plugin.clone(), owned::<ContextResource>(accessor)], &mut result).await.expect("unload");
         assert!(matches!(&result[0], Val::Result(Ok(None))));
     }).await.expect("SDK exercise");
-    assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 6);
+    // Two cancelled by the helpers, and the repeating task still scheduled when it unloaded
+    assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 3);
+    // The goal's start, tick and stop, and on-unload
+    assert_eq!(state.probes.load(Ordering::SeqCst), 4);
     let slots = state.ender_chest_slots.lock().expect("ender chest");
     assert_eq!(slots.len(), 81);
     for (batch, writes) in slots.as_chunks::<27>().0.iter().enumerate() {

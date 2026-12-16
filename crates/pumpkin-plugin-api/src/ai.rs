@@ -4,18 +4,9 @@
 //! [`AiGoal::start`] once, then calls [`AiGoal::tick`] and [`AiGoal::should_continue`] while the
 //! goal is active and [`AiGoal::stop`] when it ends
 //!
-//! Every one of those is its own async export, so a goal can await host imports at any step
+//! Every one of those is its own async call, so a goal can await host imports at any step
 
-use std::sync::Arc;
-
-use crate::{
-    Server,
-    host::world::Entity,
-    owner,
-    registry::{LocalBoxFuture, Registry},
-};
-
-static AI_GOALS: Registry<dyn ErasedAiGoal> = Registry::new();
+use crate::{Server, handlers, host::world::Entity, registry::LocalBoxFuture};
 
 /// A custom AI goal for mobs
 ///
@@ -70,7 +61,7 @@ pub trait AiGoal: Send + Sync + 'static {
     async fn stop(&self, server: Server, entity: Entity) {}
 }
 
-trait ErasedAiGoal: Send + Sync {
+pub(crate) trait ErasedAiGoal: Send + Sync {
     fn can_start(&self, server: Server, entity: Entity) -> LocalBoxFuture<'_, bool>;
     fn should_continue(&self, server: Server, entity: Entity) -> LocalBoxFuture<'_, bool>;
     fn start(&self, server: Server, entity: Entity) -> LocalBoxFuture<'_, ()>;
@@ -109,39 +100,5 @@ impl<G: AiGoal> ErasedAiGoal for G {
 /// mob.add_custom_ai_goal(4, goal_id);
 /// ```
 pub fn register_ai_goal<G: AiGoal>(goal: G) -> u32 {
-    AI_GOALS.register(Arc::new(goal))
-}
-
-// An unknown goal id answers `false`, so that goal never runs
-pub(crate) async fn can_start(goal_id: u32, server: Server, entity: Entity) -> bool {
-    // The registry lock is released before the goal runs
-    match AI_GOALS.get(goal_id) {
-        Some((owner, goal)) => owner::scope(owner, goal.can_start(server, entity)).await,
-        None => false,
-    }
-}
-
-pub(crate) async fn should_continue(goal_id: u32, server: Server, entity: Entity) -> bool {
-    match AI_GOALS.get(goal_id) {
-        Some((owner, goal)) => owner::scope(owner, goal.should_continue(server, entity)).await,
-        None => false,
-    }
-}
-
-pub(crate) async fn start(goal_id: u32, server: Server, entity: Entity) {
-    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
-        owner::scope(owner, goal.start(server, entity)).await;
-    }
-}
-
-pub(crate) async fn tick(goal_id: u32, server: Server, entity: Entity) {
-    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
-        owner::scope(owner, goal.tick(server, entity)).await;
-    }
-}
-
-pub(crate) async fn stop(goal_id: u32, server: Server, entity: Entity) {
-    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
-        owner::scope(owner, goal.stop(server, entity)).await;
-    }
+    handlers::send_ai_goal(Box::new(goal))
 }

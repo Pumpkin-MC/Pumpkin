@@ -54,6 +54,8 @@ pub mod commands;
 pub mod display;
 pub mod events;
 pub mod gametest;
+#[doc(hidden)]
+pub mod handlers;
 mod registry;
 pub mod scheduler;
 pub mod worldgen;
@@ -401,16 +403,14 @@ pub mod runtime {
         Result,
     };
     use crate::{
-        Event, Server, ai, commands, events,
-        host::{
-            command::{
-                CommandError, CommandSender, CommandSuggestions, ConsumedArgs, SuggestionRequest,
-            },
-            world::{ChunkBuffer, Entity, GenerationPhase},
-        },
+        handlers,
         owner::{self, OwnerId},
-        registry, scheduler, worldgen,
+        registry, scheduler,
+        wit::exports::pumpkin::plugin::handlers::NewHandler,
     };
+
+    /// The end of a plugin's handler stream the server reads.
+    pub type HandlerStream = wit_bindgen::StreamReader<NewHandler>;
 
     pub use crate::gametest::{
         invoke_async_test, invoke_block_predicate, invoke_entity_predicate, invoke_test,
@@ -441,6 +441,12 @@ pub mod runtime {
             }
         }
 
+        /// Opens the stream the plugin's handlers go to the server through.
+        #[must_use]
+        pub fn handlers(&self) -> HandlerStream {
+            handlers::open(self.owner)
+        }
+
         #[must_use]
         pub fn metadata(&self) -> PluginMetadata {
             owner::scope_sync(self.owner, || self.plugin.metadata())
@@ -454,6 +460,7 @@ pub mod runtime {
             let result = owner::scope(self.owner, self.plugin.on_unload(context)).await;
             scheduler::cancel_owned(self.owner);
             registry::drop_owner(self.owner);
+            handlers::close(self.owner);
             result
         }
 
@@ -494,64 +501,6 @@ pub mod runtime {
     pub async fn loader_unload(loader: u32, instance: &Instance) -> Result<(), LoaderError> {
         let (owner, handler) = LOADERS.get(loader).ok_or_else(|| no_loader(loader))?;
         owner::scope(owner, handler.unload(&*instance.plugin)).await
-    }
-
-    pub async fn handle_event(event_id: u32, server: Server, event: &Event) {
-        events::dispatch(event_id, server, event).await;
-    }
-
-    pub async fn handle_command(
-        command_id: u32,
-        sender: CommandSender,
-        server: Server,
-        args: ConsumedArgs,
-    ) -> Result<i32, CommandError> {
-        commands::dispatch_command(command_id, sender, server, args).await
-    }
-
-    pub async fn handle_command_suggestion(
-        handler_id: u32,
-        sender: CommandSender,
-        server: Server,
-        request: SuggestionRequest,
-    ) -> CommandSuggestions {
-        commands::dispatch_suggestion(handler_id, sender, server, request).await
-    }
-
-    pub async fn handle_task(handler_id: u32, server: Server) {
-        scheduler::dispatch(handler_id, server).await;
-    }
-
-    pub async fn handle_ai_goal_can_start(goal_id: u32, server: Server, entity: Entity) -> bool {
-        ai::can_start(goal_id, server, entity).await
-    }
-
-    pub async fn handle_ai_goal_should_continue(
-        goal_id: u32,
-        server: Server,
-        entity: Entity,
-    ) -> bool {
-        ai::should_continue(goal_id, server, entity).await
-    }
-
-    pub async fn handle_ai_goal_start(goal_id: u32, server: Server, entity: Entity) {
-        ai::start(goal_id, server, entity).await;
-    }
-
-    pub async fn handle_ai_goal_tick(goal_id: u32, server: Server, entity: Entity) {
-        ai::tick(goal_id, server, entity).await;
-    }
-
-    pub async fn handle_ai_goal_stop(goal_id: u32, server: Server, entity: Entity) {
-        ai::stop(goal_id, server, entity).await;
-    }
-
-    pub async fn handle_generate_phase(
-        generator_id: u32,
-        phase: GenerationPhase,
-        chunk: ChunkBuffer,
-    ) {
-        worldgen::dispatch(generator_id, phase, chunk).await;
     }
 }
 
@@ -611,8 +560,8 @@ pub mod native_wit_rt {
 /// The `plugin` resource's constructor has to construct your plugin type, and the generated
 /// `Guest` traits are implemented in the crate that exports them
 ///
-/// The macro implements the `Guest` traits of the world (the callbacks, the `plugin` resource,
-/// plugin loaders and the `GameTest` callbacks) on private types and exports them, so no symbol
+/// The macro implements the `Guest` traits of the world (the `plugin` resource, the handler
+/// resources, plugin loaders and the `GameTest` callbacks) on private types and exports them, so no symbol
 /// has to be resolved at link time; each method forwards to this crate's tables and holds no
 /// logic of its own
 ///
@@ -632,6 +581,10 @@ macro_rules! register_plugin {
             {
                 fn new() -> Self {
                     Self($crate::runtime::Instance::main::<$plugin_type>())
+                }
+
+                fn handlers(&self) -> $crate::runtime::HandlerStream {
+                    self.0.handlers()
                 }
 
                 fn metadata(&self) -> $crate::PluginMetadata {
@@ -706,85 +659,13 @@ macro_rules! register_plugin {
                 }
             }
 
-            impl $crate::wit::Guest for PumpkinPluginComponent {
-                async fn handle_event(
-                    event_id: u32,
-                    server: $crate::host::server::Server,
-                    event: &$crate::host::event::Event,
-                ) {
-                    $crate::runtime::handle_event(event_id, server, event).await;
-                }
-
-                async fn handle_command(
-                    command_id: u32,
-                    sender: $crate::host::command::CommandSender,
-                    server: $crate::host::server::Server,
-                    args: $crate::host::command::ConsumedArgs,
-                ) -> ::core::result::Result<i32, $crate::host::command::CommandError> {
-                    $crate::runtime::handle_command(command_id, sender, server, args).await
-                }
-
-                async fn handle_command_suggestion(
-                    handler_id: u32,
-                    sender: $crate::host::command::CommandSender,
-                    server: $crate::host::server::Server,
-                    request: $crate::host::command::SuggestionRequest,
-                ) -> $crate::host::command::CommandSuggestions {
-                    $crate::runtime::handle_command_suggestion(handler_id, sender, server, request)
-                        .await
-                }
-
-                async fn handle_task(handler_id: u32, server: $crate::host::server::Server) {
-                    $crate::runtime::handle_task(handler_id, server).await;
-                }
-
-                async fn handle_ai_goal_can_start(
-                    goal_id: u32,
-                    server: $crate::host::server::Server,
-                    entity: $crate::host::world::Entity,
-                ) -> bool {
-                    $crate::runtime::handle_ai_goal_can_start(goal_id, server, entity).await
-                }
-
-                async fn handle_ai_goal_should_continue(
-                    goal_id: u32,
-                    server: $crate::host::server::Server,
-                    entity: $crate::host::world::Entity,
-                ) -> bool {
-                    $crate::runtime::handle_ai_goal_should_continue(goal_id, server, entity).await
-                }
-
-                async fn handle_ai_goal_start(
-                    goal_id: u32,
-                    server: $crate::host::server::Server,
-                    entity: $crate::host::world::Entity,
-                ) {
-                    $crate::runtime::handle_ai_goal_start(goal_id, server, entity).await;
-                }
-
-                async fn handle_ai_goal_tick(
-                    goal_id: u32,
-                    server: $crate::host::server::Server,
-                    entity: $crate::host::world::Entity,
-                ) {
-                    $crate::runtime::handle_ai_goal_tick(goal_id, server, entity).await;
-                }
-
-                async fn handle_ai_goal_stop(
-                    goal_id: u32,
-                    server: $crate::host::server::Server,
-                    entity: $crate::host::world::Entity,
-                ) {
-                    $crate::runtime::handle_ai_goal_stop(goal_id, server, entity).await;
-                }
-
-                async fn handle_generate_phase(
-                    generator_id: u32,
-                    phase: $crate::host::world::GenerationPhase,
-                    chunk: $crate::host::world::ChunkBuffer,
-                ) {
-                    $crate::runtime::handle_generate_phase(generator_id, phase, chunk).await;
-                }
+            impl $crate::wit::exports::pumpkin::plugin::handlers::Guest for PumpkinPluginComponent {
+                type EventHandler = $crate::handlers::EventObject;
+                type CommandHandler = $crate::handlers::CommandObject;
+                type SuggestionHandler = $crate::handlers::SuggestionObject;
+                type TaskHandler = $crate::handlers::TaskObject;
+                type AiGoal = $crate::handlers::AiGoalObject;
+                type ChunkGenerator = $crate::handlers::ChunkGeneratorObject;
             }
 
             impl $crate::wit::exports::pumpkin::plugin::gametest_callbacks::Guest
