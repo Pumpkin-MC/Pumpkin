@@ -2430,6 +2430,35 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn created_worlds_get_unique_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let default = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing world")?;
+        assert_eq!(default.world_key(), "minecraft:overworld");
+
+        let keys: Vec<String> = ["Arena", "a b", "a_b"]
+            .into_iter()
+            .map(|name| {
+                server
+                    .create_world(name.to_owned(), Dimension::OVERWORLD)
+                    .world_key()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            ["minecraft:arena", "minecraft:a_b", "minecraft:a_b_2"]
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
     struct ReopenRegionOnUnload {
         pos: Vector2<i32>,
         ran: AtomicBool,
