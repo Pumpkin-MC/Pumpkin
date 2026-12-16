@@ -162,6 +162,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_transfer_detects_a_callback_waiting_for_its_first_region()
+    -> Result<(), SchedulerError> {
+        let mut owners = [owner(1), owner(2)];
+        owners.sort_unstable_by_key(|owner| Arc::as_ptr(&owner.identity));
+        let [first, second] = owners;
+        let busy = second.begin(second.route()).await?;
+        let mut pair = std::pin::pin!(second.begin_pair(&first));
+        assert!(futures::poll!(&mut pair).is_pending());
+        let reverse = busy
+            .context()
+            .scope(first.run(first.route(), |_| async { Ok(()) }));
+        assert!(matches!(
+            futures::poll!(std::pin::pin!(reverse)),
+            Poll::Ready(Err(SchedulerError::RegionDependencyCycle { .. }))
+        ));
+        drop(busy);
+        let (a, b) = pair.await?;
+        assert_eq!(a.context().route(), second.route());
+        assert_eq!(b.context().route(), first.route());
+        assert_eq!(waits_for(&second), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn cancelling_a_nested_group_removes_the_wait_for_its_parent()
     -> Result<(), SchedulerError> {
         let parent = owner(1);

@@ -8,7 +8,7 @@
 use futures::FutureExt;
 use std::sync::Arc;
 
-use super::{RegionOwner, RegionOwnerToken, RegionSession, RegionState};
+use super::{RegionDependency, RegionOwner, RegionOwnerToken, RegionSession, RegionState};
 use crate::SchedulerError;
 
 impl<S: Send + 'static> RegionOwner<S> {
@@ -26,15 +26,27 @@ impl<S: Send + 'static> RegionOwner<S> {
             return Err(SchedulerError::DuplicateRegionOwner);
         }
         let acquire = async {
-            if Arc::as_ptr(&self.identity) < Arc::as_ptr(&other.identity) {
-                let first = self.begin(self.route).await?;
-                let second = other.begin(other.route).await?;
-                Ok((first, second))
+            let reverse = Arc::as_ptr(&self.identity) > Arc::as_ptr(&other.identity);
+            let (first, second) = if reverse {
+                (other, self)
             } else {
-                let second = other.begin(other.route).await?;
-                let first = self.begin(self.route).await?;
-                Ok((first, second))
-            }
+                (self, other)
+            };
+            let held = first.begin(first.route).await?;
+            let mut next = std::pin::pin!(second.begin(second.route));
+            let acquired = match futures::poll!(&mut next) {
+                std::task::Poll::Ready(result) => result?,
+                std::task::Poll::Pending => {
+                    // A callback in the second region may need the first one.
+                    let _waiting = RegionDependency::new(&held.context(), second)?;
+                    next.await?
+                }
+            };
+            Ok(if reverse {
+                (acquired, held)
+            } else {
+                (held, acquired)
+            })
         }
         .fuse();
         let stopped = self.stopped.clone().fuse();
