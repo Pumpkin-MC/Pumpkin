@@ -387,6 +387,7 @@ impl World {
         } else {
             DeferredRegions::default()
         };
+        ticks.defer_pending_players(&mut deferred);
         if self.has_pending_block_updates() {
             self.flush_tick_updates(true, &deferred).await?;
         }
@@ -472,8 +473,9 @@ impl World {
     ) -> Arc<Vec<Arc<crate::entity::player::Player>>> {
         let mut players = self.players.load_full();
         if !deferred.is_empty() {
-            Arc::make_mut(&mut players)
-                .retain(|player| !deferred.contains_chunk(player.get_entity().chunk_pos.load()));
+            Arc::make_mut(&mut players).retain(|player| {
+                !deferred.contains_player(player.entity_id(), player.get_entity().chunk_pos.load())
+            });
         }
         players
     }

@@ -302,6 +302,9 @@ impl RegionClock {
 pub struct DeferredRegions {
     // A continuation runs only the cells that missed a phase.
     only: bool,
+    // A late movement packet can finish on either side of player selection.
+    // Its original chunk determines which turn owes the player a tick.
+    packet_origins: Option<Arc<FxHashMap<i32, Option<ChunkPos>>>>,
     cells: FxHashSet<CellPos>,
     routes: FxHashSet<RegionRoute>,
 }
@@ -314,12 +317,40 @@ impl DeferredRegions {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        !self.only && self.routes.is_empty() && self.cells.is_empty()
+        !self.only
+            && self.routes.is_empty()
+            && self.cells.is_empty()
+            && self.packet_origins.is_none()
     }
 
     #[must_use]
     pub fn contains_chunk(&self, chunk: ChunkPos) -> bool {
         self.only != self.cells.contains(&cell_at(chunk))
+    }
+
+    /// Use the player's original chunk for this tick, or skip them entirely
+    /// if the packet belongs to an earlier tick.
+    pub fn defer_player(&mut self, id: i32, origin: Option<ChunkPos>) {
+        Arc::make_mut(self.packet_origins.get_or_insert_with(Arc::default)).insert(id, origin);
+    }
+
+    /// Share the regular tick's player list with a delayed turn.
+    pub fn copy_player_selection(&mut self, other: &Self) {
+        self.packet_origins.clone_from(&other.packet_origins);
+    }
+
+    /// Returns whether this turn should skip the player, even if a packet moved them.
+    #[must_use]
+    pub fn contains_player(&self, id: i32, chunk: ChunkPos) -> bool {
+        let origin = self
+            .packet_origins
+            .as_ref()
+            .and_then(|origins| origins.get(&id));
+        match origin {
+            Some(None) => true,
+            Some(Some(pos)) => self.contains_chunk(*pos),
+            None => self.contains_chunk(chunk),
+        }
     }
 
     #[must_use]
@@ -454,6 +485,7 @@ impl RegionDirectory {
     ) -> DeferredRegions {
         let mut remaining = DeferredRegions {
             only: true,
+            packet_origins: deferred.packet_origins.clone(),
             ..DeferredRegions::default()
         };
         let mut directory = self
@@ -1366,15 +1398,7 @@ impl RegionDirectory {
             .into_iter()
             .map(|pos| (pos, is_loaded(pos)))
             .collect();
-        let plan = self.update_directory(chunks, members).await;
-        restore.applied = true;
-        let plan = match plan {
-            Ok(plan) => plan,
-            Err(error) => {
-                drop(self.close_inner());
-                return Err(error);
-            }
-        };
+        let plan = self.update_directory(chunks, members, &mut restore).await?;
         if plan.regions.is_empty() && plan.retiring.is_empty() {
             let mut changes = self
                 .changes
@@ -1395,6 +1419,7 @@ impl RegionDirectory {
         &self,
         chunks: Vec<(ChunkPos, bool)>,
         members: Vec<(RegionMember, Option<CellPos>)>,
+        restore: &mut RestoreChanges<'_>,
     ) -> Result<TopologyUpdate, SchedulerError> {
         let owners = {
             let directory = self
@@ -1434,6 +1459,9 @@ impl RegionDirectory {
                 .directory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Before this point a failed reservation can safely return the
+            // changes to the queue. A failed rebuild can leave a partial map.
+            restore.applied = true;
             self.revision.fetch_add(1, Ordering::Release);
             directory.split_clock();
             directory.cached_tick_routes.take();
@@ -1445,7 +1473,7 @@ impl RegionDirectory {
                 }
             })
         };
-        if owners.is_empty() {
+        let result = if owners.is_empty() {
             apply()
         } else {
             RegionOwner::run_group(owners, |context| async move {
@@ -1453,7 +1481,11 @@ impl RegionDirectory {
                 apply()
             })
             .await
+        };
+        if result.is_err() && restore.applied {
+            drop(self.close_inner());
         }
+        result
     }
 
     async fn publish_regions(

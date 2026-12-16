@@ -612,6 +612,47 @@ async fn repeated_close_still_waits_for_running_gameplay() {
 }
 
 #[tokio::test]
+async fn a_dependency_cycle_preserves_pending_members_and_chunks() -> Result<(), SchedulerError> {
+    let mut world = WorldRegions::default();
+    world.load(0, 0);
+    world.maintain();
+    let local = world.owner(world.route(0, 0));
+    let other = RegionOwner::new(next_region_route()?, ());
+    let held = local.begin(local.route()).await?;
+    let caller = other.begin(other.route()).await?;
+    let member = RegionMember::Entity(4001);
+    world.directory.add_member(member, || Vector2::new(0, 0));
+    world.load(160, 0);
+
+    let result = {
+        let mut waiting = std::pin::pin!(
+            held.context()
+                .scope(other.run(other.route(), |_| async { Ok(()) }))
+        );
+        assert!(futures::poll!(&mut waiting).is_pending());
+        caller
+            .context()
+            .scope(world.directory.maintain(|_| true))
+            .await
+    };
+    assert!(matches!(
+        result,
+        Err(SchedulerError::RegionDependencyCycle { .. })
+    ));
+    assert!(!world.directory.is_closed());
+    assert_eq!(world.directory.published_region_for_member(member), None);
+    assert!(world.directory.region_at(Vector2::new(160, 0)).is_none());
+    drop(held);
+    world.maintain();
+    assert_eq!(
+        world.directory.published_region_for_member(member),
+        Some(local.route())
+    );
+    assert_ne!(world.route(160, 0), local.route());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelled_membership_publication_retries_after_both_owners_finish() {
     let mut world = WorldRegions::default();
     world.load(0, 0);

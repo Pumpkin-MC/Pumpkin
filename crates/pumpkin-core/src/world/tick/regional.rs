@@ -287,12 +287,20 @@ where
     results.into_iter().collect()
 }
 
+/// Identifies the turn that must tick a player if their movement packet runs late.
+struct PacketOrigin {
+    turn: usize,
+    player: i32,
+    chunk: pumpkin_world::chunk_system::ChunkPos,
+}
+
 /// Keeps the turns submitted together and the task driving them.
 ///
 /// Check the individual turns to see which regions can advance. Join the
 /// task to collect errors or to wait for the whole group during shutdown.
 struct Frame {
     route_snapshot: Option<Arc<pumpkin_world::region::RegionChunkRoutes>>,
+    packet_origins: Vec<PacketOrigin>,
     turns: Arc<[Turn]>,
     task: JoinHandle<TickResult>,
 }
@@ -300,7 +308,7 @@ struct Frame {
 impl Frame {
     /// Pairs each deferred turn with the index of the callback it must wait for.
     fn defer_unfinished_turns(
-        &self,
+        &mut self,
         world: &World,
         deferred: &mut DeferredRegions,
     ) -> (Vec<usize>, Vec<Turn>) {
@@ -331,6 +339,23 @@ impl Frame {
                 done: AtomicBool::new(false),
                 waiter: std::sync::OnceLock::new(),
             });
+        }
+        // Use the same completion decision for both halves of the handoff.
+        // A second read of turn.done could disagree with the one above.
+        self.packet_origins.retain_mut(|origin| {
+            let Ok(index) = indices.binary_search(&origin.turn) else {
+                return false;
+            };
+            origin.turn = index;
+            deferred.defer_player(origin.player, Some(origin.chunk));
+            true
+        });
+        if !self.packet_origins.is_empty() {
+            for turn in &mut remaining {
+                if let TurnRoutes::Late(_, selection) = &mut turn.routes {
+                    selection.copy_player_selection(deferred);
+                }
+            }
         }
         (indices, remaining)
     }
@@ -380,6 +405,17 @@ impl RegionalTicks {
             }
         }
         routes
+    }
+
+    /// A player who has moved out of a late region still has a tick in progress there.
+    pub(super) fn defer_pending_players(&self, deferred: &mut DeferredRegions) {
+        for frame in &self.frames {
+            for origin in &frame.packet_origins {
+                if !frame.turns[origin.turn].done.load(Ordering::Acquire) {
+                    deferred.defer_player(origin.player, None);
+                }
+            }
+        }
     }
 
     /// Collects finished tasks and returns the first error, if any.
@@ -434,20 +470,34 @@ impl RegionalTicks {
     }
 
     // ASYNC: Let each player group release its regions as soon as it finishes.
-    async fn phase<T, F, Fut>(
+    async fn player_phase<F, Fut>(
         &mut self,
         world: &Arc<World>,
-        groups: Vec<(Vec<RegionRoute>, T)>,
+        groups: Vec<(Vec<RegionRoute>, Vec<Arc<Player>>)>,
         deferred: &mut DeferredRegions,
         time: RegionTickTime,
         phase: NextPhase,
         run: F,
     ) -> Result<Option<PacketBarrier>, RegionAccessError>
     where
-        T: Send + 'static,
-        F: Fn(Arc<World>, T) -> Fut + Send + Sync + 'static,
+        F: Fn(Arc<World>, Vec<Arc<Player>>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = TickResult> + Send + 'static,
     {
+        let origins = if matches!(phase, NextPhase::Chunks) {
+            groups
+                .iter()
+                .enumerate()
+                .flat_map(|(index, (_, players))| {
+                    players.iter().map(move |player| PacketOrigin {
+                        turn: index,
+                        player: player.entity_id(),
+                        chunk: player.get_entity().chunk_pos.load(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let (routes, jobs): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
         let worker = world.clone();
         let next = self.frames.len();
@@ -473,6 +523,9 @@ impl RegionalTicks {
             },
         )
         .await?;
+        if let Some(frame) = self.frames.get_mut(next) {
+            frame.packet_origins = origins;
+        }
         Ok(self.resume_late(next, world, deferred, phase))
     }
 
@@ -492,7 +545,7 @@ impl RegionalTicks {
         deferred: &mut DeferredRegions,
         phase: NextPhase,
     ) -> Option<PacketBarrier> {
-        let frame = self.frames.get(index)?;
+        let frame = self.frames.get_mut(index)?;
         let (indices, remaining) = frame.defer_unfinished_turns(world, deferred);
         if remaining.is_empty() {
             return None;
@@ -568,6 +621,7 @@ impl RegionalTicks {
         });
         self.frames.push(Frame {
             route_snapshot: None,
+            packet_origins: prior.packet_origins,
             turns,
             task,
         });
@@ -613,6 +667,7 @@ impl RegionalTicks {
         let index = self.frames.len();
         self.frames.push(Frame {
             route_snapshot,
+            packet_origins: Vec::new(),
             turns,
             task,
         });
@@ -1176,7 +1231,7 @@ impl World {
             .collect();
         let server = server.clone();
         ticks
-            .phase(
+            .player_phase(
                 self,
                 groups,
                 deferred,
@@ -2163,6 +2218,72 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_move_keeps_exactly_one_player_tick() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::{
+            ClientPacket, MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerPosition,
+        };
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = load_distant_chunks(&world);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Moving")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        player.set_client_loaded(true);
+        world.level.maintain_regions_for(chunks).await?;
+        let target = world
+            .regions()
+            .region_at(chunks[1])
+            .ok_or("Missing destination")?;
+        let held = world.regions().owner(target)?.begin(target).await?;
+        let before = player.tick_counter.load(Ordering::Relaxed);
+        let mut data = Vec::new();
+        SPlayerPosition {
+            position: Vector3::new(4104., 64., 8.),
+            collision: 0,
+        }
+        .write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
+        player.inbound_packets.push(RawPacket {
+            id: SPlayerPosition::to_id(CURRENT_MC_VERSION),
+            payload: data.into(),
+        });
+        let mut ticks = world.regional_ticks.lock().await;
+        let mut deferred = DeferredRegions::default();
+        let now = Instant::now();
+        let time = RegionTickTime {
+            scheduled: now,
+            now,
+            interval: Duration::from_millis(5),
+        };
+        let barrier = world
+            .tick_player_groups(&server, &mut ticks, &mut deferred, time, true)
+            .await?
+            .ok_or("Packet did not miss its deadline")?;
+        assert!(world.ticking_players(&deferred).is_empty());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while player.get_entity().chunk_pos.load() != chunks[1] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        // Either side of the move, the regular turn must leave this player
+        // for the continuation that is waiting on the packet barrier.
+        assert!(world.ticking_players(&deferred).is_empty());
+        let mut next_tick = DeferredRegions::default();
+        ticks.defer_pending_players(&mut next_tick);
+        assert!(world.ticking_players(&next_tick).is_empty());
+        barrier.send(false).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), ticks.reap(true)).await??;
+        assert_eq!(player.tick_counter.load(Ordering::Relaxed), before + 1);
+        drop(ticks);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_block_entity_does_not_stop_another_regions_next_tick()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -2182,6 +2303,7 @@ mod tests {
         // a blocked callback would prevent the other region from ticking.
         let slow = world.regions().region_at(chunks[0]).unwrap();
         let held = world.regions().owner(slow)?.begin(slow).await?;
+        let member = pumpkin_world::region::RegionMember::Entity(4001);
         let base = Instant::now();
         let pulse = |index| {
             let scheduled = base + Duration::from_millis(50 * index);
@@ -2216,7 +2338,9 @@ mod tests {
             {
                 tokio::task::yield_now().await;
             }
+            world.regions().add_member(member, || chunks[0]);
             world.tick_at(&server, Some(pulse(1u64))).await?;
+            assert_eq!(world.regions().published_region_for_member(member), None);
             counters[1].wait_for(3).await;
             Ok::<_, RegionAccessError>(())
         })
@@ -2230,6 +2354,10 @@ mod tests {
         );
         drop(held);
         manual.await?;
+        assert_eq!(
+            world.regions().published_region_for_member(member),
+            Some(slow)
+        );
         assert_eq!(counters[0].calls.load(Ordering::Acquire), 3);
         assert_eq!(counters[1].calls.load(Ordering::Acquire), 4);
         server.shutdown().await;

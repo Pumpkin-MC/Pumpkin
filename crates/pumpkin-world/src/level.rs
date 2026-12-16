@@ -1114,9 +1114,23 @@ impl Level {
     /// to finish. Calling from inside one of the level's regions returns
     /// [`RegionBusy`](pumpkin_scheduler::SchedulerError::RegionBusy).
     pub async fn maintain_regions(&self) -> Result<(), pumpkin_scheduler::SchedulerError> {
-        self.regions
-            .maintain(|position| self.is_chunk_loaded(&position))
-            .await
+        loop {
+            let result = self
+                .regions
+                .maintain(|position| self.is_chunk_loaded(&position))
+                .await;
+            // The directory has released its reservations and restored the changes.
+            // A nested caller must unwind its own region before it can retry.
+            if matches!(
+                result,
+                Err(pumpkin_scheduler::SchedulerError::RegionDependencyCycle { .. })
+            ) && pumpkin_scheduler::RegionContext::current().is_none()
+            {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            return result;
+        }
     }
 
     /// Rechecks the supplied chunk positions while applying pending region changes.
