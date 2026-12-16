@@ -59,21 +59,50 @@ struct BedrockAttributeValues {
     default: f32,
 }
 
+/// Bedrock `health` and `absorption` hold the current amount, capped by the Java maximum.
 fn bedrock_attribute_values(
     living: &LivingEntity,
     attribute: &Attributes,
 ) -> Option<BedrockAttributeValues> {
     let name = bedrock_attribute_name(attribute)?;
-    let (min, max) = (attribute.min_value as f32, attribute.max_value as f32);
-    Some(BedrockAttributeValues {
-        name,
-        min,
-        max,
-        current: living.get_attribute_value(attribute) as f32,
-        default_min: min,
-        default_max: max,
-        default: living.get_attribute_base(attribute) as f32,
-    })
+    let values = if attribute.id == Attributes::MAX_HEALTH.id {
+        let max = living.get_max_health();
+        BedrockAttributeValues {
+            name,
+            min: 0.0,
+            max,
+            // Health is clamped only on the next tick after the max drops, and Bedrock
+            // rejects a current value above the max it is sent with.
+            current: living.health.load().clamp(0.0, max),
+            default_min: 0.0,
+            default_max: max,
+            default: max,
+        }
+    } else if attribute.id == Attributes::MAX_ABSORPTION.id {
+        let current = living.get_absorption();
+        let max = living.get_max_absorption().max(current);
+        BedrockAttributeValues {
+            name,
+            min: 0.0,
+            max,
+            current,
+            default_min: 0.0,
+            default_max: max,
+            default: 0.0,
+        }
+    } else {
+        let (min, max) = (attribute.min_value as f32, attribute.max_value as f32);
+        BedrockAttributeValues {
+            name,
+            min,
+            max,
+            current: living.get_attribute_value(attribute) as f32,
+            default_min: min,
+            default_max: max,
+            default: living.get_attribute_base(attribute) as f32,
+        }
+    };
+    Some(values)
 }
 
 /// The Java update packet for the client-syncable `attributes` the entity has, `None` if none.

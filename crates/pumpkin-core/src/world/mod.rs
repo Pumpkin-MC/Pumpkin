@@ -5565,11 +5565,6 @@ impl World {
 
         let data_kept = u8::from(alive);
 
-        // Cleared before `PlayerRespawnEvent`, so modifiers its listeners add survive.
-        if !alive {
-            player.living_entity.clear_attribute_modifiers();
-        }
-
         let server = self.server.upgrade();
         let default_world = server
             .as_ref()
@@ -5741,6 +5736,14 @@ impl World {
 
         if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
             return;
+        }
+
+        // A respawned player starts like a new entity: only base values and no sprint. Done once
+        // the destination admits it, and before `PlayerRespawnEvent` so its listeners' modifiers
+        // survive.
+        if !alive {
+            player.living_entity.clear_attribute_modifiers();
+            player.living_entity.set_sprinting(false);
         }
 
         // Notify plugins that the player has respawned (non-cancellable).

@@ -250,17 +250,8 @@ impl CommandExecutor for ModifierAddExecutor {
                 TextComponent::translate(attribute_translation_key(&attribute), []),
             ));
         }
-        if living
-            .get_attribute_modifier(&attribute, &modifier_id)
-            .is_some()
-        {
-            return Err(MODIFIER_ALREADY_PRESENT_ERROR.create_without_context(
-                TextComponent::text(modifier_id),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-                target.get_name(),
-            ));
-        }
-        if !living.add_permanent_attribute_modifier(
+        // Checked again after plugins approve, as a listener may add the same id.
+        match living.add_new_permanent_attribute_modifier(
             &attribute,
             Modifier {
                 id: modifier_id.clone().into(),
@@ -269,7 +260,15 @@ impl CommandExecutor for ModifierAddExecutor {
             },
             AttributeCause::Command,
         ) {
-            return Ok(0);
+            None => {
+                return Err(MODIFIER_ALREADY_PRESENT_ERROR.create_without_context(
+                    TextComponent::text(modifier_id),
+                    TextComponent::translate(attribute_translation_key(&attribute), []),
+                    target.get_name(),
+                ));
+            }
+            Some(false) => return Ok(0),
+            Some(true) => {}
         }
 
         context.source.send_feedback(
@@ -312,17 +311,27 @@ impl CommandExecutor for ModifierRemoveExecutor {
                 TextComponent::translate(attribute_translation_key(&attribute), []),
             ));
         }
+        let no_modifier = |modifier_id: String| {
+            NO_MODIFIER_ERROR.create_without_context(
+                TextComponent::translate(attribute_translation_key(&attribute), []),
+                target.get_name(),
+                TextComponent::text(modifier_id),
+            )
+        };
         if living
             .get_attribute_modifier(&attribute, &modifier_id)
             .is_none()
         {
-            return Err(NO_MODIFIER_ERROR.create_without_context(
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-                target.get_name(),
-                TextComponent::text(modifier_id),
-            ));
+            return Err(no_modifier(modifier_id));
         }
         if !living.remove_attribute_modifier(&attribute, &modifier_id, AttributeCause::Command) {
+            // Gone without this command removing it, e.g. through a listener.
+            if living
+                .get_attribute_modifier(&attribute, &modifier_id)
+                .is_none()
+            {
+                return Err(no_modifier(modifier_id));
+            }
             return Ok(0);
         }
 

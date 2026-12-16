@@ -1837,6 +1837,12 @@ impl TrackedEntity {
         any
     }
 
+    /// Sends `packet` to the paired Bedrock viewers without holding the viewer lock while
+    /// packet observers run, each send checked against the viewer's current pairing.
+    pub fn send_to_paired_bedrock_viewers<P: BClientPacket + Sync>(&self, packet: &P) {
+        self.send_bedrock_if(packet, |_| true);
+    }
+
     pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
         je_packet: &J,

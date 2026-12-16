@@ -312,6 +312,14 @@ impl HostLivingEntity for PluginHostState {
                 amount: modifier.amount,
                 operation: from_wit_modifier_op(modifier.operation),
             };
+            // Like before, an attribute the type lacks is created for it.
+            if !living.has_attribute(attribute) {
+                living.set_attribute_base(
+                    attribute,
+                    living.default_attribute_base(attribute),
+                    AttributeCause::Plugin,
+                );
+            }
             living.add_attribute_modifier(attribute, modifier, AttributeCause::Plugin);
         }
         Ok(())
@@ -374,6 +382,8 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
+            // Effects go first, as before, so no active effect is left without its modifiers.
+            living.reset_effects_and_attributes();
             for attribute in pumpkin_data::attributes::Attributes::ALL {
                 living.reset_attribute(attribute, AttributeCause::Plugin);
             }

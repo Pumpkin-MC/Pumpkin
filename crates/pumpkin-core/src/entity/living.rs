@@ -27,14 +27,13 @@ use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
 use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::{
-    AttributeInstance, AttributeMap, Modifier, ModifierId, apply_attributes, pack_attributes,
+    AttributeInstance, AttributeMap, Modifier, apply_attributes, pack_attributes,
 };
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
-use crate::plugin::api::events::entity::AttributeCause;
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
@@ -69,7 +68,8 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 /// Attribute id and modifier id of each modifier an equipment slot added.
-pub(crate) type EquipmentModifierIds = FxHashMap<EquipmentSlot, Vec<(u8, ModifierId)>>;
+pub(crate) type EquipmentModifierIds =
+    FxHashMap<EquipmentSlot, Vec<crate::entity::attributes::living::EquipmentModifier>>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -1569,14 +1569,13 @@ impl LivingEntity {
 
     fn refresh_effect(&self, effect: &Effect, added: bool) {
         for m in effect.effect_type.attribute_modifiers {
-            self.add_permanent_attribute_modifier(
+            self.add_effect_modifier(
                 m.attribute,
                 Modifier {
                     id: m.id.into(),
                     amount: m.base_value * (f64::from(effect.amplifier) + 1.),
                     operation: m.operation,
                 },
-                AttributeCause::Effect,
             );
         }
         if !added && !effect.effect_type.attribute_modifiers.is_empty() {
@@ -1705,7 +1704,7 @@ impl LivingEntity {
             .send_remove_mob_effect(&self.entity, effect_type);
 
         for m in effect_type.attribute_modifiers {
-            self.remove_attribute_modifier(m.attribute, m.id, AttributeCause::Effect);
+            self.remove_effect_modifier(m.attribute, m.id);
         }
         if !effect_type.attribute_modifiers.is_empty() {
             self.refresh_dirty_attributes_now();

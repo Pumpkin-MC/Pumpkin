@@ -15,7 +15,7 @@ const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
 );
 
 /// Vanilla `SPEED_MODIFIER_POWDER_SNOW`, scaled by how frozen the entity is.
-const POWDER_SNOW_SLOW: ModifierSpec = ModifierSpec::new(
+pub(super) const POWDER_SNOW_SLOW: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,
     "minecraft:powder_snow",
     -0.05,
