@@ -964,6 +964,7 @@ impl Server {
                 && Arc::ptr_eq(&world.level_info, &self.level_info)
         }) {
             level_data.day_time = world.get_time_of_day();
+            level_data.time = world.get_world_age();
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
