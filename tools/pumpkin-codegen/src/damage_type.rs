@@ -82,10 +82,12 @@ pub fn build() -> TokenStream {
     let mut constants = Vec::new();
     let mut type_from_name = TokenStream::new();
     let mut type_from_id = TokenStream::new();
+    let mut names = Vec::new();
 
     for (id, (name, data)) in damage_types.iter().enumerate() {
         let const_ident = format_ident!("{}", name.to_shouty_snake_case());
         let resource_name = name.to_lowercase();
+        names.push(resource_name.clone());
 
         type_from_name.extend(quote! {
             #resource_name => Some(Self::#const_ident),
@@ -170,6 +172,9 @@ pub fn build() -> TokenStream {
 
         impl DamageType {
             #(#constants)*
+
+            #[doc = r" Each vanilla damage type's registry key without its namespace, indexed by id."]
+            pub const NAMES: &[&str] = &[#(#names),*];
 
             #[doc = r" Try to parse a damage type from a resource location string."]
             pub fn from_name(name: &str) -> Option<Self> {
