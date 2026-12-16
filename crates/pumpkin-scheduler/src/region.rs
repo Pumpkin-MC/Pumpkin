@@ -270,7 +270,7 @@ struct RegionContextInner {
 
 thread_local! {
     static REGION_CONTEXT: RefCell<Option<RegionContext>> = const { RefCell::new(None) };
-    static EXECUTION_STEP: RefCell<Option<ExecutionStep>> = const { RefCell::new(None) };
+    static EXECUTION_STEPS: RefCell<Vec<ExecutionStep>> = const { RefCell::new(Vec::new()) };
 }
 
 struct ExecutionStep {
@@ -305,23 +305,27 @@ fn lock_execution(execution: &Arc<AsyncMutex<()>>) -> OwnedMutexGuard<()> {
     }
 }
 
-struct ExecutionGuard(Option<ExecutionStep>);
+struct ExecutionGuard;
 
 impl Drop for ExecutionGuard {
     fn drop(&mut self) {
-        EXECUTION_STEP.with(|step| step.replace(self.0.take()));
+        EXECUTION_STEPS.with(|steps| steps.borrow_mut().pop());
     }
 }
 
-struct ResumeExecution(Arc<AsyncMutex<()>>);
+/// Restores the suspended step at its original depth after a nested callback.
+struct ResumeExecution {
+    execution: Arc<AsyncMutex<()>>,
+    stack_index: usize,
+}
 
 impl Drop for ResumeExecution {
     fn drop(&mut self) {
         let step = ExecutionStep {
-            execution: self.0.clone(),
-            permit: lock_execution(&self.0),
+            execution: self.execution.clone(),
+            permit: lock_execution(&self.execution),
         };
-        EXECUTION_STEP.with(|current| current.replace(Some(step)));
+        EXECUTION_STEPS.with(|steps| steps.borrow_mut().insert(self.stack_index, step));
     }
 }
 
@@ -434,8 +438,15 @@ impl RegionContext {
         while let Some(context) = current {
             let selected = std::iter::once(context)
                 .chain(context.inner.owners.iter())
-                .find(|owner| owner.route() == route && owner.inner.session.strong_count() != 0);
-            if let Some(selected) = selected {
+                .filter(|owner| owner.route() == route)
+                .find_map(|owner| {
+                    owner
+                        .inner
+                        .session
+                        .upgrade()
+                        .map(|session| (owner, session))
+                });
+            if let Some((selected, _session)) = selected {
                 let mut selected = selected.clone();
                 if !Arc::ptr_eq(&selected.inner, &self.inner) {
                     selected.set_parent(Some(self.clone()))?;
@@ -507,10 +518,11 @@ impl RegionContext {
     }
 
     fn is_executing(&self) -> bool {
-        EXECUTION_STEP.with(|step| {
-            step.borrow()
-                .as_ref()
-                .is_some_and(|step| Arc::ptr_eq(&step.execution, &self.inner.execution))
+        EXECUTION_STEPS.with(|steps| {
+            steps
+                .borrow()
+                .iter()
+                .any(|step| Arc::ptr_eq(&step.execution, &self.inner.execution))
         })
     }
 
@@ -519,7 +531,8 @@ impl RegionContext {
             execution: self.inner.execution.clone(),
             permit,
         };
-        let _guard = ExecutionGuard(EXECUTION_STEP.with(|current| current.replace(Some(step))));
+        EXECUTION_STEPS.with(|steps| steps.borrow_mut().push(step));
+        let _guard = ExecutionGuard;
         self.with(operation)
     }
 
@@ -528,11 +541,21 @@ impl RegionContext {
     /// Release any state borrows before calling this method. The region stays
     /// reserved, but another callback can run a step until the caller resumes.
     pub fn suspend_execution<R>(callback: impl FnOnce() -> R) -> R {
-        let Some(step) = EXECUTION_STEP.with(RefCell::take) else {
+        let Some((index, step)) = EXECUTION_STEPS.with(|steps| {
+            let mut steps = steps.borrow_mut();
+            let context = Self::current()?;
+            let index = steps
+                .iter()
+                .rposition(|step| Arc::ptr_eq(&step.execution, &context.inner.execution))?;
+            Some((index, steps.remove(index)))
+        }) else {
             return callback();
         };
         drop(step.permit);
-        let _resume = ResumeExecution(step.execution);
+        let _resume = ResumeExecution {
+            execution: step.execution,
+            stack_index: index,
+        };
         callback()
     }
 
@@ -940,6 +963,10 @@ impl<S: Send + 'static> RegionOwner<S> {
                 region: self.route.id,
             });
         }
+        let _dependency = RegionContext::current()
+            .as_ref()
+            .map(|context| RegionDependency::new(context, self))
+            .transpose()?;
         let operation = self.begin_operation(None).await?;
         Ok(RegionSession {
             owner: self.clone(),
@@ -1068,13 +1095,12 @@ impl<S: Send + 'static> RegionOwner<S> {
         F: FnOnce(RegionContext) -> Result<T, SchedulerError> + Send + 'static,
     {
         let operation = self.acquire_operation(route).await?;
-        let owner = self.clone();
+        let invocation = operation.context.retain()?;
         executor
             .run(move || {
+                let _invocation = invocation;
                 let context = operation.context.clone();
-                let result = owner
-                    .invoke(&context, || work(context.clone()))
-                    .and_then(|result| result);
+                let result = context.execute(|| work(context.clone()));
                 drop(operation);
                 result
             })
@@ -1097,6 +1123,7 @@ impl<S: Send + 'static> RegionOwner<S> {
         }
         let operations = Self::acquire_owners(&mut owners).await?;
         let context = RegionContext::group(&operations)?;
+        let _invocation = context.retain()?;
         context
             .clone()
             .scope(async move { work(context).await })
@@ -1147,15 +1174,12 @@ impl<S: Send + 'static> RegionOwner<S> {
             return owners[0].run_on(owners[0].route, executor, work).await;
         }
         let operations = Self::acquire_owners(&mut owners).await?;
+        let context = RegionContext::group(&operations)?;
+        let invocation = context.retain()?;
         executor
             .run(move || {
-                let mut invocations = Vec::with_capacity(owners.len());
-                for (owner, operation) in owners.iter().zip(&operations) {
-                    invocations.push(owner.enter(&operation.context)?);
-                }
-                let context = RegionContext::group(&operations)?;
+                let _invocation = invocation;
                 let result = context.execute(|| work(context.clone()));
-                drop(invocations);
                 drop(operations);
                 result
             })
@@ -1550,7 +1574,11 @@ impl<S: Send + 'static> RegionScheduler<S> {
         if !owner.active {
             return Err(SchedulerError::Stopped);
         }
-        if self.inner.get().is_none() {
+        if let Some(driver) = self.inner.get() {
+            if driver.state() == SchedulerState::Stopped {
+                return Err(SchedulerError::Stopped);
+            }
+        } else {
             let driver = GlobalScheduler::start_domain(self.domain(), self.config, executor)?;
             // The owner guard serializes initialization with stop and retirement.
             if let Err(driver) = self.inner.set(driver) {

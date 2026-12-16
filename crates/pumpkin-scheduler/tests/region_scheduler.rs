@@ -62,18 +62,20 @@ async fn inherited_callbacks_serialize_steps_and_can_reenter_a_suspended_caller(
         }
     });
     assert!(!overlap.load(Ordering::SeqCst));
-    owner
-        .invoke(&context, || {
-            RegionContext::suspend_execution(|| {
-                std::thread::scope(|threads| {
-                    threads
-                        .spawn(|| owner.invoke(&context, || true).unwrap())
-                        .join()
-                        .unwrap()
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        let reply = owner
+            .invoke(&context, || {
+                RegionContext::suspend_execution(|| {
+                    threads.spawn(|| {
+                        let _ = send.send(owner.invoke(&context, || true));
+                    });
+                    receive.recv_timeout(Duration::from_secs(5))
                 })
             })
-        })
-        .unwrap();
+            .unwrap();
+        assert!(reply.unwrap().unwrap());
+    });
 }
 fn start(
     id: u64,
@@ -105,14 +107,17 @@ async fn parked_region_does_not_hold_another_region_or_its_state() {
         let a = start(1, 1, 0, 1, 4096);
         let b = start(2, 1, 0, 2, 4096);
         let (release, wait) = oneshot::channel::<()>();
+        let (entered, parked) = oneshot::channel();
         let pending = a
             .submit(
                 a.route(),
                 TaskRequest::new(a.domain(), |_| async move {
+                    entered.send(()).unwrap();
                     wait.await.map_err(|_| SchedulerError::Stopped)
                 }),
             )
             .unwrap();
+        parked.await.unwrap();
         let children = b.clone();
         let domain = b.domain();
         let done = b
@@ -406,10 +411,15 @@ async fn suspended_operation_excludes_roots_but_admits_its_callback() {
                 next_region.step_in(&context, None, |state, _| *state += 10)
             })
             .unwrap();
-        // A root that has yielded still owns the logical operation.
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
+        // The driver must poll the contender before this later queue entry.
+        region
+            .submit(
+                region.route(),
+                TaskRequest::new(region.domain(), |_| async { Ok(()) }),
+            )
+            .unwrap()
+            .await
+            .unwrap();
         assert!(matches!(
             started_rx.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
@@ -561,6 +571,22 @@ async fn suspended_context_is_not_visible_to_unrelated_work() {
     assert!(pumpkin_scheduler::RegionContext::current().is_none());
 }
 
+// Hold one region and check which lock the pair tries to acquire first.
+// The order can change between test runs.
+async fn owners_in_lock_order<S: Send + 'static>(
+    a: RegionOwner<S>,
+    b: RegionOwner<S>,
+) -> (RegionOwner<S>, RegionOwner<S>) {
+    let held = b.begin(b.route()).await.unwrap();
+    let a_first = {
+        let mut pair = Box::pin(a.begin_pair(&b));
+        assert!(futures::poll!(&mut pair).is_pending());
+        a.has_active_operation()
+    };
+    drop(held);
+    if a_first { (a, b) } else { (b, a) }
+}
+
 #[tokio::test]
 async fn opposing_transfers_reserve_owners_in_the_same_order() {
     let route = |id| RegionRoute {
@@ -569,6 +595,14 @@ async fn opposing_transfers_reserve_owners_in_the_same_order() {
     };
     let a = RegionOwner::new(route(1), vec![1u32]);
     let b = RegionOwner::new(route(2), vec![2u32]);
+    let (a, b) = owners_in_lock_order(a, b).await;
+    let held = b.begin(b.route()).await.unwrap();
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let mut transfer = Box::pin(from.begin_pair(to));
+        assert!(futures::poll!(&mut transfer).is_pending());
+        assert!(a.has_active_operation());
+    }
+    drop(held);
     tokio::time::timeout(Duration::from_secs(5), async {
         let forward = async {
             let (source, target) = a.begin_pair(&b).await.unwrap();
@@ -726,8 +760,8 @@ async fn stopping_either_transfer_owner_cancels_reservation_waits() {
     };
     let a = RegionOwner::new(route(1), ());
     let b = RegionOwner::new(route(2), ());
+    let (a, b) = owners_in_lock_order(a, b).await;
     let _a_busy = a.begin(a.route()).await.unwrap();
-    let _b_busy = b.begin(b.route()).await.unwrap();
     let mut transfer = Box::pin(a.begin_pair(&b));
     assert!(futures::poll!(&mut transfer).is_pending());
     b.stop();
@@ -1084,13 +1118,15 @@ async fn cancelling_group_admission_releases_partial_reservations() {
         },
         (),
     );
+    let (a, b) = owners_in_lock_order(a, b).await;
     let held = b.begin(b.route()).await.unwrap();
-    let group = RegionOwner::run_group(vec![a.clone(), b.clone()], |_| async { Ok(()) });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), group)
-            .await
-            .is_err()
-    );
+    let mut group = Box::pin(RegionOwner::run_group(
+        vec![a.clone(), b.clone()],
+        |_| async { Ok(()) },
+    ));
+    assert!(futures::poll!(&mut group).is_pending());
+    assert!(a.has_active_operation());
+    drop(group);
     assert!(!a.has_active_operation());
     assert!(b.has_active_operation());
     let _available = tokio::time::timeout(Duration::from_secs(5), a.begin(a.route()))
@@ -1312,4 +1348,31 @@ async fn retaining_a_selected_region_keeps_the_entire_group_alive() {
         assert!(!owner.is_busy());
         assert_eq!(owner.completed_operations(), 1);
     }
+}
+
+#[tokio::test]
+async fn nested_session_waits_participate_in_cycle_detection() {
+    let owner = |id| {
+        RegionOwner::new(
+            RegionRoute {
+                id: RegionDomainId::new(id),
+                generation: 1,
+            },
+            (),
+        )
+    };
+    let a = owner(1);
+    let b = owner(2);
+    let first = a.begin(a.route()).await.unwrap();
+    let second = b.begin(b.route()).await.unwrap();
+    let mut pending = Box::pin(first.context().scope(b.begin(b.route())));
+    assert!(futures::poll!(&mut pending).is_pending());
+    let mut reverse = Box::pin(second.context().scope(a.begin(a.route())));
+    assert!(matches!(
+        futures::poll!(&mut reverse),
+        std::task::Poll::Ready(Err(SchedulerError::RegionDependencyCycle { .. }))
+    ));
+    drop(pending);
+    drop(second);
+    assert!(b.begin(b.route()).await.is_ok());
 }
