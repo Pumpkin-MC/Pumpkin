@@ -5,8 +5,6 @@
 
 use std::sync::Mutex;
 
-use crate::concurrent::active_plugin_id;
-
 /// A guest's `[dtor]` export for one of its resource types.
 pub type GuestDtor = unsafe extern "C" fn(rep: *mut u8);
 
@@ -69,16 +67,16 @@ pub fn forget_guest_resources(plugin: u8) {
     }
 }
 
-/// Answers the guest's `[resource-new]` for `resource`: stores `rep` and returns its handle.
+/// Answers `plugin`'s `[resource-new]` for `resource`: stores `rep` and returns its handle.
+///
+/// The resolver hands each plugin its own copy of the intrinsic, so this works on a thread the
+/// plugin started itself, outside any call into it.
 #[doc(hidden)]
 #[expect(
     clippy::panic,
-    reason = "a guest making a resource outside a call into it, or making 2^32 of them, is an unrecoverable ABI violation"
+    reason = "a guest making 2^32 resources is an unrecoverable ABI violation"
 )]
-pub fn guest_resource_new(rep: *mut u8, resource: &'static str) -> u32 {
-    let Some(plugin) = active_plugin_id() else {
-        panic!("native WIT plugin created a `{resource}` outside a call into it");
-    };
+pub fn guest_resource_new(plugin: u8, rep: *mut u8, resource: &'static str) -> u32 {
     let entry = Entry {
         rep: rep.expose_provenance(),
         plugin,

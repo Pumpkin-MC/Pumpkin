@@ -1346,8 +1346,8 @@ impl Generator {
         for (i, (module, name)) in self.guest_resources.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "unsafe extern \"C\" fn __guest_resource_new_{i}(rep: *mut u8) -> i32 {{\n\
-                 ::pumpkin_native_wit::guest_resource_new(rep, \"{module}#{name}\") as i32\n\
+                "unsafe extern \"C\" fn __guest_resource_new_{i}<const __PLUGIN_ID: u8>(rep: *mut u8) -> i32 {{\n\
+                 ::pumpkin_native_wit::guest_resource_new(__PLUGIN_ID, rep, \"{module}#{name}\") as i32\n\
                  }}"
             );
         }
@@ -1355,7 +1355,7 @@ impl Generator {
         for (i, (module, name)) in self.guest_resources.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "(b\"[export]{module}\", b\"[resource-new]{name}\") => __guest_resource_new_{i} as *mut (),\n\
+                "(b\"[export]{module}\", b\"[resource-new]{name}\") => __slot_ptr!(__guest_resource_new_{i}),\n\
                  (b\"[export]{module}\", b\"[resource-rep]{name}\") => ::pumpkin_native_wit::intrinsic_guest_resource_rep as *mut (),\n\
                  (b\"[export]{module}\", b\"[resource-drop]{name}\") => ::pumpkin_native_wit::intrinsic_guest_resource_drop as *mut (),"
             );
