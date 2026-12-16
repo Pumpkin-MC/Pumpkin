@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_nbt::compound::NbtCompound;
@@ -7,6 +7,8 @@ use pumpkin_util::math::position::BlockPos;
 use crate::serial::PacketWrite;
 
 /// Synchronizes the complete block-actor data for a block position.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-actor-data-packet/
 #[derive(PacketWrite)]
 #[packet(56)]
 pub struct CBlockActorData {
