@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+//! The worldgen SDK's biome list. It is not part of the WIT: worldgen workers get biomes as
+//! network ids, and the SDK names them.
+
 use std::fs;
-use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 /// Vanilla biome names, sorted, which is their network ID order.
 fn biome_names() -> Vec<String> {
@@ -16,7 +17,7 @@ fn biome_names() -> Vec<String> {
 }
 
 /// The worldgen SDK's `Biome` enum, kept in the crate so it packages on its own.
-pub fn build_worldgen_api() -> String {
+pub fn build() -> String {
     let names: Vec<String> = biome_names()
         .iter()
         .map(|name| {
@@ -49,20 +50,4 @@ pub fn build_worldgen_api() -> String {
     }
     out.push_str("    ];\n}\n");
     out
-}
-
-pub fn build() -> String {
-    let biome_vec = biome_names();
-
-    let mut interface = Interface::new("biomes");
-
-    let mut biome_enum = Enum::empty();
-
-    for raw_name in biome_vec {
-        let name = raw_name.replace('_', "-");
-        biome_enum.case(name);
-    }
-
-    interface.type_def(TypeDef::new("biome", TypeDefKind::Enum(biome_enum)));
-    super::render_interface(interface)
 }

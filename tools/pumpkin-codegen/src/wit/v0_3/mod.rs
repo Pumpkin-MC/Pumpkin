@@ -1,21 +1,14 @@
-pub mod attribute;
+//! Generated parts of the `pumpkin:plugin@0.3.0` WIT.
+//!
+//! v0.2 is frozen: its generated files keep the shape it shipped with and are not regenerated.
+//! v0.3 carries registry values as ids, so only the packets and the SDK's registry enums change
+//! with Minecraft updates.
+
 pub mod bedrock_packet;
-pub mod biome;
-pub mod damage_type;
-pub mod data_component;
-pub mod enchantment;
-pub mod entity_status;
-pub mod entity_type;
-//pub mod event;
-pub mod game_event;
-pub mod game_rules;
 pub mod java_packet;
 pub mod packet_mapping;
-pub mod particle;
-pub mod potion;
-pub mod screen;
-pub mod sound;
-pub mod statistic;
+pub mod registries;
+pub mod worldgen_api;
 
 use semver::Version;
 use std::{
@@ -29,6 +22,7 @@ use wit_encoder::{Interface, Package, PackageName};
 pub const WIT_OUT_DIR: &str = "../../crates/pumpkin-plugin-wit/v0.3";
 pub const MAPPING_OUT_DIR: &str = "../../crates/pumpkin-wasm-host/src";
 pub const WORLDGEN_API_BIOMES: &str = "../../crates/pumpkin-worldgen-api/src/biome.rs";
+const SDK_REGISTRIES: &str = "../../crates/pumpkin-plugin-api/src/registries/generated.rs";
 
 fn package_name() -> PackageName {
     PackageName::new("pumpkin", "plugin", Some(Version::new(0, 3, 0)))
@@ -48,30 +42,19 @@ pub fn main() {
 
     type BuildFn = fn() -> String;
     let build_functions: Vec<(BuildFn, &str)> = vec![
-        (particle::build, "particles.wit"),
-        (sound::build, "sounds.wit"),
-        (entity_type::build, "entity-types.wit"),
         (java_packet::build, "java-packets.wit"),
         (bedrock_packet::build, "bedrock-packets.wit"),
-        //(event::build, "event_new.wit"),
-        (data_component::build, "data-components.wit"),
-        (enchantment::build, "enchantments.wit"),
-        (biome::build, "biomes.wit"),
-        (attribute::build, "attributes.wit"),
-        (damage_type::build, "damage-types.wit"),
-        (screen::build, "screens.wit"),
-        (statistic::build, "statistics.wit"),
-        (game_rules::build, "game-rules.wit"),
-        (game_event::build, "game-events.wit"),
-        (potion::build, "potions.wit"),
-        (entity_status::build, "entity-statuses.wit"),
     ];
 
     for (build_fn, file) in build_functions {
         println!("Generating WIT for {}", file);
         let wit_code = build_fn();
-        write_generated_wit(&wit_code, file);
+        write_if_changed(&wit_code, file);
     }
+
+    println!("Generating the SDK's registry enums");
+    fs::write(SDK_REGISTRIES, registries::build_sdk(&registries::build()))
+        .expect("Failed to write the SDK registry enums");
 
     println!("Generating Java and Bedrock packet mapping");
     let mut mapping = packet_mapping::build_java_mapping();
@@ -83,11 +66,11 @@ pub fn main() {
     fs::write(&mapping_path, mapping).expect("Failed to write packet mapping");
 
     println!("Generating worldgen SDK biomes");
-    fs::write(WORLDGEN_API_BIOMES, biome::build_worldgen_api())
+    fs::write(WORLDGEN_API_BIOMES, worldgen_api::build())
         .expect("Failed to write worldgen SDK biomes");
 }
 
-fn write_generated_wit(new_code: &str, out_file: &str) {
+fn write_if_changed(new_code: &str, out_file: &str) {
     let path = Path::new(WIT_OUT_DIR).join(out_file);
 
     if path.exists()

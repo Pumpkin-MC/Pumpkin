@@ -2,32 +2,8 @@ package pumpkin:plugin@0.3.0;
 
 @since(version = 0.1.0)
 interface screens {
-  enum screen {
-    generic-9x1,
-    generic-9x2,
-    generic-9x3,
-    generic-9x4,
-    generic-9x5,
-    generic-9x6,
-    generic-3x3,
-    crafter-3x3,
-    jukebox,
-    anvil,
-    beacon,
-    blast-furnace,
-    brewing-stand,
-    crafting,
-    enchantment,
-    furnace,
-    grindstone,
-    hopper,
-    lectern,
-    loom,
-    merchant,
-    shulker-box,
-    smithing,
-    smoker,
-    cartography-table,
-    stonecutter,
-  }
+  use registry.{registry-id};
+  /// An id in the `minecraft:menu` registry, assigned by the running server.
+  /// Resolve it from a key with `registry.resolve`; ids can differ between servers.
+  type screen = registry-id;
 }
