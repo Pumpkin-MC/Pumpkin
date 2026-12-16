@@ -8,6 +8,9 @@
 //! Recipe and enchantment registration helpers are async, as are the typed methods on
 //! [`PersistentDataHolder`]. Initialization installs the SDK's `tracing` subscriber.
 //!
+//! Registry entries such as sounds and particles cross the API as ids the server assigns at
+//! runtime. [`registries`] has an enum per registry that resolves them.
+//!
 //! A suspended callback may overlap another invocation in the same component. Do not
 //! hold locks or mutable borrows across `.await`. Callback futures need not be `Send`.
 //! Dropping a future does not undo host operations that have already completed.
@@ -34,6 +37,7 @@ pub mod mobs;
 pub mod permissions;
 pub mod persistent_data;
 pub mod recipe;
+pub mod registries;
 pub mod team;
 
 pub mod ai;
@@ -87,18 +91,15 @@ pub use wit::pumpkin::plugin::{
     context::{self, MarketplaceMetadata},
     damage_types as damage_types_wit, data_components, datapack as datapack_wit,
     display as display_wit, enchantments as enchantments_wit, entity,
-    entity_statuses as entity_statuses_wit,
-    entity_types::EntityType,
-    event as events_wit, game_events as game_events_wit, gui, i18n, inventory as inventory_wit,
-    ipc, item_stack, java_dialogs, java_packets, particles, permission, player,
-    potions as potions_wit, recipe as recipe_wit, scoreboard, screens as screens_wit, server,
-    statistics as statistics_wit, uuid, world,
+    entity_statuses as entity_statuses_wit, event as events_wit, game_events as game_events_wit,
+    gui, i18n, inventory as inventory_wit, ipc, item_stack, java_dialogs, java_packets, particles,
+    permission, player, potions as potions_wit, recipe as recipe_wit, scoreboard,
+    screens as screens_wit, server, statistics as statistics_wit, uuid, world,
 };
 
 // Convenience re-exports of commonly-used plugin types so plugin authors can
 // name them directly (e.g. build an `ItemStack` for a GUI or `/give`).
 pub use block::{BlockStateTypeExt, BlockTypeExt, IntoBlockKey};
-pub use damage_types_wit::DamageType;
 pub use datapack::{DatapackInfo, DatapackManager, EnablePosition};
 pub use display::{
     BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayEntityExt, DisplayTransformation,
@@ -112,8 +113,7 @@ pub use enchantment::{
 pub use entity_statuses_wit::EntityStatus;
 pub use events::{EventAccessError, EventHandler, EventKind, EventRef};
 pub use ext::player::{PlayerCooldownExt, PlayerEnderChestExt};
-pub use game_events_wit::GameEvent;
-pub use host::game_rules::{GameRule, GameRuleValue};
+pub use host::game_rules::GameRuleValue;
 pub use host::world::{ChunkBuffer, GenerationPhase};
 pub use inventory::{Inventory, PlayerInventory};
 pub use item::{IntoItemKey, ItemStackExt};
@@ -124,15 +124,16 @@ pub use mobs::{
     WolfData, Zombie, ZombieData,
 };
 pub use persistent_data::PersistentDataHolder;
-pub use potions_wit::PotionType;
 pub use recipe::{
     CookingRecipeBuilder, Ingredient, RecipeCategory, RecipeError, RecipeManager,
     RegistrableRecipe, ShapedRecipeBuilder, ShapelessRecipeBuilder,
 };
-pub use screens_wit::Screen;
-pub use statistics_wit::{CustomStatistic, StatisticCategory};
+pub use registries::{
+    Attribute, Biome, CustomStatistic, DamageType, DataComponent, EntityType, GameEvent, GameRule,
+    Particle, PotionType, Screen, Sound, StatisticCategory,
+};
 pub use team::{PlayerTeamExt, ScoreboardTeamExt, Team, TeamSettingsBuilder};
-pub use wit::pumpkin::plugin::attributes::{Attribute, AttributeModifier, ModifierOperation};
+pub use wit::pumpkin::plugin::attributes::{AttributeModifier, ModifierOperation};
 pub use wit::pumpkin::plugin::item_stack::{ItemAttributeModifier, ItemStack};
 pub use wit::pumpkin::plugin::player::{
     BedrockMinecraftVersion, BedrockPlayer, JavaMinecraftVersion, JavaPlayer, Player,
