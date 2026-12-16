@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
@@ -6,6 +6,8 @@ use pumpkin_util::math::position::BlockPos;
 use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
 /// Updates a client-side block animation, such as a chest lid opening or closing.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/block-event-packet/
 #[derive(PacketWrite)]
 #[packet(26)]
 pub struct CBlockEvent {
