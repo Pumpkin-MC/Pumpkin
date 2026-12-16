@@ -9,7 +9,6 @@ use crate::entity::decoration::painting::PaintingEntity;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
-use pumpkin_data::data_component_impl::PaintingVariantImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -57,38 +56,38 @@ impl ItemBehaviour for HangingEntityItem {
                 return BlockActionResult::Fail;
             }
 
-            let (width, height, variant) = if let Some(comp) =
-                item.get_data_component::<PaintingVariantImpl>()
-            {
-                let Some((width, height)) = PaintingEntity::dimensions_for(&world, &comp.value)
-                else {
-                    return BlockActionResult::Consume;
-                };
-                if !PaintingEntity::painting_fits(&world, location, face, width, height) {
-                    return BlockActionResult::Consume;
-                }
-                (width, height, None)
-            } else {
-                let Some(variant) = PaintingEntity::choose_variant(&world, location, face) else {
-                    return BlockActionResult::Consume;
-                };
-                (variant.width(), variant.height(), Some(variant))
+            let Some(variant) = PaintingEntity::choose_variant(&world, location, face) else {
+                return BlockActionResult::Consume;
             };
-
-            let spawn_pos = PaintingEntity::calculate_center_pos(location, face, width, height);
-            let entity = Entity::new(world.clone(), spawn_pos, &EntityType::PAINTING);
+            let chosen = (variant.width(), variant.height());
+            let entity = Entity::new(
+                world.clone(),
+                PaintingEntity::calculate_center_pos(location, face, chosen.0, chosen.1),
+                &EntityType::PAINTING,
+            );
             entity
                 .data
                 .store(i32::from(face.to_index()), Ordering::Relaxed);
-            let painting = Arc::new(match variant {
-                Some(variant) => PaintingEntity::new_with_variant(entity, variant),
-                None => PaintingEntity::new(entity),
-            });
+            let painting = Arc::new(PaintingEntity::new_with_variant(entity, variant));
             crate::item::items::spawn_egg::apply_entity_variant(
                 item,
                 painting.as_ref(),
                 Some(player),
             );
+            let Some((width, height)) = painting.dimensions() else {
+                return BlockActionResult::Consume;
+            };
+            if (width, height) != chosen {
+                if !PaintingEntity::painting_fits(&world, location, face, width, height) {
+                    return BlockActionResult::Consume;
+                }
+                painting
+                    .entity
+                    .set_pos(PaintingEntity::calculate_center_pos(
+                        location, face, width, height,
+                    ));
+            }
+            let spawn_pos = painting.entity.pos.load();
             world.play_sound(
                 Sound::EntityPaintingPlace,
                 SoundCategory::Blocks,

@@ -50,50 +50,6 @@ fn item_component_counts(stack: &ItemStack) -> Result<(VarInt, VarInt), WritingE
     Ok((VarInt(to_add), VarInt(to_remove)))
 }
 
-fn encode_added_components(
-    stack: &ItemStack,
-    length_prefixed: bool,
-) -> Result<(VarInt, Vec<u8>), WritingError> {
-    let mut encoded = Vec::new();
-    let mut data_buf = Vec::new();
-    let mut count = 0;
-    for (id, data) in &stack.patch {
-        let Some(data) = data else { continue };
-        data_buf.clear();
-        if serialize(*id, data.as_ref(), &mut data_buf).is_err() {
-            continue;
-        }
-        encoded.put_var_int(&VarInt(i32::from(id.to_id())))?;
-        if length_prefixed {
-            encoded.put_var_int(&VarInt::from(data_buf.len() as i32))?;
-        }
-        encoded.write_slice(&data_buf)?;
-        count += 1;
-    }
-    Ok((VarInt(count), encoded))
-}
-
-fn write_component_patch(
-    stack: &ItemStack,
-    item_id: u16,
-    length_prefixed: bool,
-    write: &mut impl NetworkWriteExt,
-) -> Result<(), WritingError> {
-    let (_, to_remove) = item_component_counts(stack)?;
-    let (to_add, added) = encode_added_components(stack, length_prefixed)?;
-    write.put_var_int(&VarInt::from(stack.item_count))?;
-    write.put_var_int(&VarInt::from(item_id))?;
-    write.put_var_int(&to_add)?;
-    write.put_var_int(&to_remove)?;
-    write.write_slice(&added)?;
-    for (id, data) in &stack.patch {
-        if data.is_none() {
-            write.put_var_int(&VarInt(i32::from(id.to_id())))?;
-        }
-    }
-    Ok(())
-}
-
 fn serialize_item_stack_with_id(
     stack: &ItemStack,
     item_id: u16,
@@ -104,7 +60,26 @@ fn serialize_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
-            write_component_patch(stack, item_id, false, write)
+            let (to_add, to_remove) = item_component_counts(stack)?;
+            write.put_var_int(&VarInt::from(stack.item_count))?;
+            write.put_var_int(&VarInt::from(item_id))?;
+            write.put_var_int(&to_add)?;
+            write.put_var_int(&to_remove)?;
+
+            for (id, data) in &stack.patch {
+                if let Some(data) = data {
+                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                    serialize(*id, data.as_ref(), write)?;
+                }
+            }
+
+            for (id, data) in &stack.patch {
+                if data.is_none() {
+                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                }
+            }
+
+            Ok(())
         }
     } else if version >= JavaMinecraftVersion::V_1_13_2 {
         if stack.is_empty() {
@@ -150,7 +125,29 @@ fn serialize_length_prefixed_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
-            write_component_patch(stack, item_id, true, write)
+            let (to_add, to_remove) = item_component_counts(stack)?;
+            write.put_var_int(&VarInt::from(stack.item_count))?;
+            write.put_var_int(&VarInt::from(item_id))?;
+            write.put_var_int(&to_add)?;
+            write.put_var_int(&to_remove)?;
+
+            for (id, data) in &stack.patch {
+                if let Some(data) = data {
+                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                    let mut comp_buf = Vec::new();
+                    serialize(*id, data.as_ref(), &mut comp_buf)?;
+                    write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
+                    write.write_slice(&comp_buf)?;
+                }
+            }
+
+            for (id, data) in &stack.patch {
+                if data.is_none() {
+                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                }
+            }
+
+            Ok(())
         }
     } else {
         serialize_item_stack_with_id(stack, item_id, version, write)
@@ -1062,48 +1059,6 @@ mod tests {
             back.write_template_with_version(&mut rewritten, &version)
                 .unwrap();
             assert_eq!(rewritten, written, "{version}");
-        }
-    }
-
-    #[test]
-    fn a_component_with_an_unsynced_key_is_left_out_of_the_patch() {
-        let horn = ItemStack::new_with_component(
-            1,
-            &Item::GOAT_HORN,
-            vec![
-                (
-                    DataComponent::Instrument,
-                    Some(
-                        pumpkin_data::data_component_impl::InstrumentImpl {
-                            instrument: Cow::Borrowed("example:missing"),
-                        }
-                        .to_dyn(),
-                    ),
-                ),
-                (
-                    DataComponent::MaxStackSize,
-                    Some(MaxStackSizeImpl { size: 1 }.to_dyn()),
-                ),
-            ],
-        );
-        let serializer = ItemStackSerializer::from(horn);
-        for version in COMPONENT_VERSIONS {
-            let mut written = Vec::new();
-            serializer
-                .write_with_version(&mut written, &version)
-                .unwrap();
-            let back =
-                ItemStackSerializer::read_with_version(&mut written.as_slice(), &version).unwrap();
-            assert_eq!(back.0.patch.len(), 1, "{version}");
-
-            let mut written = Vec::new();
-            serializer
-                .write_untrusted_with_version(&mut written, &version)
-                .unwrap();
-            let back =
-                ItemStackSerializer::read_untrusted_with_version(&mut written.as_slice(), &version)
-                    .unwrap();
-            assert_eq!(back.0.patch.len(), 1, "{version}");
         }
     }
 

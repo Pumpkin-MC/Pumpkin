@@ -1802,9 +1802,13 @@ impl HolderComponentCodec for DamageTypeImpl {
     fn serialize_with(
         &self,
         seq: &mut impl NetworkWriteExt,
-        _registries: &SyncedRegistries,
+        registries: &SyncedRegistries,
     ) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(i32::from(self.damage_type.id)))
+        let vanilla = SyncedRegistries::vanilla();
+        let key = vanilla
+            .entry_key(HolderRegistry::DamageType, i32::from(self.damage_type.id))
+            .ok_or_else(|| WritingError::Message("Unknown built-in damage type".into()))?;
+        write_synced_id(seq, registries, HolderRegistry::DamageType, key)
     }
 
     fn deserialize_with(
@@ -4476,6 +4480,27 @@ mod tests {
         assert_eq!(
             decoded.enchantment[0].0.registry_key,
             key.strip_prefix("minecraft:").unwrap_or(key)
+        );
+
+        let mut encoded = Vec::new();
+        decoded.serialize_with(&mut encoded, &synced).unwrap();
+        assert_eq!(encoded, bytes);
+    }
+
+    #[test]
+    fn a_damage_type_follows_the_synced_registry_when_its_order_changes() {
+        let synced = swap_registry("minecraft:damage_type");
+        let mut bytes = Vec::new();
+        bytes.write_var_int(&VarInt(0)).unwrap();
+
+        let decoded = DamageTypeImpl::deserialize_with(&mut bytes.as_slice(), &synced).unwrap();
+        let key = synced.entry_key(HolderRegistry::DamageType, 0).unwrap();
+        assert_eq!(
+            pumpkin_data::damage::DamageType::from_name(
+                key.strip_prefix("minecraft:").unwrap_or(key)
+            )
+            .map(|damage_type| damage_type.id),
+            Some(decoded.damage_type.id)
         );
 
         let mut encoded = Vec::new();

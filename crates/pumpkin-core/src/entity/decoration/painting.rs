@@ -77,6 +77,18 @@ impl PaintingEntity {
             .unwrap_or(PaintingVariant::Alban)
     }
 
+    #[must_use]
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        let id = self.variant_id.load(Ordering::Relaxed);
+        if let Some(variant) = PaintingVariant::all().get(id as usize) {
+            return Some((variant.width(), variant.height()));
+        }
+        let name = self
+            .entity
+            .resolve_dynamic_entry_id("minecraft:painting_variant", id, |_| String::new());
+        Self::dimensions_for(&self.entity.world.load(), &name)
+    }
+
     pub fn set_variant(&self, variant: PaintingVariant) {
         self.variant_id.store(variant.id(), Ordering::Relaxed);
         self.sync_variant();
