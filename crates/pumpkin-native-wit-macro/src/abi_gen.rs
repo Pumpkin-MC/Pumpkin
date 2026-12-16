@@ -173,6 +173,10 @@ impl TypeNames for NativeNames {
     fn handle(&self, _resolve: &Resolve, _handle: &wit_parser::Handle) -> String {
         "u32".to_string()
     }
+
+    fn stream(&self, _resolve: &Resolve, _payload: Option<&Type>) -> String {
+        "u32".to_string()
+    }
 }
 
 pub fn rust_type_for_native(resolve: &Resolve, ty: &Type) -> String {
@@ -355,7 +359,9 @@ impl Bindgen for NativeBindgen<'_> {
             Instruction::U8FromI32 => results.push(format!("({}) as u8", operands[0])),
             Instruction::S16FromI32 => results.push(format!("({}) as i16", operands[0])),
             Instruction::U16FromI32 => results.push(format!("({}) as u16", operands[0])),
-            Instruction::U32FromI32 | Instruction::HandleLift { .. } => {
+            Instruction::U32FromI32
+            | Instruction::HandleLift { .. }
+            | Instruction::StreamLift { .. } => {
                 results.push(format!("({}) as u32", operands[0]));
             }
             Instruction::U64FromI64 => results.push(format!("({}) as u64", operands[0])),
@@ -843,6 +849,25 @@ impl Bindgen for NativeBindgen<'_> {
                 | Type::F64
         )
     }
+}
+
+/// Lifts one `ty` from the guest memory at `address`: statements to run, then the value.
+pub fn generate_lift_from_memory(
+    resolve: &Resolve,
+    world: WorldId,
+    sizes: &SizeAlign,
+    address: &str,
+    ty: &Type,
+) -> (String, String) {
+    let mut bindgen = NativeBindgen::new(world, sizes, Vec::new(), false, None, None, false);
+    let value =
+        wit_bindgen_core::abi::lift_from_memory(resolve, world, &mut bindgen, address.into(), ty);
+    (bindgen.src, value)
+}
+
+/// The size of `ty` in the canonical ABI, as a Rust expression.
+pub fn size_expr(sizes: &SizeAlign, ty: &Type) -> String {
+    fmt_size(&sizes.size(ty))
 }
 
 pub fn generate_export_body(

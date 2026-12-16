@@ -143,6 +143,7 @@ pub trait TypeNames {
     fn named(&self, resolve: &Resolve, id: TypeId) -> String;
     fn flags(&self, resolve: &Resolve, id: TypeId, flags: &Flags) -> String;
     fn handle(&self, resolve: &Resolve, handle: &Handle) -> String;
+    fn stream(&self, resolve: &Resolve, payload: Option<&Type>) -> String;
 }
 
 pub fn render_type(resolve: &Resolve, names: &dyn TypeNames, ty: &Type) -> String {
@@ -196,6 +197,7 @@ pub fn render_type(resolve: &Resolve, names: &dyn TypeNames, ty: &Type) -> Strin
                 out
             }
             TypeDefKind::Handle(handle) => names.handle(resolve, handle),
+            TypeDefKind::Stream(payload) => names.stream(resolve, payload.as_ref()),
             TypeDefKind::Map(k, v) => format!(
                 "::std::collections::HashMap<{}, {}>",
                 render_type(resolve, names, k),

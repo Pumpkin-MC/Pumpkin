@@ -18,6 +18,7 @@ pub use wasmtime;
 pub mod concurrent;
 mod guest_resources;
 pub mod metadata;
+mod streams;
 pub use concurrent::{
     AccessorFuture, BoxedAccessorOp, ConcurrentBridge, ConcurrentBridgeGuard,
     ConcurrentImportGuard, ConcurrentStoreRunner, MAX_CONCURRENT_PLUGINS,
@@ -31,6 +32,10 @@ pub use guest_resources::{
 };
 pub use metadata::{
     detect_native_wit_world_version, has_native_wit_world_symbol, validate_world_metadata,
+};
+pub use streams::{
+    NativeStreamReader, forget_streams, intrinsic_stream_cancel, intrinsic_stream_drop_readable,
+    intrinsic_stream_drop_writable, intrinsic_stream_new, intrinsic_stream_read, stream_write,
 };
 
 /// Exported by native WIT guest libraries to delegate to `wit_bindgen::rt::cabi_realloc`.

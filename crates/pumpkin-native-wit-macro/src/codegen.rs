@@ -51,6 +51,7 @@ impl Opts {
             interface_names: IndexMap::default(),
             wasmtime_export_only: HashSet::default(),
             guest_resources: Vec::new(),
+            stream_arms: Vec::new(),
             import_registrations: Vec::new(),
             world_metadata_symbol: String::new(),
             world_wit_name: String::new(),
@@ -121,6 +122,8 @@ struct Generator {
     wasmtime_export_only: HashSet<InterfaceId>,
     /// Resources the guest defines, as the exported interface's name and the resource's.
     guest_resources: Vec<(String, String)>,
+    /// Import resolver arms for the intrinsics of the streams exports return.
+    stream_arms: Vec<String>,
     import_registrations: Vec<ImportRegistration>,
     world_metadata_symbol: String,
     world_wit_name: String,
@@ -219,6 +222,7 @@ impl Generator {
         self.emit_host_world_metadata(resolve, world_id)?;
         self.emit_reliable_type_aliases(resolve);
         self.emit_type_conversion_fns(resolve);
+        self.emit_stream_intrinsics(resolve);
         self.generate_import_callbacks(resolve, world_id)?;
         self.emit_task_return_callbacks(resolve);
         self.generate_plugin_struct(resolve, world_id);
@@ -575,6 +579,60 @@ impl Generator {
             );
         }
         self.src.push_str(&out);
+    }
+
+    /// Emits a `stream.write` for each stream an export returns, which lifts the items from the
+    /// guest's memory, and the resolver arms for that stream's intrinsics.
+    fn emit_stream_intrinsics(&mut self, resolve: &Resolve) {
+        let wt = self.wasmtime_types();
+        let mut out = String::new();
+        let mut arms = Vec::new();
+        for (module, func) in &self.world_export_functions {
+            let module = format!("[export]{}", module.as_deref().unwrap_or("$root"));
+            let name = &func.name;
+            for (index, ty) in func
+                .find_futures_and_streams(resolve)
+                .into_iter()
+                .enumerate()
+            {
+                let TypeDefKind::Stream(Some(payload)) = resolve.types[ty].kind else {
+                    continue;
+                };
+                let write = format!("__stream_write_{}", arms.len());
+                let size = abi_gen::size_expr(&self.sizes, &payload);
+                let (lift, value) = abi_gen::generate_lift_from_memory(
+                    resolve,
+                    self.world_id,
+                    &self.sizes,
+                    "base",
+                    &payload,
+                );
+                let item_ty = rust_type_for_wasmtime(resolve, wt, &payload);
+                let item = convert_expr(resolve, wt, &payload, "v", Dir::ToWasmtime, Src::Owned);
+                let _ = writeln!(
+                    out,
+                    "unsafe extern \"C\" fn {write}(handle: u32, ptr: *const u8, amount: usize) -> u32 {{\n\
+                     let items: ::std::vec::Vec<{item_ty}> = (0..amount).map(|i| {{\n\
+                     let base = unsafe {{ ptr.add(i * {size}) }};\n\
+                     let v = unsafe {{ {lift} {value} }};\n\
+                     {item}\n\
+                     }}).collect();\n\
+                     ::pumpkin_native_wit::stream_write(handle, items)\n\
+                     }}"
+                );
+                arms.push(format!(
+                    "(b\"{module}\", b\"[stream-new-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_new as *mut (),\n\
+                     (b\"{module}\", b\"[async-lower][stream-write-{index}]{name}\") => {write} as *mut (),\n\
+                     (b\"{module}\", b\"[async-lower][stream-read-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_read as *mut (),\n\
+                     (b\"{module}\", b\"[stream-cancel-write-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_cancel as *mut (),\n\
+                     (b\"{module}\", b\"[stream-cancel-read-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_cancel as *mut (),\n\
+                     (b\"{module}\", b\"[stream-drop-writable-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_drop_writable as *mut (),\n\
+                     (b\"{module}\", b\"[stream-drop-readable-{index}]{name}\") => ::pumpkin_native_wit::intrinsic_stream_drop_readable as *mut (),"
+                ));
+            }
+        }
+        self.src.push_str(&out);
+        self.stream_arms = arms;
     }
 
     fn generate_import_callbacks(
@@ -1232,6 +1290,7 @@ impl Generator {
                 "impl ::core::ops::Drop for {world_name} {{\n\
                  fn drop(&mut self) {{\n\
                  ::pumpkin_native_wit::forget_guest_resources(self.__bridge.plugin_id());\n\
+                 ::pumpkin_native_wit::forget_streams(self.__bridge.plugin_id());\n\
                  }}\n\
                  }}"
             );
@@ -1371,6 +1430,9 @@ impl Generator {
              (b\"$root\", b\"[subtask-cancel]\") => ::pumpkin_native_wit::intrinsic_subtask_cancel as *mut (),\n\
              (b\"[export]$root\", b\"[task-cancel]\") => ::pumpkin_native_wit::intrinsic_task_cancel as *mut (),"
         );
+        for arm in &self.stream_arms {
+            let _ = writeln!(out, "{arm}");
+        }
         for reg in &self.import_registrations {
             if reg.uses_plugin_slot {
                 let _ = writeln!(
@@ -2092,6 +2154,11 @@ impl TypeNames for WasmtimeTypes<'_> {
             wasmtime_type_name(resolve, id)
         )
     }
+
+    fn stream(&self, resolve: &Resolve, payload: Option<&Type>) -> String {
+        let payload = payload.map_or_else(|| "()".to_string(), |ty| render_type(resolve, self, ty));
+        format!("::pumpkin_native_wit::NativeStreamReader<{payload}>")
+    }
 }
 
 fn rust_type_for_wasmtime(resolve: &Resolve, wt: WasmtimeTypes<'_>, ty: &Type) -> String {
@@ -2328,6 +2395,14 @@ fn convert_expr(
         }
         TypeDefKind::Result(r) => convert_result_expr(resolve, wt, r, expr, dir, src),
         TypeDefKind::Tuple(t) => convert_tuple_expr(resolve, wt, t, expr, dir, src),
+        TypeDefKind::Stream(_) => match dir {
+            Dir::ToWasmtime => {
+                format!("::pumpkin_native_wit::NativeStreamReader::from_handle(({expr}) as u32)")
+            }
+            Dir::ToNative => {
+                "::core::unreachable!(\"native WIT plugins don't take streams\")".to_string()
+            }
+        },
         _ => expr.to_string(),
     }
 }
