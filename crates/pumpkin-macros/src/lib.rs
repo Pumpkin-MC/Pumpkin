@@ -13,12 +13,17 @@ use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_
 /// `#[serial(max_items = ...)]` bound.
 const DEFAULT_MAX_VEC_ITEMS: u32 = 65536;
 
+/// Default maximum length allowed when reading a string or bytes field without an explicit
+/// `#[serial(max_length = ...)]` bound.
+const DEFAULT_MAX_STRING_LEN: u32 = 32767;
+
 /// Parsed `#[serial(...)]` attributes for a field or enum.
 struct SerialAttrs {
     is_big_endian: bool,
     no_prefix: bool,
     is_varint: bool,
     max_items: Option<syn::Expr>,
+    max_length: Option<syn::Expr>,
 }
 
 /// Derives the `Payload` trait for an event struct, enabling it to be used in the plugin system.
@@ -422,9 +427,24 @@ pub fn pumpkin_block_from_tag(args: TokenStream, item: TokenStream) -> TokenStre
     output
 }
 
+fn is_string_like_type(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Reference(type_ref) => {
+            // `&'a str`
+            matches!(type_ref.elem.as_ref(), syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "str"))
+        }
+        syn::Type::Path(type_path) => type_path.path.segments.last().is_some_and(|seg| {
+            //
+            matches!(seg.ident.to_string().as_str(), "String" | "Cow" | "Bytes")
+        }),
+        _ => false,
+    }
+}
+
 struct SerialValidationOptions {
     is_enum: bool,
     is_vec: bool,
+    is_string_like: bool,
     allow_big_endian: bool,
     allow_no_prefix_vec: bool,
 }
@@ -447,6 +467,12 @@ fn validate_serial(
             "`max_items` can only be used on `Vec` fields",
         ));
     }
+    if serial.max_length.is_some() && (opts.is_enum || !opts.is_string_like) {
+        return Err(syn::Error::new(
+            target_span,
+            "`max_length` can only be used on string-like fields",
+        ));
+    }
     if serial.no_prefix && serial.max_items.is_some() {
         return Err(syn::Error::new(
             target_span,
@@ -465,10 +491,10 @@ fn validate_serial(
             "Cannot handle non-prefixed vecs",
         ));
     }
-    if opts.is_vec && serial.is_big_endian {
+    if (opts.is_vec || opts.is_string_like) && serial.is_big_endian {
         return Err(syn::Error::new(
             target_span,
-            "`big_endian` is not supported on `Vec` fields",
+            "`big_endian` is not supported on vec or string-like fields",
         ));
     }
     if !opts.allow_big_endian && serial.is_big_endian {
@@ -480,19 +506,20 @@ fn validate_serial(
     Ok(())
 }
 
-fn emit_vec_read_field(
+fn emit_bounded_read_field(
     ident: &syn::Ident,
-    max_items: Option<&syn::Expr>,
+    max_bound_expr: Option<&syn::Expr>,
+    default_bound: u32,
     read_len_expr: proc_macro2::TokenStream,
     read_collection_expr: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let field_name = ident.to_string();
-    let max_bound = match max_items {
+    let max_bound = match max_bound_expr {
         Some(max_expr) => quote! {
             const MAX_LEN: u32 = #max_expr;
         },
         None => quote! {
-            const MAX_LEN: u32 = #DEFAULT_MAX_VEC_ITEMS;
+            const MAX_LEN: u32 = #default_bound;
         },
     };
 
@@ -531,6 +558,7 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
                 name.span(),
@@ -538,19 +566,30 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
                 SerialValidationOptions {
                     is_enum: false,
                     is_vec,
+                    is_string_like,
                     allow_big_endian: true,
                     allow_no_prefix_vec: true,
                 },
             )?;
 
-            if is_vec {
+            if is_vec || is_string_like {
                 let field_name = ident.to_string();
-                let max_bound = match serial.max_items {
+                let bound_choice = if is_vec {
+                    serial.max_items.as_ref()
+                } else {
+                    serial.max_length.as_ref()
+                };
+                let default_val = if is_vec {
+                    DEFAULT_MAX_VEC_ITEMS
+                } else {
+                    DEFAULT_MAX_STRING_LEN
+                };
+                let max_bound = match bound_choice {
                     Some(max_expr) => quote! {
                         const MAX_LEN: u32 = #max_expr;
                     },
                     None => quote! {
-                        const MAX_LEN: u32 = #DEFAULT_MAX_VEC_ITEMS;
+                        const MAX_LEN: u32 = #default_val;
                     },
                 };
                 let max_check = quote! {
@@ -571,7 +610,7 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
                     }
                 };
 
-                if serial.no_prefix {
+                if is_vec && serial.no_prefix {
                     Ok(quote! {
                         #max_check
                         <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
@@ -643,6 +682,7 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
                 name.span(),
@@ -650,15 +690,25 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
                 SerialValidationOptions {
                     is_enum: false,
                     is_vec,
+                    is_string_like,
                     allow_big_endian: true,
                     allow_no_prefix_vec: false,
                 },
             )?;
 
             if is_vec {
-                Ok(emit_vec_read_field(
+                Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
+                    DEFAULT_MAX_VEC_ITEMS,
+                    quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
+                    quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
+                ))
+            } else if is_string_like {
+                Ok(emit_bounded_read_field(
+                    ident,
+                    serial.max_length.as_ref(),
+                    DEFAULT_MAX_STRING_LEN,
                     quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
                     quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
                 ))
@@ -721,6 +771,7 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
                 name.span(),
@@ -728,15 +779,25 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
                 SerialValidationOptions {
                     is_enum: false,
                     is_vec,
+                    is_string_like,
                     allow_big_endian: false,
                     allow_no_prefix_vec: false,
                 },
             )?;
 
             if is_vec {
-                Ok(emit_vec_read_field(
+                Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
+                    DEFAULT_MAX_VEC_ITEMS,
+                    quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
+                    quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
+                ))
+            } else if is_string_like {
+                Ok(emit_bounded_read_field(
+                    ident,
+                    serial.max_length.as_ref(),
+                    DEFAULT_MAX_STRING_LEN,
                     quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
                     quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
                 ))
@@ -971,14 +1032,14 @@ fn derive_enum_write(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::
 /// - `attrs` – Slice of `Attribute`s to inspect for serial-specific metadata.
 ///
 /// # Returns
-/// Parsed `SerialAttrs` indicating whether the field is big-endian, has no length
-/// prefix, and/or declares a `max_items` bound.
+/// Parsed `SerialAttrs`.
 fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
     let mut out = SerialAttrs {
         is_big_endian: false,
         no_prefix: false,
         is_varint: false,
         max_items: None,
+        max_length: None,
     };
 
     for attr in attrs {
@@ -997,9 +1058,13 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     let expr: syn::Expr = meta.value()?.parse()?;
                     out.max_items = Some(expr);
                     Ok(())
+                } else if meta.path.is_ident("max_length") {
+                    let expr: syn::Expr = meta.value()?.parse()?;
+                    out.max_length = Some(expr);
+                    Ok(())
                 } else {
                     Err(meta.error(
-                        "expected `big_endian`, `no_prefix`, `varint`, or `max_items = ...`",
+                        "expected `big_endian`, `no_prefix`, `varint`, `max_items = ...`, or `max_length = ...`",
                     ))
                 }
             })?;

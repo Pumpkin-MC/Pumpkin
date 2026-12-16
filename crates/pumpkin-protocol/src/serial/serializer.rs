@@ -8,7 +8,7 @@ use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 
 use crate::{
-    codec::{var_int::VarInt, var_uint::VarUInt},
+    codec::var_int::VarInt,
     serial::{PacketCollectionWrite, PacketWrite},
 };
 
@@ -120,23 +120,32 @@ impl<T: PacketWrite> PacketCollectionWrite for Vec<T> {
     }
 }
 
-impl PacketWrite for String {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl PacketCollectionWrite for String {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self.as_bytes())
     }
 }
 
-impl PacketWrite for bytes::Bytes {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl PacketCollectionWrite for bytes::Bytes {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self)
     }
 }
 
-impl PacketWrite for str {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        VarUInt(self.len() as u32).write(writer)?;
+impl PacketCollectionWrite for str {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         writer.write_all(self.as_bytes())
     }
 }
@@ -198,9 +207,13 @@ impl PacketWrite for SocketAddr {
     }
 }
 
-impl PacketWrite for Cow<'_, str> {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.as_ref().write(writer)
+impl PacketCollectionWrite for Cow<'_, str> {
+    fn collection_len(&self) -> usize {
+        self.as_ref().len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.as_ref().write_collection(writer)
     }
 }
 

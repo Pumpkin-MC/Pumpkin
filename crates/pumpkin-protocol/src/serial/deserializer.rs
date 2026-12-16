@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::{PacketCollectionRead, PacketRead, PacketReadSlice, read_str_slice},
+    serial::{PacketCollectionRead, PacketCollectionReadSlice, PacketRead, PacketReadSlice},
 };
 
 impl PacketRead for bool {
@@ -149,6 +149,16 @@ impl<T: PacketRead, const N: usize> PacketRead for [T; N] {
     }
 }
 
+impl PacketCollectionRead for String {
+    fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error> {
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf)?;
+
+        Self::from_utf8(buf)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid UTF-8 sequence"))
+    }
+}
+
 impl PacketRead for String {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         const MAX_STRING_LENGTH: usize = 32767;
@@ -162,11 +172,7 @@ impl PacketRead for String {
             ));
         }
 
-        let mut buf = vec![0u8; len];
-        reader.read_exact(&mut buf)?;
-
-        Self::from_utf8(buf)
-            .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid UTF-8 sequence"))
+        Self::read_collection(reader, len)
     }
 }
 
@@ -247,6 +253,12 @@ impl PacketRead for Uuid {
 impl<T: PacketRead> PacketRead for Option<T> {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         bool::read(reader)?.then(|| T::read(reader)).transpose()
+    }
+}
+
+impl PacketCollectionRead for Cow<'_, str> {
+    fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error> {
+        Ok(Self::Owned(String::read_collection(reader, len)?))
     }
 }
 
@@ -396,9 +408,35 @@ impl<'a> PacketReadSlice<'a> for f64 {
     }
 }
 
+impl<'a> PacketCollectionReadSlice<'a> for &'a str {
+    fn read_collection_slice(buf: &mut &'a [u8], len: usize) -> Result<Self, Error> {
+        if len > buf.len() {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "Not enough bytes for string",
+            ));
+        }
+        let (str_bytes, rest) = buf.split_at(len);
+        *buf = rest;
+        std::str::from_utf8(str_bytes)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid UTF-8 sequence"))
+    }
+}
+
 impl<'a> PacketReadSlice<'a> for &'a str {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        read_str_slice(buf)
+        const MAX_STRING_LENGTH: usize = 32767;
+
+        let len = VarUInt::read(buf)?.0 as usize;
+
+        if len > MAX_STRING_LENGTH {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!("String length {len} exceeds maximum of {MAX_STRING_LENGTH}"),
+            ));
+        }
+
+        Self::read_collection_slice(buf, len)
     }
 }
 
@@ -442,9 +480,17 @@ impl<'a> PacketReadSlice<'a> for crate::codec::var_ulong::VarULong {
     }
 }
 
+impl<'a> PacketCollectionReadSlice<'a> for Cow<'a, str> {
+    fn read_collection_slice(buf: &mut &'a [u8], len: usize) -> Result<Self, Error> {
+        Ok(Self::Borrowed(
+            <_ as PacketCollectionReadSlice>::read_collection_slice(buf, len)?,
+        ))
+    }
+}
+
 impl<'a> PacketReadSlice<'a> for Cow<'a, str> {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        Ok(Self::Borrowed(read_str_slice(buf)?))
+        Ok(Self::Borrowed(<_ as PacketReadSlice>::read_slice(buf)?))
     }
 }
 

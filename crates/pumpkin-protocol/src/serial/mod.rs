@@ -1,7 +1,9 @@
 pub mod deserializer;
 pub mod serializer;
 pub use pumpkin_macros::{PacketRead, PacketReadSlice, PacketWrite};
-use std::io::{Error, Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
+
+use crate::codec::var_uint::VarUInt;
 
 pub trait PacketWrite {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
@@ -34,27 +36,13 @@ pub trait PacketCollectionWrite {
     fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
 }
 
-pub(crate) fn read_str_slice<'a>(buf: &mut &'a [u8]) -> Result<&'a str, Error> {
-    use crate::codec::var_uint::VarUInt;
-    use std::io::ErrorKind;
-
-    const MAX_STRING_LENGTH: usize = 32767;
-
-    let len = VarUInt::read(buf)?.0 as usize;
-    if len > MAX_STRING_LENGTH {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("String length {len} exceeds maximum of {MAX_STRING_LENGTH}"),
-        ));
+impl<T: ?Sized + PacketCollectionWrite> PacketWrite for T {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        VarUInt(
+            u32::try_from(self.collection_len())
+                .map_err(|_| Error::new(ErrorKind::InvalidData, "length exceeds 32-bit maximum"))?,
+        )
+        .write(writer)?;
+        self.write_collection(writer)
     }
-    if len > buf.len() {
-        return Err(Error::new(
-            ErrorKind::UnexpectedEof,
-            "Not enough bytes for string",
-        ));
-    }
-    let (str_bytes, rest) = buf.split_at(len);
-    *buf = rest;
-    std::str::from_utf8(str_bytes)
-        .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid UTF-8 sequence"))
 }

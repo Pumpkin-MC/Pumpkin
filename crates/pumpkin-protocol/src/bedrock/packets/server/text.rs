@@ -1,7 +1,7 @@
 use crate::{
     bedrock::types::TextPacketType,
     codec::var_uint::VarUInt,
-    serial::{PacketRead, PacketReadSlice, PacketWrite, read_str_slice},
+    serial::{PacketRead, PacketReadSlice, PacketWrite},
 };
 use pumpkin_macros::packet;
 use std::borrow::Cow;
@@ -141,8 +141,8 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
 
         match r#type {
             TextPacketType::Chat | TextPacketType::Whisper | TextPacketType::Announcement => {
-                source_name = read_str_slice(buf)?;
-                message = read_str_slice(buf)?;
+                source_name = <&'a str>::read_slice(buf)?;
+                message = <&'a str>::read_slice(buf)?;
             }
             TextPacketType::Raw
             | TextPacketType::Tip
@@ -150,23 +150,23 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
             | TextPacketType::JsonWhisper
             | TextPacketType::Json
             | TextPacketType::JsonAnnouncement => {
-                message = read_str_slice(buf)?;
+                message = <&'a str>::read_slice(buf)?;
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
-                message = read_str_slice(buf)?;
+                message = <&'a str>::read_slice(buf)?;
                 let count = VarUInt::read_slice(buf)?.0 as usize;
                 for _ in 0..count {
-                    parameters.push(Cow::Borrowed(read_str_slice(buf)?));
+                    parameters.push(Cow::Borrowed(<&'a str>::read_slice(buf)?));
                 }
                 queue = bool::read_slice(buf)?;
             }
         }
 
-        let xuid = read_str_slice(buf)?;
-        let platform_chat_id = read_str_slice(buf)?;
+        let xuid = <&'a str>::read_slice(buf)?;
+        let platform_chat_id = <&'a str>::read_slice(buf)?;
 
         let filtered_message = bool::read_slice(buf)?
-            .then(|| read_str_slice(buf).map(Cow::Borrowed))
+            .then(|| <&'a str>::read_slice(buf).map(Cow::Borrowed))
             .transpose()?;
 
         Ok(Self {
