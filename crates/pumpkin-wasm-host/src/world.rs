@@ -1,6 +1,7 @@
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
+use pumpkin_world::chunk::palette::BlockPalette;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
@@ -132,6 +133,9 @@ fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
     }
     if flags.contains(WitBlockFlags::SKIP_BLOCK_ADDED_CALLBACK) {
         internal |= BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+    }
+    if flags.contains(WitBlockFlags::UPDATE_KNOWN_SHAPE) {
+        internal |= BlockFlags::UPDATE_KNOWN_SHAPE;
     }
     internal
 }
@@ -858,6 +862,38 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         Ok(world_ref.get_block_state_id(&internal_pos).as_u16())
+    }
+
+    fn get_chunk_block_state_ids(
+        &mut self,
+        world: Resource<World>,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> wasmtime::Result<Option<Vec<u16>>> {
+        let world_ref = self.get(&world)?;
+        let pos = pumpkin_util::math::vector2::Vector2::new(chunk_x, chunk_z);
+        Ok(world_ref.level.read_chunk_sync(&pos, |chunk| {
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut ids = Vec::with_capacity(sections.len() * BlockPalette::VOLUME);
+            for section in sections.iter() {
+                if let BlockPalette::Homogeneous(id) = section {
+                    ids.resize(ids.len() + BlockPalette::VOLUME, id.as_u16());
+                    continue;
+                }
+                for y in 0..BlockPalette::SIZE {
+                    for z in 0..BlockPalette::SIZE {
+                        for x in 0..BlockPalette::SIZE {
+                            ids.push(section.get(x, y, z).as_u16());
+                        }
+                    }
+                }
+            }
+            ids
+        }))
     }
 
     fn get_block_state(
