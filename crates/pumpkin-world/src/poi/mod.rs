@@ -488,6 +488,7 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
     });
 }
 
+#[cfg(test)]
 fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
     if distance == 0 {
         return vec![section];
@@ -543,13 +544,11 @@ impl PoiStorage {
         (chunk_x >> 5, chunk_z >> 5)
     }
 
-    fn region_path(&self, rx: i32, rz: i32) -> PathBuf {
-        self.folder.join(format!("r.{rx}.{rz}.mca"))
-    }
-
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
-        let path = self.region_path(rx, rz);
+        // Village distance checks do tens of thousands of lookups; format the path only on a miss.
+        let folder = &self.folder;
         self.regions.entry((rx, rz)).or_insert_with(|| {
+            let path = folder.join(format!("r.{rx}.{rz}.mca"));
             PoiRegion::load(&path).unwrap_or_else(|e| {
                 if path.exists() {
                     warn!("Failed to load POI region {}: {}", path.display(), e);
@@ -605,16 +604,21 @@ impl PoiStorage {
         records
     }
 
+    #[cfg(test)]
     fn is_village_center(&mut self, section: SectionPos) -> bool {
         let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
-        region.section_entries(section).is_some_and(|entries| {
-            entries.values().any(|entry| {
-                typed_record(entry).is_some_and(|record| {
-                    record
-                        .poi_type
-                        .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
-                        && record.is_occupied()
-                })
+        region
+            .section_entries(section)
+            .is_some_and(Self::is_village_section)
+    }
+
+    fn is_village_section(entries: &FxHashMap<(i32, i32, i32), PoiEntry>) -> bool {
+        entries.values().any(|entry| {
+            typed_record(entry).is_some_and(|record| {
+                record
+                    .poi_type
+                    .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
+                    && record.is_occupied()
             })
         })
     }
@@ -812,15 +816,23 @@ impl PoiStorage {
     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
-        for distance in 0..=Self::MAX_VILLAGE_DISTANCE {
-            if sections_at_distance(section, distance)
-                .into_iter()
-                .any(|candidate| self.is_village_center(candidate))
-            {
-                return distance;
+        // Only sections holding POIs can be village centers, so walk those instead of every shell.
+        let max = Self::MAX_VILLAGE_DISTANCE;
+        let mut best = max + 1;
+        for rx in (section.x - max) >> 5..=(section.x + max) >> 5 {
+            for rz in (section.z - max) >> 5..=(section.z + max) >> 5 {
+                let region = self.get_or_load_region(rx, rz);
+                for (candidate, entries) in &region.sections {
+                    let distance = (candidate.x - section.x).abs()
+                        + (candidate.y - section.y).abs()
+                        + (candidate.z - section.z).abs();
+                    if distance < best && Self::is_village_section(entries) {
+                        best = distance;
+                    }
+                }
             }
         }
-        Self::MAX_VILLAGE_DISTANCE + 1
+        best
     }
 
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
@@ -1201,6 +1213,41 @@ mod tests {
             storage.sections_to_village(SectionPos::new(origin.x, origin.y + 7, origin.z)),
             PoiStorage::MAX_VILLAGE_DISTANCE + 1
         );
+    }
+
+    #[test]
+    fn poi_sections_to_village_matches_the_shell_search() {
+        let dir = std::env::temp_dir().join("pumpkin_poi_village_sparse_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut storage = PoiStorage::new(dir);
+        for (x, y, z) in [(0, 64, 0), (40, 80, -30), (-500, 10, 520), (530, 64, 9)] {
+            let pos = BlockPos(Vector3::new(x, y, z));
+            assert!(storage.add_poi(pos, PoiType::Home));
+            assert_eq!(
+                storage.take(&|poi_type| poi_type == PoiType::Home, &|_, _| true, pos, 1),
+                Some(pos)
+            );
+        }
+        let shell = |storage: &mut PoiStorage, section: SectionPos| {
+            (0..=PoiStorage::MAX_VILLAGE_DISTANCE)
+                .find(|&d| {
+                    sections_at_distance(section, d)
+                        .into_iter()
+                        .any(|candidate| storage.is_village_center(candidate))
+                })
+                .unwrap_or(PoiStorage::MAX_VILLAGE_DISTANCE + 1)
+        };
+        for sx in (-40..=40).step_by(3) {
+            for sz in (-40..=40).step_by(3) {
+                for sy in [-1, 0, 4, 5, 9] {
+                    let section = SectionPos::new(sx, sy, sz);
+                    assert_eq!(
+                        storage.sections_to_village(section),
+                        shell(&mut storage, section)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
