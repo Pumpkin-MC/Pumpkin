@@ -139,6 +139,8 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    /// Serializes game rule stores with their client notifications.
+    game_rule_lock: std::sync::Mutex<()>,
     /// Manages all maps on the server
     pub map_manager: MapManager,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -382,6 +384,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
+            game_rule_lock: std::sync::Mutex::new(()),
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
@@ -1333,7 +1336,14 @@ impl Server {
         }
     }
 
+    pub(crate) fn lock_game_rules(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.game_rule_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Notifies clients about game rule changes that they mirror locally.
+    /// Callers must hold [`Self::lock_game_rules`] across the store and this call.
     pub fn on_game_rule_changed(&self, rule: &GameRule, value: &GameRuleValue<i64, bool>) {
         if *rule != GameRule::ImmediateRespawn {
             return;

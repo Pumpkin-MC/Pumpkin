@@ -1348,6 +1348,8 @@ impl World {
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
+        let server = self.server.upgrade();
+        let game_rule_guard = server.as_ref().map(|server| server.lock_game_rules());
         let current_info = self.level_info.load();
         if !current_info.is_game_rule_enabled(rule) {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
@@ -1376,10 +1378,11 @@ impl World {
         }
         self.level_info.store(Arc::new(new_info));
         if let Some(enabled) = immediate_respawn
-            && let Some(server) = self.server.upgrade()
+            && let Some(server) = server.as_ref()
         {
             server.on_game_rule_changed(rule, &GameRuleValue::Bool(enabled));
         }
+        drop(game_rule_guard);
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
