@@ -242,6 +242,11 @@ thread_local! {
     static ACTIVE_CONCURRENT: RefCell<Option<ActiveConcurrentEntry>> = const { RefCell::new(None) };
 }
 
+/// The plugin whose export or import the current thread is running, if any.
+pub(crate) fn active_plugin_id() -> Option<u8> {
+    ACTIVE_CONCURRENT.with(|slot| slot.borrow().as_ref().map(|entry| entry.plugin_id))
+}
+
 /// Restores the thread-local active concurrent bridge on drop.
 #[doc(hidden)]
 pub struct ConcurrentBridgeGuard {

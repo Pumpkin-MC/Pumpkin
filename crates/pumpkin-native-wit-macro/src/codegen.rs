@@ -31,10 +31,15 @@ pub struct Opts {
     pub store_data: String,
     pub default_import: ImportMode,
     pub imports: HashMap<String, ImportMode>,
+    /// Functions to call in place of an import's host trait method, by import key.
+    pub overrides: HashMap<String, String>,
+    /// Rust types to use in place of the Wasmtime binding of a type, by `interface/type`.
+    pub types: HashMap<String, String>,
 }
 
 impl Opts {
     pub fn generate(&self, resolve: &mut Resolve, world: WorldId) -> anyhow::Result<String> {
+        self.check_keys(resolve, world)?;
         resolve.generate_nominal_type_ids(world);
         let mut generator = Generator {
             world_id: world,
@@ -45,12 +50,41 @@ impl Opts {
             types: Types::default(),
             interface_names: IndexMap::default(),
             wasmtime_export_only: HashSet::default(),
+            guest_resources: Vec::new(),
             import_registrations: Vec::new(),
             world_metadata_symbol: String::new(),
             world_wit_name: String::new(),
             sizes: SizeAlign::default(),
         };
         generator.generate(resolve, world)
+    }
+
+    /// Fails on an override or type key that names nothing in `world`, since it would be ignored.
+    fn check_keys(&self, resolve: &Resolve, world: WorldId) -> anyhow::Result<()> {
+        let world = &resolve.worlds[world];
+        let mut functions = HashSet::new();
+        let mut types = HashSet::new();
+        for item in world.imports.values().chain(world.exports.values()) {
+            let WorldItem::Interface { id, .. } = item else {
+                continue;
+            };
+            let Some(name) = resolve.id_of(*id) else {
+                continue;
+            };
+            let interface = &resolve.interfaces[*id];
+            functions.extend(interface.functions.keys().map(|f| format!("{name}.{f}")));
+            types.extend(interface.types.keys().map(|t| format!("{name}/{t}")));
+        }
+        for key in self.overrides.keys() {
+            anyhow::ensure!(
+                functions.contains(key),
+                "override `{key}` names no function"
+            );
+        }
+        for key in self.types.keys() {
+            anyhow::ensure!(types.contains(key), "type `{key}` names no type");
+        }
+        Ok(())
     }
 
     fn mode_for(&self, iface_id: &str, func_name: &str) -> ImportMode {
@@ -85,6 +119,8 @@ struct Generator {
     types: Types,
     interface_names: IndexMap<InterfaceId, Vec<String>>,
     wasmtime_export_only: HashSet<InterfaceId>,
+    /// Resources the guest defines, as the exported interface's name and the resource's.
+    guest_resources: Vec<(String, String)>,
     import_registrations: Vec<ImportRegistration>,
     world_metadata_symbol: String,
     world_wit_name: String,
@@ -124,6 +160,7 @@ impl Generator {
         WasmtimeTypes {
             names: &self.interface_names,
             export_only: &self.wasmtime_export_only,
+            types: &self.opts.types,
         }
     }
 
@@ -277,20 +314,17 @@ impl Generator {
                     self.world_export_functions.push((None, f.clone()));
                 }
                 WorldItem::Interface { id, .. } => {
-                    if let Some((rname, _)) = resolve.interfaces[*id]
-                        .types
-                        .iter()
-                        .find(|(_, tid)| matches!(resolve.types[**tid].kind, TypeDefKind::Resource))
-                    {
-                        anyhow::bail!(
-                            "pumpkin-native-wit does not support exported resource `{rname}` in `{}`",
-                            resolve.name_world_key(key)
-                        );
-                    }
                     if processed_interfaces.insert(*id) {
                         self.register_interface(resolve, key, *id);
                     }
                     let module = resolve.name_world_key(key);
+                    if self.wasmtime_export_only.contains(id) {
+                        for (name, &ty) in &resolve.interfaces[*id].types {
+                            if matches!(resolve.types[ty].kind, TypeDefKind::Resource) {
+                                self.guest_resources.push((module.clone(), name.clone()));
+                            }
+                        }
+                    }
                     for f in resolve.interfaces[*id].functions.values() {
                         self.world_export_functions
                             .push((Some(module.clone()), f.clone()));
@@ -796,12 +830,13 @@ impl Generator {
         self.import_registrations.extend(regs);
     }
 
-    fn build_wt_args(resolve: &Resolve, f: &ImportFn) -> Vec<String> {
+    fn build_wt_args(resolve: &Resolve, wt: WasmtimeTypes<'_>, f: &ImportFn) -> Vec<String> {
         let mut wt_args = Vec::new();
         if f.is_resource_method || f.is_drop {
             if let Some(src) = f.source.as_ref() {
                 wt_args.push(convert_expr(
                     resolve,
+                    wt,
                     &src.params[0].ty,
                     "rep",
                     Dir::ToWasmtime,
@@ -822,6 +857,7 @@ impl Generator {
         {
             wt_args.push(convert_expr(
                 resolve,
+                wt,
                 ty,
                 ident,
                 Dir::ToWasmtime,
@@ -829,6 +865,20 @@ impl Generator {
             ));
         }
         wt_args
+    }
+
+    /// The function an import's glue calls: its override if it has one, else `host_method`.
+    fn import_callee(
+        &self,
+        iface_key: &str,
+        f: &ImportFn,
+        host_method: impl FnOnce() -> String,
+    ) -> String {
+        self.opts
+            .overrides
+            .get(&format!("{iface_key}.{}", f.config_name))
+            .cloned()
+            .unwrap_or_else(host_method)
     }
 
     #[expect(
@@ -852,7 +902,8 @@ impl Generator {
         let is_async = mode.is_async || f.is_wit_async;
         let import_label = format!("{}#{}", f.module, f.name);
         let (native_params, native_ret) = native_helper_signature(resolve, f);
-        let wt_args = Self::build_wt_args(resolve, f);
+        let wt = self.wasmtime_types();
+        let wt_args = Self::build_wt_args(resolve, wt, f);
 
         let fallback_expr = f.result_type.as_ref().map_or_else(
             || "()".to_string(),
@@ -881,12 +932,14 @@ impl Generator {
             let mut all_args = vec![if is_async { "__accessor" } else { "__access" }.to_string()];
             all_args.extend(arg_names);
             let await_suffix = if is_async { ".await" } else { "" };
-            let call = format!(
-                "<::pumpkin_native_wit::wasmtime::component::HasSelf<{store_data}> \
-                 as super::{wasmtime_path}::{store_trait_name}<{store_data}>>::{}({}){await_suffix}",
-                f.wasmtime_name,
-                all_args.join(", ")
-            );
+            let callee = self.import_callee(iface_key_str, f, || {
+                format!(
+                    "<::pumpkin_native_wit::wasmtime::component::HasSelf<{store_data}> \
+                     as super::{wasmtime_path}::{store_trait_name}<{store_data}>>::{}",
+                    f.wasmtime_name
+                )
+            });
+            let call = format!("{callee}({}){await_suffix}", all_args.join(", "));
             let expr = if is_async {
                 call
             } else {
@@ -905,11 +958,13 @@ impl Generator {
         } else {
             let mut all_args = vec!["__state".to_string()];
             all_args.extend(arg_names);
-            let call = format!(
-                "<{store_data} as super::{wasmtime_path}::{trait_name}>::{}({})",
-                f.wasmtime_name,
-                all_args.join(", ")
-            );
+            let callee = self.import_callee(iface_key_str, f, || {
+                format!(
+                    "<{store_data} as super::{wasmtime_path}::{trait_name}>::{}",
+                    f.wasmtime_name
+                )
+            });
+            let call = format!("{callee}({})", all_args.join(", "));
             let call = if is_async {
                 format!("::pumpkin_native_wit::block_on({call})")
             } else {
@@ -931,7 +986,7 @@ impl Generator {
         } else {
             let ok_arm = f.result_type.as_ref().map_or_else(
                 || "()".to_string(),
-                |result_ty| convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned),
+                |result_ty| convert_expr(resolve, wt, result_ty, "__r", Dir::ToNative, Src::Owned),
             );
             let _ = writeln!(
                 out,
@@ -1153,7 +1208,34 @@ impl Generator {
         for (module, func) in &self.world_export_functions {
             self.emit_plugin_export_method(&mut out, resolve, module.as_deref(), func);
         }
+        if !self.guest_resources.is_empty() {
+            let _ = writeln!(
+                out,
+                "/// Releases the host's handle to one of the plugin's resources, which runs its destructor.\n\
+                 pub fn drop_guest_resource(&self, resource: ::pumpkin_native_wit::GuestResource) -> ::pumpkin_native_wit::wasmtime::Result<()> {{\n\
+                 ::pumpkin_native_wit::run_export(|| {{\n\
+                 let _export_guard = ::pumpkin_native_wit::begin_native_export();\n\
+                 let _allocator = ::pumpkin_native_wit::install_allocator(self.__cabi_realloc);\n\
+                 let _bridge = ::pumpkin_native_wit::install_concurrent_bridge(::std::sync::Arc::clone(&self.__bridge));\n\
+                 if !::pumpkin_native_wit::guest_resource_drop(resource.handle()) {{\n\
+                 return ::core::result::Result::Err(::pumpkin_native_wit::wasmtime::Error::msg(\"native WIT plugin resource was already dropped\"));\n\
+                 }}\n\
+                 ::pumpkin_native_wit::take_host_trap().map_or(::core::result::Result::Ok(()), ::core::result::Result::Err)\n\
+                 }})\n\
+                 }}"
+            );
+        }
         out.push_str("}\n");
+        if !self.guest_resources.is_empty() {
+            let _ = writeln!(
+                out,
+                "impl ::core::ops::Drop for {world_name} {{\n\
+                 fn drop(&mut self) {{\n\
+                 ::pumpkin_native_wit::forget_guest_resources(self.__bridge.plugin_id());\n\
+                 }}\n\
+                 }}"
+            );
+        }
         self.src.push_str(&out);
     }
 
@@ -1195,6 +1277,22 @@ impl Generator {
         fields.push("__bridge".to_string());
 
         self.emit_import_resolver(out);
+        for (module, name) in &self.guest_resources {
+            let canonical =
+                symbol_name::canonical_export_name(Some(module), &format!("[dtor]{name}"));
+            let symbol = symbol_name::export_symbol(&canonical);
+            ExportPointer::emit_resolution(
+                out,
+                "__dtor",
+                "::pumpkin_native_wit::GuestDtor",
+                &symbol,
+                &format!("destructor `{canonical}`"),
+            );
+            let _ = writeln!(
+                out,
+                "::pumpkin_native_wit::register_guest_dtor(__bridge.plugin_id(), \"{module}#{name}\", __dtor);"
+            );
+        }
         for p in export_pointers {
             let what = format!("export `{}`", p.canonical);
             if let Some(async_info) = &p.async_info {
@@ -1245,7 +1343,23 @@ impl Generator {
                  }}}}; }}"
         );
 
+        for (i, (module, name)) in self.guest_resources.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "unsafe extern \"C\" fn __guest_resource_new_{i}(rep: *mut u8) -> i32 {{\n\
+                 ::pumpkin_native_wit::guest_resource_new(rep, \"{module}#{name}\") as i32\n\
+                 }}"
+            );
+        }
         out.push_str("match (module, name) {\n");
+        for (i, (module, name)) in self.guest_resources.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "(b\"[export]{module}\", b\"[resource-new]{name}\") => __guest_resource_new_{i} as *mut (),\n\
+                 (b\"[export]{module}\", b\"[resource-rep]{name}\") => ::pumpkin_native_wit::intrinsic_guest_resource_rep as *mut (),\n\
+                 (b\"[export]{module}\", b\"[resource-drop]{name}\") => ::pumpkin_native_wit::intrinsic_guest_resource_drop as *mut (),"
+            );
+        }
         let _ = writeln!(
             out,
             "(b\"$root\", b\"[context-get-0]\") => ::pumpkin_native_wit::intrinsic_context_get_0 as *mut (),\n\
@@ -1307,7 +1421,19 @@ impl Generator {
         );
         let canonical = symbol_name::canonical_export_name(module, &func.name);
         let wt = self.wasmtime_types();
-        let call_name = format!("call_{}", rust_function_name(func));
+        // Named after their resource too: a resource's `new` or `metadata` could clash with another
+        // export's name.
+        let call_name = func.kind.resource().map_or_else(
+            || format!("call_{}", rust_function_name(func)),
+            |id| {
+                let resource = resolve.types[id].name.as_deref().unwrap_or("resource");
+                format!(
+                    "call_{}_{}",
+                    resource.to_snake_case(),
+                    rust_function_name(func)
+                )
+            },
+        );
         let api_params: Vec<String> = func
             .params
             .iter()
@@ -1329,7 +1455,7 @@ impl Generator {
             .iter()
             .map(|p| {
                 let ident = to_rust_ident(&p.name);
-                convert_expr(resolve, &p.ty, &ident, Dir::ToNative, Src::Borrowed)
+                convert_expr(resolve, wt, &p.ty, &ident, Dir::ToNative, Src::Borrowed)
             })
             .collect();
         let sync_body = abi_gen::generate_export_body(
@@ -1354,7 +1480,7 @@ impl Generator {
             func.result.as_ref().map_or_else(
                 || body_with_trap.clone(),
                 |ty| {
-                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned);
+                    let lifted = convert_expr(resolve, wt, ty, "r", Dir::ToWasmtime, Src::Owned);
                     if lifted == "r" {
                         body_with_trap.clone()
                     } else {
@@ -1380,7 +1506,7 @@ impl Generator {
             let async_converted = func.result.as_ref().map_or_else(
                 || format!("::pumpkin_native_wit::take_task_return_value::<()>( \"{canonical}\" )"),
                 |ty| {
-                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned);
+                    let lifted = convert_expr(resolve, wt, ty, "r", Dir::ToWasmtime, Src::Owned);
                     let base = format!(
                         "::pumpkin_native_wit::take_task_return_value::<{native_ret_ty}>(\"{canonical}\")"
                     );
@@ -1904,9 +2030,17 @@ impl ExportPointer {
 struct WasmtimeTypes<'a> {
     names: &'a IndexMap<InterfaceId, Vec<String>>,
     export_only: &'a HashSet<InterfaceId>,
+    types: &'a HashMap<String, String>,
 }
 
 impl WasmtimeTypes<'_> {
+    /// Whether `id` is a resource the guest defines, in an interface the world only exports.
+    fn is_guest_resource(&self, resolve: &Resolve, id: TypeId) -> bool {
+        let id = dealias_id(resolve, id);
+        matches!(resolve.types[id].kind, TypeDefKind::Resource)
+            && matches!(resolve.types[id].owner, TypeOwner::Interface(owner) if self.export_only.contains(&owner))
+    }
+
     fn owner_path(&self, resolve: &Resolve, id: TypeId) -> String {
         let id = dealias_id(resolve, id);
         let TypeOwner::Interface(owner_id) = resolve.types[id].owner else {
@@ -1927,6 +2061,14 @@ fn wasmtime_type_name(resolve: &Resolve, id: TypeId) -> String {
 
 impl TypeNames for WasmtimeTypes<'_> {
     fn named(&self, resolve: &Resolve, id: TypeId) -> String {
+        let def = &resolve.types[dealias_id(resolve, id)];
+        if let (TypeOwner::Interface(owner), Some(name)) = (def.owner, def.name.as_deref())
+            && let Some(path) = resolve
+                .id_of(owner)
+                .and_then(|iface| self.types.get(&format!("{iface}/{name}")))
+        {
+            return path.clone();
+        }
         format!(
             "super::{}::{}",
             self.owner_path(resolve, id),
@@ -1940,6 +2082,9 @@ impl TypeNames for WasmtimeTypes<'_> {
 
     fn handle(&self, resolve: &Resolve, handle: &Handle) -> String {
         let (Handle::Own(id) | Handle::Borrow(id)) = handle;
+        if self.is_guest_resource(resolve, *id) {
+            return "::pumpkin_native_wit::GuestResource".to_string();
+        }
         let id = dealias_id(resolve, *id);
         format!(
             "::pumpkin_native_wit::wasmtime::component::Resource<super::{}::{}>",
@@ -2093,12 +2238,19 @@ enum Src {
 
 /// Converts `expr` between Wasmtime's generated types and `native`'s generated types,
 /// delegating named types to their single shared `__to_wt_*` / `__to_native_*` helper.
-fn convert_expr(resolve: &Resolve, ty: &Type, expr: &str, dir: Dir, src: Src) -> String {
+fn convert_expr(
+    resolve: &Resolve,
+    wt: WasmtimeTypes<'_>,
+    ty: &Type,
+    expr: &str,
+    dir: Dir,
+    src: Src,
+) -> String {
     if src == Src::Borrowed
         && matches!(ty, Type::Id(id) if resolve.types[*id].name.is_some())
         && type_has_list(resolve, ty)
     {
-        return convert_expr(resolve, ty, expr, dir, Src::ThroughRef);
+        return convert_expr(resolve, wt, ty, expr, dir, Src::ThroughRef);
     }
 
     let resolved = resolve_alias(resolve, *ty);
@@ -2124,7 +2276,18 @@ fn convert_expr(resolve: &Resolve, ty: &Type, expr: &str, dir: Dir, src: Src) ->
                 }
             }
         }
-        TypeDefKind::Type(inner) => convert_expr(resolve, inner, expr, dir, src),
+        TypeDefKind::Type(inner) => convert_expr(resolve, wt, inner, expr, dir, src),
+        TypeDefKind::Handle(Handle::Own(rid) | Handle::Borrow(rid))
+            if wt.is_guest_resource(resolve, *rid) =>
+        {
+            // A native guest's own resources cross as their handles; see `GuestResource`.
+            match dir {
+                Dir::ToWasmtime => {
+                    format!("::pumpkin_native_wit::GuestResource::from_handle(({expr}) as u32)")
+                }
+                Dir::ToNative => format!("({expr}).handle()"),
+            }
+        }
         TypeDefKind::Handle(handle) => match dir {
             Dir::ToWasmtime => {
                 let ctor = match handle {
@@ -2151,11 +2314,11 @@ fn convert_expr(resolve: &Resolve, ty: &Type, expr: &str, dir: Dir, src: Src) ->
             } else {
                 (Src::ThroughRef, "iter")
             };
-            let inner = convert_expr(resolve, elem, "x", dir, elem_src);
+            let inner = convert_expr(resolve, wt, elem, "x", dir, elem_src);
             format!("({expr}).{iter}().map(|x| {inner}).collect::<::std::vec::Vec<_>>()")
         }
         TypeDefKind::Option(elem) => {
-            let inner = convert_expr(resolve, elem, "x", dir, src);
+            let inner = convert_expr(resolve, wt, elem, "x", dir, src);
             let as_ref = if src == Src::ThroughRef {
                 ".as_ref()"
             } else {
@@ -2163,14 +2326,15 @@ fn convert_expr(resolve: &Resolve, ty: &Type, expr: &str, dir: Dir, src: Src) ->
             };
             format!("({expr}){as_ref}.map(|x| {inner})")
         }
-        TypeDefKind::Result(r) => convert_result_expr(resolve, r, expr, dir, src),
-        TypeDefKind::Tuple(t) => convert_tuple_expr(resolve, t, expr, dir, src),
+        TypeDefKind::Result(r) => convert_result_expr(resolve, wt, r, expr, dir, src),
+        TypeDefKind::Tuple(t) => convert_tuple_expr(resolve, wt, t, expr, dir, src),
         _ => expr.to_string(),
     }
 }
 
 fn convert_result_expr(
     resolve: &Resolve,
+    wt: WasmtimeTypes<'_>,
     r: &wit_parser::Result_,
     expr: &str,
     dir: Dir,
@@ -2178,11 +2342,11 @@ fn convert_result_expr(
 ) -> String {
     let ok = r.ok.as_ref().map_or_else(
         || "()".to_string(),
-        |t| convert_expr(resolve, t, "x", dir, src),
+        |t| convert_expr(resolve, wt, t, "x", dir, src),
     );
     let err = r.err.as_ref().map_or_else(
         || "()".to_string(),
-        |t| convert_expr(resolve, t, "x", dir, src),
+        |t| convert_expr(resolve, wt, t, "x", dir, src),
     );
     let as_ref = if src == Src::ThroughRef {
         ".as_ref()"
@@ -2199,7 +2363,14 @@ fn convert_result_expr(
     )
 }
 
-fn convert_tuple_expr(resolve: &Resolve, t: &Tuple, expr: &str, dir: Dir, src: Src) -> String {
+fn convert_tuple_expr(
+    resolve: &Resolve,
+    wt: WasmtimeTypes<'_>,
+    t: &Tuple,
+    expr: &str,
+    dir: Dir,
+    src: Src,
+) -> String {
     let parts: Vec<String> = t
         .types
         .iter()
@@ -2210,7 +2381,7 @@ fn convert_tuple_expr(resolve: &Resolve, t: &Tuple, expr: &str, dir: Dir, src: S
             } else {
                 format!("({expr}).{i}")
             };
-            convert_expr(resolve, elem, &sub, dir, src)
+            convert_expr(resolve, wt, elem, &sub, dir, src)
         })
         .collect();
     if parts.len() == 1 {
@@ -2242,11 +2413,7 @@ fn convert_body(
     };
 
     let native_camel = abi_gen::type_name(resolve, id);
-    let wasmtime_camel = format!(
-        "super::{}::{}",
-        wt.owner_path(resolve, id),
-        wasmtime_type_name(resolve, id)
-    );
+    let wasmtime_camel = wt.named(resolve, id);
     let (from, to) = match dir {
         Dir::ToWasmtime => (native_camel, wasmtime_camel),
         Dir::ToNative => (wasmtime_camel, native_camel),
@@ -2260,7 +2427,7 @@ fn convert_body(
                 .map(|f| {
                     let field = to_rust_ident(&f.name);
                     let sub = project(format!("{expr}.{field}"));
-                    let converted = convert_expr(resolve, &f.ty, &sub, dir, inner_src);
+                    let converted = convert_expr(resolve, wt, &f.ty, &sub, dir, inner_src);
                     format!("{field}: {converted}")
                 })
                 .collect();
@@ -2275,7 +2442,7 @@ fn convert_body(
                     c.ty.as_ref().map_or_else(
                         || format!("{from}::{case} => {to}::{case},"),
                         |t| {
-                            let inner = convert_expr(resolve, t, "val", dir, inner_src);
+                            let inner = convert_expr(resolve, wt, t, "val", dir, inner_src);
                             format!("{from}::{case}(val) => {to}::{case}({inner}),")
                         },
                     )
@@ -2294,29 +2461,54 @@ fn convert_body(
                 .collect();
             format!("match {expr} {{ {} }}", arms.join(" "))
         }
-        TypeDefKind::Flags(f) => match dir {
-            Dir::ToWasmtime => {
-                let sets: Vec<String> = f
-                    .flags
-                    .iter()
-                    .enumerate()
-                    .map(|(i, flag)| {
-                        let konst = flag.name.to_shouty_snake_case();
-                        format!(
-                            "if words[{}] & (1u32 << {}) != 0 {{ out |= {to}::{konst}; }}",
-                            i / 32,
-                            i % 32
-                        )
-                    })
-                    .collect();
-                format!(
-                    "{{ let words = {expr}; let mut out = {to}::empty(); {} out }}",
-                    sets.join(" ")
-                )
-            }
-            Dir::ToNative => format!("({expr}).as_array()"),
-        },
+        TypeDefKind::Flags(f) => convert_flags(f, &from, &to, expr, dir),
         _ => expr.to_string(),
+    }
+}
+
+/// Converts flags by name, so only the flags both types declare carry over.
+fn convert_flags(f: &Flags, from: &str, to: &str, expr: &str, dir: Dir) -> String {
+    match dir {
+        Dir::ToWasmtime => {
+            let sets: Vec<String> = f
+                .flags
+                .iter()
+                .enumerate()
+                .map(|(i, flag)| {
+                    let konst = flag.name.to_shouty_snake_case();
+                    format!(
+                        "if words[{}] & (1u32 << {}) != 0 {{ out |= {to}::{konst}; }}",
+                        i / 32,
+                        i % 32
+                    )
+                })
+                .collect();
+            format!(
+                "{{ let words = {expr}; let mut out = {to}::empty(); {} out }}",
+                sets.join(" ")
+            )
+        }
+        // Only the flags this WIT declares: a newer host type may have more.
+        Dir::ToNative => {
+            let sets: Vec<String> = f
+                .flags
+                .iter()
+                .enumerate()
+                .map(|(i, flag)| {
+                    let konst = flag.name.to_shouty_snake_case();
+                    format!(
+                        "if value.contains({from}::{konst}) {{ words[{}] |= 1u32 << {}; }}",
+                        i / 32,
+                        i % 32
+                    )
+                })
+                .collect();
+            format!(
+                "{{ let value = {expr}; let mut words = [0u32; {}]; {} words }}",
+                f.repr().count(),
+                sets.join(" ")
+            )
+        }
     }
 }
 

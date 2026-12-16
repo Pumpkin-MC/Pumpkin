@@ -23,6 +23,7 @@ fn fmt_align(align: Alignment) -> String {
 }
 
 pub struct NativeBindgen<'a> {
+    world: WorldId,
     sizes: &'a SizeAlign,
     params: Vec<String>,
     src: String,
@@ -41,6 +42,7 @@ pub struct NativeBindgen<'a> {
 
 impl<'a> NativeBindgen<'a> {
     const fn new(
+        world: WorldId,
         sizes: &'a SizeAlign,
         params: Vec<String>,
         wraps_result: bool,
@@ -49,6 +51,7 @@ impl<'a> NativeBindgen<'a> {
         needs_post_return: bool,
     ) -> Self {
         Self {
+            world,
             sizes,
             params,
             src: String::new(),
@@ -324,7 +327,21 @@ impl Bindgen for NativeBindgen<'_> {
             | Instruction::I32FromS32
             | Instruction::S32FromI32
             | Instruction::EnumLower { .. }
-            | Instruction::HandleLower { .. } => results.push(format!("({}) as i32", operands[0])),
+            | Instruction::HandleLower { .. } => {
+                // A borrow of the guest's own resource crosses as its rep, a pointer, so the
+                // guest's handle is looked up here.
+                let rep_borrow = matches!(inst, Instruction::HandleLower { ty, .. }
+                    if wit_bindgen_core::abi::flat_types(resolve, self.world, &Type::Id(*ty), Some(1)).as_deref()
+                        == Some(&[WasmType::Pointer]));
+                if rep_borrow {
+                    results.push(format!(
+                        "::pumpkin_native_wit::intrinsic_guest_resource_rep(({}) as i32)",
+                        operands[0]
+                    ));
+                } else {
+                    results.push(format!("({}) as i32", operands[0]));
+                }
+            }
             Instruction::I64FromU64 | Instruction::I64FromS64 | Instruction::S64FromI64 => {
                 results.push(format!("({}) as i64", operands[0]));
             }
@@ -839,6 +856,7 @@ pub fn generate_export_body(
 ) -> String {
     let needs_post_return = wit_bindgen_core::abi::guest_export_needs_post_return(resolve, func);
     let mut bindgen = NativeBindgen::new(
+        world,
         sizes,
         params,
         true,
@@ -870,6 +888,7 @@ pub fn generate_async_export_start_body(
     let mut no_res = func.clone();
     no_res.result = None;
     let mut bindgen = NativeBindgen::new(
+        world,
         sizes,
         params,
         false,
@@ -898,7 +917,15 @@ pub fn generate_import_body(
     params: Vec<String>,
     import_target: String,
 ) -> String {
-    let mut bindgen = NativeBindgen::new(sizes, params, false, None, Some(import_target), false);
+    let mut bindgen = NativeBindgen::new(
+        world,
+        sizes,
+        params,
+        false,
+        None,
+        Some(import_target),
+        false,
+    );
     wit_bindgen_core::abi::call(
         resolve,
         world,
@@ -923,7 +950,15 @@ pub fn generate_async_import_body(
     no_res.result = None;
     let has_result = func.result.is_some();
     let retptr = params.last().cloned().filter(|_| has_result);
-    let mut bindgen = NativeBindgen::new(sizes, params, false, None, Some(import_target), false);
+    let mut bindgen = NativeBindgen::new(
+        world,
+        sizes,
+        params,
+        false,
+        None,
+        Some(import_target),
+        false,
+    );
     if has_result {
         bindgen.capture_ret_name = Some("__async_ret".to_string());
     }

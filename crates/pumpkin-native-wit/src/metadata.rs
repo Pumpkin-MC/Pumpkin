@@ -137,6 +137,8 @@ pub fn validate_world_metadata(guest_bytes: &[u8], host_bytes: &[u8]) -> wasmtim
 
     let host_pkg_name = &host_resolve.packages[host_pkg].name;
     let guest_pkg_name = &guest_resolve.packages[guest_pkg].name;
+    // TODO: This compares the whole version, so a plugin built against a later patch release of
+    // the package, such as 0.2.1 against a 0.2.0 host world, is refused although Wasm loads it.
     if host_pkg_name != guest_pkg_name {
         return Err(wasmtime::Error::msg(format!(
             "native WIT package mismatch: host expects `{host_pkg_name}`, plugin exports `{guest_pkg_name}`"

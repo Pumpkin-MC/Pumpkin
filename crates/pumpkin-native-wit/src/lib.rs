@@ -16,6 +16,7 @@ pub use pumpkin_native_wit_macro::bindgen;
 pub use wasmtime;
 
 pub mod concurrent;
+mod guest_resources;
 pub mod metadata;
 pub use concurrent::{
     AccessorFuture, BoxedAccessorOp, ConcurrentBridge, ConcurrentBridgeGuard,
@@ -23,6 +24,10 @@ pub use concurrent::{
     concurrent_handle_is_borrow, concurrent_rep_to_borrow_handle, concurrent_rep_to_handle,
     enter_concurrent_import, enter_concurrent_import_for_plugin, install_concurrent_bridge,
     tagged_handle_plugin_id, tagged_handle_to_rep, with_concurrent_async, with_concurrent_sync,
+};
+pub use guest_resources::{
+    GuestDtor, GuestResource, forget_guest_resources, guest_resource_drop, guest_resource_new,
+    intrinsic_guest_resource_drop, intrinsic_guest_resource_rep, register_guest_dtor,
 };
 pub use metadata::{
     detect_native_wit_world_version, has_native_wit_world_symbol, validate_world_metadata,
