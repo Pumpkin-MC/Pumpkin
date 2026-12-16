@@ -353,7 +353,6 @@ struct WeatherAndSpawning {
     spawning_chunks: Vec<ChunkPos>,
     spawn_state: Arc<SpawnState>,
     spawn_list: Vec<&'static MobCategory>,
-    spawn_enemies: bool,
     special_spawns: Option<SpecialSpawners>,
 }
 
@@ -418,16 +417,18 @@ impl WeatherAndSpawning {
 
 /// Selects the spawners that run once per world tick. A region finishing
 /// its chunk ticks late must not advance their timers a second time.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct SpecialSpawners {
+    spawn_enemies: bool,
     patrols: bool,
     phantoms: bool,
     traders: bool,
     siege: bool,
 }
 
+#[derive(Clone, Copy)]
 struct EnvironmentUpdate {
     time_of_day: i64,
-    packets: [Option<CGameEvent>; 2],
 }
 
 impl PumpkinError for GetBlockError {
@@ -498,6 +499,7 @@ pub struct World {
     pub min_y: i32,
     /// The world's weather, including rain and thunder levels.
     pub weather: std::sync::Mutex<Weather>,
+    weather_packet_queue: std::sync::Mutex<weather::WeatherPacketQueue>,
     sleep_status: std::sync::Mutex<sleep_status::SleepStatus>,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
@@ -762,6 +764,7 @@ impl World {
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
+            weather_packet_queue: std::sync::Mutex::default(),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level: generation_settings.sea_level,
@@ -3184,27 +3187,13 @@ impl World {
                 }
             }
         }
-        let packets = self.level.coordinate_world_sync(|| {
-            self.weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tick_weather(self)
-        });
-        Some(EnvironmentUpdate {
-            time_of_day,
-            packets: packets.ok()?,
-        })
+        self.update_weather(|weather| ((), weather.tick_weather(self).into_iter().flatten()))
+            .ok()?;
+        Some(EnvironmentUpdate { time_of_day })
     }
 
     fn apply_environment_update(self: &Arc<Self>, update: EnvironmentUpdate) {
-        let EnvironmentUpdate {
-            time_of_day,
-            packets,
-        } = update;
-        // Outgoing packets can invoke plugins that change the world or its weather.
-        for packet in packets.into_iter().flatten() {
-            self.broadcast_packet_all(&packet);
-        }
+        let EnvironmentUpdate { time_of_day } = update;
         let should_reset_weather = {
             let weather = self
                 .weather
@@ -3221,15 +3210,8 @@ impl World {
 
             self.wake_up_all_players();
 
-            if should_reset_weather
-                && let Ok(Some(packet)) = self.level.coordinate_world_sync(|| {
-                    self.weather
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .reset_weather_cycle()
-                })
-            {
-                self.broadcast_packet_all(&packet);
+            if should_reset_weather {
+                let _ = self.update_weather(|weather| ((), weather.reset_weather_cycle()));
             }
         }
     }
@@ -3277,20 +3259,24 @@ impl World {
         self.finish_weather_and_spawning(pending).await
     }
 
-    // ASYNC: Resume the chunks that missed the deadline. The world has
-    // already ticked its special spawners once, even if every chunk was late.
+    // ASYNC: Weather and spawning must wait for the regions that cover these chunks.
     async fn tick_late_chunks(
         self: &Arc<Self>,
         active_chunks: TickingChunks,
         random_tick_speed: i64,
+        spawn_passives: bool,
     ) -> Result<(), region::RegionAccessError> {
         if active_chunks.area.is_empty() {
             return Ok(());
         }
         let pending = self
             .run_simulation(move |world| {
-                let ticks =
-                    world.plan_weather_and_spawning(active_chunks, random_tick_speed, false);
+                let ticks = world.plan_chunk_weather_and_spawning(
+                    active_chunks,
+                    random_tick_speed,
+                    false,
+                    spawn_passives,
+                );
                 world.try_apply_weather_and_spawning(ticks)
             })
             .await??;
@@ -3361,6 +3347,13 @@ impl World {
         use pumpkin_scheduler::{RegionOwner, SchedulerError};
 
         let mut apply = || {
+            if !pending
+                .as_ref()
+                .and_then(|ticks| ticks.routes(self))
+                .is_some_and(|current| current == routes)
+            {
+                return Ok(());
+            }
             let ticks = pending
                 .take()
                 .ok_or(SchedulerError::InactiveRegionContext)?;
@@ -3396,7 +3389,18 @@ impl World {
                 // If a region retired while waiting, only its untouched samples
                 // belong in the ordered pass before spawning.
                 let pending = self
-                    .run_region_groups(samples, |world, _, positions| {
+                    .run_region_groups(samples, |world, context, positions| {
+                        if !world
+                            .regions()
+                            .routes_for_chunks(positions.iter().map(BlockPos::chunk_position))
+                            .is_some_and(|routes| {
+                                routes
+                                    .into_iter()
+                                    .all(|route| context.contains_route(route))
+                            })
+                        {
+                            return Ok(positions);
+                        }
                         world.apply_precipitation(positions);
                         Ok(Vec::new())
                     })
@@ -3417,7 +3421,16 @@ impl World {
             // A split or merge can retire the group while it waits. Only
             // unstarted work comes back, so the spawners still run once.
             let mut pending = self
-                .run_region_groups(vec![(routes, remaining)], |world, _, jobs| {
+                .run_region_groups(vec![(routes, remaining)], |world, context, jobs| {
+                    if !jobs.iter().all(|ticks| {
+                        ticks.routes(world).is_some_and(|routes| {
+                            routes
+                                .into_iter()
+                                .all(|route| context.contains_route(route))
+                        })
+                    }) {
+                        return Ok(jobs);
+                    }
                     for ticks in jobs {
                         world.apply_weather_and_spawning(ticks);
                     }
@@ -3445,6 +3458,37 @@ impl World {
         random_tick_speed: i64,
         tick_special_spawners: bool,
     ) -> WeatherAndSpawning {
+        self.plan_chunk_weather_and_spawning(
+            active_chunks,
+            random_tick_speed,
+            tick_special_spawners,
+            spawn_persistent(self),
+        )
+    }
+
+    fn prepare_special_spawners(&self) -> Option<SpecialSpawners> {
+        let info = self.level_info.load();
+        let rules = &info.game_rules;
+        if !rules.spawn_mobs || self.dimension != Dimension::OVERWORLD {
+            return None;
+        }
+        let spawn_enemies = info.difficulty != Difficulty::Peaceful && rules.spawn_monsters;
+        Some(SpecialSpawners {
+            spawn_enemies,
+            patrols: spawn_enemies && rules.spawn_patrols,
+            phantoms: spawn_enemies && rules.spawn_phantoms,
+            traders: rules.spawn_wandering_traders,
+            siege: self.village_siege.prepare_tick(self, spawn_enemies),
+        })
+    }
+
+    fn plan_chunk_weather_and_spawning(
+        self: &Arc<Self>,
+        active_chunks: TickingChunks,
+        random_tick_speed: i64,
+        tick_special_spawners: bool,
+        spawn_passives: bool,
+    ) -> WeatherAndSpawning {
         let regional = self
             .server
             .upgrade()
@@ -3454,15 +3498,15 @@ impl World {
         let rules = &info.game_rules;
         let spawn_enemies =
             info.difficulty != Difficulty::Peaceful && rules.spawn_monsters && rules.spawn_mobs;
-        let spawn_list = spawn_list_for_tick(self, &spawn_state, rules.spawn_mobs, spawn_enemies);
-        let special_spawns =
-            (tick_special_spawners && rules.spawn_mobs && self.dimension == Dimension::OVERWORLD)
-                .then(|| SpecialSpawners {
-                    patrols: spawn_enemies && rules.spawn_patrols,
-                    phantoms: spawn_enemies && rules.spawn_phantoms,
-                    traders: rules.spawn_wandering_traders,
-                    siege: self.village_siege.prepare_tick(self, spawn_enemies),
-                });
+        let spawn_list = spawn_list_for_tick(
+            spawn_passives,
+            &spawn_state,
+            rules.spawn_mobs,
+            spawn_enemies,
+        );
+        let special_spawns = tick_special_spawners
+            .then(|| self.prepare_special_spawners())
+            .flatten();
         // Special spawners choose a player or village at runtime. Lightning
         // can strike a distant rod. Stream very high tick rates to avoid
         // buffering more than one precipitation sample per chunk on average.
@@ -3507,7 +3551,6 @@ impl World {
             spawning_chunks,
             spawn_state,
             spawn_list,
-            spawn_enemies,
             special_spawns,
         }
     }
@@ -3533,7 +3576,6 @@ impl World {
             spawning_chunks: origins,
             spawn_state,
             spawn_list,
-            spawn_enemies,
             special_spawns,
         } = ticks;
         let shared = precipitation.is_none();
@@ -3570,19 +3612,7 @@ impl World {
         }
 
         if let Some(spawners) = special_spawns {
-            if spawners.phantoms {
-                self.phantom_spawner.tick(self, spawn_enemies);
-            }
-            if spawners.patrols {
-                self.patrol_spawner.tick(self, spawn_enemies);
-            }
-            self.cat_spawner.tick(self);
-            if spawners.siege {
-                self.village_siege.tick(self, spawn_enemies);
-            }
-            if spawners.traders {
-                self.wandering_trader_spawner.tick(self);
-            }
+            self.tick_special_spawners(spawners);
         }
 
         let advance = |pos: &ChunkPos| {
@@ -3601,6 +3631,22 @@ impl World {
             loaded
                 .par_chunks(INHABITED_TIME_BATCH_SIZE)
                 .for_each(|batch| batch.iter().for_each(advance));
+        }
+    }
+
+    fn tick_special_spawners(self: &Arc<Self>, spawners: SpecialSpawners) {
+        if spawners.phantoms {
+            self.phantom_spawner.tick(self, spawners.spawn_enemies);
+        }
+        if spawners.patrols {
+            self.patrol_spawner.tick(self, spawners.spawn_enemies);
+        }
+        self.cat_spawner.tick(self);
+        if spawners.siege {
+            self.village_siege.tick(self, spawners.spawn_enemies);
+        }
+        if spawners.traders {
+            self.wandering_trader_spawner.tick(self);
         }
     }
 
@@ -4512,21 +4558,19 @@ impl World {
                 return;
             }
         }
-        let result = self.level.coordinate_world_sync(|| {
-            let mut weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if weather.raining == raining {
-                None
-            } else {
-                let thunder = weather.thundering;
-                weather.set_weather_parameters(0, 0, raining, thunder)
-            }
+        let result = self.update_weather(|weather| {
+            (
+                (),
+                if weather.raining == raining {
+                    None
+                } else {
+                    let thunder = weather.thundering;
+                    weather.set_weather_parameters(0, 0, raining, thunder)
+                },
+            )
         });
         match result {
-            Ok(Some(packet)) => self.broadcast_packet_all(&packet),
-            Ok(None) => {}
+            Ok(()) => {}
             Err(err) => warn!(
                 "Failed to change rain in world {}: {err}",
                 self.get_world_name()
@@ -4564,21 +4608,19 @@ impl World {
                 return;
             }
         }
-        let result = self.level.coordinate_world_sync(|| {
-            let mut weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if weather.thundering == thundering {
-                None
-            } else {
-                let raining = weather.raining;
-                weather.set_weather_parameters(0, 0, raining, thundering)
-            }
+        let result = self.update_weather(|weather| {
+            (
+                (),
+                if weather.thundering == thundering {
+                    None
+                } else {
+                    let raining = weather.raining;
+                    weather.set_weather_parameters(0, 0, raining, thundering)
+                },
+            )
         });
         match result {
-            Ok(Some(packet)) => self.broadcast_packet_all(&packet),
-            Ok(None) => {}
+            Ok(()) => {}
             Err(err) => warn!(
                 "Failed to change thunder in world {}: {err}",
                 self.get_world_name()
@@ -11068,12 +11110,12 @@ fn spawn_persistent(world: &World) -> bool {
 }
 
 fn spawn_list_for_tick(
-    world: &World,
+    spawn_passives: bool,
     spawn_state: &SpawnState,
     spawn_mobs: bool,
     spawn_enemies: bool,
 ) -> Vec<&'static MobCategory> {
-    let spawn_passives = spawn_persistent(world) && spawn_mobs;
+    let spawn_passives = spawn_passives && spawn_mobs;
     natural_spawner::get_filtered_spawning_categories(
         spawn_state,
         spawn_mobs,
@@ -13427,7 +13469,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .load_from(400, 1);
-        let categories = spawn_list_for_tick(&world, &state, true, false);
+        let categories = spawn_list_for_tick(super::spawn_persistent(&world), &state, true, false);
         assert!(
             !categories
                 .iter()
@@ -13439,7 +13481,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .load_from(1, 400);
-        let categories = spawn_list_for_tick(&world, &state, true, false);
+        let categories = spawn_list_for_tick(super::spawn_persistent(&world), &state, true, false);
         assert!(
             categories
                 .iter()

@@ -14,6 +14,64 @@ const THUNDER_DURATION_MAX: i32 = 15_600;
 
 const WEATHER_TRANSITION_SPEED: f32 = 0.01;
 
+/// Keeps weather packets in the order the world changed, even when a packet
+/// callback changes the weather again.
+#[derive(Default)]
+pub(super) struct WeatherPacketQueue {
+    pending: std::collections::VecDeque<CGameEvent>,
+    sending: bool,
+}
+
+impl World {
+    pub(crate) fn update_weather<T, P: IntoIterator<Item = CGameEvent>>(
+        &self,
+        change: impl FnOnce(&mut Weather) -> (T, P),
+    ) -> Result<T, String> {
+        self.update_weather_with(change, |packet| self.broadcast_packet_all(packet))
+    }
+
+    fn update_weather_with<T, P: IntoIterator<Item = CGameEvent>>(
+        &self,
+        change: impl FnOnce(&mut Weather) -> (T, P),
+        mut send: impl FnMut(&CGameEvent),
+    ) -> Result<T, String> {
+        let queue = || {
+            self.weather_packet_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let (value, send_pending) = self.level.coordinate_world_sync(|| {
+            let mut weather = self
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (value, packets) = change(&mut weather);
+            let mut packets = packets.into_iter().peekable();
+            if packets.peek().is_none() {
+                return (value, false);
+            }
+            let mut queue = queue();
+            queue.pending.extend(packets);
+            let sending = std::mem::replace(&mut queue.sending, true);
+            (value, !sending)
+        })?;
+        // A packet callback may need the weather lock. Release it before
+        // sending and let the first sender drain any packets the callback adds.
+        if send_pending {
+            loop {
+                let mut queue = queue();
+                let Some(packet) = queue.pending.pop_front() else {
+                    queue.sending = false;
+                    break;
+                };
+                drop(queue);
+                send(&packet);
+            }
+        }
+        Ok(value)
+    }
+}
+
 pub struct Weather {
     pub clear_weather_time: i32,
     pub raining: bool,
@@ -218,6 +276,36 @@ mod tests {
                 self.completed.notify_one();
             })
         }
+    }
+
+    #[tokio::test]
+    async fn weather_changes_during_broadcast_are_sent_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let world = world(&folder);
+        let mut states = Vec::new();
+        world
+            .update_weather_with(
+                |weather| ((), weather.set_weather_parameters(0, 100, true, false)),
+                |_| {
+                    let raining = world
+                        .weather
+                        .try_lock()
+                        .expect("weather lock held while sending a packet")
+                        .raining;
+                    states.push(raining);
+                    if raining {
+                        world
+                            .update_weather_with(
+                                |weather| ((), weather.reset_weather_cycle()),
+                                |_| panic!("clear weather was sent before the rain packet"),
+                            )
+                            .unwrap();
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(states, [true, false]);
+        world.level.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

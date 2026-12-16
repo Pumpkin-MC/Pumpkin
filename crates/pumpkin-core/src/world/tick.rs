@@ -375,7 +375,11 @@ impl World {
         let independent =
             time.filter(|_| !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager));
         ticks.reap(independent.is_none()).await?;
-        self.maintain_regions().await?;
+        if independent.is_some() {
+            self.try_maintain_regions()?;
+        } else {
+            self.maintain_regions().await?;
+        }
         let mut deferred = if let Some(time) = time {
             self.regions()
                 .begin_tick_except(time, &ticks.running(self))
@@ -404,14 +408,14 @@ impl World {
                 .await?;
         }
         if let Some(ready) = packets {
-            let _ = ready.send(());
+            let _ = ready.send(super::spawn_persistent(self));
         }
         if let Some(time) = independent {
             self.tick_regions(server, &mut ticks, &mut deferred, time)
                 .await?;
             self.finish_world_tick().await?;
             if ticks.is_idle() {
-                self.maintain_regions().await?;
+                self.try_maintain_regions()?;
             }
             return Ok(());
         }
@@ -489,43 +493,57 @@ impl World {
     pub(crate) async fn flush_tick_blocks(
         self: &Arc<Self>,
     ) -> Result<(), super::region::RegionAccessError> {
-        let mut changes = self.take_block_updates();
+        let changes = self.take_block_updates();
         if changes.is_empty() {
             return Ok(());
         }
         if self
             .server
             .upgrade()
-            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+            .is_none_or(|server| !server.advanced_config.world.region_tick_scheduler)
         {
+            return self
+                .run_shared_gameplay(move |world| world.send_block_updates(changes))
+                .await;
+        }
+        // A late callback may still be updating a block entity. Keep its
+        // latest change queued and send the other regions' updates now.
+        self.run_simulation(move |world| {
+            let mut groups = rustc_hash::FxHashMap::default();
             let mut waiting = Vec::new();
-            changes.retain(|pos, state| {
-                let busy = self
-                    .regions()
-                    .scheduler_at(pos.chunk_position())
-                    .is_some_and(|region| region.owner().is_busy());
-                if busy {
-                    waiting.push((*pos, *state));
+            for (pos, state) in changes {
+                let chunk = pos.chunk_position();
+                if let Some(route) = world.regions().region_at(chunk) {
+                    groups
+                        .entry(route)
+                        .or_insert_with(Vec::new)
+                        .push((pos, state));
+                } else {
+                    waiting.push((pos, state));
                 }
-                !busy
-            });
+            }
+            let (busy, result) = world.run_ready_chunk_batches(
+                groups.into_iter().collect(),
+                &|(pos, _)| Some(pos.chunk_position()),
+                &|world, updates| {
+                    world.send_block_updates(updates);
+                    0
+                },
+            );
+            waiting.extend(busy.into_iter().flat_map(|(_, items)| items));
+            waiting.retain(|(pos, _)| world.level.is_chunk_loaded(&pos.chunk_position()));
             if !waiting.is_empty() {
-                let mut queue = self
+                let mut queue = world
                     .unsent_block_changes
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for (pos, state) in waiting {
-                    // A newer update for this position takes precedence.
                     queue.entry(pos).or_insert(state);
                 }
             }
-        }
-        self.run_chunk_updates(
-            changes.into_iter().collect(),
-            |(pos, _)| pos.chunk_position(),
-            |world, updates| world.send_block_updates(updates),
-        )
-        .await
+            result
+        })
+        .await?
     }
 
     // ASYNC: Block events may enqueue new updates. Finish the current batch before player input.
@@ -748,7 +766,7 @@ impl World {
     ) -> (Option<super::EnvironmentUpdate>, bool) {
         self.apply_active_chunk_changes(changes);
         if let Some(update) = self.advance_environment()
-            && (update.packets.iter().any(Option::is_some) || self.should_skip_night())
+            && self.should_skip_night()
         {
             return (Some(update), true);
         }

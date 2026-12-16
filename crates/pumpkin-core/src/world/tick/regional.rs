@@ -94,19 +94,23 @@ impl ChunkTick {
 
 /// Signals that the world has finished its environment and lighting updates.
 ///
-/// A packet callback that finishes late must wait for this signal before
-/// starting chunk ticks.
-type PacketBarrier = tokio::sync::oneshot::Sender<()>;
+/// A late packet callback waits for this signal before ticking chunks.
+/// The value records whether passive mobs were due to spawn on that tick.
+/// If the sender is dropped, the tick was cancelled.
+type PacketBarrier = tokio::sync::oneshot::Sender<bool>;
 
 /// The first phase a region still needs to run after a delayed turn finishes.
 ///
-/// `Weather` carries the random tick speed used when collecting chunk ticks.
-/// The region has already consumed that batch, so collecting it again would
-/// advance the scheduled tick queues twice.
+/// By the weather phase, the region has already collected its chunk ticks.
+/// Keep the original tick settings so a late region can resume without
+/// advancing the scheduled tick queues a second time.
 #[derive(Clone, Copy)]
 enum NextPhase {
     Chunks,
-    Weather(i64),
+    Weather {
+        random_tick_speed: i64,
+        spawn_passives: bool,
+    },
     Entities,
 }
 
@@ -288,6 +292,7 @@ where
 /// Check the individual turns to see which regions can advance. Join the
 /// task to collect errors or to wait for the whole group during shutdown.
 struct Frame {
+    route_snapshot: Option<Arc<pumpkin_world::region::RegionChunkRoutes>>,
     turns: Arc<[Turn]>,
     task: JoinHandle<TickResult>,
 }
@@ -304,23 +309,35 @@ struct Frame {
 pub(in crate::world) struct RegionalTicks {
     pub(super) closed: bool,
     frames: Vec<Frame>,
+    // A patrol can target a player in any region. Wait for all regions to
+    // finish, then replay the spawner ticks in order. The count groups
+    // consecutive ticks with the same spawn settings.
+    pending_spawner_ticks: Vec<(crate::world::SpecialSpawners, usize)>,
+    world: std::sync::Weak<World>,
 }
 
 impl RegionalTicks {
     pub(super) const fn is_idle(&self) -> bool {
-        self.frames.is_empty()
+        self.frames.is_empty() && self.pending_spawner_ticks.is_empty()
     }
 
     /// Returns the routes still in use, including any new routes for the
     /// cells of a delayed turn.
     pub(super) fn running(&self, world: &World) -> FxHashSet<RegionRoute> {
         let mut routes = FxHashSet::default();
-        for turn in self.frames.iter().flat_map(|frame| frame.turns.iter()) {
-            if !turn.done.load(Ordering::Acquire) {
-                routes.extend(turn.routes.iter().copied());
-                if let TurnRoutes::Late(_, selection) = &turn.routes {
-                    world.regions().current_routes(selection, &mut routes);
+        for frame in &self.frames {
+            for turn in frame.turns.iter() {
+                if !turn.done.load(Ordering::Acquire) {
+                    routes.extend(turn.routes.iter().copied());
+                    if let TurnRoutes::Late(_, selection) = &turn.routes {
+                        world.regions().current_routes(selection, &mut routes);
+                    }
                 }
+            }
+            if let Some(snapshot) = &frame.route_snapshot {
+                world
+                    .regions()
+                    .include_replacement_regions(snapshot, &mut routes);
             }
         }
         routes
@@ -347,6 +364,27 @@ impl RegionalTicks {
             } else {
                 i += 1;
             }
+        }
+        if self.frames.is_empty()
+            && !self.pending_spawner_ticks.is_empty()
+            && let Some(world) = self.world.upgrade()
+            && (wait
+                || world
+                    .regions()
+                    .owners()
+                    .iter()
+                    .all(|owner| !owner.is_busy()))
+        {
+            let pending = std::mem::take(&mut self.pending_spawner_ticks);
+            world
+                .run_shared_gameplay(move |world| {
+                    for (spawners, count) in pending {
+                        for _ in 0..count {
+                            world.tick_special_spawners(spawners);
+                        }
+                    }
+                })
+                .await?;
         }
         failure.map_or(Ok(()), Err)
     }
@@ -375,6 +413,7 @@ impl RegionalTicks {
         let worker = world.clone();
         let next = self.frames.len();
         self.submit(
+            Some(world),
             routes.into_iter(),
             time.now + time.interval,
             move |turns| async move {
@@ -430,7 +469,11 @@ impl RegionalTicks {
             if routes.is_empty() {
                 continue;
             }
-            let selection = world.regions().defer_regions(deferred, &routes);
+            let selection = world.regions().defer_regions_from_snapshot(
+                deferred,
+                &routes,
+                frame.route_snapshot.as_deref(),
+            );
             turn.waiter.get_or_init(Default::default);
             indices.push(i);
             remaining.push(Turn {
@@ -457,20 +500,23 @@ impl RegionalTicks {
         let pending = turns.clone();
         let task = tokio::spawn(async move {
             let originals = prior.turns;
-            let drive = async {
-                let result = prior.task.await;
-                // A failed task can exit without marking every turn complete.
-                for turn in originals.iter() {
-                    if let Some(waiter) = turn.waiter.get() {
-                        waiter.notify_one();
-                    }
-                }
-                result.map_err(|err| SchedulerError::Backend(err.to_string()))?
-            };
+            let drive = Self::wait_for_turns(prior.task, &originals);
             let resume = async {
-                if let Some(wait) = wait {
-                    let _ = wait.await;
-                }
+                let spawn_passives = match wait {
+                    Some(wait) => {
+                        let Ok(spawn_passives) = wait.await else {
+                            return Ok(());
+                        };
+                        spawn_passives
+                    }
+                    None => matches!(
+                        phase,
+                        NextPhase::Weather {
+                            spawn_passives: true,
+                            ..
+                        }
+                    ),
+                };
                 let results = futures::future::join_all(
                     indices.into_iter().zip(pending.iter()).map(|(i, turn)| {
                         let original = &originals[i];
@@ -488,7 +534,12 @@ impl RegionalTicks {
                                 && let TurnRoutes::Late(_, selection) = &turn.routes
                             {
                                 world
-                                    .finish_late_tick(server, selection.as_ref().clone(), phase)
+                                    .finish_late_tick(
+                                        server,
+                                        selection.as_ref().clone(),
+                                        phase,
+                                        spawn_passives,
+                                    )
                                     .await?;
                             }
                             turn.complete();
@@ -503,14 +554,30 @@ impl RegionalTicks {
             first?;
             rest
         });
-        self.frames.push(Frame { turns, task });
+        self.frames.push(Frame {
+            route_snapshot: None,
+            turns,
+            task,
+        });
         barrier
+    }
+
+    async fn wait_for_turns(task: JoinHandle<TickResult>, turns: &[Turn]) -> TickResult {
+        let result = task.await;
+        // A failed task can exit without marking every turn complete.
+        for turn in turns {
+            if let Some(waiter) = turn.waiter.get() {
+                waiter.notify_one();
+            }
+        }
+        result.map_err(|err| SchedulerError::Backend(err.to_string()))?
     }
 
     // ASYNC: Only wait until the next server tick. Keep the task and its
     // result so a late error reaches the ticker and shutdown can drain it.
     async fn submit<F, Fut>(
         &mut self,
+        world: Option<&World>,
         routes: impl Iterator<Item = impl Into<TurnRoutes>>,
         deadline: Instant,
         run: F,
@@ -529,9 +596,14 @@ impl RegionalTicks {
         if turns.is_empty() {
             return Ok(());
         }
+        let route_snapshot = world.map(|world| world.regions().tick_route_snapshot());
         let task = tokio::spawn(run(turns.clone()));
         let index = self.frames.len();
-        self.frames.push(Frame { turns, task });
+        self.frames.push(Frame {
+            route_snapshot,
+            turns,
+            task,
+        });
         match tokio::time::timeout_at(deadline.into(), &mut self.frames[index].task).await {
             Err(_) => Ok(()),
             Ok(result) => {
@@ -1074,6 +1146,11 @@ impl World {
         let items = players
             .iter()
             .filter(|player| !packets || player.needs_packet_processing())
+            .filter(|player| {
+                self.regions()
+                    .published_region_for_member(player.get_entity().region_member())
+                    .is_some()
+            })
             .map(|player| {
                 let mut routes = self.player_turn_routes(player);
                 if !packets {
@@ -1139,6 +1216,7 @@ impl World {
     fn collect_chunk_work(
         self: &Arc<Self>,
         skipped: &DeferredRegions,
+        has_pending_spawner_ticks: bool,
     ) -> Result<ChunkWork, SchedulerError> {
         let speed = self.level_info.load().game_rules.random_tick_speed;
         let active = self.ticking_chunks(skipped);
@@ -1147,6 +1225,9 @@ impl World {
             && data.fluid_ticks.is_empty()
             && data.random_ticks.is_empty()
         {
+            if has_pending_spawner_ticks || !skipped.is_empty() {
+                return Ok(ChunkWork::Running(speed));
+            }
             let weather = self.try_weather_and_spawning(active, speed)?;
             return Ok(ChunkWork::Weather(weather));
         }
@@ -1166,7 +1247,7 @@ impl World {
         let mut collection = Box::pin(async move {
             world
                 .run_simulation(move |world| {
-                    let work = world.collect_chunk_work(&DeferredRegions::default())?;
+                    let work = world.collect_chunk_work(&DeferredRegions::default(), false)?;
                     if let ChunkWork::Callbacks(data, speed) = &work {
                         let result = world.try_tick_chunk_callbacks(route, data, || {
                             let _ = send.send(*speed);
@@ -1195,6 +1276,7 @@ impl World {
         };
         ticks
             .submit(
+                Some(self),
                 std::iter::once(TurnRoutes::Local(route)),
                 deadline,
                 move |turns| async move {
@@ -1215,23 +1297,24 @@ impl World {
         time: RegionTickTime,
     ) -> TickResult {
         let next = ticks.frames.len();
-        let work = if deferred.is_empty()
+        let has_pending_spawner_ticks = !ticks.pending_spawner_ticks.is_empty();
+        let work = if !has_pending_spawner_ticks
+            && deferred.is_empty()
             && let Some(route) = self.regions().single_region()
         {
             self.collect_single_region(ticks, route, time.now + time.interval)
                 .await?
         } else {
             let skipped = deferred.clone();
-            self.run_simulation(move |world| world.collect_chunk_work(&skipped))
-                .await??
+            self.run_simulation(move |world| {
+                world.collect_chunk_work(&skipped, has_pending_spawner_ticks)
+            })
+            .await??
         };
         let (batches, speed, revision) = match work {
             ChunkWork::Weather(weather) => return self.finish_weather_and_spawning(weather).await,
             ChunkWork::Running(speed) => {
-                let _ = ticks.resume_late(next, self, deferred, NextPhase::Weather(speed));
-                return self
-                    .tick_weather_and_spawning(self.ticking_chunks(deferred), speed)
-                    .await;
+                return self.finish_chunk_groups(ticks, next, deferred, speed).await;
             }
             ChunkWork::Callbacks(data, speed) => {
                 let revision = self.regions().revision();
@@ -1256,6 +1339,7 @@ impl World {
         let world = self.clone();
         ticks
             .submit(
+                Some(self),
                 routes.into_iter(),
                 time.now + time.interval,
                 move |turns| async move {
@@ -1294,23 +1378,58 @@ impl World {
                 },
             )
             .await?;
-        let _ = ticks.resume_late(next, self, deferred, NextPhase::Weather(speed));
-        self.tick_weather_and_spawning(self.ticking_chunks(deferred), speed)
-            .await
+        self.finish_chunk_groups(ticks, next, deferred, speed).await
     }
 
-    // ASYNC: Finish the delayed regions before they can consume another tick.
-    // The world clock and special spawners have already advanced.
+    async fn finish_chunk_groups(
+        self: &Arc<Self>,
+        ticks: &mut RegionalTicks,
+        next: usize,
+        deferred: &mut DeferredRegions,
+        speed: i64,
+    ) -> TickResult {
+        let spawn_passives = crate::world::spawn_persistent(self);
+        let _ = ticks.resume_late(
+            next,
+            self,
+            deferred,
+            NextPhase::Weather {
+                random_tick_speed: speed,
+                spawn_passives,
+            },
+        );
+        let active = self.ticking_chunks(deferred);
+        if deferred.is_empty() && ticks.pending_spawner_ticks.is_empty() {
+            return self.tick_weather_and_spawning(active, speed).await;
+        }
+        if let Some(spawners) = self.prepare_special_spawners() {
+            if let Some((last, count)) = ticks.pending_spawner_ticks.last_mut()
+                && *last == spawners
+            {
+                *count += 1;
+            } else {
+                ticks.world = Arc::downgrade(self);
+                ticks.pending_spawner_ticks.push((spawners, 1));
+            }
+        }
+        self.tick_late_chunks(active, speed, spawn_passives).await
+    }
+
+    // ASYNC: A late region must finish the remaining phases before its next tick.
     async fn finish_late_tick(
         self: &Arc<Self>,
         server: &Arc<Server>,
         mut deferred: DeferredRegions,
         phase: NextPhase,
+        spawn_passives: bool,
     ) -> TickResult {
         if !matches!(phase, NextPhase::Entities) {
             let active = self.ticking_chunks(&deferred);
-            let speed = if let NextPhase::Weather(speed) = phase {
-                speed
+            let speed = if let NextPhase::Weather {
+                random_tick_speed, ..
+            } = phase
+            {
+                random_tick_speed
             } else {
                 let chunks = active.area.clone();
                 let skipped = deferred.clone();
@@ -1326,7 +1445,7 @@ impl World {
                 self.apply_chunk_ticks(ticks).await?;
                 speed
             };
-            self.tick_late_chunks(active, speed).await?;
+            self.tick_late_chunks(active, speed, spawn_passives).await?;
             let players = self.ticking_players(&deferred);
             self.tick_players(server, &players).await?;
         }
@@ -1338,6 +1457,13 @@ impl World {
             .await?;
         self.tick_block_entities(server, active).await?;
         Ok(())
+    }
+
+    // If a merge has to wait for a callback, leave it pending. The other
+    // regions can tick, and the next update will retry the merge.
+    pub(super) fn try_maintain_regions(&self) -> Result<(), SchedulerError> {
+        use futures::FutureExt;
+        self.maintain_regions().now_or_never().unwrap_or(Ok(()))
     }
 
     // ASYNC: Each group can finish and become eligible for the next tick independently.
@@ -1354,7 +1480,7 @@ impl World {
             .tick_player_groups(server, ticks, deferred, time, false)
             .await?;
         self.drain_pending_portal_teleports().await?;
-        self.maintain_regions().await?;
+        self.try_maintain_regions()?;
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -1396,9 +1522,12 @@ impl World {
             shared,
         } = groups;
         ticks
-            .submit(routes.into_iter(), time.now + time.interval, move |turns| {
-                plan.run(world, turns, local, shared)
-            })
+            .submit(
+                Some(self),
+                routes.into_iter(),
+                time.now + time.interval,
+                move |turns| plan.run(world, turns, local, shared),
+            )
             .await
     }
 }
@@ -1413,16 +1542,12 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
     use pumpkin_world::chunk::ChunkData;
-    use std::{
-        sync::{Mutex, atomic::AtomicUsize, mpsc},
-        time::Duration,
-    };
+    use std::{sync::atomic::AtomicUsize, time::Duration};
 
     struct Counter {
         pos: BlockPos,
         calls: AtomicUsize,
         started: tokio::sync::Notify,
-        pause: Mutex<Option<mpsc::Receiver<()>>>,
     }
 
     impl Counter {
@@ -1441,7 +1566,6 @@ mod tests {
                 pos,
                 calls: AtomicUsize::new(0),
                 started: tokio::sync::Notify::new(),
-                pause: Mutex::default(),
             }
         }
         fn resource_location(&self) -> &'static str {
@@ -1461,9 +1585,6 @@ mod tests {
             assert!(RegionContext::current().unwrap().contains_route(route));
             self.calls.fetch_add(1, Ordering::Release);
             self.started.notify_one();
-            if let Some(release) = self.pause.lock().unwrap().take() {
-                release.recv_timeout(Duration::from_secs(5)).unwrap();
-            }
         }
     }
 
@@ -1888,6 +2009,7 @@ mod tests {
         let mut ticks = world.regional_ticks.lock().await;
         ticks
             .submit(
+                Some(world),
                 std::iter::once(vec![slow]),
                 Instant::now(),
                 |turns| async move {
@@ -1897,7 +2019,15 @@ mod tests {
                 },
             )
             .await?;
-        let _ = ticks.resume_late(0, world, &mut deferred, NextPhase::Weather(0));
+        let _ = ticks.resume_late(
+            0,
+            world,
+            &mut deferred,
+            NextPhase::Weather {
+                random_tick_speed: 0,
+                spawn_passives: false,
+            },
+        );
         assert!(deferred.contains(slow));
         assert!(!deferred.contains(fast));
         Ok(send)
@@ -1937,9 +2067,19 @@ mod tests {
         world.tick(&server).await?;
         let slow = world.regions().region_at(chunks[0]).unwrap();
         let fast = world.regions().region_at(chunks[1]).unwrap();
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = true;
+            info.game_rules.spawn_patrols = true;
+            info.game_rules.spawn_monsters = true;
+            info.difficulty = pumpkin_util::Difficulty::Normal;
+            info
+        });
+        assert!(world.patrol_spawner.is_due());
         let start = Instant::now();
         for round in 1..=3 {
             let send = hold_chunk_batch(&world, slow, fast).await?;
+            let held = world.regions().owner(slow)?.begin(slow).await?;
             let now = start + Duration::from_millis(50 * round as u64);
             world
                 .tick_at(
@@ -1953,8 +2093,13 @@ mod tests {
                 .await?;
             tokio::time::timeout(Duration::from_secs(3), counters[1].wait_for(round + 1)).await?;
             assert_eq!(counters[0].calls.load(Ordering::Acquire), round);
+            if round == 1 {
+                assert!(world.patrol_spawner.is_due());
+            }
+            drop(held);
             send.send(()).unwrap();
             world.finish_regional_ticks().await?;
+            assert!(!world.patrol_spawner.is_due());
             for counter in &counters {
                 assert_eq!(counter.calls.load(Ordering::Acquire), round + 1);
             }
@@ -1966,6 +2111,7 @@ mod tests {
         let mut ticks = world.regional_ticks.lock().await;
         ticks
             .submit(
+                Some(&world),
                 [vec![slow], vec![fast]].into_iter(),
                 Instant::now(),
                 |turns| async move {
@@ -1981,7 +2127,10 @@ mod tests {
             0,
             &world,
             &mut DeferredRegions::default(),
-            NextPhase::Weather(0),
+            NextPhase::Weather {
+                random_tick_speed: 0,
+                spawn_passives: false,
+            },
         );
         drop(ticks);
         first.send(()).unwrap();
@@ -2003,6 +2152,7 @@ mod tests {
         world.level_info.rcu(|info| {
             let mut info = (**info).clone();
             info.game_rules.spawn_mobs = false;
+            info.game_rules.random_tick_speed = 0;
             info.game_rules.advance_weather = false;
             info
         });
@@ -2026,27 +2176,34 @@ mod tests {
             world.activate_entity_chunk(&data);
         }
         world.tick(&server).await?;
-        let (release, paused) = mpsc::channel();
-        *counters[0].pause.lock().unwrap() = Some(paused);
+        // Hold the region instead of blocking a callback. On a single worker,
+        // a blocked callback would prevent the other region from ticking.
+        let slow = world.regions().region_at(chunks[0]).unwrap();
+        let held = world.regions().owner(slow)?.begin(slow).await?;
         let base = Instant::now();
         let pulse = |index| {
             let scheduled = base + Duration::from_millis(50 * index);
-            let now = Instant::now().max(scheduled);
-            world.tick_at(
-                &server,
-                Some(RegionTickTime {
-                    scheduled,
-                    now,
-                    interval: Duration::from_millis(50),
-                }),
-            )
+            RegionTickTime {
+                scheduled,
+                now: Instant::now().max(scheduled),
+                interval: Duration::from_millis(50),
+            }
         };
         tokio::time::timeout(Duration::from_secs(2), async {
-            pulse(0u64).await?;
-            counters[0].wait_for(2).await;
+            let mut ticks = world.regional_ticks.lock().await;
+            world
+                .tick_regions(
+                    &server,
+                    &mut ticks,
+                    &mut DeferredRegions::default(),
+                    pulse(0u64),
+                )
+                .await?;
+            assert!(ticks.running(&world).contains(&slow));
+            drop(ticks);
             counters[1].wait_for(2).await;
             // Wait for the fast turn to release its reservation. The first
-            // callback is still blocked on the channel.
+            // region is still held by the test.
             let fast = world.regions().region_at(chunks[1]).unwrap();
             while world
                 .regional_ticks
@@ -2057,19 +2214,19 @@ mod tests {
             {
                 tokio::task::yield_now().await;
             }
-            pulse(1u64).await?;
+            world.tick_at(&server, Some(pulse(1u64))).await?;
             counters[1].wait_for(3).await;
             Ok::<_, RegionAccessError>(())
         })
         .await??;
-        assert_eq!(counters[0].calls.load(Ordering::Acquire), 2);
+        assert_eq!(counters[0].calls.load(Ordering::Acquire), 1);
         let mut manual = std::pin::pin!(world.tick(&server));
         assert!(
             tokio::time::timeout(Duration::from_millis(5), &mut manual)
                 .await
                 .is_err()
         );
-        release.send(())?;
+        drop(held);
         manual.await?;
         assert_eq!(counters[0].calls.load(Ordering::Acquire), 3);
         assert_eq!(counters[1].calls.load(Ordering::Acquire), 4);
@@ -2083,6 +2240,7 @@ mod tests {
         let (send, receive) = tokio::sync::oneshot::channel();
         ticks
             .submit(
+                None,
                 std::iter::once(Vec::new()),
                 Instant::now(),
                 |_| async move {

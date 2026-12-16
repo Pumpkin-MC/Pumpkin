@@ -33,13 +33,8 @@ impl CommandExecutor for WeatherExecutor {
         };
 
         let world = context.source.world();
-        let result = world.level.coordinate_world_sync(|| {
-            let mut weather = world
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            match self.mode {
+        let result = world.update_weather(|weather| {
+            let (packet, message, duration) = match self.mode {
                 WeatherMode::Clear => {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=180_000));
@@ -86,9 +81,10 @@ impl CommandExecutor for WeatherExecutor {
                         duration.unwrap_or(-1),
                     )
                 }
-            }
+            };
+            ((message, duration), packet)
         });
-        let (packet, message, return_val) = match result {
+        let (message, return_val) = match result {
             Ok(value) => value,
             Err(err) => {
                 context.source.send_error(TextComponent::text(err));
@@ -96,9 +92,6 @@ impl CommandExecutor for WeatherExecutor {
             }
         };
 
-        if let Some(packet) = packet {
-            world.broadcast_packet_all(&packet);
-        }
         context.source.send_feedback(message, true);
 
         Ok(return_val)
