@@ -258,6 +258,8 @@ interface %world {
         skip-block-entity-replaced-callback,
         /// Skips the callback when a block is added.
         skip-block-added-callback,
+        /// Skips the neighbour shape updates for this change (vanilla's `Block.UPDATE_KNOWN_SHAPE`).
+        update-known-shape,
     }
 
     /// Flammability properties of a block.
@@ -969,6 +971,11 @@ interface %world {
 
         /// Gets the block state ID at the specified position.
         get-block-state-id: func(pos: block-pos) -> u16;
+
+        /// Gets every block state ID of a loaded chunk in one call, or none when the chunk isn't loaded.
+        /// Indexed `((y - min-y) * 16 + z) * 16 + x`, the order of vanilla's chunk sections.
+        @since(version = 0.3.0)
+        get-chunk-block-state-ids: func(chunk-x: s32, chunk-z: s32) -> option<list<u16>>;
 
         /// Gets detailed block state information at the specified position.
         get-block-state: func(pos: block-pos) -> block-state;
