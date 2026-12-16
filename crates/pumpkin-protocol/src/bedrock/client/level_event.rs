@@ -97,12 +97,34 @@ pub struct CVibrationSignal {
     pub travel_ticks: i32,
 }
 
+impl CVibrationSignal {
+    pub const EVENT_ID: VarInt = VarInt(2027);
+
+    /// Reads the destination of a `LevelEventGeneric` vibration, excluding the packet ID.
+    #[must_use]
+    pub fn actor_target(mut payload: &[u8]) -> Option<i64> {
+        use crate::serial::PacketRead;
+        use pumpkin_nbt::{NbtCompound, deserializer::NbtReadHelperBedrock};
+
+        if VarInt::read(&mut payload).ok()? != Self::EVENT_ID {
+            return None;
+        }
+        let mut input = std::io::Cursor::new(payload);
+        let data =
+            NbtCompound::deserialize_content(&mut NbtReadHelperBedrock::new(&mut input)).ok()?;
+        let target = data.get_compound("target")?;
+        if target.get_string("type")? != "actor" {
+            return None;
+        }
+        target.get_long("uniqueID")
+    }
+}
+
 impl PacketWrite for CVibrationSignal {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
         use pumpkin_nbt::{NbtCompound, serializer::NbtWriteHelperBedrock};
 
-        const VIBRATION_SIGNAL: VarInt = VarInt(2027);
-        VIBRATION_SIGNAL.write(writer)?;
+        Self::EVENT_ID.write(writer)?;
         let mut data = NbtCompound::new();
         let point = |position: Vector3<f32>| {
             let mut point = NbtCompound::new();

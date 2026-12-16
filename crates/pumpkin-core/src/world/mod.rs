@@ -7428,7 +7428,18 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None, None)
+        self.break_block_inner(position, cause, flags, None, None, None)
+    }
+
+    /// Direct player mining, excluding secondary breaks such as the other half of a door.
+    pub(crate) fn mine_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        flags: BlockFlags,
+        tool: &ItemStack,
+    ) -> Option<BlockStateId> {
+        self.break_block_inner(position, Some(player), flags, None, None, Some(tool))
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -7443,7 +7454,7 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected), breaker)
+        self.break_block_inner(position, None, flags, Some(expected), breaker, None)
     }
 
     fn reject_protected_break(&self, cause: Option<&Arc<Player>>, position: &BlockPos) -> bool {
@@ -7461,6 +7472,39 @@ impl World {
         false
     }
 
+    fn player_will_destroy(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        broken_block_state: &'static BlockState,
+        cause: Option<&Arc<Player>>,
+        mining: bool,
+    ) -> Option<&'static BlockState> {
+        let broken_block_state =
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+                self,
+                position,
+                broken_block,
+                broken_block_state,
+                cause,
+            );
+
+        // Block.playerWillDestroy runs after the break veto and before removal.
+        if let Some(player) = cause.filter(|_| mining) {
+            self.emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+                position.to_centered_f64(),
+                &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
+            );
+            if self.get_block_state_id(position) != broken_block_state.id
+                || !Arc::ptr_eq(&player.world(), self)
+            {
+                return None;
+            }
+        }
+        Some(broken_block_state)
+    }
+
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -7468,6 +7512,7 @@ impl World {
         flags: BlockFlags,
         expected: Option<BlockStateId>,
         breaker: Option<&dyn EntityBase>,
+        mining_tool: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
         if self.reject_protected_break(cause, position) {
             return None;
@@ -7490,17 +7535,17 @@ impl World {
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
-        let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
-                self,
-                position,
-                broken_block,
-                broken_block_state,
-                cause,
-            );
-
+        let broken_block_state = self.player_will_destroy(
+            position,
+            broken_block,
+            broken_block_state,
+            cause,
+            mining_tool.is_some(),
+        )?;
         let infested = broken_block.id.host_by_infested().is_some();
-        let tool = cause.map(|player| player.inventory().held_item());
+        let tool = mining_tool
+            .cloned()
+            .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
         let params = loot::LootContextParameters {

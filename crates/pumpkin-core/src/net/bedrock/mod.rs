@@ -1076,17 +1076,10 @@ impl BedrockClient {
         replaces_packet: impl Fn(&Bytes) -> bool,
         filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
-        // Foreign IDs are opaque. A translator can cancel a packet and send its replacement as an extra.
         self.try_enqueue_packet_data_inner(
             data,
             true,
-            |extras| {
-                if self.is_current_protocol() {
-                    extras.iter().any(&replaces_packet)
-                } else {
-                    !extras.is_empty()
-                }
-            },
+            |extras| extras.iter().any(replaces_packet),
             |_| lock_if_current(),
             filter_stale,
         )

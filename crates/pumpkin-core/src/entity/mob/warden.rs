@@ -50,7 +50,7 @@ use crate::entity::{
 use crate::world::{World, entity_tracker::PendingActorData};
 
 const EMERGE_DURATION: i32 = 134;
-const EMERGE_EXIT_RETRY_TICKS: i32 = 10;
+const POSE_EXIT_RETRY_TICKS: i32 = 10;
 const DARKNESS_DISPLAY_LIMIT: i32 = 200;
 const DARKNESS_DURATION: i32 = 260;
 const DARKNESS_RADIUS: f64 = 20.0;
@@ -110,9 +110,7 @@ fn bedrock_sound(entity: &Entity, sound: &str) {
 enum PoseExit {
     // Only poses entered by a behavior belong to the Brain that started it.
     Behavior(EntityPose, Arc<()>),
-    Retry(EntityPose),
-    // Keep the short hitbox after a plugin veto without firing an event every tick.
-    VetoedEmergence(i32),
+    Retry(EntityPose, i32),
     AwaitEmergence,
 }
 
@@ -421,8 +419,7 @@ impl WardenEntity {
         {
             let pending = match previous {
                 EntityPose::Emerging if !current => PoseExit::AwaitEmergence,
-                EntityPose::Emerging => PoseExit::VetoedEmergence(EMERGE_EXIT_RETRY_TICKS),
-                _ => PoseExit::Retry(previous),
+                _ => PoseExit::Retry(previous, POSE_EXIT_RETRY_TICKS),
             };
             self.pose_exit.store(Some(pending));
         }
@@ -450,14 +447,13 @@ impl WardenEntity {
                     return;
                 }
             }
-            PoseExit::Retry(previous) if pose != previous => return,
-            PoseExit::VetoedEmergence(remaining) => {
-                if pose != EntityPose::Emerging {
+            PoseExit::Retry(previous, remaining) => {
+                if pose != previous {
                     return;
                 }
                 if remaining > 1 {
                     self.pose_exit
-                        .store(Some(PoseExit::VetoedEmergence(remaining - 1)));
+                        .store(Some(PoseExit::Retry(previous, remaining - 1)));
                     return;
                 }
             }
@@ -474,7 +470,6 @@ impl WardenEntity {
                     return;
                 }
             }
-            PoseExit::Retry(_) => {}
         }
         self.change_pose(EntityPose::Standing);
     }

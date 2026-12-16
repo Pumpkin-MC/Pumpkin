@@ -2406,6 +2406,10 @@ impl Player {
             return false;
         };
 
+        self.damage_inventory_slot(slot, slot_index, amount)
+    }
+
+    fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
         let mut stack = self.inventory.get_slot(slot_index);
         let original_item = stack.item;
         let break_sound = stack
@@ -2445,8 +2449,10 @@ impl Player {
             ));
             self.sync_inventory_to_client();
 
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
+                self.living_entity
+                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+            }
 
             return true;
         }
@@ -2474,6 +2480,14 @@ impl Player {
     }
 
     pub fn apply_tool_damage_for_block_break(&self, state: &BlockState) {
+        self.damage_mining_tool(
+            state,
+            usize::from(self.inventory.get_selected_slot()),
+            &self.inventory.held_item(),
+        );
+    }
+
+    fn damage_mining_tool(&self, state: &BlockState, slot: usize, tool: &ItemStack) {
         if matches!(
             self.gamemode.load(),
             GameMode::Creative | GameMode::Spectator
@@ -2485,14 +2499,12 @@ impl Player {
             return;
         }
 
-        let damage = self
-            .inventory()
-            .held_item()
+        let damage = tool
             .get_data_component::<ToolImpl>()
             .map_or(0, |tool| tool.damage_per_block as i32);
 
-        if damage > 0 {
-            self.damage_held_item(damage);
+        if damage > 0 && self.inventory.get_slot(slot).are_equal(tool) {
+            self.damage_inventory_slot(&EquipmentSlot::MAIN_HAND, slot, damage);
         }
     }
 
@@ -5971,9 +5983,9 @@ impl Player {
         world: &Arc<World>,
         pos: &BlockPos,
         flags: BlockFlags,
+        held: &ItemStack,
     ) -> Option<BlockStateId> {
         let block = world.get_block(pos);
-        let held = self.inventory().held_item();
         // Item.canDestroyBlock
         if !server.item_registry.can_mine(held.item, self)
             || (self.gamemode.load() == GameMode::Creative
@@ -6003,7 +6015,7 @@ impl Player {
         if !Arc::ptr_eq(&self.world(), world) {
             return None;
         }
-        world.break_block(pos, Some(self), flags)
+        world.mine_block(pos, self, flags, held)
     }
 
     /// Queues a transfer and returns a handle to its packet outcome.
@@ -6870,24 +6882,24 @@ impl Player {
         } else {
             BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
         };
-        let Some(broken_state_id) = self.destroy_block(&server, world, position, flags) else {
+        // Game event listeners may select another hotbar slot during the break.
+        let slot = usize::from(self.inventory.get_selected_slot());
+        let held = self.inventory.get_slot(slot);
+        let Some(broken_state_id) = self.destroy_block(&server, world, position, flags, &held)
+        else {
             return false;
         };
         // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
-        let context =
-            crate::world::game_event::GameEventContext::new(Some(self.as_ref()), Some(state));
         server
             .block_registry
             .broken(world, block, self, position, &server, state);
         if !creative && Arc::ptr_eq(&self.world(), world) {
-            // Before tool damage: a broken tool leaves the hand empty.
-            let held = self.inventory().held_item();
             let used_item = held
                 .get_data_component::<ToolImpl>()
                 .is_some()
                 .then_some(held.item.id);
-            self.apply_tool_damage_for_block_break(state);
+            self.damage_mining_tool(state, slot, &held);
             // Vanilla `Item.mineBlock`: only tools count as used.
             if let Some(item_id) = used_item {
                 self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
@@ -6902,13 +6914,6 @@ impl Player {
                 self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
             }
         }
-        // A game-event callback can change the selected slot. Finish using
-        // the breaking tool before notifying listeners, including in creative.
-        world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
-            position.to_centered_f64(),
-            &context,
-        );
         true
     }
 
@@ -10564,7 +10569,10 @@ mod tests {
             ) -> BoxFuture<'a, ()> {
                 Box::pin(async move {
                     if event.event_key == GameEvent::BlockDestroy.name() {
-                        self.1.fetch_add(1, Ordering::Relaxed);
+                        let pos = BlockPos::floored_v(event.position);
+                        assert_eq!(self.0.world().get_block(&pos), &Block::STONE);
+                        let previous = self.1.fetch_add(1, Ordering::Relaxed);
+                        assert_eq!(self.0.inventory().held_item().get_damage(), previous);
                         self.0.inventory().set_selected_slot(1);
                     }
                 })

@@ -11,6 +11,7 @@ use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::client::CSetActorMotion;
+use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
     MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
@@ -923,7 +924,13 @@ impl TrackedEntity {
                                     Some(viewer)
                                 },
                                 |extra| {
-                                    Self::player_list_entry(extra, uuid, CPlayerList::ACTION_ADD)
+                                    // Legacy player-list packet IDs belong to the translator.
+                                    !client.is_current_protocol()
+                                        || Self::player_list_entry(
+                                            extra,
+                                            uuid,
+                                            CPlayerList::ACTION_ADD,
+                                        )
                                 },
                                 |extra| {
                                     Self::without_list_entry(extra, uuid, CPlayerList::ACTION_ADD)
@@ -1553,6 +1560,9 @@ impl TrackedEntity {
         if id == CAddActor::PACKET_ID || id == CAddItemActor::PACKET_ID {
             return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
         }
+        if id == CVibrationSignal::PACKET_ID {
+            return CVibrationSignal::actor_target(payload) == Some(i64::from(self.entity_id));
+        }
         if id == pumpkin_protocol::bedrock::server::actor_event::SActorEvent::PACKET_ID {
             return self.entity.get_entity().entity_type == &EntityType::WARDEN
                 && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64);
@@ -1779,25 +1789,30 @@ impl TrackedEntity {
                     |_| None,
                 );
             }
-            // A plugin can cancel the primary and queue an identical extra.
-            // Acknowledge it once, but discard it if the pairing or update changed.
             let original = bytes.clone();
-            let replaces = |extra: &Bytes| *extra == original;
+            let replaces = |extra: &Bytes| {
+                if *extra == original {
+                    return true;
+                }
+                let mut payload = extra.as_ref();
+                matches!(
+                    P::PACKET_ID,
+                    CSetActorData::PACKET_ID | CVibrationSignal::PACKET_ID
+                ) && VarUInt::read(&mut payload).is_ok_and(|id| id.0 as i32 == P::PACKET_ID)
+                    && self.is_bedrock_pairing_actor(extra)
+            };
             client.try_enqueue_with_replacement(bytes, lock_current, replaces, |extra| {
-                (!replaces(&extra) && !self.is_bedrock_pairing_actor(&extra)).then_some(extra)
+                (extra != original && !self.is_bedrock_pairing_actor(&extra)).then_some(extra)
             })
         })
     }
 
     pub(crate) fn send_warden_vibration(
         &self,
-        signal: &pumpkin_protocol::bedrock::client::level_event::CVibrationSignal,
+        signal: &CVibrationSignal,
         nearby: impl Fn(&Player) -> bool,
     ) -> bool {
-        // The target actor must already exist on this connection.
-        self.send_bedrock_if(signal, |viewer| {
-            viewer.bedrock_spawn_queued.load(Ordering::Acquire) && nearby(&viewer.player)
-        })
+        self.send_bedrock_if(signal, |viewer| nearby(&viewer.player))
     }
 
     fn send_bedrock_if<P: BClientPacket + Sync>(
@@ -1807,7 +1822,7 @@ impl TrackedEntity {
     ) -> bool {
         let mut any = false;
         for viewer in self.bedrock_viewers() {
-            if include(&viewer) {
+            if viewer.bedrock_spawn_queued.load(Ordering::Acquire) && include(&viewer) {
                 any |= self.send_bedrock_viewer(&viewer, packet, || Some(()));
             }
         }
