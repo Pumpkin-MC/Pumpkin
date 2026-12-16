@@ -3437,7 +3437,6 @@ dependencies = [
  "crossbeam",
  "ed25519-dalek",
  "flate2",
- "heck",
  "hex",
  "hyper",
  "postcard",

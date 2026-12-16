@@ -58,6 +58,8 @@ wasmtime = { workspace = true, features = ["wat"] }
 tempfile.workspace = true
 wasm-encoder.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+wit-component = { workspace = true, features = ["dummy-module"] }
+wit-parser.workspace = true
 
 [lints]
 workspace = true

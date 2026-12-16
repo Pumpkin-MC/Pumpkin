@@ -106,6 +106,8 @@ pub mod inventory;
 pub mod ipc;
 pub mod item_stack;
 pub mod java_dialogs;
+#[cfg(test)]
+mod link_check;
 pub mod living_entity;
 pub mod logging;
 pub mod mob;
