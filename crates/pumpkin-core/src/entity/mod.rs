@@ -3948,7 +3948,11 @@ impl Entity {
             }
         }
         if should_vibrate {
-            self.emit_own_game_event(caller, GameEvent::Step);
+            self.world.load().emit_game_event_with_context(
+                GameEvent::Step.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::new(Some(caller), Some(state)),
+            );
         }
         true
     }
@@ -4035,9 +4039,7 @@ impl Entity {
         self.world.load().emit_game_event_with_context(
             event.name(),
             self.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(caller),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(caller), None),
         );
     }
 
@@ -5948,9 +5950,10 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::Shear.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: player.map(|player| player.as_ref() as &dyn EntityBase),
-                },
+                &crate::world::game_event::GameEventContext::new(
+                    player.map(|player| player.as_ref() as &dyn EntityBase),
+                    None,
+                ),
             );
             world.play_sound(
                 Sound::ItemShearsSnip,
@@ -6383,12 +6386,29 @@ impl Entity {
         }
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
-            let world = self.world.load_full();
-            let block = world.get_block(&self.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+            self.land_on_block(caller, fall_distance);
         }
+    }
+
+    fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
+        let world = self.world.load_full();
+        let (block, state) = world.get_block_and_state(&self.get_on_pos_legacy());
+        world
+            .block_registry
+            .on_landed_upon(block, &world, fall_distance, caller);
+        self.emit_hit_ground(caller, &world, state);
+    }
+
+    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
+        let support = self
+            .supporting_block_pos
+            .load()
+            .map_or(state, |pos| world.get_block_state(&pos));
+        world.emit_game_event_with_context(
+            GameEvent::HitGround.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+        );
     }
 
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
