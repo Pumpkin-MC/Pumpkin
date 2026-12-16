@@ -23,51 +23,14 @@ use crate::pumpkin::plugin::{
 };
 use crate::state::PluginHostState;
 
-#[must_use]
-pub const fn from_wit_attribute(attr: Attribute) -> &'static pumpkin_data::attributes::Attributes {
-    use pumpkin_data::attributes::Attributes;
-    match attr {
-        Attribute::AirDragModifier => &Attributes::AIR_DRAG_MODIFIER,
-        Attribute::Armor => &Attributes::ARMOR,
-        Attribute::ArmorToughness => &Attributes::ARMOR_TOUGHNESS,
-        Attribute::AttackDamage => &Attributes::ATTACK_DAMAGE,
-        Attribute::AttackKnockback => &Attributes::ATTACK_KNOCKBACK,
-        Attribute::AttackSpeed => &Attributes::ATTACK_SPEED,
-        Attribute::BelowNameDistance => &Attributes::BELOW_NAME_DISTANCE,
-        Attribute::BlockBreakSpeed => &Attributes::BLOCK_BREAK_SPEED,
-        Attribute::BlockInteractionRange => &Attributes::BLOCK_INTERACTION_RANGE,
-        Attribute::Bounciness => &Attributes::BOUNCINESS,
-        Attribute::BurningTime => &Attributes::BURNING_TIME,
-        Attribute::CameraDistance => &Attributes::CAMERA_DISTANCE,
-        Attribute::ExplosionKnockbackResistance => &Attributes::EXPLOSION_KNOCKBACK_RESISTANCE,
-        Attribute::EntityInteractionRange => &Attributes::ENTITY_INTERACTION_RANGE,
-        Attribute::FallDamageMultiplier => &Attributes::FALL_DAMAGE_MULTIPLIER,
-        Attribute::FlyingSpeed => &Attributes::FLYING_SPEED,
-        Attribute::FollowRange => &Attributes::FOLLOW_RANGE,
-        Attribute::FrictionModifier => &Attributes::FRICTION_MODIFIER,
-        Attribute::Gravity => &Attributes::GRAVITY,
-        Attribute::JumpStrength => &Attributes::JUMP_STRENGTH,
-        Attribute::KnockbackResistance => &Attributes::KNOCKBACK_RESISTANCE,
-        Attribute::Luck => &Attributes::LUCK,
-        Attribute::MaxAbsorption => &Attributes::MAX_ABSORPTION,
-        Attribute::MaxHealth => &Attributes::MAX_HEALTH,
-        Attribute::MiningEfficiency => &Attributes::MINING_EFFICIENCY,
-        Attribute::MovementEfficiency => &Attributes::MOVEMENT_EFFICIENCY,
-        Attribute::MovementSpeed => &Attributes::MOVEMENT_SPEED,
-        Attribute::NameTagDistance => &Attributes::NAME_TAG_DISTANCE,
-        Attribute::OxygenBonus => &Attributes::OXYGEN_BONUS,
-        Attribute::SafeFallDistance => &Attributes::SAFE_FALL_DISTANCE,
-        Attribute::Scale => &Attributes::SCALE,
-        Attribute::SneakingSpeed => &Attributes::SNEAKING_SPEED,
-        Attribute::SpawnReinforcements => &Attributes::SPAWN_REINFORCEMENTS,
-        Attribute::StepHeight => &Attributes::STEP_HEIGHT,
-        Attribute::SubmergedMiningSpeed => &Attributes::SUBMERGED_MINING_SPEED,
-        Attribute::SweepingDamageRatio => &Attributes::SWEEPING_DAMAGE_RATIO,
-        Attribute::TemptRange => &Attributes::TEMPT_RANGE,
-        Attribute::WaterMovementEfficiency => &Attributes::WATER_MOVEMENT_EFFICIENCY,
-        Attribute::WaypointTransmitRange => &Attributes::WAYPOINT_TRANSMIT_RANGE,
-        Attribute::WaypointReceiveRange => &Attributes::WAYPOINT_RECEIVE_RANGE,
-    }
+/// The attribute `id` names, or a trap for an id the server never handed out.
+pub fn from_wit_attribute(
+    id: Attribute,
+) -> wasmtime::Result<&'static pumpkin_data::attributes::Attributes> {
+    let attribute = pumpkin_data::attributes::Attributes::ALL
+        .iter()
+        .find(|attribute| u32::from(attribute.id) == id);
+    crate::registry::expect_id(crate::registry::ATTRIBUTE, id, attribute)
 }
 
 #[must_use]
@@ -118,14 +81,15 @@ pub const fn from_wit_equipment_slot(
 }
 
 #[must_use]
-pub const fn to_wit_damage_type(damage_type: &pumpkin_data::damage::DamageType) -> WitDamageType {
-    // SAFETY: WIT enum is generated in the same order as the internal enum / id
-    unsafe { std::mem::transmute(damage_type.id) }
+pub fn to_wit_damage_type(damage_type: &pumpkin_data::damage::DamageType) -> WitDamageType {
+    u32::from(damage_type.id)
 }
 
 #[must_use]
 pub fn from_wit_damage_type(wit: WitDamageType) -> pumpkin_data::damage::DamageType {
-    pumpkin_data::damage::DamageType::from_id(wit as u8)
+    u8::try_from(wit)
+        .ok()
+        .and_then(pumpkin_data::damage::DamageType::from_id)
         .unwrap_or(pumpkin_data::damage::DamageType::GENERIC)
 }
 
@@ -261,7 +225,7 @@ impl HostLivingEntity for PluginHostState {
         attr: Attribute,
     ) -> wasmtime::Result<f64> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         Ok(entity
             .get_living_entity()
             .map_or(attribute.default_value, |living| {
@@ -275,7 +239,7 @@ impl HostLivingEntity for PluginHostState {
         attr: Attribute,
     ) -> wasmtime::Result<f64> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         Ok(entity
             .get_living_entity()
             .map_or(attribute.default_value, |living| {
@@ -290,7 +254,7 @@ impl HostLivingEntity for PluginHostState {
         value: f64,
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         if let Some(living) = entity.get_living_entity() {
             living.set_attribute_base(attribute, value);
             pumpkin_core::entity::attributes::send_attribute_updates_for_living(
@@ -308,7 +272,7 @@ impl HostLivingEntity for PluginHostState {
         modifier: WitAttributeModifier,
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         if let Some(living) = entity.get_living_entity() {
             let internal_mod = pumpkin_core::entity::attributes::Modifier {
                 id: modifier.id,
@@ -331,7 +295,7 @@ impl HostLivingEntity for PluginHostState {
         id: String,
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         if let Some(living) = entity.get_living_entity() {
             living.update_attribute(attribute, |inst| inst.remove_modifier(&id));
             pumpkin_core::entity::attributes::send_attribute_updates_for_living(
@@ -348,7 +312,7 @@ impl HostLivingEntity for PluginHostState {
         attr: Attribute,
     ) -> wasmtime::Result<Vec<WitAttributeModifier>> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         if let Some(living) = entity.get_living_entity() {
             let map = living.attributes.read_ignore_poison();
             if let Some(inst) = map.get(&attribute.id) {
@@ -372,7 +336,7 @@ impl HostLivingEntity for PluginHostState {
         attr: Attribute,
     ) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
+        let attribute = from_wit_attribute(attr)?;
         if let Some(living) = entity.get_living_entity() {
             {
                 let mut map = living.attributes.write_ignore_poison();

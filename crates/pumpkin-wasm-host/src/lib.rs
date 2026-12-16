@@ -61,6 +61,7 @@ pub mod permission;
 pub mod player;
 pub mod plugin;
 pub mod recipe;
+pub mod registry;
 mod runtime;
 pub mod scheduler;
 pub mod scoreboard;

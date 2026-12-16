@@ -60,7 +60,9 @@ impl ToFromWasmEvent for InventoryOpenEvent {
             world: crate::events::consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
             block_pos: data.block_pos.map(from_wasm_block_position),
-            window_type: data.window_type.map(crate::gui::from_wit_screen),
+            window_type: data
+                .window_type
+                .and_then(|id| crate::gui::from_wit_screen(id).ok()),
             cancelled: data.cancelled,
         }
     }

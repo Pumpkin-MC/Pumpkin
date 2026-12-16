@@ -16,66 +16,12 @@ use pumpkin_data::screen::WindowType;
 
 #[must_use]
 pub const fn to_wit_screen(window_type: WindowType) -> WitScreen {
-    match window_type {
-        WindowType::Generic9x1 => WitScreen::Generic9x1,
-        WindowType::Generic9x2 => WitScreen::Generic9x2,
-        WindowType::Generic9x3 => WitScreen::Generic9x3,
-        WindowType::Generic9x4 => WitScreen::Generic9x4,
-        WindowType::Generic9x5 => WitScreen::Generic9x5,
-        WindowType::Generic9x6 => WitScreen::Generic9x6,
-        WindowType::Generic3x3 => WitScreen::Generic3x3,
-        WindowType::Crafter3x3 => WitScreen::Crafter3x3,
-        WindowType::Anvil => WitScreen::Anvil,
-        WindowType::Beacon => WitScreen::Beacon,
-        WindowType::BlastFurnace => WitScreen::BlastFurnace,
-        WindowType::BrewingStand => WitScreen::BrewingStand,
-        WindowType::Crafting => WitScreen::Crafting,
-        WindowType::Enchantment => WitScreen::Enchantment,
-        WindowType::Furnace => WitScreen::Furnace,
-        WindowType::Grindstone => WitScreen::Grindstone,
-        WindowType::Hopper => WitScreen::Hopper,
-        WindowType::Lectern => WitScreen::Lectern,
-        WindowType::Loom => WitScreen::Loom,
-        WindowType::Merchant => WitScreen::Merchant,
-        WindowType::ShulkerBox => WitScreen::ShulkerBox,
-        WindowType::Smithing => WitScreen::Smithing,
-        WindowType::Smoker => WitScreen::Smoker,
-        WindowType::CartographyTable => WitScreen::CartographyTable,
-        WindowType::Stonecutter => WitScreen::Stonecutter,
-        WindowType::Jukebox => WitScreen::Jukebox,
-    }
+    window_type as u32
 }
 
-#[must_use]
-pub const fn from_wit_screen(screen: WitScreen) -> WindowType {
-    match screen {
-        WitScreen::Generic9x1 => WindowType::Generic9x1,
-        WitScreen::Generic9x2 => WindowType::Generic9x2,
-        WitScreen::Generic9x3 => WindowType::Generic9x3,
-        WitScreen::Generic9x4 => WindowType::Generic9x4,
-        WitScreen::Generic9x5 => WindowType::Generic9x5,
-        WitScreen::Generic9x6 => WindowType::Generic9x6,
-        WitScreen::Generic3x3 => WindowType::Generic3x3,
-        WitScreen::Crafter3x3 => WindowType::Crafter3x3,
-        WitScreen::Anvil => WindowType::Anvil,
-        WitScreen::Beacon => WindowType::Beacon,
-        WitScreen::BlastFurnace => WindowType::BlastFurnace,
-        WitScreen::BrewingStand => WindowType::BrewingStand,
-        WitScreen::Crafting => WindowType::Crafting,
-        WitScreen::Enchantment => WindowType::Enchantment,
-        WitScreen::Furnace => WindowType::Furnace,
-        WitScreen::Grindstone => WindowType::Grindstone,
-        WitScreen::Hopper => WindowType::Hopper,
-        WitScreen::Lectern => WindowType::Lectern,
-        WitScreen::Loom => WindowType::Loom,
-        WitScreen::Merchant => WindowType::Merchant,
-        WitScreen::ShulkerBox => WindowType::ShulkerBox,
-        WitScreen::Smithing => WindowType::Smithing,
-        WitScreen::Smoker => WindowType::Smoker,
-        WitScreen::CartographyTable => WindowType::CartographyTable,
-        WitScreen::Stonecutter => WindowType::Stonecutter,
-        WitScreen::Jukebox => WindowType::Jukebox,
-    }
+/// The window type `id` names, or a trap for an id the server never handed out.
+pub fn from_wit_screen(id: WitScreen) -> wasmtime::Result<WindowType> {
+    crate::registry::expect_id(crate::registry::MENU, id, WindowType::from_id(id))
 }
 
 impl gui::Host for PluginHostState {}
@@ -87,7 +33,7 @@ impl gui::HostGui for PluginHostState {
         title: Resource<crate::pumpkin::plugin::text::TextComponent>,
     ) -> wasmtime::Result<Resource<Gui>> {
         let title = self.take(title)?;
-        let window_type = from_wit_screen(screen);
+        let window_type = from_wit_screen(screen)?;
 
         let size = PluginGui::inventory_size(window_type);
 
@@ -260,10 +206,12 @@ mod tests {
     fn nine_slot_gui_keeps_items_in_the_last_slot() {
         let mut state = PluginHostState::new();
         for screen in [
-            WitScreen::Generic9x1,
-            WitScreen::Generic3x3,
-            WitScreen::Crafter3x3,
-        ] {
+            WindowType::Generic9x1,
+            WindowType::Generic3x3,
+            WindowType::Crafter3x3,
+        ]
+        .map(to_wit_screen)
+        {
             let title = state
                 .add(TextComponent::text("Test GUI"))
                 .expect("insert title");

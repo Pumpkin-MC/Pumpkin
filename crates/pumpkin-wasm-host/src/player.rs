@@ -267,49 +267,33 @@ const fn to_wasm_chat_mode(
 pub const fn to_wit_statistic_category(
     category: pumpkin_data::statistic::StatisticCategory,
 ) -> WitStatisticCategory {
-    match category {
-        pumpkin_data::statistic::StatisticCategory::Mined => WitStatisticCategory::Mined,
-        pumpkin_data::statistic::StatisticCategory::Crafted => WitStatisticCategory::Crafted,
-        pumpkin_data::statistic::StatisticCategory::Used => WitStatisticCategory::Used,
-        pumpkin_data::statistic::StatisticCategory::Broken => WitStatisticCategory::Broken,
-        pumpkin_data::statistic::StatisticCategory::PickedUp => WitStatisticCategory::PickedUp,
-        pumpkin_data::statistic::StatisticCategory::Dropped => WitStatisticCategory::Dropped,
-        pumpkin_data::statistic::StatisticCategory::Killed => WitStatisticCategory::Killed,
-        pumpkin_data::statistic::StatisticCategory::KilledBy => WitStatisticCategory::KilledBy,
-        pumpkin_data::statistic::StatisticCategory::Custom => WitStatisticCategory::Custom,
-    }
+    category as i32 as u32
 }
 
-#[must_use]
-pub const fn from_wit_statistic_category(
-    wit: WitStatisticCategory,
-) -> pumpkin_data::statistic::StatisticCategory {
-    match wit {
-        WitStatisticCategory::Mined => pumpkin_data::statistic::StatisticCategory::Mined,
-        WitStatisticCategory::Crafted => pumpkin_data::statistic::StatisticCategory::Crafted,
-        WitStatisticCategory::Used => pumpkin_data::statistic::StatisticCategory::Used,
-        WitStatisticCategory::Broken => pumpkin_data::statistic::StatisticCategory::Broken,
-        WitStatisticCategory::PickedUp => pumpkin_data::statistic::StatisticCategory::PickedUp,
-        WitStatisticCategory::Dropped => pumpkin_data::statistic::StatisticCategory::Dropped,
-        WitStatisticCategory::Killed => pumpkin_data::statistic::StatisticCategory::Killed,
-        WitStatisticCategory::KilledBy => pumpkin_data::statistic::StatisticCategory::KilledBy,
-        WitStatisticCategory::Custom => pumpkin_data::statistic::StatisticCategory::Custom,
-    }
+/// The statistic category `id` names, or a trap for an id the server never handed out.
+pub fn from_wit_statistic_category(
+    id: WitStatisticCategory,
+) -> wasmtime::Result<pumpkin_data::statistic::StatisticCategory> {
+    let category = i32::try_from(id)
+        .ok()
+        .and_then(pumpkin_data::statistic::StatisticCategory::from_i32);
+    crate::registry::expect_id(crate::registry::STAT_TYPE, id, category)
 }
 
 #[must_use]
 pub const fn to_wit_custom_statistic(
     stat: pumpkin_data::statistic::CustomStatistic,
 ) -> WitCustomStatistic {
-    // SAFETY: WitCustomStatistic is generated in the same numerical order as CustomStatistic
-    unsafe { std::mem::transmute(stat as u8) }
+    stat as i32 as u32
 }
 
 #[must_use]
 pub fn from_wit_custom_statistic(
     wit: WitCustomStatistic,
 ) -> pumpkin_data::statistic::CustomStatistic {
-    pumpkin_data::statistic::CustomStatistic::from_i32(wit as i32)
+    i32::try_from(wit)
+        .ok()
+        .and_then(pumpkin_data::statistic::CustomStatistic::from_i32)
         .unwrap_or(pumpkin_data::statistic::CustomStatistic::PlayTime)
 }
 
@@ -1917,7 +1901,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         stat_id: i32,
     ) -> wasmtime::Result<i32> {
         let player = self.get(&player)?;
-        Ok(player.get_stat(from_wit_statistic_category(category), stat_id))
+        Ok(player.get_stat(from_wit_statistic_category(category)?, stat_id))
     }
 
     fn set_statistic(
@@ -1928,7 +1912,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         value: i32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        player.set_stat(from_wit_statistic_category(category), stat_id, value);
+        player.set_stat(from_wit_statistic_category(category)?, stat_id, value);
         Ok(())
     }
 
@@ -1940,7 +1924,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         amount: i32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        player.increment_stat(from_wit_statistic_category(category), stat_id, amount);
+        player.increment_stat(from_wit_statistic_category(category)?, stat_id, amount);
         Ok(())
     }
 

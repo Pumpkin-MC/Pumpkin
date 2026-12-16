@@ -14,6 +14,7 @@ use crate::pumpkin::plugin::item_stack::{
     ItemAttributeModifier as WitItemAttributeModifier, ItemStack as ItemStackHandle,
 };
 use crate::pumpkin::plugin::text::TextComponent as WitTextComponent;
+use crate::registry;
 use crate::state::PluginHostState;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -32,29 +33,26 @@ use pumpkin_protocol::codec::data_component::{deserialize, serialize};
 use std::borrow::Cow;
 
 pub(crate) fn to_wit_data_component(id: DataComponent) -> WitDataComponent {
-    // SAFETY: WIT enum is generated in the same order as the internal enum
-    unsafe { std::mem::transmute(id as u8) }
+    u32::from(id.to_id())
 }
 
-pub(crate) fn from_wit_data_component(id: WitDataComponent) -> DataComponent {
-    // SAFETY: WIT enum is generated in the same order as the internal enum
-    unsafe { std::mem::transmute(id as u8) }
+pub(crate) fn from_wit_data_component(id: WitDataComponent) -> wasmtime::Result<DataComponent> {
+    let component = u8::try_from(id).ok().and_then(DataComponent::try_from_id);
+    registry::expect_id(registry::DATA_COMPONENT_TYPE, id, component)
 }
 
-pub(crate) fn to_wit_enchantment(id: &Enchantment) -> WitEnchantment {
-    // SAFETY: WIT enum is generated in the same order as the internal enum
-    unsafe { std::mem::transmute(id.id) }
+pub(crate) fn to_wit_enchantment(enchantment: &Enchantment) -> WitEnchantment {
+    u32::from(enchantment.id)
 }
 
-pub(crate) fn from_wit_enchantment(id: WitEnchantment) -> &'static Enchantment {
-    // Safety: WIT enum is generated in the same order as the internal enum
-    Enchantment::from_id(id as u8).expect("valid enchantment ID")
+pub(crate) fn from_wit_enchantment(id: WitEnchantment) -> wasmtime::Result<&'static Enchantment> {
+    let enchantment = u8::try_from(id).ok().and_then(Enchantment::from_id);
+    registry::expect_id(registry::ENCHANTMENT, id, enchantment)
 }
 
 #[must_use]
 pub fn to_wit_attribute(attr: &Attributes) -> WitAttribute {
-    // SAFETY: WIT enum is generated in the same order as the internal ID
-    unsafe { std::mem::transmute(attr.id) }
+    u32::from(attr.id)
 }
 
 #[must_use]
@@ -443,7 +441,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let enc = from_wit_enchantment(enchantment);
+        let enc = from_wit_enchantment(enchantment)?;
 
         let mut current_encs = if let Some((_, Some(data))) = stack
             .patch
@@ -489,7 +487,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let enc = from_wit_enchantment(enchantment);
+        let enc = from_wit_enchantment(enchantment)?;
 
         if let Some((_, Some(data))) = stack
             .patch
@@ -716,7 +714,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let attr = super::living_entity::from_wit_attribute(modifier.attribute);
+        let attr = super::living_entity::from_wit_attribute(modifier.attribute)?;
         let slot = super::enchantment::to_data_slot(modifier.slot);
         let op = from_wit_item_operation(modifier.modifier.operation);
         let mod_id = modifier.modifier.id;
@@ -751,7 +749,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let attr = super::living_entity::from_wit_attribute(attribute);
+        let attr = super::living_entity::from_wit_attribute(attribute)?;
 
         if let Some(comp) = stack.get_data_component::<AttributeModifiersImpl>() {
             let mut current_mods = comp.attribute_modifiers.clone().into_owned();
@@ -948,7 +946,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let id = from_wit_data_component(component);
+        let id = from_wit_data_component(component)?;
         let mut cursor = std::io::Cursor::new(value);
 
         if let Ok(component_impl) = deserialize(id, &mut cursor) {
@@ -968,7 +966,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        let id = from_wit_data_component(component);
+        let id = from_wit_data_component(component)?;
         stack.patch.retain(|(pid, _)| *pid != id);
         Ok(())
     }
