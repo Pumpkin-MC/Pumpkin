@@ -3393,6 +3393,7 @@ name = "pumpkin-protocol"
 version = "0.3.0+26.4-26.70"
 dependencies = [
  "aes 0.9.4",
+ "arc-swap",
  "base64 0.23.1",
  "bitflags 2.13.2",
  "bytes",
@@ -3402,6 +3403,7 @@ dependencies = [
  "pumpkin-macros",
  "pumpkin-nbt",
  "pumpkin-util",
+ "rustc-hash",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

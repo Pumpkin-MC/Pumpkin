@@ -1,5 +1,8 @@
 use crate::VarInt;
-use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
+use crate::codec::data_component::{
+    DataComponentCodec, deserialize, deserialize_with_registries, serialize,
+};
+use crate::codec::synced_registries::SyncedRegistries;
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
@@ -255,6 +258,7 @@ fn decode_custom_data(component_data: &[u8]) -> Result<Box<dyn DataComponentImpl
 fn decode_component(
     id: DataComponent,
     component_data: &[u8],
+    registries: &SyncedRegistries,
 ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
     match id {
         DataComponent::CustomName => decode_custom_name(component_data),
@@ -262,13 +266,14 @@ fn decode_component(
         DataComponent::CustomData => decode_custom_data(component_data),
         _ => {
             let mut cursor = Cursor::new(component_data);
-            deserialize(id, &mut cursor)
+            deserialize_with_registries(id, &mut cursor, registries)
         }
     }
 }
 
 fn read_length_prefixed_component(
     read: &mut impl NetworkReadExt,
+    registries: &SyncedRegistries,
 ) -> Result<(DataComponent, Box<dyn DataComponentImpl>), ReadingError> {
     let id = read_component_id(read)?;
     let byte_len = read.get_var_int()?.0;
@@ -283,11 +288,11 @@ fn read_length_prefixed_component(
         let mut stack_buf = [0u8; 256];
         let slice = &mut stack_buf[..byte_len];
         read.read_bytes_to_buf(slice)?;
-        decode_component(id, slice)?
+        decode_component(id, slice, registries)?
     } else {
         let mut component_data = vec![0u8; byte_len];
         read.read_bytes_to_buf(&mut component_data)?;
-        decode_component(id, &component_data)?
+        decode_component(id, &component_data, registries)?
     };
 
     Ok((id, component_impl))
@@ -513,6 +518,13 @@ impl ItemStackSerializer<'_> {
     pub fn read_length_prefixed_optional(
         read: &mut impl NetworkReadExt,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
+        Self::read_length_prefixed_optional_with_registries(read, &SyncedRegistries::server())
+    }
+
+    pub fn read_length_prefixed_optional_with_registries(
+        read: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<ItemStackSerializer<'static>, ReadingError> {
         let item_count = read.get_var_int()?;
         if item_count.0 == 0 {
             return Ok(ItemStackSerializer(Cow::Borrowed(ItemStack::EMPTY)));
@@ -543,7 +555,7 @@ impl ItemStackSerializer<'_> {
         let mut patch = PatchBuilder::with_capacity(total_components as usize);
 
         for _ in 0..num_to_add {
-            let (id, component_impl) = read_length_prefixed_component(read)?;
+            let (id, component_impl) = read_length_prefixed_component(read, registries)?;
             patch.push(id, Some(component_impl));
         }
 

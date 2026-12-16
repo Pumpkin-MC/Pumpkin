@@ -15,10 +15,11 @@ use pumpkin_data::data_component_impl::{
     AxolotlVariantImpl, CatCollarImpl, CatSoundVariantImpl, CatVariantImpl,
     ChickenSoundVariantImpl, ChickenVariantImpl, CowSoundVariantImpl, CowVariantImpl,
     CustomNameImpl, EntityDataImpl, FoxVariantImpl, FrogVariantImpl, HorseVariantImpl,
-    LlamaVariantImpl, MooshroomVariantImpl, ParrotVariantImpl, PigSoundVariantImpl, PigVariantImpl,
-    RabbitVariantImpl, SalmonSizeImpl, SheepColorImpl, ShulkerColorImpl, TropicalFishBaseColorImpl,
-    TropicalFishPatternColorImpl, TropicalFishPatternImpl, VillagerVariantImpl, WolfCollarImpl,
-    WolfSoundVariantImpl, WolfVariantImpl, ZombieNautilusVariantImpl,
+    LlamaVariantImpl, MooshroomVariantImpl, PaintingVariantImpl, ParrotVariantImpl,
+    PigSoundVariantImpl, PigVariantImpl, RabbitVariantImpl, SalmonSizeImpl, SheepColorImpl,
+    ShulkerColorImpl, TropicalFishBaseColorImpl, TropicalFishPatternColorImpl,
+    TropicalFishPatternImpl, VillagerVariantImpl, WolfCollarImpl, WolfSoundVariantImpl,
+    WolfVariantImpl, ZombieNautilusVariantImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::entity::entity_from_egg;
@@ -172,6 +173,7 @@ fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
         ZombieNautilusVariantImpl,
         SalmonSizeImpl,
         ParrotVariantImpl,
+        PaintingVariantImpl,
     );
 
     macro_rules! apply_component {

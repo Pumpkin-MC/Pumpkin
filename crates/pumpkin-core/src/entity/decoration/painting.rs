@@ -30,6 +30,8 @@ const fn facing_from_horizontal(value: u8) -> BlockDirection {
     }
 }
 
+const PAINTING_SIZE: std::ops::RangeInclusive<u32> = 1..=16;
+
 /// Vanilla reads the field with `getByte`, which yields 0 (south) when it is
 /// absent, so a partial entity file keeps a horizontal default.
 fn facing_from_nbt(nbt: &NbtCompound) -> BlockDirection {
@@ -120,17 +122,37 @@ impl PaintingEntity {
         Vector3::new(x, y, z)
     }
 
-    /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
+    #[must_use]
+    pub fn dimensions_for(world: &crate::world::World, name: &str) -> Option<(u32, u32)> {
+        if let Some(variant) = PaintingVariant::from_name(name) {
+            return Some((variant.width(), variant.height()));
+        }
+        let bytes = world
+            .server
+            .upgrade()?
+            .datapack_manager
+            .get_dynamic_registry_entry_data("minecraft:painting_variant", name)?;
+        let mut cursor = std::io::Cursor::new(bytes);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+            pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+        );
+        let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader).ok()?;
+        let width = u32::try_from(nbt.root_tag.get_int("width")?).ok()?;
+        let height = u32::try_from(nbt.root_tag.get_int("height")?).ok()?;
+        (PAINTING_SIZE.contains(&width) && PAINTING_SIZE.contains(&height))
+            .then_some((width, height))
+    }
+
+    /// Checks if a painting of the specified size fits on the wall at `location` facing `face`.
     /// The wall blocks behind the painting must be solid, and the blocks in front must not be solid.
     #[must_use]
     pub fn painting_fits(
         world: &crate::world::World,
         location: BlockPos,
         face: BlockDirection,
-        variant: PaintingVariant,
+        width: u32,
+        height: u32,
     ) -> bool {
-        let width = variant.width();
-        let height = variant.height();
         let face_ccw = face.rotate_counter_clockwise();
         let ccw_offset = face_ccw.to_offset();
         let face_offset = face.to_offset();
@@ -176,7 +198,7 @@ impl PaintingEntity {
         let mut max_area = 0;
 
         for &variant in PaintingVariant::all_placeable() {
-            if Self::painting_fits(world, location, face, variant) {
+            if Self::painting_fits(world, location, face, variant.width(), variant.height()) {
                 let area = variant.width() * variant.height();
                 if area > max_area {
                     max_area = area;

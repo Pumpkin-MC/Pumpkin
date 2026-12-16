@@ -29,11 +29,13 @@ use pumpkin_world::world_info::{
 use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
+use arc_swap::ArcSwap;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::registry::RegistryEntryData;
+use pumpkin_data::registry::{Registry, RegistryEntryData};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use pumpkin_protocol::codec::synced_registries::SyncedRegistries;
 use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
@@ -103,6 +105,12 @@ pub struct DatapackManager {
     item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
     slot_sources: RwLock<HashMap<String, serde_json::Value>>,
     tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
+    synced_registries: ArcSwap<SyncedRegistrySnapshot>,
+}
+
+pub struct SyncedRegistrySnapshot {
+    pub registries: Box<[Registry]>,
+    pub holders: Arc<SyncedRegistries>,
 }
 
 fn share_function_bodies(
@@ -221,7 +229,7 @@ impl Default for DatapackManager {
 impl DatapackManager {
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        let manager = Self {
             loaded_packs: RwLock::new(Vec::new()),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
@@ -242,7 +250,13 @@ impl DatapackManager {
             item_modifiers: RwLock::new(HashMap::new()),
             slot_sources: RwLock::new(HashMap::new()),
             tags: RwLock::new(HashMap::new()),
-        }
+            synced_registries: ArcSwap::from_pointee(SyncedRegistrySnapshot {
+                registries: Box::default(),
+                holders: SyncedRegistries::vanilla(),
+            }),
+        };
+        manager.refresh_synced_registries();
+        manager
     }
 
     pub fn load_all(
@@ -415,6 +429,22 @@ impl DatapackManager {
             .tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
+        self.refresh_synced_registries();
+    }
+
+    fn refresh_synced_registries(&self) {
+        let registries = self.get_all_synced_registries();
+        let holders = Arc::new(SyncedRegistries::new(&registries));
+        self.synced_registries
+            .store(Arc::new(SyncedRegistrySnapshot {
+                registries: registries.into_boxed_slice(),
+                holders,
+            }));
+    }
+
+    #[must_use]
+    pub fn synced_registries(&self) -> Arc<SyncedRegistrySnapshot> {
+        self.synced_registries.load_full()
     }
 
     #[must_use]

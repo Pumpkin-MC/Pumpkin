@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use crate::codec::synced_registries::{HolderRegistry, SyncedRegistries};
 use crate::codec::var_int::VarInt;
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use pumpkin_data::Enchantment;
@@ -11,8 +12,6 @@ use pumpkin_data::data_component_impl::*;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::trim_material::TrimMaterial;
-use pumpkin_data::trim_pattern::TrimPattern;
 use pumpkin_nbt::{serializer::NbtWriteHelperJava, tag::NbtTag};
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -243,6 +242,150 @@ pub(crate) trait DataComponentCodec<Impl: DataComponentImpl> {
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Impl, ReadingError>;
 }
 
+pub(crate) trait HolderComponentCodec: Sized {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError>;
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError>;
+}
+
+fn synced_entry_id(
+    registries: &SyncedRegistries,
+    registry: HolderRegistry,
+    key: &str,
+) -> Result<i32, WritingError> {
+    registries.entry_id(registry, key).ok_or_else(|| {
+        WritingError::Message(format!(
+            "{key} is not in the synced {} registry",
+            registry.registry_id()
+        ))
+    })
+}
+
+fn synced_entry_key(
+    registries: &SyncedRegistries,
+    registry: HolderRegistry,
+    id: i32,
+) -> Result<&str, ReadingError> {
+    registries
+        .entry_key(registry, id)
+        .ok_or_else(|| ReadingError::Message(format!("Unknown {} id {id}", registry.registry_id())))
+}
+
+fn write_synced_id(
+    seq: &mut impl NetworkWriteExt,
+    registries: &SyncedRegistries,
+    registry: HolderRegistry,
+    key: &str,
+) -> Result<(), WritingError> {
+    seq.write_var_int(&VarInt(synced_entry_id(registries, registry, key)?))
+}
+
+fn read_synced_id<'a>(
+    seq: &mut impl NetworkReadExt,
+    registries: &'a SyncedRegistries,
+    registry: HolderRegistry,
+) -> Result<&'a str, ReadingError> {
+    synced_entry_key(registries, registry, seq.get_var_int()?.0)
+}
+
+fn write_synced_holder(
+    seq: &mut impl NetworkWriteExt,
+    registries: &SyncedRegistries,
+    registry: HolderRegistry,
+    key: &str,
+) -> Result<(), WritingError> {
+    seq.write_var_int(&VarInt(synced_entry_id(registries, registry, key)? + 1))
+}
+
+fn read_holder_id(
+    seq: &mut impl NetworkReadExt,
+    registry: HolderRegistry,
+) -> Result<i32, ReadingError> {
+    match seq.get_var_int()?.0 {
+        0 => Err(ReadingError::Message(format!(
+            "Inline {} entries are not supported",
+            registry.registry_id()
+        ))),
+        holder_id => Ok(holder_id.saturating_sub(1)),
+    }
+}
+
+fn read_synced_holder<'a>(
+    seq: &mut impl NetworkReadExt,
+    registries: &'a SyncedRegistries,
+    registry: HolderRegistry,
+) -> Result<&'a str, ReadingError> {
+    synced_entry_key(registries, registry, read_holder_id(seq, registry)?)
+}
+
+fn builtin_entry<T>(
+    registries: &SyncedRegistries,
+    registry: HolderRegistry,
+    id: i32,
+    from_name: impl Fn(&str) -> Option<T>,
+) -> Result<T, ReadingError> {
+    let key = synced_entry_key(registries, registry, id)?;
+    from_name(key)
+        .or_else(|| key.strip_prefix("minecraft:").and_then(&from_name))
+        .ok_or_else(|| {
+            ReadingError::Message(format!(
+                "Custom {} entry {key} is not supported",
+                registry.registry_id()
+            ))
+        })
+}
+
+fn serialize_enchantments(
+    enchantments: &[(&'static Enchantment, i32)],
+    seq: &mut impl NetworkWriteExt,
+    registries: &SyncedRegistries,
+) -> Result<(), WritingError> {
+    seq.write_var_int(&VarInt::from(enchantments.len() as i32))?;
+    for (enchantment, level) in enchantments {
+        write_synced_id(
+            seq,
+            registries,
+            HolderRegistry::Enchantment,
+            enchantment.registry_key,
+        )?;
+        seq.write_var_int(&VarInt::from(*level))?;
+    }
+    Ok(())
+}
+
+fn deserialize_enchantments(
+    seq: &mut impl NetworkReadExt,
+    registries: &SyncedRegistries,
+) -> Result<Vec<(&'static Enchantment, i32)>, ReadingError> {
+    const MAX_ENCHANTMENTS: usize = 256;
+
+    let len = read_count(seq, MAX_ENCHANTMENTS)?;
+    let mut enchantments = Vec::with_capacity(len);
+    for _ in 0..len {
+        let id = seq.get_var_int()?.0;
+        let enchantment = builtin_entry(
+            registries,
+            HolderRegistry::Enchantment,
+            id,
+            Enchantment::from_name,
+        )?;
+        let level = seq.get_var_int()?.0;
+        if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
+            return Err(ReadingError::Message(format!(
+                "Enchantment level {level} out of range"
+            )));
+        }
+        enchantments.push((enchantment, level));
+    }
+    Ok(enchantments)
+}
+
 impl DataComponentCodec<Self> for MaxStackSizeImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.size))
@@ -274,40 +417,20 @@ impl DataComponentCodec<Self> for RepairCostImpl {
     }
 }
 
-impl DataComponentCodec<Self> for EnchantmentsImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.enchantment.len() as i32))?;
-        for (enc, level) in self.enchantment.iter() {
-            seq.write_var_int(&VarInt::from(enc.id))?;
-            seq.write_var_int(&VarInt::from(*level))?;
-        }
-        Ok(())
+impl HolderComponentCodec for EnchantmentsImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
+        serialize_enchantments(&self.enchantment, seq, registries)
     }
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_ENCHANTMENTS: usize = 256;
-
-        let len = seq.get_var_int()?.0 as usize;
-        if len > MAX_ENCHANTMENTS {
-            return Err(ReadingError::Message("Too many enchantments".into()));
-        }
-        let mut enc = Vec::with_capacity(len);
-        for _ in 0..len {
-            let id = seq.get_var_int()?.0 as u8;
-            let level = seq.get_var_int()?.0;
-            if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
-                return Err(ReadingError::Message(format!(
-                    "Enchantment level {level} out of range"
-                )));
-            }
-            enc.push((
-                Enchantment::from_id(id).ok_or(ReadingError::Message(
-                    "EnchantmentsImpl Enchantment VarInt Incorrect!".into(),
-                ))?,
-                level,
-            ));
-        }
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         Ok(Self {
-            enchantment: Cow::from(enc),
+            enchantment: Cow::from(deserialize_enchantments(seq, registries)?),
         })
     }
 }
@@ -858,43 +981,20 @@ impl DataComponentCodec<Self> for FireworksImpl {
     }
 }
 
-impl DataComponentCodec<Self> for StoredEnchantmentsImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.enchantment.len() as i32))?;
-        for (enc, level) in self.enchantment.iter() {
-            seq.write_var_int(&VarInt::from(enc.id))?;
-            seq.write_var_int(&VarInt::from(*level))?;
-        }
-        Ok(())
+impl HolderComponentCodec for StoredEnchantmentsImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
+        serialize_enchantments(&self.enchantment, seq, registries)
     }
-
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_ENCHANTMENTS: usize = 256;
-
-        let len = seq.get_var_int()?.0 as usize;
-
-        if len > MAX_ENCHANTMENTS {
-            return Err(ReadingError::Message("Too many enchantments".into()));
-        }
-
-        let mut stored_enchantments = Vec::with_capacity(len);
-        for _ in 0..len {
-            let id = seq.get_var_int()?.0 as u8;
-            let level = seq.get_var_int()?.0;
-            if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
-                return Err(ReadingError::Message(format!(
-                    "Enchantment level {level} out of range"
-                )));
-            }
-            stored_enchantments.push((
-                Enchantment::from_id(id).ok_or(ReadingError::Message(
-                    "StoredEnchantmentsImpl Enchantment VarInt Incorrect!".into(),
-                ))?,
-                level,
-            ));
-        }
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         Ok(Self {
-            enchantment: Cow::from(stored_enchantments),
+            enchantment: Cow::from(deserialize_enchantments(seq, registries)?),
         })
     }
 }
@@ -943,10 +1043,44 @@ impl DataComponentCodec<Self> for RarityImpl {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn deserialize(
     id: DataComponent,
     seq: &mut impl NetworkReadExt,
+) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+    deserialize_component(id, seq, None)
+}
+
+pub fn deserialize_with_registries(
+    id: DataComponent,
+    seq: &mut impl NetworkReadExt,
+    registries: &SyncedRegistries,
+) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+    deserialize_component(id, seq, Some(registries))
+}
+
+fn read_holder_component<T: HolderComponentCodec + DataComponentImpl>(
+    seq: &mut impl NetworkReadExt,
+    registries: Option<&SyncedRegistries>,
+) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+    Ok(match registries {
+        Some(registries) => T::deserialize_with(seq, registries)?,
+        None => T::deserialize_with(seq, &SyncedRegistries::server())?,
+    }
+    .to_dyn())
+}
+
+fn write_holder_component<T: HolderComponentCodec + DataComponentImpl + 'static>(
+    value: &dyn DataComponentImpl,
+    seq: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    get::<T>(value).serialize_with(seq, &SyncedRegistries::server())
+}
+
+#[allow(clippy::too_many_lines)]
+fn deserialize_component(
+    id: DataComponent,
+    seq: &mut impl NetworkReadExt,
+    registries: Option<&SyncedRegistries>,
 ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
     match id {
         DataComponent::CustomData => Ok(CustomDataImpl::deserialize(seq)?.to_dyn()),
@@ -959,12 +1093,12 @@ pub fn deserialize(
         DataComponent::MinimumAttackCharge => {
             Ok(MinimumAttackChargeImpl::deserialize(seq)?.to_dyn())
         }
-        DataComponent::DamageType => Ok(DamageTypeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DamageType => read_holder_component::<DamageTypeImpl>(seq, registries),
         DataComponent::ItemName => Ok(ItemNameImpl::deserialize(seq)?.to_dyn()),
         DataComponent::ItemModel => Ok(ItemModelImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Lore => Ok(LoreImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Rarity => Ok(RarityImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Enchantments => Ok(EnchantmentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Enchantments => read_holder_component::<EnchantmentsImpl>(seq, registries),
         DataComponent::CanPlaceOn => Ok(CanPlaceOnImpl::deserialize(seq)?.to_dyn()),
         DataComponent::CanBreak => Ok(CanBreakImpl::deserialize(seq)?.to_dyn()),
         DataComponent::AttributeModifiers => Ok(AttributeModifiersImpl::deserialize(seq)?.to_dyn()),
@@ -999,7 +1133,9 @@ pub fn deserialize(
         DataComponent::AdditionalTradeCost => {
             Ok(AdditionalTradeCostImpl::deserialize(seq)?.to_dyn())
         }
-        DataComponent::StoredEnchantments => Ok(StoredEnchantmentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::StoredEnchantments => {
+            read_holder_component::<StoredEnchantmentsImpl>(seq, registries)
+        }
         DataComponent::Dye => Ok(DyeImpl::deserialize(seq)?.to_dyn()),
         DataComponent::DyedColor => Ok(DyedColorImpl::deserialize(seq)?.to_dyn()),
         DataComponent::MapId => Ok(MapIdImpl::deserialize(seq)?.to_dyn()),
@@ -1018,19 +1154,21 @@ pub fn deserialize(
             Ok(WritableBookContentImpl::deserialize(seq)?.to_dyn())
         }
         DataComponent::WrittenBookContent => Ok(WrittenBookContentImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Trim => Ok(TrimImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Trim => read_holder_component::<TrimImpl>(seq, registries),
         DataComponent::DebugStickState => Ok(DebugStickStateImpl::deserialize(seq)?.to_dyn()),
         DataComponent::EntityData => Ok(EntityDataImpl::deserialize(seq)?.to_dyn()),
         DataComponent::BucketEntityData => Ok(BucketEntityDataImpl::deserialize(seq)?.to_dyn()),
         DataComponent::BlockEntityData => Ok(BlockEntityDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Instrument => Ok(InstrumentImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Instrument => read_holder_component::<InstrumentImpl>(seq, registries),
         DataComponent::ProvidesTrimMaterial => {
-            Ok(ProvidesTrimMaterialImpl::deserialize(seq)?.to_dyn())
+            read_holder_component::<ProvidesTrimMaterialImpl>(seq, registries)
         }
         DataComponent::OminousBottleAmplifier => {
             Ok(OminousBottleAmplifierImpl::deserialize(seq)?.to_dyn())
         }
-        DataComponent::JukeboxPlayable => Ok(JukeboxPlayableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::JukeboxPlayable => {
+            read_holder_component::<JukeboxPlayableImpl>(seq, registries)
+        }
         DataComponent::ProvidesBannerPatterns => {
             Ok(ProvidesBannerPatternsImpl::deserialize(seq)?.to_dyn())
         }
@@ -1040,7 +1178,9 @@ pub fn deserialize(
         DataComponent::Fireworks => Ok(FireworksImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Profile => Ok(ProfileImpl::deserialize(seq)?.to_dyn()),
         DataComponent::NoteBlockSound => Ok(NoteBlockSoundImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BannerPatterns => Ok(BannerPatternsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BannerPatterns => {
+            read_holder_component::<BannerPatternsImpl>(seq, registries)
+        }
         DataComponent::BaseColor => Ok(BaseColorImpl::deserialize(seq)?.to_dyn()),
         DataComponent::PotDecorations => Ok(PotDecorationsImpl::deserialize(seq)?.to_dyn()),
         DataComponent::Container => Ok(ContainerImpl::deserialize(seq)?.to_dyn()),
@@ -1051,8 +1191,10 @@ pub fn deserialize(
         DataComponent::ContainerLoot => Ok(ContainerLootImpl::deserialize(seq)?.to_dyn()),
         DataComponent::BreakSound => Ok(BreakSoundImpl::deserialize(seq)?.to_dyn()),
         DataComponent::VillagerVariant => Ok(VillagerVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::WolfVariant => Ok(WolfVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::WolfSoundVariant => Ok(WolfSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::WolfVariant => read_holder_component::<WolfVariantImpl>(seq, registries),
+        DataComponent::WolfSoundVariant => {
+            read_holder_component::<WolfSoundVariantImpl>(seq, registries)
+        }
         DataComponent::WolfCollar => Ok(WolfCollarImpl::deserialize(seq)?.to_dyn()),
         DataComponent::FoxVariant => Ok(FoxVariantImpl::deserialize(seq)?.to_dyn()),
         DataComponent::SalmonSize => Ok(SalmonSizeImpl::deserialize(seq)?.to_dyn()),
@@ -1068,24 +1210,34 @@ pub fn deserialize(
         }
         DataComponent::MooshroomVariant => Ok(MooshroomVariantImpl::deserialize(seq)?.to_dyn()),
         DataComponent::RabbitVariant => Ok(RabbitVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PigVariant => Ok(PigVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PigSoundVariant => Ok(PigSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CowVariant => Ok(CowVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CowSoundVariant => Ok(CowSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ChickenVariant => Ok(ChickenVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PigVariant => read_holder_component::<PigVariantImpl>(seq, registries),
+        DataComponent::PigSoundVariant => {
+            read_holder_component::<PigSoundVariantImpl>(seq, registries)
+        }
+        DataComponent::CowVariant => read_holder_component::<CowVariantImpl>(seq, registries),
+        DataComponent::CowSoundVariant => {
+            read_holder_component::<CowSoundVariantImpl>(seq, registries)
+        }
+        DataComponent::ChickenVariant => {
+            read_holder_component::<ChickenVariantImpl>(seq, registries)
+        }
         DataComponent::ChickenSoundVariant => {
-            Ok(ChickenSoundVariantImpl::deserialize(seq)?.to_dyn())
+            read_holder_component::<ChickenSoundVariantImpl>(seq, registries)
         }
         DataComponent::ZombieNautilusVariant => {
-            Ok(ZombieNautilusVariantImpl::deserialize(seq)?.to_dyn())
+            read_holder_component::<ZombieNautilusVariantImpl>(seq, registries)
         }
-        DataComponent::FrogVariant => Ok(FrogVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::FrogVariant => read_holder_component::<FrogVariantImpl>(seq, registries),
         DataComponent::HorseVariant => Ok(HorseVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PaintingVariant => Ok(PaintingVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PaintingVariant => {
+            read_holder_component::<PaintingVariantImpl>(seq, registries)
+        }
         DataComponent::LlamaVariant => Ok(LlamaVariantImpl::deserialize(seq)?.to_dyn()),
         DataComponent::AxolotlVariant => Ok(AxolotlVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CatVariant => Ok(CatVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CatSoundVariant => Ok(CatSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CatVariant => read_holder_component::<CatVariantImpl>(seq, registries),
+        DataComponent::CatSoundVariant => {
+            read_holder_component::<CatSoundVariantImpl>(seq, registries)
+        }
         DataComponent::CatCollar => Ok(CatCollarImpl::deserialize(seq)?.to_dyn()),
         DataComponent::SheepColor => Ok(SheepColorImpl::deserialize(seq)?.to_dyn()),
         DataComponent::ShulkerColor => Ok(ShulkerColorImpl::deserialize(seq)?.to_dyn()),
@@ -1095,7 +1247,7 @@ pub fn deserialize(
         DataComponent::VillagerFood => Ok(VillagerFoodImpl::deserialize(seq)?.to_dyn()),
         DataComponent::MobVisibility => Ok(MobVisibilityImpl::deserialize(seq)?.to_dyn()),
         DataComponent::ProvidesPotteryPattern => {
-            Ok(ProvidesPotteryPatternImpl::deserialize(seq)?.to_dyn())
+            read_holder_component::<ProvidesPotteryPatternImpl>(seq, registries)
         }
         DataComponent::SignTextFront => Ok(SignTextFrontImpl::deserialize(seq)?.to_dyn()),
         DataComponent::SignTextBack => Ok(SignTextBackImpl::deserialize(seq)?.to_dyn()),
@@ -1122,12 +1274,12 @@ pub fn serialize(
         DataComponent::UseEffects => get::<UseEffectsImpl>(value).serialize(seq),
         DataComponent::CustomName => get::<CustomNameImpl>(value).serialize(seq),
         DataComponent::MinimumAttackCharge => get::<MinimumAttackChargeImpl>(value).serialize(seq),
-        DataComponent::DamageType => get::<DamageTypeImpl>(value).serialize(seq),
+        DataComponent::DamageType => write_holder_component::<DamageTypeImpl>(value, seq),
         DataComponent::ItemName => get::<ItemNameImpl>(value).serialize(seq),
         DataComponent::ItemModel => get::<ItemModelImpl>(value).serialize(seq),
         DataComponent::Lore => get::<LoreImpl>(value).serialize(seq),
         DataComponent::Rarity => get::<RarityImpl>(value).serialize(seq),
-        DataComponent::Enchantments => get::<EnchantmentsImpl>(value).serialize(seq),
+        DataComponent::Enchantments => write_holder_component::<EnchantmentsImpl>(value, seq),
         DataComponent::CanPlaceOn => get::<CanPlaceOnImpl>(value).serialize(seq),
         DataComponent::CanBreak => get::<CanBreakImpl>(value).serialize(seq),
         DataComponent::AttributeModifiers => get::<AttributeModifiersImpl>(value).serialize(seq),
@@ -1160,7 +1312,9 @@ pub fn serialize(
         DataComponent::KineticWeapon => get::<KineticWeaponImpl>(value).serialize(seq),
         DataComponent::AttackAnimation => get::<SwingAnimationImpl>(value).serialize(seq),
         DataComponent::AdditionalTradeCost => get::<AdditionalTradeCostImpl>(value).serialize(seq),
-        DataComponent::StoredEnchantments => get::<StoredEnchantmentsImpl>(value).serialize(seq),
+        DataComponent::StoredEnchantments => {
+            write_holder_component::<StoredEnchantmentsImpl>(value, seq)
+        }
         DataComponent::Dye => get::<DyeImpl>(value).serialize(seq),
         DataComponent::DyedColor => get::<DyedColorImpl>(value).serialize(seq),
         DataComponent::MapId => get::<MapIdImpl>(value).serialize(seq),
@@ -1175,19 +1329,19 @@ pub fn serialize(
         }
         DataComponent::WritableBookContent => get::<WritableBookContentImpl>(value).serialize(seq),
         DataComponent::WrittenBookContent => get::<WrittenBookContentImpl>(value).serialize(seq),
-        DataComponent::Trim => get::<TrimImpl>(value).serialize(seq),
+        DataComponent::Trim => write_holder_component::<TrimImpl>(value, seq),
         DataComponent::DebugStickState => get::<DebugStickStateImpl>(value).serialize(seq),
         DataComponent::EntityData => get::<EntityDataImpl>(value).serialize(seq),
         DataComponent::BucketEntityData => get::<BucketEntityDataImpl>(value).serialize(seq),
         DataComponent::BlockEntityData => get::<BlockEntityDataImpl>(value).serialize(seq),
-        DataComponent::Instrument => get::<InstrumentImpl>(value).serialize(seq),
+        DataComponent::Instrument => write_holder_component::<InstrumentImpl>(value, seq),
         DataComponent::ProvidesTrimMaterial => {
-            get::<ProvidesTrimMaterialImpl>(value).serialize(seq)
+            write_holder_component::<ProvidesTrimMaterialImpl>(value, seq)
         }
         DataComponent::OminousBottleAmplifier => {
             get::<OminousBottleAmplifierImpl>(value).serialize(seq)
         }
-        DataComponent::JukeboxPlayable => get::<JukeboxPlayableImpl>(value).serialize(seq),
+        DataComponent::JukeboxPlayable => write_holder_component::<JukeboxPlayableImpl>(value, seq),
         DataComponent::ProvidesBannerPatterns => {
             get::<ProvidesBannerPatternsImpl>(value).serialize(seq)
         }
@@ -1197,7 +1351,7 @@ pub fn serialize(
         DataComponent::Fireworks => get::<FireworksImpl>(value).serialize(seq),
         DataComponent::Profile => get::<ProfileImpl>(value).serialize(seq),
         DataComponent::NoteBlockSound => get::<NoteBlockSoundImpl>(value).serialize(seq),
-        DataComponent::BannerPatterns => get::<BannerPatternsImpl>(value).serialize(seq),
+        DataComponent::BannerPatterns => write_holder_component::<BannerPatternsImpl>(value, seq),
         DataComponent::BaseColor => get::<BaseColorImpl>(value).serialize(seq),
         DataComponent::PotDecorations => get::<PotDecorationsImpl>(value).serialize(seq),
         DataComponent::Container => get::<ContainerImpl>(value).serialize(seq),
@@ -1208,8 +1362,10 @@ pub fn serialize(
         DataComponent::ContainerLoot => get::<ContainerLootImpl>(value).serialize(seq),
         DataComponent::BreakSound => get::<BreakSoundImpl>(value).serialize(seq),
         DataComponent::VillagerVariant => get::<VillagerVariantImpl>(value).serialize(seq),
-        DataComponent::WolfVariant => get::<WolfVariantImpl>(value).serialize(seq),
-        DataComponent::WolfSoundVariant => get::<WolfSoundVariantImpl>(value).serialize(seq),
+        DataComponent::WolfVariant => write_holder_component::<WolfVariantImpl>(value, seq),
+        DataComponent::WolfSoundVariant => {
+            write_holder_component::<WolfSoundVariantImpl>(value, seq)
+        }
         DataComponent::WolfCollar => get::<WolfCollarImpl>(value).serialize(seq),
         DataComponent::FoxVariant => get::<FoxVariantImpl>(value).serialize(seq),
         DataComponent::SalmonSize => get::<SalmonSizeImpl>(value).serialize(seq),
@@ -1223,22 +1379,24 @@ pub fn serialize(
         }
         DataComponent::MooshroomVariant => get::<MooshroomVariantImpl>(value).serialize(seq),
         DataComponent::RabbitVariant => get::<RabbitVariantImpl>(value).serialize(seq),
-        DataComponent::PigVariant => get::<PigVariantImpl>(value).serialize(seq),
-        DataComponent::PigSoundVariant => get::<PigSoundVariantImpl>(value).serialize(seq),
-        DataComponent::CowVariant => get::<CowVariantImpl>(value).serialize(seq),
-        DataComponent::CowSoundVariant => get::<CowSoundVariantImpl>(value).serialize(seq),
-        DataComponent::ChickenVariant => get::<ChickenVariantImpl>(value).serialize(seq),
-        DataComponent::ChickenSoundVariant => get::<ChickenSoundVariantImpl>(value).serialize(seq),
-        DataComponent::ZombieNautilusVariant => {
-            get::<ZombieNautilusVariantImpl>(value).serialize(seq)
+        DataComponent::PigVariant => write_holder_component::<PigVariantImpl>(value, seq),
+        DataComponent::PigSoundVariant => write_holder_component::<PigSoundVariantImpl>(value, seq),
+        DataComponent::CowVariant => write_holder_component::<CowVariantImpl>(value, seq),
+        DataComponent::CowSoundVariant => write_holder_component::<CowSoundVariantImpl>(value, seq),
+        DataComponent::ChickenVariant => write_holder_component::<ChickenVariantImpl>(value, seq),
+        DataComponent::ChickenSoundVariant => {
+            write_holder_component::<ChickenSoundVariantImpl>(value, seq)
         }
-        DataComponent::FrogVariant => get::<FrogVariantImpl>(value).serialize(seq),
+        DataComponent::ZombieNautilusVariant => {
+            write_holder_component::<ZombieNautilusVariantImpl>(value, seq)
+        }
+        DataComponent::FrogVariant => write_holder_component::<FrogVariantImpl>(value, seq),
         DataComponent::HorseVariant => get::<HorseVariantImpl>(value).serialize(seq),
-        DataComponent::PaintingVariant => get::<PaintingVariantImpl>(value).serialize(seq),
+        DataComponent::PaintingVariant => write_holder_component::<PaintingVariantImpl>(value, seq),
         DataComponent::LlamaVariant => get::<LlamaVariantImpl>(value).serialize(seq),
         DataComponent::AxolotlVariant => get::<AxolotlVariantImpl>(value).serialize(seq),
-        DataComponent::CatVariant => get::<CatVariantImpl>(value).serialize(seq),
-        DataComponent::CatSoundVariant => get::<CatSoundVariantImpl>(value).serialize(seq),
+        DataComponent::CatVariant => write_holder_component::<CatVariantImpl>(value, seq),
+        DataComponent::CatSoundVariant => write_holder_component::<CatSoundVariantImpl>(value, seq),
         DataComponent::CatCollar => get::<CatCollarImpl>(value).serialize(seq),
         DataComponent::SheepColor => get::<SheepColorImpl>(value).serialize(seq),
         DataComponent::ShulkerColor => get::<ShulkerColorImpl>(value).serialize(seq),
@@ -1248,7 +1406,7 @@ pub fn serialize(
         DataComponent::VillagerFood => get::<VillagerFoodImpl>(value).serialize(seq),
         DataComponent::MobVisibility => get::<MobVisibilityImpl>(value).serialize(seq),
         DataComponent::ProvidesPotteryPattern => {
-            get::<ProvidesPotteryPatternImpl>(value).serialize(seq)
+            write_holder_component::<ProvidesPotteryPatternImpl>(value, seq)
         }
         DataComponent::SignTextFront => get::<SignTextFrontImpl>(value).serialize(seq),
         DataComponent::SignTextBack => get::<SignTextBackImpl>(value).serialize(seq),
@@ -1429,69 +1587,69 @@ fn unknown_variant(component: &str, value: &str) -> WritingError {
     WritingError::Message(format!("unknown {component} value {value}"))
 }
 
-/// Vanilla `ByteBufCodecs.holderRegistry`: the entry's id in the synced registry.
-macro_rules! codec_registry_variant {
-    ($struct_name:ident, $variant:ty) => {
-        impl DataComponentCodec<Self> for $struct_name {
-            fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-                let variant = <$variant>::from_name(&self.value)
-                    .ok_or_else(|| unknown_variant(stringify!($struct_name), &self.value))?;
-                let id = i32::try_from(variant.id())
-                    .map_err(|_| unknown_variant(stringify!($struct_name), &self.value))?;
-                seq.write_var_int(&VarInt(id))
+macro_rules! codec_synced_key {
+    ($struct_name:ident, $field:ident, $registry:ident, $write:ident, $read:ident) => {
+        impl HolderComponentCodec for $struct_name {
+            fn serialize_with(
+                &self,
+                seq: &mut impl NetworkWriteExt,
+                registries: &SyncedRegistries,
+            ) -> Result<(), WritingError> {
+                $write(seq, registries, HolderRegistry::$registry, &self.$field)
             }
-            fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-                let id = seq.get_var_int()?.0;
-                let variant = usize::try_from(id)
-                    .ok()
-                    .and_then(|id| <$variant>::all().get(id))
-                    .ok_or_else(|| {
-                        ReadingError::Message(format!(
-                            "unknown {} id {id}",
-                            stringify!($struct_name)
-                        ))
-                    })?;
+            fn deserialize_with(
+                seq: &mut impl NetworkReadExt,
+                registries: &SyncedRegistries,
+            ) -> Result<Self, ReadingError> {
+                let key = $read(seq, registries, HolderRegistry::$registry)?;
                 Ok(Self {
-                    value: Cow::Owned(format!("minecraft:{}", variant.to_name())),
+                    $field: Cow::Owned(key.to_owned()),
                 })
             }
         }
     };
 }
 
-codec_registry_variant!(WolfVariantImpl, pumpkin_data::wolf_variant::WolfVariant);
-codec_registry_variant!(
-    WolfSoundVariantImpl,
-    pumpkin_data::wolf_sound_variant::WolfSoundVariant
-);
-codec_registry_variant!(PigVariantImpl, pumpkin_data::pig_variant::PigVariant);
-codec_registry_variant!(
-    PigSoundVariantImpl,
-    pumpkin_data::pig_sound_variant::PigSoundVariant
-);
-codec_registry_variant!(CowVariantImpl, pumpkin_data::cow_variant::CowVariant);
-codec_registry_variant!(
-    CowSoundVariantImpl,
-    pumpkin_data::cow_sound_variant::CowSoundVariant
-);
-codec_registry_variant!(
-    ChickenVariantImpl,
-    pumpkin_data::chicken_variant::ChickenVariant
-);
-codec_registry_variant!(
-    ChickenSoundVariantImpl,
-    pumpkin_data::chicken_sound_variant::ChickenSoundVariant
-);
-codec_registry_variant!(
-    ZombieNautilusVariantImpl,
-    pumpkin_data::zombie_nautilus_variant::ZombieNautilusVariant
-);
-codec_registry_variant!(FrogVariantImpl, pumpkin_data::frog_variant::FrogVariant);
-codec_registry_variant!(CatVariantImpl, pumpkin_data::cat_variant::CatVariant);
-codec_registry_variant!(
-    CatSoundVariantImpl,
-    pumpkin_data::cat_sound_variant::CatSoundVariant
-);
+macro_rules! codec_registry_variant {
+    ($struct_name:ident, $field:ident, $registry:ident) => {
+        codec_synced_key!(
+            $struct_name,
+            $field,
+            $registry,
+            write_synced_id,
+            read_synced_id
+        );
+    };
+}
+
+macro_rules! codec_registry_holder {
+    ($struct_name:ident, $field:ident, $registry:ident) => {
+        codec_synced_key!(
+            $struct_name,
+            $field,
+            $registry,
+            write_synced_holder,
+            read_synced_holder
+        );
+    };
+}
+
+codec_registry_variant!(WolfVariantImpl, value, WolfVariant);
+codec_registry_variant!(WolfSoundVariantImpl, value, WolfSoundVariant);
+codec_registry_variant!(PigVariantImpl, value, PigVariant);
+codec_registry_variant!(PigSoundVariantImpl, value, PigSoundVariant);
+codec_registry_variant!(CowVariantImpl, value, CowVariant);
+codec_registry_variant!(CowSoundVariantImpl, value, CowSoundVariant);
+codec_registry_variant!(ChickenVariantImpl, value, ChickenVariant);
+codec_registry_variant!(ChickenSoundVariantImpl, value, ChickenSoundVariant);
+codec_registry_variant!(ZombieNautilusVariantImpl, value, ZombieNautilusVariant);
+codec_registry_variant!(FrogVariantImpl, value, FrogVariant);
+codec_registry_variant!(CatVariantImpl, value, CatVariant);
+codec_registry_variant!(CatSoundVariantImpl, value, CatSoundVariant);
+codec_registry_variant!(ProvidesPotteryPatternImpl, pattern, DecoratedPotPattern);
+codec_registry_holder!(PaintingVariantImpl, value, PaintingVariant);
+codec_registry_holder!(InstrumentImpl, instrument, Instrument);
+codec_registry_holder!(ProvidesTrimMaterialImpl, material, TrimMaterial);
 
 impl DataComponentCodec<Self> for VillagerVariantImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
@@ -1503,30 +1661,6 @@ impl DataComponentCodec<Self> for VillagerVariantImpl {
         let id = seq.get_var_int()?.0;
         let variant = pumpkin_data::villager::VillagerType::from_i32(id)
             .ok_or_else(|| ReadingError::Message(format!("unknown VillagerVariantImpl id {id}")))?;
-        Ok(Self {
-            value: Cow::Owned(format!("minecraft:{}", variant.to_name())),
-        })
-    }
-}
-
-/// Vanilla `ByteBufCodecs.holder`: 0 for an inline value, otherwise the registry id plus one.
-impl DataComponentCodec<Self> for PaintingVariantImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let variant = pumpkin_data::painting_variant::PaintingVariant::from_name(&self.value)
-            .ok_or_else(|| unknown_variant("PaintingVariantImpl", &self.value))?;
-        let id = i32::try_from(variant.id())
-            .map_err(|_| unknown_variant("PaintingVariantImpl", &self.value))?;
-        seq.write_var_int(&VarInt(id + 1))
-    }
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let id = seq.get_var_int()?.0;
-        let variant = id
-            .checked_sub(1)
-            .and_then(|id| usize::try_from(id).ok())
-            .and_then(|id| pumpkin_data::painting_variant::PaintingVariant::all().get(id))
-            .ok_or_else(|| {
-                ReadingError::Message(format!("unsupported PaintingVariantImpl holder {id}"))
-            })?;
         Ok(Self {
             value: Cow::Owned(format!("minecraft:{}", variant.to_name())),
         })
@@ -1644,15 +1778,26 @@ impl DataComponentCodec<Self> for MinimumAttackChargeImpl {
     }
 }
 
-impl DataComponentCodec<Self> for DamageTypeImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.damage_type.id as i32))
+impl HolderComponentCodec for DamageTypeImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        _registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
+        seq.write_var_int(&VarInt::from(i32::from(self.damage_type.id)))
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let id = seq.get_var_int()?.0 as u8;
-        let damage_type = pumpkin_data::damage::DamageType::from_id(id)
-            .ok_or_else(|| ReadingError::Message(format!("Invalid DamageType id {id}")))?;
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
+        let id = seq.get_var_int()?.0;
+        let damage_type = builtin_entry(
+            registries,
+            HolderRegistry::DamageType,
+            id,
+            pumpkin_data::damage::DamageType::from_name,
+        )?;
         Ok(Self { damage_type })
     }
 }
@@ -2600,42 +2745,33 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
     }
 }
 
-fn read_holder_reference<T: Copy>(
-    seq: &mut impl NetworkReadExt,
-    entries: &[T],
-    kind: &str,
-) -> Result<T, ReadingError> {
-    // Not IdOr::read: it truncates to u16, so out-of-range ids would alias valid entries.
-    let id = seq.get_var_int()?.0;
-    if id == 0 {
-        return Err(ReadingError::Message(format!(
-            "Inline {kind} is not supported"
-        )));
-    }
-    usize::try_from(id)
-        .ok()
-        .and_then(|id| entries.get(id - 1))
-        .copied()
-        .ok_or_else(|| ReadingError::Message(format!("Unknown {kind} reference {id}")))
-}
-
-impl DataComponentCodec<Self> for TrimImpl {
-    // ArmorTrim.STREAM_CODEC: two ByteBufCodecs.holder values, written as registry id + 1.
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let material = self.material_enum().ok_or_else(|| {
-            WritingError::Message(format!("Unknown trim material {:?}", self.material))
+impl HolderComponentCodec for TrimImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
+        let material = self.material.extract_string().ok_or_else(|| {
+            WritingError::Message(format!("Unsupported trim material {:?}", self.material))
         })?;
-        let pattern = self.pattern_enum().ok_or_else(|| {
-            WritingError::Message(format!("Unknown trim pattern {:?}", self.pattern))
+        let pattern = self.pattern.extract_string().ok_or_else(|| {
+            WritingError::Message(format!("Unsupported trim pattern {:?}", self.pattern))
         })?;
-        seq.write_var_int(&VarInt(material.id() as i32 + 1))?;
-        seq.write_var_int(&VarInt(pattern.id() as i32 + 1))
+        write_synced_holder(seq, registries, HolderRegistry::TrimMaterial, material)?;
+        write_synced_holder(seq, registries, HolderRegistry::TrimPattern, pattern)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let material = read_holder_reference(seq, TrimMaterial::all(), "trim material")?;
-        let pattern = read_holder_reference(seq, TrimPattern::all(), "trim pattern")?;
-        Ok(Self::new(material, pattern))
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
+        let material = read_synced_holder(seq, registries, HolderRegistry::TrimMaterial)?;
+        let material = NbtTag::String(material.into());
+        let pattern = read_synced_holder(seq, registries, HolderRegistry::TrimPattern)?;
+        Ok(Self {
+            material,
+            pattern: NbtTag::String(pattern.into()),
+        })
     }
 }
 
@@ -2737,68 +2873,6 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
     }
 }
 
-impl DataComponentCodec<Self> for InstrumentImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = pumpkin_data::instrument::Instrument::from_name(&self.instrument)
-            .map_or(1, |inst| inst.id() as i32 + 1);
-        seq.write_var_int(&VarInt(id))
-    }
-
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let raw_id = seq.get_var_int()?.0;
-        let instrument = if raw_id <= 0 {
-            let _sound = crate::IdOr::<crate::SoundEvent>::read(seq, |r| {
-                let sound_name = r.get_str()?.to_string();
-                let range = r.get_option(NetworkReadExt::get_f32)?;
-                Ok(crate::SoundEvent { sound_name, range })
-            })
-            .map_err(|e| ReadingError::Message(format!("No sound: {e}")))?;
-            let _use_duration = seq.get_f32()?;
-            let _range = seq.get_f32()?;
-            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
-            Cow::Borrowed("minecraft:ponder_goat_horn")
-        } else {
-            let idx = (raw_id - 1) as usize;
-            pumpkin_data::instrument::Instrument::all()
-                .get(idx)
-                .map_or(Cow::Borrowed("minecraft:ponder_goat_horn"), |inst| {
-                    Cow::Borrowed(inst.asset_id())
-                })
-        };
-        Ok(Self { instrument })
-    }
-}
-
-impl DataComponentCodec<Self> for ProvidesTrimMaterialImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = pumpkin_data::trim_material::TrimMaterial::from_name(&self.material)
-            .map_or(1, |mat| mat.id() as i32 + 1);
-        seq.write_var_int(&VarInt(id))
-    }
-
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let raw_id = seq.get_var_int()?.0;
-        let material = if raw_id <= 0 {
-            let _base_asset = seq.get_str()?;
-            let overrides_len = seq.get_var_int()?.0 as usize;
-            for _ in 0..overrides_len.min(256) {
-                let _key = seq.get_str()?;
-                let _val = seq.get_str()?;
-            }
-            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
-            Cow::Borrowed("minecraft:quartz")
-        } else {
-            let idx = (raw_id - 1) as usize;
-            pumpkin_data::trim_material::TrimMaterial::all()
-                .get(idx)
-                .map_or(Cow::Borrowed("minecraft:quartz"), |mat| {
-                    Cow::Borrowed(mat.asset_id())
-                })
-        };
-        Ok(Self { material })
-    }
-}
-
 impl DataComponentCodec<Self> for OminousBottleAmplifierImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.amplifier))
@@ -2810,38 +2884,29 @@ impl DataComponentCodec<Self> for OminousBottleAmplifierImpl {
     }
 }
 
-impl DataComponentCodec<Self> for JukeboxPlayableImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let name = self.song.strip_prefix("minecraft:").unwrap_or(self.song);
-        let song_id = pumpkin_data::jukebox_song::JukeboxSong::from_name(name)
-            .map_or(1, |s| i32::try_from(s.get_id()).unwrap_or(0) + 1);
-        seq.write_var_int(&VarInt::from(song_id))
+impl HolderComponentCodec for JukeboxPlayableImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
+        write_synced_holder(seq, registries, HolderRegistry::JukeboxSong, self.song)
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let raw = seq.get_var_int()?.0;
-        if raw < 0 {
-            return Err(ReadingError::Message(
-                "negative JukeboxSong holder id".to_string(),
-            ));
-        }
-        if raw == 0 {
-            let sound_raw = seq.get_var_int()?.0;
-            if sound_raw == 0 {
-                let _ = seq.get_str()?;
-                if seq.get_bool()? {
-                    let _ = seq.get_f32()?;
-                }
-            }
-            let _ =
-                seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
-            let _ = seq.get_f32()?;
-            let _ = seq.get_var_int()?;
-            return Ok(Self { song: "" });
-        }
-        let song = pumpkin_data::jukebox_song::JukeboxSong::from_id((raw - 1) as u32)
-            .map_or("", |song| song.registry_key());
-        Ok(Self { song })
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
+        let id = read_holder_id(seq, HolderRegistry::JukeboxSong)?;
+        let song = builtin_entry(
+            registries,
+            HolderRegistry::JukeboxSong,
+            id,
+            pumpkin_data::jukebox_song::JukeboxSong::from_name,
+        )?;
+        Ok(Self {
+            song: song.registry_key(),
+        })
     }
 }
 
@@ -3052,14 +3117,16 @@ impl DataComponentCodec<Self> for NoteBlockSoundImpl {
     }
 }
 
-impl DataComponentCodec<Self> for BannerPatternsImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+impl HolderComponentCodec for BannerPatternsImpl {
+    fn serialize_with(
+        &self,
+        seq: &mut impl NetworkWriteExt,
+        registries: &SyncedRegistries,
+    ) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            if let Some(pattern) =
-                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
-            {
-                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+            if let Some(id) = registries.entry_id(HolderRegistry::BannerPattern, &layer.pattern) {
+                seq.write_var_int(&VarInt(id + 1))?;
             } else {
                 seq.write_var_int(&VarInt(0))?;
                 seq.write_string(&layer.pattern)?;
@@ -3070,7 +3137,10 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
         Ok(())
     }
 
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize_with(
+        seq: &mut impl NetworkReadExt,
+        registries: &SyncedRegistries,
+    ) -> Result<Self, ReadingError> {
         const MAX_LAYERS: usize = 64;
         let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
@@ -3081,22 +3151,12 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                 let _translation_key = seq.get_str()?;
                 asset_id
             } else {
-                let registry_id = holder_id
-                    .checked_sub(1)
-                    .and_then(|id| usize::try_from(id).ok())
-                    .ok_or_else(|| {
-                        ReadingError::Message(format!(
-                            "Invalid BannerPattern holder id {holder_id}"
-                        ))
-                    })?;
-                pumpkin_data::banner_pattern::BannerPattern::all()
-                    .get(registry_id)
-                    .map(|p| p.asset_id().to_string())
-                    .ok_or_else(|| {
-                        ReadingError::Message(format!(
-                            "Unknown BannerPattern registry id {registry_id}"
-                        ))
-                    })?
+                synced_entry_key(
+                    registries,
+                    HolderRegistry::BannerPattern,
+                    holder_id.saturating_sub(1),
+                )?
+                .to_owned()
             };
             let color = u8::try_from(seq.get_var_int()?.0)
                 .ok()
@@ -3386,27 +3446,6 @@ impl DataComponentCodec<Self> for MobVisibilityImpl {
             targeting_entity_types,
             visibility,
         })
-    }
-}
-
-impl DataComponentCodec<Self> for ProvidesPotteryPatternImpl {
-    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = pumpkin_data::decorated_pot_pattern::DecoratedPotPattern::from_name(&self.pattern)
-            .map_or(0, |p| p.id() as i32);
-        seq.write_var_int(&VarInt(id))
-    }
-
-    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let id = seq.get_var_int()?.0;
-        let pattern = usize::try_from(id)
-            .ok()
-            .and_then(|idx| {
-                pumpkin_data::decorated_pot_pattern::DecoratedPotPattern::all().get(idx)
-            })
-            .map_or(Cow::Borrowed("minecraft:angler"), |p| {
-                Cow::Owned(format!("minecraft:{}", p.to_name()))
-            });
-        Ok(Self { pattern })
     }
 }
 
@@ -3758,7 +3797,7 @@ mod tests {
         PaintingVariantImpl {
             value: Cow::Borrowed("minecraft:alban"),
         }
-        .serialize(&mut encoded)
+        .serialize_with(&mut encoded, &SyncedRegistries::vanilla())
         .unwrap();
         assert_eq!(encoded, [2, 0x81, 0x02, 14, 1]);
 
@@ -3766,7 +3805,13 @@ mod tests {
         assert_eq!(clamped.value, "large");
 
         let min_holder = [0x80, 0x80, 0x80, 0x80, 0x08];
-        assert!(PaintingVariantImpl::deserialize(&mut min_holder.as_slice()).is_err());
+        assert!(
+            PaintingVariantImpl::deserialize_with(
+                &mut min_holder.as_slice(),
+                &SyncedRegistries::vanilla()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3813,13 +3858,14 @@ mod tests {
 
     #[test]
     fn trim_rejects_out_of_range_material_references() {
-        let past_end = TrimMaterial::all().len() as i32 + 1;
+        let past_end = pumpkin_data::trim_material::TrimMaterial::all().len() as i32 + 1;
         for material in [0, past_end, 65537, -65535, i32::MIN] {
             let mut encoded = Vec::new();
             encoded.write_var_int(&VarInt(material)).unwrap();
             encoded.write_var_int(&VarInt(1)).unwrap();
             assert!(
-                TrimImpl::deserialize(&mut encoded.as_slice()).is_err(),
+                TrimImpl::deserialize_with(&mut encoded.as_slice(), &SyncedRegistries::vanilla())
+                    .is_err(),
                 "material reference {material} was accepted"
             );
         }
@@ -3837,8 +3883,9 @@ mod tests {
     fn enchantment_levels_outside_the_vanilla_range_are_rejected() {
         for level in [1, 255] {
             assert!(
-                EnchantmentsImpl::deserialize(
-                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice()
+                EnchantmentsImpl::deserialize_with(
+                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice(),
+                    &SyncedRegistries::vanilla()
                 )
                 .is_ok(),
                 "level {level} was rejected"
@@ -3846,16 +3893,18 @@ mod tests {
         }
         for level in [-1, 0, 256, 2000] {
             assert!(
-                EnchantmentsImpl::deserialize(
-                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice()
+                EnchantmentsImpl::deserialize_with(
+                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice(),
+                    &SyncedRegistries::vanilla()
                 )
                 .is_err(),
                 "level {level} was accepted"
             );
         }
         assert!(
-            StoredEnchantmentsImpl::deserialize(
-                &mut enchantment_wire_bytes(Enchantment::MENDING.id, 2000).as_slice()
+            StoredEnchantmentsImpl::deserialize_with(
+                &mut enchantment_wire_bytes(Enchantment::MENDING.id, 2000).as_slice(),
+                &SyncedRegistries::vanilla()
             )
             .is_err()
         );
@@ -4018,7 +4067,10 @@ mod tests {
             1,
             &pumpkin_data::item::Item::MUSIC_DISC_PRECIPICE,
         );
-        roundtrip(disc.get_data_component::<JukeboxPlayableImpl>().unwrap());
+        holder_roundtrip(
+            disc.get_data_component::<JukeboxPlayableImpl>().unwrap(),
+            &SyncedRegistries::vanilla(),
+        );
 
         roundtrip(&WrittenBookContentImpl {
             title: "Chronicle".to_string(),
@@ -4044,10 +4096,181 @@ mod tests {
                 },
             ],
         };
-        roundtrip(&banner_patterns);
-        let mut banner_bytes = Vec::new();
-        banner_patterns.serialize(&mut banner_bytes).unwrap();
+        let banner_bytes = holder_roundtrip(&banner_patterns, &SyncedRegistries::vanilla());
         // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
         assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
+    }
+
+    fn holder_roundtrip<T: HolderComponentCodec + PartialEq + std::fmt::Debug>(
+        value: &T,
+        registries: &SyncedRegistries,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        value.serialize_with(&mut bytes, registries).unwrap();
+        let mut slice = bytes.as_slice();
+        assert_eq!(&T::deserialize_with(&mut slice, registries).unwrap(), value);
+        assert!(slice.is_empty(), "leftover bytes for {value:?}");
+        bytes
+    }
+
+    fn registries_with(registry_id: &str, entry_id: &str) -> SyncedRegistries {
+        let mut registries =
+            pumpkin_data::registry::Registry::get_synced(pumpkin_data::packet::CURRENT_MC_VERSION);
+        registries
+            .iter_mut()
+            .find(|registry| registry.registry_id == registry_id)
+            .unwrap()
+            .registry_entries
+            .push(pumpkin_data::registry::RegistryEntryData {
+                entry_id: entry_id.to_string(),
+                data: None,
+            });
+        SyncedRegistries::new(&registries)
+    }
+
+    #[test]
+    fn a_custom_banner_pattern_uses_its_synced_holder_id() {
+        let registries = registries_with("minecraft:banner_pattern", "example:crest");
+        let custom_holder = pumpkin_data::banner_pattern::BannerPattern::all().len() as u8 + 1;
+        let custom = BannerPatternsImpl {
+            layers: vec![pumpkin_data::data_component_impl::BannerPatternLayer {
+                pattern: "example:crest".to_string(),
+                color: pumpkin_data::dye_color::DyeColor::Cyan,
+            }],
+        };
+
+        assert_eq!(
+            holder_roundtrip(&custom, &registries),
+            [1, custom_holder, 9]
+        );
+    }
+
+    #[test]
+    fn a_banner_pattern_holder_outside_the_synced_registry_is_rejected() {
+        let vanilla = SyncedRegistries::vanilla();
+        let past_end = pumpkin_data::banner_pattern::BannerPattern::all().len() as u8 + 1;
+        for holder in [
+            vec![past_end],
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0x0F],
+            vec![0x80, 0x80, 0x80, 0x80, 0x08],
+        ] {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(&holder);
+            bytes.push(9);
+            assert!(
+                BannerPatternsImpl::deserialize_with(&mut bytes.as_slice(), &vanilla).is_err(),
+                "holder {holder:?} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_entity_variant_uses_its_synced_registry_id() {
+        let registries = registries_with("minecraft:wolf_variant", "example:spotted");
+        let custom_id = pumpkin_data::wolf_variant::WolfVariant::all().len() as u8;
+        let custom = WolfVariantImpl {
+            value: Cow::Borrowed("example:spotted"),
+        };
+
+        let bytes = holder_roundtrip(&custom, &registries);
+        assert_eq!(bytes, [custom_id]);
+
+        let vanilla = SyncedRegistries::vanilla();
+        assert!(WolfVariantImpl::deserialize_with(&mut bytes.as_slice(), &vanilla).is_err());
+    }
+
+    #[test]
+    fn a_custom_trim_material_uses_its_synced_holder_id() {
+        let registries = registries_with("minecraft:trim_material", "example:ruby");
+        let custom_holder = pumpkin_data::trim_material::TrimMaterial::all().len() as u8 + 1;
+        let trim = TrimImpl {
+            material: NbtTag::String("example:ruby".into()),
+            pattern: NbtTag::String("minecraft:coast".into()),
+        };
+
+        assert_eq!(holder_roundtrip(&trim, &registries)[0], custom_holder);
+    }
+
+    #[test]
+    fn an_enchantment_id_outside_the_builtin_entries_is_rejected() {
+        let registries = registries_with("minecraft:enchantment", "example:frost");
+        let custom_id = registries
+            .entry_id(HolderRegistry::Enchantment, "example:frost")
+            .unwrap();
+        for (id, registries) in [
+            (custom_id, &registries),
+            (256, &SyncedRegistries::vanilla()),
+        ] {
+            let mut bytes = Vec::new();
+            bytes.write_var_int(&VarInt(1)).unwrap();
+            bytes.write_var_int(&VarInt(id)).unwrap();
+            bytes.write_var_int(&VarInt(1)).unwrap();
+            assert!(
+                EnchantmentsImpl::deserialize_with(&mut bytes.as_slice(), registries).is_err(),
+                "enchantment id {id} was accepted"
+            );
+        }
+    }
+
+    fn swap_registry(registry_id: &str) -> SyncedRegistries {
+        let mut registries =
+            pumpkin_data::registry::Registry::get_synced(pumpkin_data::packet::CURRENT_MC_VERSION);
+        registries
+            .iter_mut()
+            .find(|registry| registry.registry_id == registry_id)
+            .unwrap()
+            .registry_entries
+            .swap(0, 1);
+        SyncedRegistries::new(&registries)
+    }
+
+    #[test]
+    fn an_enchantment_follows_the_synced_registry_when_its_order_changes() {
+        let synced = swap_registry("minecraft:enchantment");
+        let key = synced.entry_key(HolderRegistry::Enchantment, 0).unwrap();
+        let mut bytes = Vec::new();
+        bytes.write_var_int(&VarInt(1)).unwrap();
+        bytes.write_var_int(&VarInt(0)).unwrap();
+        bytes.write_var_int(&VarInt(1)).unwrap();
+
+        let decoded = EnchantmentsImpl::deserialize_with(&mut bytes.as_slice(), &synced).unwrap();
+        assert_eq!(
+            decoded.enchantment[0].0.registry_key,
+            key.strip_prefix("minecraft:").unwrap_or(key)
+        );
+
+        let mut encoded = Vec::new();
+        decoded.serialize_with(&mut encoded, &synced).unwrap();
+        assert_eq!(encoded, bytes);
+    }
+
+    #[test]
+    fn builtin_ids_match_their_synced_registry_order() {
+        let vanilla = SyncedRegistries::vanilla();
+        let key = |registry, id: i32| {
+            let key = vanilla.entry_key(registry, id).unwrap();
+            key.strip_prefix("minecraft:").unwrap_or(key)
+        };
+        for id in 0..=u8::MAX {
+            if let Some(enchantment) = Enchantment::from_id(id) {
+                assert_eq!(
+                    key(HolderRegistry::Enchantment, id.into()),
+                    enchantment.registry_key
+                );
+            }
+            if let Some(damage_type) = pumpkin_data::damage::DamageType::from_id(id) {
+                let named = pumpkin_data::damage::DamageType::from_name(key(
+                    HolderRegistry::DamageType,
+                    id.into(),
+                ));
+                assert_eq!(named.map(|named| named.id), Some(damage_type.id));
+            }
+            if let Some(song) = pumpkin_data::jukebox_song::JukeboxSong::from_id(id.into()) {
+                assert_eq!(
+                    vanilla.entry_key(HolderRegistry::JukeboxSong, id.into()),
+                    Some(song.registry_key())
+                );
+            }
+        }
     }
 }

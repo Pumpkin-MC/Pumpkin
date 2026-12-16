@@ -32,6 +32,7 @@ use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
 use tracing::{debug, error, info, warn};
 
+use pumpkin_protocol::codec::synced_registries::SyncedRegistries;
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
 use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
 use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
@@ -471,6 +472,7 @@ impl Server {
             &server.recipe_manager,
             Some(&mut dimension_definitions),
         );
+        server.publish_synced_registries();
         let dimensions = DatapackManager::resolve_dimensions(
             level_data.world_gen_settings.dimensions.clone(),
             dimension_definitions,
@@ -715,11 +717,16 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    fn publish_synced_registries(&self) {
+        SyncedRegistries::set_server(self.datapack_manager.synced_registries().holders.clone());
+    }
+
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.publish_synced_registries();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
