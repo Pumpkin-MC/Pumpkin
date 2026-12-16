@@ -1,14 +1,10 @@
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
 use bitflags::bitflags;
-use pumpkin_protocol::bedrock::packets::client::boss_event::{
-    BOSS_EVENT_COLOUR_BLUE, BOSS_EVENT_COLOUR_GREEN, BOSS_EVENT_COLOUR_PINK,
-    BOSS_EVENT_COLOUR_PURPLE, BOSS_EVENT_COLOUR_RED, BOSS_EVENT_COLOUR_WHITE,
-    BOSS_EVENT_COLOUR_YELLOW, BOSS_EVENT_OVERLAY_NOTCHED_6, BOSS_EVENT_OVERLAY_NOTCHED_10,
-    BOSS_EVENT_OVERLAY_NOTCHED_12, BOSS_EVENT_OVERLAY_NOTCHED_20, BOSS_EVENT_OVERLAY_PROGRESS,
-    CBossEvent as BBossEvent,
+use pumpkin_protocol::bedrock::{
+    packets::client::boss_event::CBossEvent as BBossEvent,
+    types::{ActorUniqueID, BossBarColor as BBossBarColor, BossBarOverlay as BBossBarOverlay},
 };
-use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::java::client::play::{BosseventAction, CBossEvent};
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
@@ -26,15 +22,15 @@ pub enum BossbarColor {
 
 impl BossbarColor {
     #[must_use]
-    pub const fn to_bedrock(self) -> u8 {
+    pub const fn to_bedrock(self) -> BBossBarColor {
         match self {
-            Self::Pink => BOSS_EVENT_COLOUR_PINK,
-            Self::Blue => BOSS_EVENT_COLOUR_BLUE,
-            Self::Red => BOSS_EVENT_COLOUR_RED,
-            Self::Green => BOSS_EVENT_COLOUR_GREEN,
-            Self::Yellow => BOSS_EVENT_COLOUR_YELLOW,
-            Self::Purple => BOSS_EVENT_COLOUR_PURPLE,
-            Self::White => BOSS_EVENT_COLOUR_WHITE,
+            Self::Pink => BBossBarColor::Pink,
+            Self::Blue => BBossBarColor::Blue,
+            Self::Red => BBossBarColor::Red,
+            Self::Green => BBossBarColor::Green,
+            Self::Yellow => BBossBarColor::Yellow,
+            Self::Purple => BBossBarColor::Purple,
+            Self::White => BBossBarColor::White,
         }
     }
 }
@@ -50,13 +46,13 @@ pub enum BossbarDivisions {
 
 impl BossbarDivisions {
     #[must_use]
-    pub const fn to_bedrock(self) -> u8 {
+    pub const fn to_bedrock(self) -> BBossBarOverlay {
         match self {
-            Self::NoDivision => BOSS_EVENT_OVERLAY_PROGRESS,
-            Self::Notches6 => BOSS_EVENT_OVERLAY_NOTCHED_6,
-            Self::Notches10 => BOSS_EVENT_OVERLAY_NOTCHED_10,
-            Self::Notches12 => BOSS_EVENT_OVERLAY_NOTCHED_12,
-            Self::Notches20 => BOSS_EVENT_OVERLAY_NOTCHED_20,
+            Self::NoDivision => BBossBarOverlay::Progress,
+            Self::Notches6 => BBossBarOverlay::Notched6,
+            Self::Notches10 => BBossBarOverlay::Notched10,
+            Self::Notches12 => BBossBarOverlay::Notched12,
+            Self::Notches20 => BBossBarOverlay::Notched20,
         }
     }
 }
@@ -98,10 +94,10 @@ impl Bossbar {
 
 #[inline]
 #[must_use]
-pub const fn bossbar_bedrock_id(uuid: &Uuid) -> VarLong {
+pub const fn bossbar_bedrock_id(uuid: &Uuid) -> ActorUniqueID {
     let (high, low) = uuid.as_u64_pair();
     let id = (high ^ low) & 0x7FFF_FFFF_FFFF_FFFF;
-    VarLong(id as i64)
+    ActorUniqueID(id as i64)
 }
 
 /// Extra methods for [`Player`] to send and manage the bossbar.
@@ -188,7 +184,8 @@ impl Player {
         let boss_action = BosseventAction::UpdateFlags(flags.bits());
         let je_packet = CBossEvent::new(uuid, boss_action);
         let boss_id = bossbar_bedrock_id(uuid);
-        let be_packet = BBossEvent::update_properties(boss_id, 0, 0);
+        let be_packet =
+            BBossEvent::update_properties(boss_id, BBossBarColor::Pink, BBossBarOverlay::Progress);
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 }

@@ -3217,13 +3217,13 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CBossEvent(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CBossEvent {
-                boss_entity_id: pumpkin_protocol::codec::var_long::VarLong(
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.boss_entity_id.try_into().unwrap(),
                 ),
                 event_type: data.event_type.try_into().unwrap(),
-                title: data.title.clone(),
-                filtered_title: data.filtered_title.clone(),
-                health_percentage: data.health_percentage.try_into().unwrap(),
+                name: data.title.clone(),
+                filtered_name: data.filtered_title.clone(),
+                health_percent: data.health_percentage.try_into().unwrap(),
                 color: data.color.try_into().unwrap(),
                 overlay: data.overlay.try_into().unwrap(),
             };
@@ -3717,11 +3717,11 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CBl
 impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CBossEvent {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CBossEvent(crate::pumpkin::plugin::bedrock_packets::CBossEvent {
-            boss_entity_id: self.boss_entity_id.0.try_into().unwrap(),
+            boss_entity_id: self.target_actor_id.0.try_into().unwrap(),
             event_type: self.event_type.try_into().unwrap(),
-            title: self.title.to_string(),
-            filtered_title: self.filtered_title.to_string(),
-            health_percentage: self.health_percentage.try_into().unwrap(),
+            title: self.name.to_string(),
+            filtered_title: self.filtered_name.to_string(),
+            health_percentage: self.health_percent.try_into().unwrap(),
             color: self.color.try_into().unwrap(),
             overlay: self.overlay.try_into().unwrap(),
         })
