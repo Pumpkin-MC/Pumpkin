@@ -99,7 +99,10 @@ fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
                             .to_uppercase()
                     );
                     let id = effect["id"].as_str().unwrap();
-                    let amount = parse_level_based_value(&effect["amount"]);
+                    let amount =
+                        parse_level_based_value(effect.get("amount").unwrap_or_else(|| {
+                            panic!("attribute effect needs `amount`: {effect}")
+                        }));
                     let operation = match effect["operation"].as_str().unwrap() {
                         "add_value" => quote! { Operation::AddValue },
                         "add_multiplied_base" => quote! { Operation::AddMultipliedBase },
@@ -121,85 +124,101 @@ fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
     quote! { &[#(#effects),*] }
 }
 
+/// Reads a required float field of a level-based value; missing data fails generation.
+fn level_based_f32(obj: &serde_json::Map<String, serde_json::Value>, key: &str, ty: &str) -> f32 {
+    obj.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("{ty} level-based value needs a numeric `{key}`: {obj:?}"))
+        as f32
+}
+
+/// Parses a required nested level-based value field.
+fn level_based_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    ty: &str,
+) -> TokenStream {
+    parse_level_based_value(
+        obj.get(key)
+            .unwrap_or_else(|| panic!("{ty} level-based value needs `{key}`: {obj:?}")),
+    )
+}
+
+/// Vanilla `LevelBasedValue`: a bare number or one of the typed forms below. Missing fields
+/// and unknown forms fail generation instead of silently becoming zero.
 fn parse_level_based_value(val: &serde_json::Value) -> TokenStream {
     if let Some(num) = val.as_f64() {
         let num_f32 = num as f32;
         return quote! { LevelBasedValue::Constant(#num_f32) };
     }
 
-    if let Some(obj) = val.as_object() {
-        let val_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        match val_type {
-            "minecraft:linear" => {
-                let base = obj.get("base").and_then(|b| b.as_f64()).unwrap_or(0.0) as f32;
-                let per_level = obj
-                    .get("per_level_above_first")
-                    .and_then(|p| p.as_f64())
-                    .unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::Linear {
-                        base: #base,
-                        per_level_above_first: #per_level,
-                    }
+    let Some(obj) = val.as_object() else {
+        panic!("level-based value must be a number or an object: {val}");
+    };
+    let val_type = obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("level-based value needs a `type`: {val}"));
+    match val_type {
+        "minecraft:linear" => {
+            let base = level_based_f32(obj, "base", val_type);
+            let per_level = level_based_f32(obj, "per_level_above_first", val_type);
+            quote! {
+                LevelBasedValue::Linear {
+                    base: #base,
+                    per_level_above_first: #per_level,
                 }
             }
-            "minecraft:clamped" => {
-                let inner =
-                    parse_level_based_value(obj.get("value").unwrap_or(&serde_json::Value::Null));
-                let min = obj.get("min").and_then(|m| m.as_f64()).unwrap_or(0.0) as f32;
-                let max = obj.get("max").and_then(|m| m.as_f64()).unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::Clamped {
-                        value: &#inner,
-                        min: #min,
-                        max: #max,
-                    }
-                }
-            }
-            "minecraft:fraction" => {
-                let num = parse_level_based_value(
-                    obj.get("numerator").unwrap_or(&serde_json::Value::Null),
-                );
-                let denom = parse_level_based_value(
-                    obj.get("denominator").unwrap_or(&serde_json::Value::Null),
-                );
-                quote! {
-                    LevelBasedValue::Fraction {
-                        numerator: &#num,
-                        denominator: &#denom,
-                    }
-                }
-            }
-            "minecraft:levels_squared" => {
-                let added = obj.get("added").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
-                quote! {
-                    LevelBasedValue::LevelsSquared { added: #added }
-                }
-            }
-            "minecraft:lookup" => {
-                let values: Vec<f32> = obj
-                    .get("values")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| x.as_f64().map(|f| f as f32))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let fallback = parse_level_based_value(
-                    obj.get("fallback").unwrap_or(&serde_json::Value::Null),
-                );
-                quote! {
-                    LevelBasedValue::Lookup {
-                        values: &[#(#values),*],
-                        fallback: &#fallback,
-                    }
-                }
-            }
-            _ => quote! { LevelBasedValue::Constant(0.0) },
         }
-    } else {
-        quote! { LevelBasedValue::Constant(0.0) }
+        "minecraft:clamped" => {
+            let inner = level_based_field(obj, "value", val_type);
+            let min = level_based_f32(obj, "min", val_type);
+            let max = level_based_f32(obj, "max", val_type);
+            quote! {
+                LevelBasedValue::Clamped {
+                    value: &#inner,
+                    min: #min,
+                    max: #max,
+                }
+            }
+        }
+        "minecraft:fraction" => {
+            let num = level_based_field(obj, "numerator", val_type);
+            let denom = level_based_field(obj, "denominator", val_type);
+            quote! {
+                LevelBasedValue::Fraction {
+                    numerator: &#num,
+                    denominator: &#denom,
+                }
+            }
+        }
+        "minecraft:levels_squared" => {
+            let added = level_based_f32(obj, "added", val_type);
+            quote! {
+                LevelBasedValue::LevelsSquared { added: #added }
+            }
+        }
+        "minecraft:lookup" => {
+            let values: Vec<f32> = obj
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .unwrap_or_else(|| panic!("lookup level-based value needs a `values` list: {val}"))
+                .iter()
+                .map(|x| {
+                    x.as_f64()
+                        .unwrap_or_else(|| panic!("lookup `values` must be numbers: {val}"))
+                        as f32
+                })
+                .collect();
+            let fallback = level_based_field(obj, "fallback", val_type);
+            quote! {
+                LevelBasedValue::Lookup {
+                    values: &[#(#values),*],
+                    fallback: &#fallback,
+                }
+            }
+        }
+        other => panic!("unsupported level-based value type {other}: {val}"),
     }
 }
 
