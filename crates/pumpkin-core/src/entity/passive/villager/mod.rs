@@ -5,7 +5,6 @@ use uuid::Uuid;
 use pumpkin_data::Enchantment;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
-use pumpkin_data::entity::EntityPose;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
@@ -1658,6 +1657,12 @@ impl Mob for VillagerEntity {
         }
     }
 
+    fn mob_remove_nbt(&self, removed: &[Box<str>]) {
+        if removed.iter().any(|key| key.as_ref() == "sleeping_pos") && self.is_sleeping() {
+            self.stop_sleeping();
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         if nbt.get_bool("VillagerDataFinalized").unwrap_or(false)
@@ -1674,13 +1679,7 @@ impl Mob for VillagerEntity {
         }
 
         if let Some(bed) = nbt.get("sleeping_pos").and_then(block_pos_from_tag) {
-            *self
-                .sleeping_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bed);
-            self.get_entity().set_pose(EntityPose::Sleeping);
-            self.get_entity()
-                .set_synced_data(tracked_data::villager::SLEEPING_POS_ID, Some(bed));
+            self.restore_sleeping_pos(bed);
         }
         if let Some(food) = nbt.get_int("FoodLevel") {
             self.food_level.store(food, Ordering::Relaxed);
