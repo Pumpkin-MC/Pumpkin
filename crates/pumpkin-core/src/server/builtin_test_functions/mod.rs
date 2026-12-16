@@ -146,6 +146,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:wake_up_stands_beside_bed", world_interaction::test_wake_up_stands_beside_bed);
         register_test_function("pumpkin:sleeping_spectator_wakes_up", world_interaction::test_sleeping_spectator_wakes_up);
         register_test_function("pumpkin:sleeper_wakes_when_bed_is_removed", world_interaction::test_sleeper_wakes_when_bed_is_removed);
+        register_test_function("pumpkin:sleeper_wakes_when_hurt", world_interaction::test_sleeper_wakes_when_hurt);
         register_test_function("pumpkin:leashed_bucket_pickup_respects_unleash", leashed_bucket::test_leashed_bucket_pickup_respects_unleash);
         register_test_function("pumpkin:leashed_bucket_pickup_cancelled_unleash", leashed_bucket::test_leashed_bucket_pickup_cancelled_unleash);
         register_test_function("pumpkin:redstone_torch_inverter", redstone_gates::test_redstone_torch_inverter);

@@ -3104,7 +3104,7 @@ impl Player {
 
     /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
     /// `stand_up` is set, and clears the sleeping position.
-    fn stop_sleeping(&self, stand_up: bool) {
+    pub(crate) fn stop_sleeping(&self, stand_up: bool) {
         let world = self.world();
         if let Some(bed_pos) = self.sleeping_bed_pos.load()
             && let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos)

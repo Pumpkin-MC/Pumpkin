@@ -4720,6 +4720,13 @@ impl LivingEntity {
             }
         }
 
+        // Vanilla `LivingEntity.hurtServer`; villagers wake in `on_damage_with_context`.
+        if let Some(player) = caller.get_player()
+            && player.is_sleeping()
+        {
+            player.stop_sleeping(true);
+        }
+
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
         if damage_type == DamageType::FREEZE
             && self

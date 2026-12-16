@@ -729,6 +729,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sleeper_wakes_when_bed_is_removed" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_bed_is_removed.json"
         )),
+        "pumpkin:sleeper_wakes_when_hurt" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_hurt.json"
+        )),
         "pumpkin:sleeping_spectator_wakes_up" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeping_spectator_wakes_up.json"
         )),
@@ -1169,6 +1172,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_slot_change_stops_item_use",
         "pumpkin:sleep_skips_daytime_thunderstorm",
         "pumpkin:sleeper_wakes_when_bed_is_removed",
+        "pumpkin:sleeper_wakes_when_hurt",
         "pumpkin:sleeping_spectator_wakes_up",
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_pushed_up_launches_entities",

@@ -310,3 +310,22 @@ pub(super) async fn test_sleeper_wakes_when_bed_is_removed(
         }
     })
 }
+
+pub(super) async fn test_sleeper_wakes_when_hurt(test: GameTestContext) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Hurt", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    test.assert_true(player.damage_generic(1.0), "Player was not damaged")?;
+    test.assert_true(
+        !player.is_sleeping(),
+        "Player is still sleeping after being hurt",
+    )?;
+    test.succeed();
+    Ok(())
+}
