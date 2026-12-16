@@ -3061,6 +3061,7 @@ impl Player {
             return;
         };
 
+        let position_before_event = self.position();
         if let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
         {
@@ -3069,6 +3070,8 @@ impl Player {
             );
             server.plugin_manager.fire_blocking(&server, event);
         }
+        // Keep the position when a bed-leave handler moved the player.
+        let moved_by_handler = self.position() != position_before_event;
 
         let chunk_pos = self.living_entity.entity.chunk_pos.load();
         world.broadcast_to_chunk(
@@ -3093,12 +3096,14 @@ impl Player {
                         false, &world, bed, &bed_pos, bed_state,
                     );
                 }
-                crate::block::blocks::bed::BedBlock::stand_up_from_bed(
-                    &self.living_entity.entity,
-                    &world,
-                    &bed_pos,
-                    facing,
-                );
+                if !moved_by_handler {
+                    crate::block::blocks::bed::BedBlock::stand_up_from_bed(
+                        &self.living_entity.entity,
+                        &world,
+                        &bed_pos,
+                        facing,
+                    );
+                }
             }
         }
 
@@ -3126,7 +3131,7 @@ impl Player {
         }));
 
         let entity = &self.living_entity.entity;
-        self.request_teleport(entity.pos.load(), entity.yaw.load(), entity.pitch.load());
+        self.send_teleport(entity.pos.load(), Some(entity.yaw.load()), Some(entity.pitch.load()));
     }
 
     /// Vanilla `Player.isSleepingLongEnough`.
@@ -7304,6 +7309,7 @@ impl Player {
                     actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
                 }],
             ));
+        self.world().update_sleeping_player_list();
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
