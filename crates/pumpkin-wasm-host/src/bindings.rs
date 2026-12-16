@@ -12,7 +12,17 @@ macro_rules! v0_2_native {
             world: "plugin",
             store_data: crate::state::PluginHostState,
             imports: { $($imports)* },
-            overrides: { $($iface: { $($name: crate::v0_2::shims::$shim,)* },)* },
+            overrides: {
+                $($iface: { $($name: crate::v0_2::shims::$shim,)* },)*
+                "pumpkin:plugin/context@0.2.0": {
+                    "[method]context.register-event": crate::v0_2::handles::context_register_event,
+                },
+                "pumpkin:plugin/scheduler@0.2.0": {
+                    "schedule-delayed-task": crate::v0_2::handles::scheduler_schedule_delayed_task,
+                    "schedule-repeating-task": crate::v0_2::handles::scheduler_schedule_repeating_task,
+                    "cancel-task": crate::v0_2::handles::scheduler_cancel_task,
+                },
+            },
             // The v0.2 types the overrides take, and the ones of shape-identical types the
             // v0.3 host uses because their v0.2 interface also holds a registry enum.
             types: {
@@ -53,6 +63,11 @@ macro_rules! define_bindings {
                 world: "plugin",
                 store_data: crate::state::PluginHostState,
                 imports: { $($imports)* },
+                // A native plugin's handler objects are guest handles, not `ResourceAny`s.
+                types: {
+                    "pumpkin:plugin/handlers@0.3.0/new-handler": crate::handlers::NativeNewHandler,
+                    "pumpkin:plugin/handlers@0.3.0/handler": crate::handlers::NativeHandler,
+                },
             });
         }
 

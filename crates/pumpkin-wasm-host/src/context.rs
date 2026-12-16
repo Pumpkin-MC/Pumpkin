@@ -8,7 +8,10 @@ use crate::{
         self,
         plugin::{
             command::Command,
-            context::{Context as WitContext, MarketplaceMetadata},
+            context::{
+                Context as WitContext, EventRegistration as WitEventRegistration,
+                HostEventRegistration, MarketplaceMetadata,
+            },
             event::{EventPriority, EventType},
             permission::{Permission, PermissionDefault, PermissionLevel},
             server::Server,
@@ -19,6 +22,25 @@ use pumpkin_core::plugin::LoaderRetry;
 use pumpkin_core::plugin::{Context, DynEventHandler, Payload};
 
 impl pumpkin::plugin::context::Host for PluginHostState {}
+
+/// What an `event-registration` handle names.
+pub struct EventRegistration {
+    handler_id: u32,
+}
+
+impl HostEventRegistration for PluginHostState {
+    fn unregister(&mut self, registration: Resource<WitEventRegistration>) -> wasmtime::Result<()> {
+        // The server keeps dispatching to the id until the plugin unloads; with its object gone
+        // those dispatches do nothing.
+        let handler_id = self.get(&registration)?.handler_id;
+        self.handlers.release(handler_id);
+        Ok(())
+    }
+
+    fn drop(&mut self, registration: Resource<WitEventRegistration>) -> wasmtime::Result<()> {
+        self.drop(registration)
+    }
+}
 
 #[expect(clippy::too_many_lines)]
 fn event_type_to_name(event_type: EventType) -> &'static str {
@@ -633,7 +655,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
         event_type: EventType,
         event_priority: EventPriority,
         blocking: bool,
-    ) -> wasmtime::Result<()> {
+    ) -> wasmtime::Result<Resource<WitEventRegistration>> {
         let priority = match event_priority {
             EventPriority::Highest => pumpkin_core::plugin::EventPriority::Highest,
             EventPriority::High => pumpkin_core::plugin::EventPriority::High,
@@ -661,7 +683,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
 
         ctx.register_event_dyn(event_type_to_name(event_type), &handler);
 
-        Ok(())
+        self.add(EventRegistration { handler_id })
     }
 
     fn register_permission(

@@ -138,6 +138,8 @@ pub struct PluginHostState {
     pub native_data_folder: Option<String>,
     /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
     pub cache_dir: Option<std::path::PathBuf>,
+    /// The handler objects the plugins of this store wrote to their handler streams.
+    pub handlers: Arc<crate::handlers::HandlerTable>,
 }
 
 impl Default for PluginHostState {
@@ -166,6 +168,7 @@ impl PluginHostState {
             marketplace_metadata: None,
             native_data_folder: None,
             cache_dir: None,
+            handlers: Arc::default(),
         }
     }
 

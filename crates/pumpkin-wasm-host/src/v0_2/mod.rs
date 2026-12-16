@@ -4,6 +4,7 @@
 //! functions under the v0.2 interface names. The rest are in [`shims`], which converts their
 //! values with [`uplift::Uplift`] and calls the v0.3 function.
 
+pub mod handles;
 mod registry;
 pub mod shims;
 mod types;
@@ -52,7 +53,7 @@ pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<(
     link(linker)?;
     // Only the shims replace a function, so linking anything else twice is still an error.
     linker.allow_shadowing(true);
-    let linked = shims::link(linker);
+    let linked = shims::link(linker).and_then(|()| handles::link(linker));
     linker.allow_shadowing(false);
     linked
 }
