@@ -362,6 +362,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block;
+use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -385,6 +386,7 @@ use crate::server::Server;
 use crate::world::{BlockBreakingProgress, World};
 use bytes::Bytes;
 use pumpkin_data::HorizontalFacingExt;
+use pumpkin_data::block_properties::WhiteBedLikeProperties;
 
 use super::breath::BreathManager;
 use super::combat::{
@@ -3079,41 +3081,7 @@ impl Player {
             &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
         );
 
-        // Vanilla `LivingEntity.stopSleeping`.
-        if let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos) {
-            let bed = Block::from_state_id(bed_state);
-            let is_straw_bed = bed == &Block::STRAW_BED;
-            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-                let facing = pumpkin_data::block_properties::WhiteBedLikeProperties::from_state_id(
-                    bed_state,
-                )
-                .facing
-                .to_block_direction();
-                if is_straw_bed {
-                    StrawBedBlock::destroy_after_use(&world, bed_pos);
-                } else {
-                    crate::block::blocks::bed::BedBlock::set_occupied(
-                        false, &world, bed, &bed_pos, bed_state,
-                    );
-                }
-                if !moved_by_handler {
-                    crate::block::blocks::bed::BedBlock::stand_up_from_bed(
-                        &self.living_entity.entity,
-                        &world,
-                        &bed_pos,
-                        facing,
-                    );
-                }
-            }
-        }
-
-        self.living_entity.entity.set_pose(EntityPose::Standing);
-        self.living_entity.entity.set_pos(self.position());
-        self.living_entity.entity.set_synced_data(
-            pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
-            None::<BlockPos>,
-        );
-        self.sleeping_bed_pos.store(None);
+        self.stop_sleeping(!moved_by_handler);
 
         self.set_stat(
             statistics::StatisticCategory::Custom,
@@ -3132,6 +3100,53 @@ impl Player {
 
         let entity = &self.living_entity.entity;
         self.send_teleport(entity.pos.load(), Some(entity.yaw.load()), Some(entity.pitch.load()));
+    }
+
+    /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
+    /// `stand_up` is set, and clears the sleeping position.
+    fn stop_sleeping(&self, stand_up: bool) {
+        let world = self.world();
+        if let Some(bed_pos) = self.sleeping_bed_pos.load()
+            && let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos)
+        {
+            let bed = Block::from_state_id(bed_state);
+            let is_straw_bed = bed == &Block::STRAW_BED;
+            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+                let facing = WhiteBedLikeProperties::from_state_id(bed_state)
+                    .facing
+                    .to_block_direction();
+                if is_straw_bed {
+                    StrawBedBlock::destroy_after_use(&world, bed_pos);
+                } else {
+                    BedBlock::set_occupied(false, &world, bed, &bed_pos, bed_state);
+                }
+                if stand_up {
+                    BedBlock::stand_up_from_bed(
+                        &self.living_entity.entity,
+                        &world,
+                        &bed_pos,
+                        facing,
+                    );
+                }
+            }
+        }
+
+        self.living_entity.entity.set_pose(EntityPose::Standing);
+        self.living_entity.entity.set_pos(self.position());
+        self.living_entity.entity.set_synced_data(
+            pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
+            None::<BlockPos>,
+        );
+        self.sleeping_bed_pos.store(None);
+    }
+
+    /// Vanilla `LivingEntity.checkBedExists`.
+    fn check_bed_exists(&self) -> bool {
+        self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
+            let (bed, state) = self.world().get_block_and_state(&bed_pos);
+            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                && BedBlock::get_sleep_height(state).is_some()
+        })
     }
 
     /// Vanilla `Player.isSleepingLongEnough`.
@@ -4019,6 +4034,11 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
+        }
+
+        // Vanilla `LivingEntity.tick`.
+        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
+            self.stop_sleeping(true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -5892,11 +5912,6 @@ impl Player {
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
-                // An axis a plugin cleared stays relative for the client.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
@@ -5906,6 +5921,15 @@ impl Player {
                 {
                     return false;
                 }
+                // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
+                if self.is_sleeping() {
+                    self.stop_sleep_in_bed(true, true);
+                }
+                // An axis a plugin cleared stays relative to the view after waking.
+                let (event_yaw, event_pitch) = (yaw, pitch);
+                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+
                 self.reset_mining();
                 self.set_client_loaded(false);
                 // The client rebuilds its player on respawn, so health, hunger
@@ -9495,11 +9519,13 @@ impl EntityBase for Player {
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
             // Same world
-            if !self.request_teleport_to(position, yaw, pitch, cause) {
-                return None;
+            let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            // Vanilla `ServerPlayer.teleportTo`.
+            if self.is_sleeping() {
+                self.stop_sleep_in_bed(true, true);
             }
+            self.send_teleport(position, yaw, pitch);
             let entity = self.get_entity();
-            // A plugin may have cancelled or moved the teleport.
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
             let chunk_pos = entity.chunk_pos.load();

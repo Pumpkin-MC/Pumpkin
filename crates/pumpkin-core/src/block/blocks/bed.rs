@@ -420,6 +420,14 @@ impl BedBlock {
         }
     }
 
+    /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
+    pub(crate) fn get_sleep_height(state: &BlockState) -> Option<f64> {
+        state
+            .get_block_collision_shapes()
+            .map(|shape| shape.max.y)
+            .reduce(f64::max)
+    }
+
     /// Moves a sleeper out of the bed at `bed_pos` and turns it to face the bed, as vanilla
     /// `LivingEntity.stopSleeping` does.
     pub fn stand_up_from_bed(

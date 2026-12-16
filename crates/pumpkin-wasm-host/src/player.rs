@@ -1784,6 +1784,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
         player.sleeping_ignored.store(ignored, Ordering::Relaxed);
+        player.world().update_sleeping_player_list();
         Ok(())
     }
 
