@@ -47,6 +47,7 @@ pub mod random_sequences;
 pub mod redstone;
 pub mod stopwatches;
 pub mod time;
+pub(crate) mod vibration;
 pub mod village_siege;
 pub mod wandering_trader_spawner;
 
@@ -419,7 +420,11 @@ impl Eq for World {}
 
 struct BlockChange {
     previous: BlockStateId,
-    outgoing_heart: Option<Arc<dyn BlockEntity>>,
+    outgoing_entity: Option<Arc<dyn BlockEntity>>,
+}
+
+fn detach_before_callbacks(block: &Block) -> bool {
+    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -1384,6 +1389,10 @@ impl World {
         }
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
+                // A clean unload also makes saved listeners eligible for promotion again.
+                chunk
+                    .block_entity_snapshot_revision
+                    .fetch_add(1, Ordering::Release);
                 for entity in block_entities {
                     let pos = entity.get_position();
                     if live
@@ -2709,7 +2718,9 @@ impl World {
         if self.moving_blocks.is_empty() {
             block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
         } else {
@@ -2718,11 +2729,18 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    be.tick(self);
+                    if be.game_event_listener().is_none() {
+                        be.tick(self);
+                    }
                 }
             });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
+        }
+        for be in &block_entities {
+            if be.game_event_listener().is_some() {
+                be.tick(self);
+            }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
@@ -6863,7 +6881,7 @@ impl World {
     }
 
     /// Returns whether this call claimed the entity's removal.
-    fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+    pub(crate) fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
@@ -7066,7 +7084,7 @@ impl World {
             .write_block_state_if(position, block_state_id, |_| true)
             .unwrap_or(BlockChange {
                 previous: Block::AIR.default_state.id,
-                outgoing_heart: None,
+                outgoing_entity: None,
             });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
     }
@@ -7143,7 +7161,7 @@ impl World {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
-                let mut outgoing_heart = None;
+                let mut outgoing_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,
                     relative.y,
@@ -7154,9 +7172,9 @@ impl World {
                             return false;
                         }
                         // A later placement can win before the removal callback runs.
-                        // Capture only the departing heart while the section is write-locked.
-                        if old.to_block() == &Block::CREAKING_HEART
-                            && block_state_id.to_block() != &Block::CREAKING_HEART
+                        // Detach before a heart or shrieker callback can install a replacement.
+                        if detach_before_callbacks(old.to_block())
+                            && old.to_block() != block_state_id.to_block()
                         {
                             let mut pending = chunk
                                 .pending_block_entities
@@ -7178,7 +7196,7 @@ impl World {
                                         entities.is_empty()
                                     });
                             }
-                            outgoing_heart =
+                            outgoing_entity =
                                 removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
                             self.custom_block_entity_data.remove(position);
                         }
@@ -7191,7 +7209,7 @@ impl World {
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,
-                    outgoing_heart,
+                    outgoing_entity,
                 })
             })
             .flatten()
@@ -7239,9 +7257,10 @@ impl World {
         let is_new_block = old_block != new_block;
         let block_moved = flags.contains(BlockFlags::MOVED);
 
-        if let Some(heart) = change.outgoing_heart {
+        if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                heart.on_block_replaced(self, position);
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
+                entity.on_block_replaced(self, position);
             }
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
                 return replaced_block_state_id;
@@ -7249,7 +7268,7 @@ impl World {
             if current.to_block() != new_block
                 || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
             {
-                // The nested write only saw the intermediate state, not the outgoing heart.
+                // The nested write only saw the intermediate state, not the departing block entity.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
@@ -7264,12 +7283,13 @@ impl World {
             block_state_id = current;
         }
         if is_new_block
-            && old_block != &Block::CREAKING_HEART
+            && !detach_before_callbacks(old_block)
             && old_block.has_block_entity()
             && old_block.block_entity_type != new_block.block_entity_type
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }
             self.remove_block_entity(position);
@@ -7595,7 +7615,7 @@ impl World {
             },
         )?;
         // A death or drop listener can place a new heart, even with the same state.
-        if let Some(entity) = change.outgoing_heart.as_deref() {
+        if let Some(entity) = change.outgoing_entity.as_deref() {
             on_removed(entity);
         }
         Some((
@@ -9853,9 +9873,7 @@ impl World {
         self.emit_game_event_with_context(
             event_key,
             position,
-            &game_event::GameEventContext {
-                source_entity: None,
-            },
+            &game_event::GameEventContext::new(None, None),
         );
     }
 

@@ -1,9 +1,12 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
+use crate::entity::player::Player;
 use crate::world::World;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::world::BlockFlags;
 use std::sync::Arc;
 
 pub struct Ignition;
@@ -11,6 +14,7 @@ pub struct Ignition;
 impl Ignition {
     /// Lights `block` at `location` itself if it can be lit (campfires, candles, candle
     /// cakes), otherwise places a fire block at `fire_pos`.
+    /// Returns whether a loaded target was selected. The dispenser owns the write and its effects.
     pub fn ignite_block<F>(
         ignite_logic: F,
         world: &Arc<World>,
@@ -21,22 +25,67 @@ impl Ignition {
     where
         F: FnOnce(Arc<World>, BlockPos, BlockStateId),
     {
-        let fire_block = FireBlockBase::get_fire_type(world, &fire_pos);
+        let Some((pos, _, state)) = Self::target(world, location, fire_pos, block) else {
+            return false;
+        };
+        ignite_logic(world.clone(), pos, state);
+        true
+    }
 
-        let state_id = world.get_block_state_id(&location);
-
-        if let Some(new_state_id) = can_be_lit(block, state_id) {
-            ignite_logic(world.clone(), location, new_state_id);
-            return true;
+    fn target(
+        world: &Arc<World>,
+        location: BlockPos,
+        fire_pos: BlockPos,
+        block: &Block,
+    ) -> Option<(BlockPos, BlockStateId, BlockStateId)> {
+        let clicked = world.get_block_state_id(&location);
+        if clicked.to_block().id != block.id {
+            return None;
         }
-
-        let state_id = FireBlock.get_state_for_position(world, &fire_block, &fire_pos);
-        if FireBlockBase::can_place_at(world, &fire_pos) {
-            ignite_logic(world.clone(), fire_pos, state_id);
-            return true;
+        if let Some(lit) = can_be_lit(block, clicked) {
+            return Some((location, clicked, lit));
         }
+        let previous = world.get_block_state_if_loaded(&fire_pos)?;
+        if !previous.is_air() || !FireBlockBase::can_place_at(world, &fire_pos) {
+            return None;
+        }
+        let fire = FireBlockBase::get_fire_type(world, &fire_pos);
+        Some((
+            fire_pos,
+            previous.id,
+            FireBlock.get_state_for_position(world, &fire, &fire_pos),
+        ))
+    }
 
-        false
+    pub(super) fn ignite_by_player(
+        world: &Arc<World>,
+        player: &Player,
+        location: BlockPos,
+        fire_pos: BlockPos,
+        block: &Block,
+        fire_event_pos: BlockPos,
+        before_write: impl FnOnce(BlockPos),
+    ) -> Option<BlockPos> {
+        let (pos, expected, state) = Self::target(world, location, fire_pos, block)?;
+        if !Arc::ptr_eq(world, &player.world()) {
+            return None;
+        }
+        before_write(pos);
+        world.set_block_state_if(&pos, state, BlockFlags::NOTIFY_ALL, |current| {
+            current == expected && current != state
+        })?;
+        // Flint and steel signals at the clicked block, fire charges at the new fire.
+        let (event, origin) = if pos == location {
+            (GameEvent::BlockChange, location)
+        } else {
+            (GameEvent::BlockPlace, fire_event_pos)
+        };
+        world.emit_game_event_with_context(
+            event.name(),
+            origin.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(Some(player), None),
+        );
+        Some(pos)
     }
 }
 

@@ -288,31 +288,28 @@ pub fn hit_target_or_deflect_self(
 
 fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     let world = projectile.get_entity().world.load();
-    let land_pos = match &hit {
+    // Hit callbacks can discard the projectile before its landing event is delivered.
+    let mut context = GameEventContext::new(Some(projectile), None);
+    let (land_pos, block_pos) = match &hit {
         ProjectileHit::Entity {
             entity, hit_pos, ..
         } => {
             if is_redirectable(entity.get_entity()) {
                 projectile.on_redirect_projectile(entity.as_ref());
             }
-            *hit_pos
+            (*hit_pos, None)
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
             let (block, state) = world.get_block_and_state(pos);
             world
                 .block_registry
                 .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
-            pos.to_centered_f64()
+            (pos.to_centered_f64(), Some(*pos))
         }
     };
     projectile.on_hit(hit);
-    world.emit_game_event_with_context(
-        GameEvent::ProjectileLand.name(),
-        land_pos,
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
-    );
+    context.affected_state = block_pos.map(|pos| world.get_block_state(&pos));
+    world.emit_game_event_with_context(GameEvent::ProjectileLand.name(), land_pos, &context);
 }
 
 /// A projectile that speeds itself up along its direction instead of falling: fireballs, wither
