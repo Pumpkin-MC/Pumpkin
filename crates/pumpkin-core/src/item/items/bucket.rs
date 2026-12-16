@@ -719,6 +719,11 @@ impl ItemBehaviour for EmptyBucketItem {
         let Some((pickup, target_state_id)) = identify_fluid_pickup(&world, block_pos) else {
             return;
         };
+        if world.is_in_spawn_protection(player, &block_pos) {
+            player.sync_block_state(&world, block_pos);
+            resync_bucket_hand(player, hand);
+            return;
+        }
         let filled_item = pickup.item();
 
         if let Some(server) = world.server.upgrade()
