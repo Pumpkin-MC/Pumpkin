@@ -24,6 +24,14 @@ use std::sync::Arc;
 
 pub use registry::LocalBoxFuture;
 
+/// Runs a future to completion on the calling thread.
+///
+/// A component never needs this: its exports are async and awaiting an import suspends the task.
+/// A native plugin does, on any thread it owns rather than one the host called it on, such as a
+/// JNI bridge's. Polling an async import needs a guest task context, and this installs one, so
+/// the import can go through the host trampoline and block only this thread.
+pub use wit_bindgen::block_on;
+
 pub mod block;
 pub mod datapack;
 pub mod enchantment;
