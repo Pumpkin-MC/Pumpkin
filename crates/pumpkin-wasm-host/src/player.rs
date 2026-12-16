@@ -1218,13 +1218,16 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         self.add(self.get_unchecked(&player)?.clone() as _)
     }
 
+    // Login handlers can read the profile before the player joins a region.
+    #[owner_unchecked]
     fn get_id(&mut self, player: Resource<Player>) -> wasmtime::Result<Uuid> {
-        let player = self.get(&player)?;
+        let player = self.get_unchecked(&player)?;
         Ok(Uuid::to_wit(&player.gameprofile.id))
     }
 
+    #[owner_unchecked]
     fn get_name(&mut self, player: Resource<Player>) -> wasmtime::Result<String> {
-        let player = self.get(&player)?;
+        let player = self.get_unchecked(&player)?;
         Ok(player.gameprofile.name.clone())
     }
 

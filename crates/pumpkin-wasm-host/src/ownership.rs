@@ -353,10 +353,9 @@ mod tests {
     use std::sync::Arc;
     use wasmtime::component::Resource;
 
-    #[tokio::test]
-    async fn host_mutations_require_the_resources_owner() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let folder = tempfile::tempdir()?;
+    async fn regional_server(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
         let basic = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
             allow_nether: false,
@@ -378,6 +377,62 @@ mod tests {
             Vec::new(),
         )
         .await?;
+        Ok(server)
+    }
+
+    #[tokio::test]
+    async fn login_can_read_the_profile_before_the_player_joins_a_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{events::ToFromWasmEvent, pumpkin::plugin::player::HostPlayer, uuid::UuidExt};
+        use pumpkin_core::{
+            entity::player::Player,
+            net::{ClientPlatform, GameProfile, PlayerConfig, SimulatedPlayerClient},
+            plugin::events::player::PlayerLoginEvent,
+        };
+        use pumpkin_util::{GameMode, text::TextComponent};
+
+        let folder = tempfile::tempdir()?;
+        let server = regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let id = uuid::Uuid::new_v4();
+        let profile = GameProfile {
+            id,
+            name: "Joining".into(),
+            properties: Arc::new(Vec::new()).into(),
+            profile_actions: None,
+        };
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::SimulatedPlayer(
+                SimulatedPlayerClient::default(),
+            )),
+            profile,
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        let mut state = PluginHostState::new();
+        state.server = Some(server.clone());
+        let login =
+            PlayerLoginEvent::new(player, TextComponent::text("Denied")).to_wasm_event(&mut state);
+        let resource = || Resource::new_borrow(login.player.rep());
+        assert_eq!(HostPlayer::get_name(&mut state, resource())?, "Joining");
+        assert_eq!(
+            crate::pumpkin::plugin::uuid::Uuid::from_wit(&HostPlayer::get_id(
+                &mut state,
+                resource()
+            )?),
+            id
+        );
+        assert!(HostPlayer::get_position(&mut state, resource()).is_err());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_mutations_require_the_resources_owner() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = regional_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let a = CowEntity::new(Entity::new(
             world.clone(),
