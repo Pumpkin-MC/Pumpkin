@@ -1685,7 +1685,7 @@ impl World {
         if let Some(enabled) = immediate_respawn
             && let Some(server) = server.as_ref()
         {
-            server.on_game_rule_changed(rule, &GameRuleValue::Bool(enabled));
+            server.on_game_rule_changed(&self.level_info, rule, &GameRuleValue::Bool(enabled));
         }
         drop(game_rule_guard);
         if *rule == GameRule::AdvanceTime {

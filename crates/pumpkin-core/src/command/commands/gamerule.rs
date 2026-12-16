@@ -89,7 +89,7 @@ impl CommandExecutor for SetBoolExecutor {
             }
             new_info
         });
-        server.on_game_rule_changed(&self.0, &GameRuleValue::Bool(arg_value));
+        server.on_game_rule_changed(&server.level_info, &self.0, &GameRuleValue::Bool(arg_value));
         drop(game_rule_guard);
 
         if self.0 == GameRule::SpectatorsGenerateChunks {

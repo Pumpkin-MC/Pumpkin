@@ -1584,9 +1584,14 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Notifies clients about game rule changes that they mirror locally.
+    /// Notifies clients in `storage` about game rule changes that they mirror locally.
     /// Callers must hold [`Self::lock_game_rules`] across the store and this call.
-    pub fn on_game_rule_changed(&self, rule: &GameRule, value: &GameRuleValue<i64, bool>) {
+    pub fn on_game_rule_changed(
+        &self,
+        storage: &Arc<ArcSwap<LevelData>>,
+        rule: &GameRule,
+        value: &GameRuleValue<i64, bool>,
+    ) {
         if *rule != GameRule::ImmediateRespawn {
             return;
         }
@@ -1603,6 +1608,9 @@ impl Server {
         World::broadcast_java_clients(
             &packet,
             recipients.iter().filter_map(|player| {
+                if !Arc::ptr_eq(&player.world().level_info, storage) {
+                    return None;
+                }
                 player
                     .client
                     .java()
