@@ -116,6 +116,30 @@ impl Default for SimulatedPlayerOptions {
     }
 }
 
+/// Resumes packet flushing when the tick finishes or is cancelled.
+/// Keep the original players here because they may change worlds during the tick.
+#[derive(Default)]
+struct PacketFlushGuard(Vec<Arc<Player>>);
+
+impl PacketFlushGuard {
+    fn suspend(&mut self, player: &Arc<Player>) {
+        if let Some(java) = player.client.java() {
+            java.suspend_flushing();
+            self.0.push(player.clone());
+        }
+    }
+}
+
+impl Drop for PacketFlushGuard {
+    fn drop(&mut self) {
+        for player in &self.0 {
+            if let Some(java) = player.client.java() {
+                java.resume_flushing();
+            }
+        }
+    }
+}
+
 /// Holds the worlds and services belonging to one running server.
 ///
 /// Each dimension has its own [`World`]. The server supplies the runtime
@@ -1953,27 +1977,10 @@ impl Server {
         )
     }
 
-    /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
-    fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
-        let mut suspended = Vec::new();
-        self.for_each_player(|player| {
-            if let Some(java) = player.client.java() {
-                java.suspend_flushing();
-                suspended.push(player.clone());
-            }
-        });
+    fn suspend_player_flushes(&self) -> PacketFlushGuard {
+        let mut suspended = PacketFlushGuard::default();
+        self.for_each_player(|player| suspended.suspend(player));
         suspended
-    }
-
-    /// Vanilla `resumeFlushing` / `Connection.flushChannel` at tick end (~50ms).
-    /// Resumes the suspended set, not a fresh world scan
-    /// off-tick respawn or world change can leave a player in no world's list at tick end.
-    fn resume_player_flushes(suspended: &[Arc<Player>]) {
-        for player in suspended {
-            if let Some(java) = player.client.java() {
-                java.resume_flushing();
-            }
-        }
     }
 
     /// Runs one server tick and waits for its world ticks to finish.
@@ -1993,23 +2000,23 @@ impl Server {
         self: &Arc<Self>,
         time: Option<pumpkin_world::region::RegionTickTime>,
     ) -> Result<(), crate::world::region::RegionAccessError> {
+        if !self.tick_rate_manager.runs_game_elements() {
+            self.sync_game_time();
+            return self.tick_players_and_network().await;
+        }
         let server = self.clone();
         let suspended = self
             .simulation_executor
             .run_single_threaded(move || server.suspend_player_flushes())
             .await?;
-        let result = if self.tick_rate_manager.runs_game_elements() {
-            self.tick_worlds_at(time.filter(|_| !self.tick_rate_manager.is_frozen()))
-                .await
-        } else {
-            self.sync_game_time();
-            self.tick_players_and_network().await
-        };
+        let result = self
+            .tick_worlds_at(time.filter(|_| !self.tick_rate_manager.is_frozen()))
+            .await;
         let worlds = self.worlds.load_full();
         let flushed = futures::future::join_all(worlds.iter().map(World::flush_tick_blocks)).await;
         // Resume every connection even when one world fails to flush.
         self.simulation_executor
-            .run(move || Self::resume_player_flushes(&suspended))
+            .run(move || drop(suspended))
             .await?;
         result?;
         for (world, flush) in worlds.iter().zip(flushed) {
@@ -2035,9 +2042,13 @@ impl Server {
         self: &Arc<Self>,
     ) -> Result<(), crate::world::region::RegionAccessError> {
         let worlds = self.worlds.load_full();
-        for world in worlds.iter() {
+        let ticks = worlds.iter().map(|world| async move {
             if world.regions().is_closed() {
-                continue;
+                return Ok(());
+            }
+            let mut suspended = PacketFlushGuard::default();
+            for player in world.players.load().iter() {
+                suspended.suspend(player);
             }
             let result: Result<(), crate::world::region::RegionAccessError> = async {
                 world.finish_regional_ticks().await?;
@@ -2057,11 +2068,19 @@ impl Server {
                 Ok(())
             }
             .await;
-            if let Err(error) = result
-                && !(world.regions().is_closed() && error.is_owner_unavailable())
-            {
-                return Err(error);
+            let flush = world.flush_tick_blocks().await;
+            drop(suspended);
+            for outcome in [result, flush] {
+                if let Err(error) = outcome
+                    && !(world.regions().is_closed() && error.is_owner_unavailable())
+                {
+                    return Err(error);
+                }
             }
+            Ok(())
+        });
+        for result in futures::future::join_all(ticks).await {
+            result?;
         }
         Ok(())
     }

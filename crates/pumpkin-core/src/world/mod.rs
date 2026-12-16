@@ -6893,11 +6893,15 @@ impl World {
         };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
+        // During a world transfer, a packet callback can need one of the
+        // same regions. Let the regular chunk sender handle the center chunk
+        // after the transfer releases them.
+        if pumpkin_scheduler::RegionContext::current().is_none()
+            && java_client
+                .send_chunks(&[chunk])
+                .await
+                .sent
+                .contains(&center_chunk)
         {
             let mut sender = player
                 .chunk_sender

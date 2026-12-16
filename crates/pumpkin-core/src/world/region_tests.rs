@@ -384,6 +384,11 @@ async fn player_chunk_completion_retries_after_region_merge()
         .regions()
         .region_at(Vector2::new(0, 0))
         .ok_or("Missing player region")?;
+    let missing = Vector2::new(256, 0);
+    let skipped = world
+        .run_player_chunk_job(player.clone(), vec![missing], |_, _| ())
+        .await?;
+    assert_eq!(skipped, None);
     let owner = world.regions().owner(route)?;
     let held = owner.begin(route).await?;
     let mut completion = std::pin::pin!(world.run_player_chunk_job(
@@ -662,6 +667,10 @@ async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
     Ok(())
 }
 
+tokio::task_local! {
+    pub(super) static PACKET_RETRY_ROUTE: tokio::sync::mpsc::UnboundedSender<pumpkin_scheduler::RegionRoute>;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limit()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -684,7 +693,6 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
     #[derive(Default)]
     struct Input {
         seen: Mutex<Vec<RegionRoute>>,
-        rewritten: tokio::sync::Notify,
     }
 
     impl EventRwHandler<PacketReceivedEvent> for Input {
@@ -709,7 +717,6 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
                     .unwrap();
                     event.packet_id = SPlayerPosition::to_id(CURRENT_MC_VERSION);
                     event.payload = data.into();
-                    self.rewritten.notify_one();
                 } else {
                     event.cancelled = true;
                 }
@@ -743,11 +750,13 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
             payload: bytes::Bytes::new(),
         });
     }
-    let mut packets = std::pin::pin!(world.process_player_packets(&server));
+    let (retry, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+    let mut packets =
+        std::pin::pin!(PACKET_RETRY_ROUTE.scope(retry, world.process_player_packets(&server)));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::select! {
             result = &mut packets => panic!("Packet processing finished while the destination was busy: {result:?}"),
-            () = input.rewritten.notified() => {}
+            route = waiting.recv() => assert_eq!(route, Some(target)),
         }
     }).await?;
     assert_eq!(input.seen.lock().unwrap().as_slice(), &[source]);

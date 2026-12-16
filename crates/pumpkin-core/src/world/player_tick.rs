@@ -237,10 +237,11 @@ impl World {
                 })
                 .await;
         }
+        let world = self.clone();
         self.run_batches(
             players,
-            |player| {
-                Arc::ptr_eq(&player.world(), self).then(|| player.get_entity().chunk_pos.load())
+            move |player| {
+                Arc::ptr_eq(&player.world(), &world).then(|| player.get_entity().chunk_pos.load())
             },
             true,
             move |world, player| {
@@ -328,8 +329,9 @@ impl World {
                     .published_region_for_member(turn.player.get_entity().region_member())
                     .is_none()
                 {
-                    let pos = turn.player.get_entity().chunk_pos.load();
-                    return Err(RegionAccessError::Unavailable { x: pos.x, z: pos.y });
+                    // A player can join before the region map includes them.
+                    // Leave their packets queued until the next tick.
+                    continue;
                 }
                 items.push((routes, turn));
             }
@@ -339,6 +341,10 @@ impl World {
                     world.apply_player_turns(turns, context, &*work)
                 })
                 .await?;
+            #[cfg(test)]
+            for route in pending.iter().flat_map(|turn| &turn.targets) {
+                let _ = super::region_tests::PACKET_RETRY_ROUTE.try_with(|tx| tx.send(*route));
+            }
             pending.sort_unstable_by_key(|turn| turn.index);
         }
         Ok(())

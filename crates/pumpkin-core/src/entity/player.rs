@@ -1495,6 +1495,14 @@ impl Player {
         let mut ready = sender.fail_delivery(dropped);
         ready.extend(sender.mark_delivered(deliveries));
         drop(sender);
+        if let Some(context) = pumpkin_scheduler::RegionContext::current() {
+            ready.retain(|pos| {
+                world
+                    .regions()
+                    .region_at(*pos)
+                    .is_some_and(|route| context.contains_route(route))
+            });
+        }
         player.pair_entities_in_chunks(world, &ready);
         Some(player)
     }
@@ -3957,6 +3965,7 @@ impl Player {
                                             .iter()
                                             .map(|(pos, _)| *pos)
                                             .chain(failed.iter().map(|(pos, _, _)| *pos))
+                                            .filter(|pos| world.level.is_chunk_loaded(pos))
                                             .collect();
                                         let result = world
                                             .run_player_chunk_job(player, positions, move |world, _| {
@@ -4031,6 +4040,7 @@ impl Player {
                                     .iter()
                                     .map(|(pos, _)| *pos)
                                     .chain(dropped.iter().map(|(pos, _, _)| *pos))
+                                    .filter(|pos| world.level.is_chunk_loaded(pos))
                                     .collect();
                                 let result = world
                                     .run_player_chunk_job(
@@ -5956,7 +5966,7 @@ impl Player {
                 .upgrade()
                 .is_some_and(|server| server.advanced_config.world.region_tick_scheduler);
             if !regional {
-                return self.change_world(&transition, cause, mount_vehicle_id).await;
+                return self.change_world(&transition, cause, mount_vehicle_id).await.unwrap_or(false);
             }
             let member = self.get_entity().region_member();
             let route = source
@@ -5988,7 +5998,10 @@ impl Player {
                 return false;
             };
             let Ok(owner) = source.regions().owner(route) else {
-                return false;
+                if source.regions().is_closed() {
+                    return false;
+                }
+                continue;
             };
             let invocation = owner.clone();
             let request = &transition;
@@ -6005,7 +6018,7 @@ impl Player {
                     {
                         return Ok(None);
                     }
-                    Ok(Some(self.change_world(request, cause, mount_vehicle_id).await))
+                    self.change_world(request, cause, mount_vehicle_id).await.map(Some)
                 })
                 .await;
             match result {
@@ -6038,7 +6051,7 @@ impl Player {
         transition: &TeleportTransition,
         cause: TeleportCause,
         mount_vehicle_id: Option<i32>,
-    ) -> bool {
+    ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
         let TeleportTransition {
             ref new_world,
             position,
@@ -6058,7 +6071,7 @@ impl Player {
         let pitch = pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
-            return false;
+            return Ok(false);
         };
 
         send_cancellable! {{
@@ -6085,10 +6098,10 @@ impl Player {
                 let Some((position, yaw, pitch)) =
                     self.fire_teleport_event(position, yaw, pitch, cause)
                 else {
-                    return false;
+                    return Ok(false);
                 };
                 if !new_world.can_enter_chunk(self, position).await {
-                    return false;
+                    return Ok(false);
                 }
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
@@ -6097,7 +6110,7 @@ impl Player {
                         .get_online_player_by_uuid(self.gameprofile.id)
                         .is_none()
                 {
-                    return false;
+                    return Ok(false);
                 }
                 let source = current_world.clone();
                 let target = new_world.clone();
@@ -6184,7 +6197,13 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                            // Waiting for the writer here would deadlock if PacketSentEvent
+                            // tried to access either region in this transfer.
+                            if regional {
+                                java.try_enqueue_packet(data);
+                            } else {
+                                java.send_packet_now(data).await;
+                            }
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
@@ -6253,11 +6272,15 @@ impl Player {
                 true
                 };
                 if !regional {
-                    return transfer().await;
+                    return Ok(transfer().await);
                 }
                 let entity: Arc<dyn EntityBase> = self.clone();
-                match source.with_entity_transition(entity, target, block_pos, Vec::new(), transfer).await {
-                    Ok(moved) => return moved.unwrap_or(false),
+                match source.with_entity_transition(entity, target.clone(), block_pos, Vec::new(), transfer).await {
+                    Ok(moved) => return Ok(moved.unwrap_or(false)),
+                    // A stale region can only fail before the transfer starts.
+                    Err(crate::world::region::RegionAccessError::Scheduler(error @ (
+                        pumpkin_scheduler::SchedulerError::Stopped | pumpkin_scheduler::SchedulerError::StaleRegion { .. }
+                    ))) if !source.regions().is_closed() && !target.regions().is_closed() => return Err(error),
                     Err(error) if !error.is_owner_unavailable() => {
                         warn!("Failed to apply world change for player {}: {error}", self.gameprofile.name);
                     }
@@ -6265,7 +6288,7 @@ impl Player {
                 }
             }
         }}
-        false
+        Ok(false)
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.

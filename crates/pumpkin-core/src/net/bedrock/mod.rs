@@ -1906,8 +1906,17 @@ impl BedrockClient {
                 // Ignore for now
             }
             SPlayerAction::PACKET_ID => {
+                use pumpkin_protocol::bedrock::server::player_action::PlayerActionType;
                 let packet = SPlayerAction::read(reader)?;
-                if regions.block(packet.block_position) {
+                let targets_block = matches!(
+                    packet.action,
+                    PlayerActionType::StartDestroyBlock
+                        | PlayerActionType::CreativeDestroyBlock
+                        | PlayerActionType::ContinueDestroyBlock
+                        | PlayerActionType::PredictDestroyBlock
+                        | PlayerActionType::StopDestroyBlock
+                );
+                if !targets_block || regions.block(packet.block_position) {
                     self.handle_player_action(player, server, &packet);
                 }
             }

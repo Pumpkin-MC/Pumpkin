@@ -43,7 +43,7 @@ impl<'a> PacketRegions<'a> {
 
     pub(crate) fn block(&mut self, pos: BlockPos) -> bool {
         if let Some((world, _)) = self.current {
-            self.require(world.regions().region_at(pos.chunk_position()));
+            self.require(world.regions().packet_target_route(pos.chunk_position()));
         }
         self.missing.is_empty()
     }
