@@ -1633,8 +1633,8 @@ pub fn leashable_in_area(
 
 /// Rotates `vector` around the Y axis.
 pub(crate) fn y_rot(vector: Vector3<f64>, angle: f32) -> Vector3<f64> {
-    let cos = f64::from(angle.cos());
-    let sin = f64::from(angle.sin());
+    let cos = f64::from(pumpkin_util::math::cos(angle));
+    let sin = f64::from(pumpkin_util::math::sin(angle));
     Vector3::new(
         vector.x * cos + vector.z * sin,
         vector.y,
@@ -3948,7 +3948,11 @@ impl Entity {
             }
         }
         if should_vibrate {
-            self.emit_own_game_event(caller, GameEvent::Step);
+            self.world.load().emit_game_event_with_context(
+                GameEvent::Step.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::new(Some(caller), Some(state)),
+            );
         }
         true
     }
@@ -4035,9 +4039,7 @@ impl Entity {
         self.world.load().emit_game_event_with_context(
             event.name(),
             self.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(caller),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(caller), None),
         );
     }
 
@@ -5948,9 +5950,10 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::Shear.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext {
-                    source_entity: player.map(|player| player.as_ref() as &dyn EntityBase),
-                },
+                &crate::world::game_event::GameEventContext::new(
+                    player.map(|player| player.as_ref() as &dyn EntityBase),
+                    None,
+                ),
             );
             world.play_sound(
                 Sound::ItemShearsSnip,
@@ -6383,12 +6386,29 @@ impl Entity {
         }
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
-            let world = self.world.load_full();
-            let block = world.get_block(&self.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+            self.land_on_block(caller, fall_distance);
         }
+    }
+
+    fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
+        let world = self.world.load_full();
+        let (block, state) = world.get_block_and_state(&self.get_on_pos_legacy());
+        world
+            .block_registry
+            .on_landed_upon(block, &world, fall_distance, caller);
+        self.emit_hit_ground(caller, &world, state);
+    }
+
+    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
+        let support = self
+            .supporting_block_pos
+            .load()
+            .map_or(state, |pos| world.get_block_state(&pos));
+        world.emit_game_event_with_context(
+            GameEvent::HitGround.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+        );
     }
 
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
@@ -6445,7 +6465,11 @@ impl Entity {
     }
 
     pub fn spawn_at_location(&self, stack: ItemStack) {
-        self.spawn_at_location_with_offset(stack, Vector3::default());
+        self.try_spawn_at_location(stack);
+    }
+
+    pub(crate) fn try_spawn_at_location(&self, stack: ItemStack) -> bool {
+        self.spawn_at_location_with_lifetime(stack, Vector3::default(), false)
     }
 
     pub fn spawn_at_location_with_offset(&self, stack: ItemStack, offset: Vector3<f64>) {
@@ -6457,21 +6481,21 @@ impl Entity {
         stack: ItemStack,
         offset: Vector3<f64>,
         extended: bool,
-    ) {
+    ) -> bool {
         if stack.is_empty() || stack.is_broken() {
-            return;
+            return false;
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         let item_entity = ItemEntity::new(entity, stack);
         if extended {
             item_entity.set_extended_lifetime();
         }
-        world.spawn_entity(Arc::new(item_entity));
+        world.spawn_entity(Arc::new(item_entity))
     }
 
     pub fn has_passengers(&self) -> bool {

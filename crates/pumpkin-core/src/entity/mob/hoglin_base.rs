@@ -1,14 +1,57 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::entity::EntityStatus;
+use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
-use rand::RngExt;
+use pumpkin_util::random::RandomImpl;
 
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::mob::Mob;
 use crate::entity::{EntityBase, y_rot};
+use crate::world::World;
 
 pub const ATTACK_ANIMATION_DURATION: i32 = 10;
 pub const PROBABILITY_OF_SPAWNING_AS_BABY: f32 = 0.2;
+pub const OTHER_TARGET_MAX_EXTRA_DIST: f64 = 4.0;
+
+#[derive(Default)]
+pub(super) struct AttackAnimation(AtomicI32);
+
+impl AttackAnimation {
+    pub(super) fn start(&self, body: &dyn Mob) {
+        self.0.store(ATTACK_ANIMATION_DURATION, Ordering::Relaxed);
+        let entity = body.get_entity();
+        entity.world.load().send_entity_status(
+            entity,
+            EntityStatus::StartAttacking,
+            ActorEventID::StartAttacking,
+        );
+    }
+
+    pub(super) fn remaining_ticks(&self) -> i32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn tick(&self) {
+        let _ = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ticks| {
+                (ticks > 0).then_some(ticks - 1)
+            });
+    }
+}
+
+#[must_use]
+pub fn should_spawn_as_baby(world: &World) -> bool {
+    world
+        .random
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .next_f32()
+        < PROBABILITY_OF_SPAWNING_AS_BABY
+}
 
 // Vanilla `Vec3.normalize()` treats lengths below `1.0e-5F` as zero.
 const MIN_NORMALIZE_LENGTH: f64 = 1.0e-5f32 as f64;
@@ -19,7 +62,15 @@ pub fn hurt_and_throw_target(body: &dyn Mob, target: &dyn EntityBase) -> bool {
     let attack_damage = body_living.get_attribute_value(&Attributes::ATTACK_DAMAGE) as f32;
     let is_baby = body_living.is_baby();
     let actual_damage = if !is_baby && (attack_damage as i32) > 0 {
-        attack_damage / 2.0 + body.get_random().random_range(0..(attack_damage as i32)) as f32
+        let roll = body_living
+            .entity
+            .world
+            .load()
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_bounded_i32(attack_damage as i32);
+        attack_damage / 2.0 + roll as f32
     } else {
         attack_damage
     };
@@ -65,10 +116,14 @@ pub fn throw_target(body: &dyn Mob, target: &dyn EntityBase) {
     let zd = target_pos.z - body_pos.z;
 
     let (horizontal_push_angle, horizontal_scale, vertical_scale) = {
-        let mut random = body.get_random();
-        let angle = (random.random_range(0..21) - 10) as f32;
-        let horizontal = effective_knockback_power * f64::from(random.random::<f32>() * 0.5 + 0.2);
-        let vertical = effective_knockback_power * f64::from(random.random::<f32>()) * 0.5;
+        let world = body_living.entity.world.load();
+        let mut random = world
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let angle = (random.next_bounded_i32(21) - 10) as f32;
+        let horizontal = effective_knockback_power * f64::from(random.next_f32() * 0.5 + 0.2);
+        let vertical = effective_knockback_power * f64::from(random.next_f32()) * 0.5;
         (angle, horizontal, vertical)
     };
 

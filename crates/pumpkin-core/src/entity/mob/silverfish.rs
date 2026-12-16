@@ -243,9 +243,7 @@ impl SilverfishWakeUpFriendsGoal {
                     world.emit_game_event_with_context(
                         GameEvent::BlockDestroy.name(),
                         pos.to_centered_f64(),
-                        &GameEventContext {
-                            source_entity: Some(mob),
-                        },
+                        &GameEventContext::new(Some(mob), None),
                     );
                 }
             } else if !cancelled_block_change(entity, world, pos, host) {

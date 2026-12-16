@@ -43,7 +43,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
 
         let world = context.source.world();
         let server = context.source.server();
-        let current_info = server.level_info.load();
+        let current_info = world.level_info.load();
         let previous_position = BlockPos::new(
             current_info.spawn_x,
             current_info.spawn_y,
@@ -69,7 +69,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
         }
 
         let spawn_dimension = world.dimension.minecraft_name.to_string();
-        server.level_info.rcu(|current_info| {
+        world.level_info.rcu(|current_info| {
             let mut new_info = (**current_info).clone();
             new_info.spawn_dimension.clone_from(&spawn_dimension);
             new_info.spawn_x = new_position.0.x;
@@ -82,7 +82,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
         // Without this the new spawn point only lives in memory - it looks like it "worked" (the
         // in-session respawn/compass reads the same in-memory value) but silently reverts to the
         // old one on the next restart, since nothing actually reached level.dat.
-        if let Err(err) = server.save_world_info() {
+        if let Err(err) = server.save_world_spawn(world) {
             tracing::error!("Failed to save world info after /setworldspawn: {err}");
         }
 
