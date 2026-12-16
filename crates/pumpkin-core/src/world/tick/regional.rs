@@ -297,6 +297,45 @@ struct Frame {
     task: JoinHandle<TickResult>,
 }
 
+impl Frame {
+    /// Pairs each deferred turn with the index of the callback it must wait for.
+    fn defer_unfinished_turns(
+        &self,
+        world: &World,
+        deferred: &mut DeferredRegions,
+    ) -> (Vec<usize>, Vec<Turn>) {
+        let mut indices = Vec::new();
+        let mut remaining = Vec::new();
+        for (i, turn) in self.turns.iter().enumerate() {
+            if turn.done.load(Ordering::Acquire) {
+                continue;
+            }
+            let routes: FxHashSet<_> = turn
+                .routes
+                .iter()
+                .copied()
+                .filter(|route| !deferred.contains(*route))
+                .collect();
+            if routes.is_empty() {
+                continue;
+            }
+            let selection = world.regions().defer_regions_from_snapshot(
+                deferred,
+                &routes,
+                self.route_snapshot.as_deref(),
+            );
+            turn.waiter.get_or_init(Default::default);
+            indices.push(i);
+            remaining.push(Turn {
+                routes: TurnRoutes::Late(routes.into_iter().collect(), Box::new(selection)),
+                done: AtomicBool::new(false),
+                waiter: std::sync::OnceLock::new(),
+            });
+        }
+        (indices, remaining)
+    }
+}
+
 /// Tracks the regional work a world has started but has yet to collect.
 ///
 /// At the start of a server tick, call [`Self::reap`] to collect finished
@@ -454,34 +493,7 @@ impl RegionalTicks {
         phase: NextPhase,
     ) -> Option<PacketBarrier> {
         let frame = self.frames.get(index)?;
-        let mut indices = Vec::new();
-        let mut remaining = Vec::new();
-        for (i, turn) in frame.turns.iter().enumerate() {
-            if turn.done.load(Ordering::Acquire) {
-                continue;
-            }
-            let routes: FxHashSet<_> = turn
-                .routes
-                .iter()
-                .copied()
-                .filter(|route| !deferred.contains(*route))
-                .collect();
-            if routes.is_empty() {
-                continue;
-            }
-            let selection = world.regions().defer_regions_from_snapshot(
-                deferred,
-                &routes,
-                frame.route_snapshot.as_deref(),
-            );
-            turn.waiter.get_or_init(Default::default);
-            indices.push(i);
-            remaining.push(Turn {
-                routes: TurnRoutes::Late(routes.into_iter().collect(), Box::new(selection)),
-                done: AtomicBool::new(false),
-                waiter: std::sync::OnceLock::new(),
-            });
-        }
+        let (indices, remaining) = frame.defer_unfinished_turns(world, deferred);
         if remaining.is_empty() {
             return None;
         }
@@ -1998,6 +2010,30 @@ mod tests {
         Ok(())
     }
 
+    async fn load_chunks_with_tick_counters(
+        world: &Arc<World>,
+        chunks: [Vector2<i32>; 2],
+    ) -> Result<[Arc<Counter>; 2], SchedulerError> {
+        let counters = chunks.map(|chunk| {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+            let pos = BlockPos::new(chunk.x * 16, 64, chunk.y * 16);
+            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            world.add_block_entity(counter.clone());
+            counter
+        });
+        world.forced_chunks.lock().unwrap().extend(chunks);
+        world.level.maintain_regions_for(chunks).await?;
+        // Finish loading entities before the test holds either region across a tick.
+        for chunk in chunks {
+            let data = world.level.get_entity_chunk(chunk).await;
+            world.activate_entity_chunk(&data);
+        }
+        Ok(counters)
+    }
+
     async fn hold_chunk_batch(
         world: &Arc<World>,
         slow: RegionRoute,
@@ -2046,24 +2082,7 @@ mod tests {
             info
         });
         let chunks = [Vector2::new(8, 8), Vector2::new(264, 8)];
-        let counters = chunks.map(|chunk| {
-            world
-                .level
-                .loaded_chunks
-                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
-            let pos = BlockPos::new(chunk.x * 16, 64, chunk.y * 16);
-            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
-            world.add_block_entity(counter.clone());
-            counter
-        });
-        world.forced_chunks.lock().unwrap().extend(chunks);
-        world.level.maintain_regions_for(chunks).await?;
-        // Loading forced chunks also reserves their regions. Finish that work
-        // first so only the callback below can delay a turn.
-        for chunk in chunks {
-            let data = world.level.get_entity_chunk(chunk).await;
-            world.activate_entity_chunk(&data);
-        }
+        let counters = load_chunks_with_tick_counters(&world, chunks).await?;
         world.tick(&server).await?;
         let slow = world.regions().region_at(chunks[0]).unwrap();
         let fast = world.regions().region_at(chunks[1]).unwrap();
@@ -2157,24 +2176,7 @@ mod tests {
             info
         });
         let chunks = [Vector2::new(8, 8), Vector2::new(264, 8)];
-        let counters = chunks.map(|chunk| {
-            world
-                .level
-                .loaded_chunks
-                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
-            let pos = BlockPos::new(chunk.x * 16, 64, chunk.y * 16);
-            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
-            world.add_block_entity(counter.clone());
-            counter
-        });
-        world.forced_chunks.lock().unwrap().extend(chunks);
-        world.level.maintain_regions_for(chunks).await?;
-        // Loading forced chunks also reserves their regions. Finish that work
-        // first so only the callback below can delay a turn.
-        for chunk in chunks {
-            let data = world.level.get_entity_chunk(chunk).await;
-            world.activate_entity_chunk(&data);
-        }
+        let counters = load_chunks_with_tick_counters(&world, chunks).await?;
         world.tick(&server).await?;
         // Hold the region instead of blocking a callback. On a single worker,
         // a blocked callback would prevent the other region from ticking.
