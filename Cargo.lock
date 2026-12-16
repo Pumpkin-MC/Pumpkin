@@ -3060,16 +3060,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pumpkin-api-macros"
-version = "0.3.0+26.4-26.70"
-dependencies = [
- "proc-macro-error2",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "pumpkin-auth"
 version = "0.3.0+26.4-26.70"
 dependencies = [
@@ -3172,7 +3162,6 @@ dependencies = [
  "hmac 0.13.0",
  "indexmap",
  "libc",
- "libloading",
  "md5",
  "notify",
  "png",
@@ -3448,6 +3437,7 @@ dependencies = [
  "crossbeam",
  "ed25519-dalek",
  "flate2",
+ "heck",
  "hex",
  "hyper",
  "postcard",
@@ -3480,6 +3470,8 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "wit-component 0.264.0",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -6080,6 +6072,7 @@ dependencies = [
  "wasm-encoder 0.264.0",
  "wasm-metadata 0.264.0",
  "wasmparser 0.264.0",
+ "wat",
  "wit-parser 0.264.0",
 ]
 
