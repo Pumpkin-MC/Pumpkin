@@ -2553,13 +2553,17 @@ impl Player {
             "minecraft:the_end" => 2,
             _ => 0,
         };
+        // The client compares this key with the one of its level: inside a created world that
+        // is the world's own key, not the name of its dimension. The saved point keeps the
+        // dimension.
+        let current_world = self.world();
+        let announced_key = if current_world.dimension == dimension {
+            current_world.world_key().to_owned()
+        } else {
+            dimension.minecraft_name.to_owned()
+        };
         self.client.try_enqueue_packet_editioned(
-            &CPlayerSpawnPosition::new(
-                final_block_pos,
-                yaw,
-                pitch,
-                dimension.minecraft_name.to_owned(),
-            ),
+            &CPlayerSpawnPosition::new(final_block_pos, yaw, pitch, announced_key),
             &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
                 spawn_position_type:
                     pumpkin_protocol::bedrock::client::SpawnPositionType::PlayerRespawn,
@@ -5555,14 +5559,7 @@ impl Player {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
-        }
+        Self::clean_entity_chunks_of(world, &chunks_to_clean).await;
         for chunk in &chunks_to_clean {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
                 .await;
@@ -5572,6 +5569,51 @@ impl Player {
             Vector2::new(0, 0),
             NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
         ));
+    }
+
+    /// Gives up this player's hold on the chunks it watches in `world`, without awaiting.
+    /// Returns the chunks nobody watches any more, for [`Self::clean_entity_chunks_of`].
+    fn release_watched_chunks(&self, world: &Arc<World>) -> Vec<Vector2<i32>> {
+        let radial_chunks = self.watched_section.load().all_chunks_within();
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
+        self.watched_section.store(Cylindrical::new(
+            Vector2::new(0, 0),
+            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
+        ));
+        chunks_to_clean
+    }
+
+    async fn clean_entity_chunks_of(world: &Arc<World>, chunks_to_clean: &[Vector2<i32>]) {
+        let mut entity_chunks_to_clean = chunks_to_clean.to_vec();
+        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
+        if !entity_chunks_to_clean.is_empty() {
+            world
+                .remove_entities_in_chunks(&entity_chunks_to_clean)
+                .await;
+            world.level.clean_entity_chunks(&entity_chunks_to_clean);
+        }
+    }
+
+    /// Teleports the player inside the world it is in: no `Respawn`, the client keeps its level.
+    fn teleport_within_world(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
+        let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+        let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+        self.request_teleport(position, yaw, pitch);
+        let entity = self.get_entity();
+        let chunk_pos = entity.chunk_pos.load();
+        entity.world.load().broadcast_to_chunk_except(
+            chunk_pos,
+            &[self.living_entity.entity.entity_uuid],
+            &CEntityPositionSync::new(
+                self.living_entity.entity.entity_id.into(),
+                position,
+                Vector3::new(0.0, 0.0, 0.0),
+                yaw,
+                pitch,
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
     }
 
     /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
@@ -5642,54 +5684,55 @@ impl Player {
                     return;
                 }
 
+                // A handler or an earlier call may have put the player in `new_world` already.
+                if Arc::ptr_eq(&new_world, &self.world()) {
+                    self.teleport_within_world(position, Some(yaw), Some(pitch));
+                    if let Some(vehicle_id) = mount_vehicle_id {
+                        new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
+                    }
+                    return;
+                }
+
                 self.reset_mining();
                 self.set_client_loaded(false);
+                // Leaving the old world comes first: `None` means this call is stale (the
+                // player already left, or disconnected), and nothing else may happen.
+                // With `fire_event` false this never suspends.
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return;
                 };
-               new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                self.unload_watched_chunks(&current_world).await;
-
-                self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
-
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
-                }
-
+                // No await from here until the player is in the new world's list.
+                let released_chunks = self.release_watched_chunks(&current_world);
                 let last_death_location = self
                     .last_death_location
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                let respawn = self.client.java().and_then(|java| {
+                    java.serialize_packet(&CRespawn::new(
+                        PlayerSpawnData::new(
+                            new_world.dimension.clone(),
+                            biome::hash_seed(new_world.level.seed.0), // seed
+                            self.gamemode.load() as u8,
+                            self.previous_gamemode.load().unwrap_or(self.gamemode.load()) as i8,
+                            false,
+                            new_world.is_flat(),
+                            last_death_location,
+                            VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                            new_world.sea_level.into(),
+                        )
+                        .with_world_name(new_world.world_key()),
+                        CRespawn::KEEP_ALL_DATA,
+                    ))
+                    .ok()
+                });
+                self.change_world_chunks(&current_world.level, &new_world);
+                self.living_entity.entity.set_world(new_world.clone());
+
                 match self.client.as_ref() {
                     ClientPlatform::Java(java) => {
-                        let packet = CRespawn::new(
-                            PlayerSpawnData::new(
-                                new_world.dimension.clone(),
-                                biome::hash_seed(new_world.level.seed.0), // seed
-                                self.gamemode.load() as u8,
-                                self.previous_gamemode.load().unwrap_or(self.gamemode.load()) as i8,
-                                false,
-                                new_world.is_flat(),
-                                last_death_location,
-                                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                                new_world.sea_level.into(),
-                            ),
-                            CRespawn::KEEP_ALL_DATA,
-                        );
-                        if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                        if let Some(respawn) = respawn {
+                            java.try_enqueue_packet(respawn);
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
@@ -5709,13 +5752,27 @@ impl Player {
                             respawn: false,
                             loading_screen_id: None
                         };
-                        if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                            bedrock.enqueue_packet(data).await;
-                        }
+                        bedrock.try_enqueue_client_packet(&change_dim_packet);
                         self.bedrock_spawned.store(false, Ordering::Relaxed);
                     }
 
                     ClientPlatform::SimulatedPlayer(_) => {}
+                }
+
+                new_world.players.rcu(|current_list| {
+                    let mut new_list = (**current_list).clone();
+                    new_list.push(player.clone());
+                    new_list
+                });
+
+                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: "the_nether".to_string(),
+                    });
+                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: "the_end".to_string(),
+                    });
                 }
 
                 self.send_permission_lvl_update();
@@ -5738,6 +5795,10 @@ impl Player {
                 self.send_health();
 
                 new_world.send_world_info(&player);
+                // The player has arrived: the old world's entity chunks can be cleaned now.
+                // The client rebuilds its level on `Respawn`, so no `UnloadChunk` is needed.
+                Self::clean_entity_chunks_of(&current_world, &released_chunks).await;
+                server.tick_rate_manager.update_joining_player(&player).await;
                 if !new_world.send_center_chunk(&player).await {
                     return;
                 }
@@ -6689,7 +6750,7 @@ impl Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
-            ResourceLocation::from(self.world().dimension.minecraft_name),
+            self.world().world_key().to_string(),
             BlockPos::floored_v(self.position()),
         ));
 
@@ -7245,7 +7306,7 @@ impl Player {
             if let Some(tracker) = stack.get_data_component::<LodestoneTrackerImpl>()
                 && tracker.tracked
                 && let Some(target) = &tracker.target
-                && target.dimension == world.dimension.minecraft_name
+                && target.dimension == world.world_key()
             {
                 let pos = BlockPos::new(target.x, target.y, target.z);
                 if world.level.is_chunk_loaded(&pos.chunk_position())
@@ -8997,25 +9058,7 @@ impl EntityBase for Player {
         world: Arc<World>,
     ) {
         if Arc::ptr_eq(&world, &self.world()) {
-            // Same world
-            let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-            let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-            self.request_teleport(position, yaw, pitch);
-            let entity = self.get_entity();
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
+            self.teleport_within_world(position, yaw, pitch);
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc.teleport_world(world, position, yaw, pitch).await;

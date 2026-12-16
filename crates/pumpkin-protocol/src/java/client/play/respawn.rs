@@ -82,7 +82,7 @@ impl ClientPacket for CRespawn {
             } else {
                 write.write_string(self.player_spawn_info.dimension.minecraft_name)?;
             }
-            write.write_string(self.player_spawn_info.dimension.minecraft_name)?;
+            write.write_string(self.player_spawn_info.world_name())?;
             write.write_i64_be(self.player_spawn_info.hashed_seed)?;
             write.write_u8(self.player_spawn_info.game_mode)?;
             write.write_i8(self.player_spawn_info.previous_gamemode)?;
@@ -175,7 +175,7 @@ impl<'a> ServerPacket<'a> for CRespawn {
                     .unwrap_or(Dimension::OVERWORLD)
             };
 
-            let _world_name = read.get_str()?;
+            let world_name = read.get_str()?;
             let hashed_seed = read.get_i64_be()?;
             let game_mode = read.get_u8()?;
             let previous_gamemode = read.get_i8()?;
@@ -218,7 +218,8 @@ impl<'a> ServerPacket<'a> for CRespawn {
                 death_dimension_name,
                 portal_cooldown,
                 VarInt(63),
-            );
+            )
+            .with_world_name(world_name);
 
             return Ok(Self::new(player_spawn_info, data_kept));
         }

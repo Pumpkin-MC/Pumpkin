@@ -825,6 +825,37 @@ impl Server {
             .cloned()
     }
 
+    /// A world key no other world has: the dimension's own name while it is free, otherwise
+    /// `minecraft:<lowercase folder name>`.
+    fn new_world_key(&self, world: &World) -> String {
+        let worlds = self.worlds.load();
+        let taken = |key: &str| worlds.iter().any(|other| other.world_key() == key);
+        let dimension = world.dimension.minecraft_name;
+        if !taken(dimension) {
+            return dimension.to_string();
+        }
+        let name: String = world
+            .get_world_name()
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let base = format!("minecraft:{name}");
+        let mut key = base.clone();
+        let mut suffix = 2;
+        while taken(&key) {
+            key = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        key
+    }
+
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
     fn publish_world(
         self: &Arc<Self>,
@@ -835,6 +866,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.set_world_key(self.new_world_key(&world));
         if let Some(sibling) = self
             .worlds
             .load()

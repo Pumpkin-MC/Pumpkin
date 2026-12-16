@@ -270,7 +270,7 @@ impl ClientPacket for CLogin<'_> {
                     // In 1.16 - 1.16.1 and 1.19 - 1.20.1, this field is the dimension Identifier string
                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
                 }
-                write.write_string(self.spawn_data.dimension.minecraft_name)?;
+                write.write_string(self.spawn_data.world_name())?;
             }
         } else {
             let legacy_dim_id: i32 = match self.spawn_data.dimension.minecraft_name {
@@ -314,7 +314,7 @@ impl ClientPacket for CLogin<'_> {
                 } else {
                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
                 }
-                write.write_string(self.spawn_data.dimension.minecraft_name)?;
+                write.write_string(self.spawn_data.world_name())?;
                 if *version < JavaMinecraftVersion::V_26_4 {
                     write.write_i64_be(self.spawn_data.hashed_seed)?;
                 }

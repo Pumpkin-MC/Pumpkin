@@ -320,6 +320,8 @@ struct PendingPortalTeleport {
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
+    /// The key clients know this world by. Distinct for every world of the server.
+    key: String,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     pub level_info: Arc<ArcSwap<LevelData>>,
@@ -507,6 +509,7 @@ impl World {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -561,6 +564,7 @@ impl World {
 
         Self {
             uuid: Uuid::new_v4(),
+            key: dimension.minecraft_name.to_string(),
             level,
             level_info,
             metadata_save: Arc::default(),
@@ -1108,6 +1112,16 @@ impl World {
             .upgrade()
             .map(|s| s.advanced_config.world.lighting)
             .unwrap_or_default()
+    }
+
+    /// The key the client knows this world by, distinct from the key of every other world.
+    #[must_use]
+    pub fn world_key(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn set_world_key(&mut self, key: String) {
+        self.key = key;
     }
 
     /// Get the world folder name (e.g., `world`, `world_nether`, `world_the_end`).
@@ -4846,11 +4860,17 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) {
-        let dimensions: Vec<ResourceLocation> = server
+        let mut dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
             .map(|d| ResourceLocation::from(d.minecraft_name))
             .collect();
+        for world in server.worlds.load().iter() {
+            let key = world.world_key();
+            if !dimensions.iter().any(|known| known == key) {
+                dimensions.push(key.to_string());
+            }
+        }
 
         // This code follows the vanilla packet order
         let entity_id = player.entity_id();
@@ -4911,7 +4931,8 @@ impl World {
                     last_death_location,
                     VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
                     self.sea_level.into(),
-                ),
+                )
+                .with_world_name(self.world_key()),
                 server.advanced_config.networking.java.online_mode,
                 // This should stay true even when reports are disabled.
                 // It prevents the annoying popup when joining the server.
@@ -5768,7 +5789,8 @@ impl World {
                     last_death_location,
                     VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
                     target_world.sea_level.into(),
-                ),
+                )
+                .with_world_name(target_world.world_key()),
                 data_kept,
             ))
             .await;
@@ -5788,7 +5810,7 @@ impl World {
                     spawn_block_pos,
                     yaw,
                     pitch,
-                    target_world.dimension.minecraft_name.to_string(),
+                    target_world.world_key().to_string(),
                 ),
                 &pumpkin_protocol::bedrock::client::CSetSpawnPosition {
                     spawn_position_type:
@@ -5834,6 +5856,12 @@ impl World {
 
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
+        if target_world.uuid != self.uuid
+            && let Some(server) = target_world.server.upgrade()
+        {
+            // The client keeps the tick state per level, and it rebuilt its level on `Respawn`.
+            server.tick_rate_manager.update_joining_player(player).await;
+        }
         if !target_world.send_center_chunk(player).await {
             return;
         }
