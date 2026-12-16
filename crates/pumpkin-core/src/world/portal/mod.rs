@@ -93,12 +93,11 @@ impl PortalType {
                         let platform_pos = BlockPos::new(100, 49, 0);
 
                         // Ensure chunks covering the platform are loaded/generated
-                        let center_chunk =
-                            Vector2::new(platform_pos.0.x >> 4, platform_pos.0.z >> 4);
-                        dest_world
-                            .level
-                            .get_or_fetch_chunk(center_chunk, |_| ())
-                            .await;
+                        let center = platform_pos.chunk_position();
+                        let north = platform_pos.add(0, 0, -2).chunk_position();
+                        for pos in [center, north] {
+                            dest_world.level.try_get_or_fetch_chunk(pos, |_| ()).await?;
+                        }
 
                         // Generate/regenerate the obsidian platform (5x5 obsidian at Y=48, and 5x5x3 air above it)
                         for dx in -2..=2 {
@@ -129,12 +128,14 @@ impl PortalType {
                             yaw: Some(90.0f32),
                             pitch: None,
                             relative_rotation: false,
+                            missing_respawn_block: false,
                         })
                     } else {
                         // Leaving the End through the exit portal, also once a Java
                         // player's credits end (`Player::finish_end_credits`).
                         // Also a player watching the credits, which is out of the level.
                         let player = caller.get_player();
+                        let mut missing_respawn_block = false;
                         // Vanilla `findRespawnPositionAndUseSpawnBlock(false)`: the respawn
                         // point while its block is valid, without using up an anchor charge.
                         // One in a world that is not loaded counts as none.
@@ -160,18 +161,10 @@ impl PortalType {
                                         yaw: Some(respawn.yaw),
                                         pitch: Some(respawn.pitch),
                                         relative_rotation: false,
+                                        missing_respawn_block: false,
                                     });
                                 }
-                                // TODO: vanilla sends this from `ServerPlayer.teleport`, so a
-                                // cancelled teleport shows no message.
-                                player
-                                    .send_client_packet(
-                                        &pumpkin_protocol::java::client::play::CGameEvent::new(
-                                            pumpkin_protocol::java::client::play::GameEvent::NoRespawnBlockAvailable,
-                                            0.0,
-                                        ),
-                                    )
-                                    .await;
+                                missing_respawn_block = true;
                             }
                         }
 
@@ -190,6 +183,7 @@ impl PortalType {
                             pitch: Some(spawn_pitch),
                             // A player faces the spawn angle; any other entity turns by it.
                             relative_rotation: player.is_none(),
+                            missing_respawn_block,
                         })
                     }
                 } else {
@@ -234,7 +228,10 @@ impl PortalType {
                     for dx in -1..=1 {
                         for dz in -1..=1 {
                             let chunk_pos = Vector2::new(center_chunk.x + dx, center_chunk.y + dz);
-                            dest_world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+                            dest_world
+                                .level
+                                .try_get_or_fetch_chunk(chunk_pos, |_| ())
+                                .await?;
                         }
                     }
 
@@ -283,6 +280,7 @@ impl PortalType {
                     yaw,
                     pitch: None,
                     relative_rotation: true,
+                    missing_respawn_block: false,
                 })
             }
         }
@@ -296,6 +294,25 @@ pub struct TeleportTransition {
     pub pitch: Option<f32>,
     /// Vanilla `Relative.ROTATION`: `yaw` and `pitch` turn the rotation the entity has at teleport.
     pub relative_rotation: bool,
+    pub missing_respawn_block: bool,
+}
+
+impl TeleportTransition {
+    pub(crate) const fn absolute(
+        new_world: Arc<World>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+    ) -> Self {
+        Self {
+            new_world,
+            position,
+            yaw,
+            pitch,
+            relative_rotation: false,
+            missing_respawn_block: false,
+        }
+    }
 }
 
 pub struct PortalProcessor {

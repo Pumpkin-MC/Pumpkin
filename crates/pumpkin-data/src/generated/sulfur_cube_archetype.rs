@@ -58,8 +58,8 @@ pub struct SulfurCubeKnockbackModifiers {
 }
 #[derive(Clone, Copy)]
 pub struct SulfurCubeSoundSettings {
-    pub hit_sound: Sound,
-    pub push_sound: Sound,
+    pub hit_sound: Option<Sound>,
+    pub push_sound: Option<Sound>,
     pub push_sound_impulse_threshold: f32,
     pub push_sound_cooldown: f32,
 }
@@ -118,8 +118,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.105f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeBouncyHit,
-            push_sound: Sound::EntitySulfurCubeBouncyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeBouncyHit),
+            push_sound: Some(Sound::EntitySulfurCubeBouncyPush),
             push_sound_impulse_threshold: 0.3f32,
             push_sound_cooldown: 0.7f32,
         },
@@ -168,8 +168,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeFastSlidingHit,
-            push_sound: Sound::EntitySulfurCubeFastSlidingPush,
+            hit_sound: Some(Sound::EntitySulfurCubeFastSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastSlidingPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 1f32,
         },
@@ -258,8 +258,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeExplosiveHit,
-            push_sound: Sound::EntitySulfurCubeExplosivePush,
+            hit_sound: Some(Sound::EntitySulfurCubeExplosiveHit),
+            push_sound: Some(Sound::EntitySulfurCubeExplosivePush),
             push_sound_impulse_threshold: 0.1f32,
             push_sound_cooldown: 0.7f32,
         },
@@ -308,8 +308,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeFastFlatHit,
-            push_sound: Sound::EntitySulfurCubeFastFlatPush,
+            hit_sound: Some(Sound::EntitySulfurCubeFastFlatHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastFlatPush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.9f32,
         },
@@ -358,8 +358,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeFastSlidingHit,
-            push_sound: Sound::EntitySulfurCubeFastSlidingPush,
+            hit_sound: Some(Sound::EntitySulfurCubeFastSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastSlidingPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 1f32,
         },
@@ -408,8 +408,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeHighResistanceHit,
-            push_sound: Sound::EntitySulfurCubeHighResistancePush,
+            hit_sound: Some(Sound::EntitySulfurCubeHighResistanceHit),
+            push_sound: Some(Sound::EntitySulfurCubeHighResistancePush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.7f32,
         },
@@ -462,8 +462,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeHotHit,
-            push_sound: Sound::EntitySulfurCubeHotPush,
+            hit_sound: Some(Sound::EntitySulfurCubeHotHit),
+            push_sound: Some(Sound::EntitySulfurCubeHotPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.7f32,
         },
@@ -512,8 +512,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.18f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeLightHit,
-            push_sound: Sound::EntitySulfurCubeLightPush,
+            hit_sound: Some(Sound::EntitySulfurCubeLightHit),
+            push_sound: Some(Sound::EntitySulfurCubeLightPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.7f32,
         },
@@ -562,8 +562,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeRegularHit,
-            push_sound: Sound::EntitySulfurCubeRegularPush,
+            hit_sound: Some(Sound::EntitySulfurCubeRegularHit),
+            push_sound: Some(Sound::EntitySulfurCubeRegularPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.5f32,
         },
@@ -612,8 +612,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.24f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowBouncyHit,
-            push_sound: Sound::EntitySulfurCubeSlowBouncyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowBouncyHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowBouncyPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 0.5f32,
         },
@@ -662,8 +662,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.105f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowFlatHit,
-            push_sound: Sound::EntitySulfurCubeSlowFlatPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowFlatHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowFlatPush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.9f32,
         },
@@ -712,8 +712,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowSlidingHit,
-            push_sound: Sound::EntitySulfurCubeSlowSlidingPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowSlidingPush),
             push_sound_impulse_threshold: 0.02f32,
             push_sound_cooldown: 1f32,
         },
@@ -762,8 +762,8 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeStickyHit,
-            push_sound: Sound::EntitySulfurCubeStickyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeStickyHit),
+            push_sound: Some(Sound::EntitySulfurCubeStickyPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 0.5f32,
         },

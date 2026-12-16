@@ -10,9 +10,6 @@ use pumpkin_macros::packet;
 /// player back into the game.
 // TODO: the protocol docs only say "a packet is sent back"; confirm it is this one, and
 // its `credits_state` values, against a real client.
-// TODO: regenerate the plugin packet bindings (pumpkin-codegen), so plugins see it.
-// TODO: a round-trip test: write `CShowCredits`, read it as `SShowCredits`, check both
-// fields and that the whole input was read; compare with real client bytes once known.
 #[derive(PacketRead)]
 #[packet(75)]
 pub struct SShowCredits {
@@ -24,4 +21,28 @@ pub struct SShowCredits {
 
 impl SShowCredits {
     pub const END: i32 = 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bedrock::client::CShowCredits, serial::PacketWrite};
+
+    #[test]
+    fn credits_packet_round_trip() -> std::io::Result<()> {
+        for state in [CShowCredits::START, CShowCredits::END] {
+            let mut bytes = Vec::new();
+            CShowCredits {
+                player_runtime_id: VarULong(300),
+                credits_state: VarInt(state),
+            }
+            .write(&mut bytes)?;
+            let mut input = bytes.as_slice();
+            let packet = SShowCredits::read(&mut input)?;
+            assert_eq!(packet.player_runtime_id, VarULong(300));
+            assert_eq!(packet.credits_state, VarInt(state));
+            assert!(input.is_empty());
+        }
+        Ok(())
+    }
 }

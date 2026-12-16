@@ -1,7 +1,7 @@
-use pumpkin_data::block_properties::{CampfireLikeProperties, TrapdoorProperties};
+use pumpkin_data::block_properties::TrapdoorProperties;
 use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_data::tag::{self, Block as BlockTag, Taggable};
-use pumpkin_data::{Block, BlockDirection, BlockState, HorizontalFacingExt};
+use pumpkin_data::{Block, BlockDirection, HorizontalFacingExt};
 use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
@@ -10,6 +10,7 @@ use pumpkin_util::math::{cos, sin};
 
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
+use crate::world::natural_spawner::is_block_dangerous;
 
 pub fn find_safe_dismount_location(
     entity_type: &'static EntityType,
@@ -111,30 +112,6 @@ fn non_climbable_shape_max_y(world: &World, pos: &BlockPos) -> Option<f64> {
         .reduce(f64::max)
 }
 
-fn is_block_dangerous(entity_type: &'static EntityType, state: &BlockState) -> bool {
-    let block = Block::from_state_id(state.id);
-    if block.has_tag(entity_type.immune_to) {
-        return false;
-    }
-    if !entity_type.fire_immune && is_burning_block(block, state) {
-        return true;
-    }
-
-    block == &Block::WITHER_ROSE
-        || block == &Block::SWEET_BERRY_BUSH
-        || block == &Block::CACTUS
-        || block == &Block::POWDER_SNOW
-}
-
-fn is_burning_block(block: &Block, state: &BlockState) -> bool {
-    block.has_tag(&BlockTag::MINECRAFT_FIRE)
-        || block == &Block::LAVA
-        || block == &Block::MAGMA_BLOCK
-        || (block.has_tag(&BlockTag::MINECRAFT_CAMPFIRES)
-            && CampfireLikeProperties::from_state_id(state.id).lit)
-        || block == &Block::LAVA_CAULDRON
-}
-
 /// Vanilla `getDismountPoses`.
 fn dismount_poses(passenger: &dyn EntityBase) -> &'static [EntityPose] {
     if passenger.get_player().is_some() {
@@ -150,8 +127,7 @@ fn dismount_poses(passenger: &dyn EntityBase) -> &'static [EntityPose] {
 
 /// Vanilla `getLocalBoundsForPose` moved to `location`.
 fn pose_box(passenger: &dyn EntityBase, pose: EntityPose, location: Vector3<f64>) -> BoundingBox {
-    let dimensions = passenger.get_entity().get_dimensions(pose);
-    BoundingBox::new_from_pos(location.x, location.y, location.z, &dimensions)
+    passenger.get_entity().dismount_candidate(location, pose).1
 }
 
 /// Vanilla `DismountHelper.canDismountTo(level, passenger, box)`.

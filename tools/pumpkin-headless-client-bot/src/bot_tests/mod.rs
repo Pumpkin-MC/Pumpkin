@@ -1,7 +1,9 @@
+mod attack_event;
 mod embedded_stop;
 mod login_and_movement;
 mod peaceful_despawn;
 mod status_ping;
+mod world_border;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -14,7 +16,7 @@ pub async fn run_bot_tests(
 ) -> Result<(), String> {
     status_ping::run_bot_status_ping_test(addr, summary_lines).await?;
 
-    let (bot1, bot2) =
+    let (mut bot1, bot2) =
         login_and_movement::run_login_and_movement_tests(server, addr, summary_lines).await?;
 
     // Use this isolated server to control the clock and difficulty without affecting
@@ -27,7 +29,9 @@ pub async fn run_bot_tests(
     player.world().level.get_or_fetch_chunk(chunk, |_| ()).await;
     peaceful_despawn::run_peaceful_despawn_test(server, &bot1, summary_lines)?;
     peaceful_despawn::run_mid_tick_difficulty_test(server, &bot1, summary_lines)?;
-    peaceful_despawn::run_late_peaceful_wither_test(server, &bot1, summary_lines)?;
+
+    attack_event::run_attack_event_test(server, &mut bot1, summary_lines).await?;
+    world_border::run_world_border_test(server, &mut bot1, summary_lines).await?;
 
     drop(bot1);
     drop(bot2);

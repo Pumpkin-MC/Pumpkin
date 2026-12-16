@@ -1,42 +1,62 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::math::vector3::Vector3;
+
+use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::version::JavaMinecraftVersion;
+
+fn accept_teleport(
+    pending: &mut Option<(VarInt, Vector3<f64>)>,
+    id: VarInt,
+    last_id: i32,
+) -> Result<Option<Vector3<f64>>, &'static str> {
+    if id.0 != last_id
+        || pending
+            .as_ref()
+            .is_some_and(|(expected, _)| *expected != id)
+    {
+        return Ok(None);
+    }
+    pending
+        .take()
+        .map(|(_, position)| Some(position))
+        .ok_or("Send Teleport confirm, but we did not teleport")
+}
 
 impl JavaClient {
-    pub fn handle_confirm_teleport(&self, player: &Player, confirm_teleport: &SConfirmTeleport) {
-        // Vanilla `handleAcceptTeleportPacket`: only the id of the latest
-        // teleport counts. Older ids are stale and ignored.
-        if confirm_teleport.teleport_id.0 != player.teleport_id_count.load(Ordering::Relaxed) {
-            return;
-        }
-        let invalid = {
-            let mut awaiting_teleport = player
+    pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
+        let result = {
+            let mut pending = player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A newer teleport may have been issued since the id check.
-            if confirm_teleport.teleport_id.0 != player.teleport_id_count.load(Ordering::Relaxed)
-                || awaiting_teleport
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id != confirm_teleport.teleport_id)
-            {
-                return;
-            }
-            match awaiting_teleport.take() {
-                Some((_, position))
-                    if !confirm_teleport.position.x.is_nan()
-                        && !confirm_teleport.position.y.is_nan()
-                        && !confirm_teleport.position.z.is_nan()
-                        && confirm_teleport.yaw.is_finite()
-                        && confirm_teleport.pitch.is_finite() =>
+            match accept_teleport(
+                &mut pending,
+                confirm.teleport_id,
+                player.teleport_id_count.load(Ordering::Relaxed),
+            ) {
+                Ok(None) => return,
+                Ok(Some(position))
+                    if !confirm.position.x.is_nan()
+                        && !confirm.position.y.is_nan()
+                        && !confirm.position.z.is_nan()
+                        && confirm.yaw.is_finite()
+                        && confirm.pitch.is_finite() =>
                 {
-                    player.get_entity().set_pos(position);
+                    let entity = player.get_entity();
+                    entity.set_pos(position);
+                    // Older clients only acknowledge the id and supply no rotation.
+                    if self.version.load() >= JavaMinecraftVersion::V_26_3 {
+                        entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
+                    }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
-                    false
+                    true
                 }
-                _ => true,
+                _ => false,
             }
         };
-        if invalid {
+        if !result {
             self.try_kick(&TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
@@ -47,7 +67,6 @@ impl JavaClient {
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes
         // while the client stands in chunks it does not have.
-        // TODO: the rest of `handlePlayerPositionChange` for the packet's position
         if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
             chunker::update_position(&player);
         }
@@ -56,6 +75,28 @@ impl JavaClient {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatched_acks_are_ignored_and_matching_acks_require_a_pending_teleport() {
+        let destination = Vector3::new(5.5, 64.0, 0.5);
+        let mut pending = Some((VarInt(3), destination));
+        for id in [1, 2, 4] {
+            assert_eq!(accept_teleport(&mut pending, VarInt(id), 3), Ok(None));
+            assert_eq!(pending, Some((VarInt(3), destination)));
+        }
+        assert_eq!(
+            accept_teleport(&mut pending, VarInt(3), 3),
+            Ok(Some(destination))
+        );
+        assert!(pending.is_none());
+        assert_eq!(accept_teleport(&mut pending, VarInt(2), 3), Ok(None));
+        assert!(accept_teleport(&mut pending, VarInt(3), 3).is_err());
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -365,7 +406,10 @@ mod tests {
         assert!(in_list(&end.players_in_credits.load(), &player));
         assert!(server.get_player_by_uuid(player.gameprofile.id).is_some());
         assert!(in_list(&server.get_all_players(), &player));
+        server.broadcast_server_links(&[]);
         let packets = received_packets(&player, &mut decoder).await?;
+        assert!(packets.iter().any(|(id, _)| *id
+            == pumpkin_protocol::java::client::play::CPlayServerLinks::to_id(CURRENT_MC_VERSION)));
         assert_eq!(win_game(&packets), 1);
         assert_eq!(respawns(&packets), 0);
 
@@ -393,7 +437,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_dropped_credits_packet_keeps_the_player_in_the_level() -> TestResult<()> {
+    async fn a_cancelled_credits_packet_exits_the_end_without_waiting_for_respawn() -> TestResult<()>
+    {
         let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
         listen(&server, |event: &mut PacketSentEvent| {
             if event.packet_id == CGameEvent::to_id(CURRENT_MC_VERSION) {
@@ -402,8 +447,10 @@ mod tests {
         });
 
         enter_exit_portal(&server, &player);
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        wait_for(|| in_list(&overworld.players.load(), &player)).await?;
+        assert!(!player.seen_credits.load(Ordering::Relaxed));
         assert!(!player.won_game.load(Ordering::Relaxed));
-        assert!(in_list(&end.players.load(), &player));
         assert!(end.players_in_credits.load().is_empty());
         Ok(())
     }
@@ -471,6 +518,25 @@ mod tests {
                 pitch: 0.0,
             },
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn confirmation_applies_the_clients_relative_view() -> TestResult<()> {
+        let (_directory, _server, _world, player, _peer) = java_player_with_peer().await?;
+        let target = Vector3::new(5.5, 64.0, 0.5);
+        let client = player.client.java().ok_or("not a Java client")?;
+        let id = player.start_teleport(target);
+        client.handle_confirm_teleport(
+            &player,
+            &SConfirmTeleport {
+                teleport_id: VarInt(id),
+                position: target,
+                yaw: 270.0,
+                pitch: 25.0,
+            },
+        );
+        assert_eq!(player.rotation(), (-90.0, 25.0));
         Ok(())
     }
 

@@ -28,9 +28,6 @@ fn random_flee_destination(mob: &dyn Mob, threat_pos: Vector3<f64>) -> Option<Ve
     default_random_pos::get_pos_away(mob, HORIZONTAL_RANGE, VERTICAL_RANGE, threat_pos)
 }
 
-/// A check on the threat that was found.
-pub type ThreatFilter = fn(&dyn EntityBase) -> bool;
-
 /// Vanilla's `predicateOnAvoidEntity`, checked on every candidate: fleeing mob, candidate.
 pub type ThreatSelector = fn(&dyn Mob, &dyn EntityBase) -> bool;
 
@@ -59,7 +56,7 @@ pub struct AvoidEntityGoal {
     path: Option<Path>,
     when: Option<MobFilter>,
     keep_when: bool,
-    confirm: Option<ThreatFilter>,
+    confirm: Option<ThreatSelector>,
     drop_target: bool,
     per_type: Option<ThreatDistances>,
 }
@@ -130,7 +127,7 @@ impl AvoidEntityGoal {
 
     /// The nearest threat must also pass `filter`, else no flee
     #[must_use]
-    pub const fn confirmed_by(mut self, filter: ThreatFilter) -> Self {
+    pub const fn confirmed_by(mut self, filter: ThreatSelector) -> Self {
         self.confirm = Some(filter);
         self
     }
@@ -206,13 +203,6 @@ impl Goal for AvoidEntityGoal {
         let Some(target) = self.find_threat(mob) else {
             return false;
         };
-        if self
-            .confirm
-            .is_some_and(|confirm| !confirm(target.as_ref()))
-        {
-            return false;
-        }
-
         let threat_pos = target.get_entity().pos.load();
         let Some(flee_pos) = sample_flee_destination(mob, threat_pos) else {
             return false;
@@ -236,6 +226,13 @@ impl Goal for AvoidEntityGoal {
         let Some(path) = path else {
             return false;
         };
+
+        if self
+            .confirm
+            .is_some_and(|confirm| !confirm(mob, target.as_ref()))
+        {
+            return false;
+        }
 
         self.target = Some(Arc::downgrade(&target));
         self.path = Some(path);
@@ -296,7 +293,6 @@ mod tests {
     use crate::entity::mob::creeper::CreeperEntity;
     use crate::entity::mob::skeleton::SkeletonEntityBase;
     use crate::entity::mob::spider::SpiderEntity;
-    use crate::entity::passive::ocelot::OcelotEntity;
     use crate::entity::passive::wolf::WolfEntity;
     use crate::entity::{Entity, EntityBase};
     use pumpkin_data::Block;
@@ -352,6 +348,15 @@ mod tests {
 
     #[tokio::test]
     async fn creeper_retries_fleeing_a_spawned_ocelot_within_two_ticks() -> TestResult {
+        check_creeper_flee_retry(&EntityType::OCELOT).await
+    }
+
+    #[tokio::test]
+    async fn creeper_retries_fleeing_a_spawned_cat_within_two_ticks() -> TestResult {
+        check_creeper_flee_retry(&EntityType::CAT).await
+    }
+
+    async fn check_creeper_flee_retry(threat_type: &'static EntityType) -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         stone_floor(&world);
@@ -367,13 +372,14 @@ mod tests {
             .store(true, Ordering::Relaxed);
         world.spawn_entity(creeper.clone());
 
-        let ocelot = OcelotEntity::new(Entity::new(
-            world.clone(),
+        let threat = crate::entity::r#type::from_type(
+            threat_type,
             Vector3::new(2.5, 64.0, 0.5),
-            &EntityType::OCELOT,
-        ));
-        ocelot.get_entity().on_ground.store(true, Ordering::Relaxed);
-        world.spawn_entity(ocelot);
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        threat.get_entity().on_ground.store(true, Ordering::Relaxed);
+        world.spawn_entity(threat);
 
         let goals = &creeper.mob_entity.goals_selector;
         // Keep wandering from installing a route after the first failed flee attempt.

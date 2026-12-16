@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:redstone_parity_transparent_block_one_way_dust_diode",
+  "max_ticks": 30,
+  "setup_ticks": 0
+}

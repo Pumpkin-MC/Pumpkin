@@ -489,7 +489,7 @@ impl ToFromWasmEvent for PlayerMoveEvent {
     }
 }
 
-const fn to_wasm_teleport_cause(cause: TeleportCause) -> WasmTeleportCause {
+pub(super) const fn to_wasm_teleport_cause(cause: TeleportCause) -> WasmTeleportCause {
     match cause {
         TeleportCause::EnderPearl => WasmTeleportCause::EnderPearl,
         TeleportCause::Command => WasmTeleportCause::Command,
@@ -505,7 +505,7 @@ const fn to_wasm_teleport_cause(cause: TeleportCause) -> WasmTeleportCause {
     }
 }
 
-const fn from_wasm_teleport_cause(cause: WasmTeleportCause) -> TeleportCause {
+pub(super) const fn from_wasm_teleport_cause(cause: WasmTeleportCause) -> TeleportCause {
     match cause {
         WasmTeleportCause::EnderPearl => TeleportCause::EnderPearl,
         WasmTeleportCause::Command => TeleportCause::Command,
@@ -533,9 +533,6 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
             player,
             from_position: to_wasm_position(self.from),
             to_position: to_wasm_position(self.to),
-            yaw: self.yaw,
-            pitch: self.pitch,
-            cause: to_wasm_teleport_cause(self.cause),
             cancelled: self.cancelled,
         }
     }
@@ -545,11 +542,20 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
             player: consume_player(state, &data.player),
             from: from_wasm_position(data.from_position),
             to: from_wasm_position(data.to_position),
-            yaw: data.yaw,
-            pitch: data.pitch,
-            cause: from_wasm_teleport_cause(data.cause),
+            yaw: None,
+            pitch: None,
+            cause: TeleportCause::Unknown,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        *self = Self {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            cause: self.cause,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -1000,6 +1006,18 @@ impl ToFromWasmEvent for PlayerInteractEntityEvent {
             sneaking: self.sneaking,
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let player = consume_player(state, &data.player);
+        if data.entity_id != self.target.get_entity().entity_id
+            && let Some(target) = player.world().get_entity_by_id(data.entity_id)
+        {
+            self.target = target;
+        }
+        self.action = from_wasm_entity_interaction_action(data.action);
+        self.sneaking = data.sneaking;
+        self.cancelled = data.cancelled;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {

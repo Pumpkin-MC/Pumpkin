@@ -120,14 +120,19 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
-    translations[locale as usize].get(&key).map_or_else(
-        || {
-            translations[Locale::EnUs as usize]
-                .get(&key)
-                .map_or(key, Clone::clone)
-        },
-        Clone::clone,
-    )
+    let english = &translations[Locale::EnUs as usize];
+    translations[locale as usize]
+        .get(&key)
+        .or_else(|| english.get(&key))
+        .or_else(|| {
+            // Bedrock keys also work under both namespaces. Exact translations win.
+            let bare = key
+                .strip_prefix("minecraft:")
+                .or_else(|| key.strip_prefix("pumpkin:"))?;
+            english.get(bare)
+        })
+        .cloned()
+        .unwrap_or(key)
 }
 
 /// What a `%` in a translation string introduces.
@@ -438,12 +443,10 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
             if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim().to_lowercase();
                 let value = value.trim().to_string();
-                array[Locale::EnUs as usize].insert(key.clone(), value.clone());
-                // Preserve Java's minecraft: entries; Bedrock still has its bare keys.
-                array[Locale::EnUs as usize]
-                    .entry(format!("minecraft:{key}"))
-                    .or_insert_with(|| value.clone());
-                array[Locale::EnUs as usize].insert(format!("pumpkin:{key}"), value);
+                let english = &mut array[Locale::EnUs as usize];
+                // Preserve Bedrock's precedence over bundled Pumpkin translations.
+                english.remove(&format!("pumpkin:{key}"));
+                english.insert(key, value);
             }
         }
 
@@ -788,6 +791,13 @@ mod tests {
         );
         assert_eq!(
             get_translation("commands.scoreboard.players.get.success", Locale::EnUs),
+            "%1$d"
+        );
+        assert_eq!(
+            get_translation(
+                "pumpkin:commands.scoreboard.players.get.success",
+                Locale::EnUs
+            ),
             "%1$d"
         );
         let message = TextComponent::from_content(TextContent::Translate {
