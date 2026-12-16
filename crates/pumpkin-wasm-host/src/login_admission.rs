@@ -1,5 +1,5 @@
-use pumpkin_core::server::login_admission::PendingLoginAdmission;
 use crate::state::{FromResource, PluginHostState};
+use pumpkin_core::server::login_admission::PendingLoginAdmission;
 use wasmtime::component::Resource;
 
 use crate::pumpkin::plugin::{

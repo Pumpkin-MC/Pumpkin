@@ -1384,6 +1384,7 @@ impl Server {
     }
 
     /// Adds player to `world` unless shutdown already closed admission.
+    #[cfg(test)]
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         self.try_admit_player(world, player).is_ok()
     }
@@ -1407,6 +1408,12 @@ impl Server {
             return Err((
                 DisconnectReason::Kicked,
                 format!("Player '{}' is already online", player.gameprofile.name),
+            ));
+        }
+        if self.get_player_by_uuid(player.gameprofile.id).is_some() {
+            return Err((
+                DisconnectReason::LoggedInOtherLocation,
+                "Player is already online".to_string(),
             ));
         }
         world

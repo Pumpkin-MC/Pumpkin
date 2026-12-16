@@ -225,4 +225,84 @@ mod tests {
         assert_eq!(error, "Player 'AdmissionTest' is already online");
         Ok(())
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn duplicate_java_uuid_is_rejected_at_insertion() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            data::VanillaData,
+            entity::player::Player,
+            net::{
+                ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+                java::{JavaClient, pending::PendingConnection},
+            },
+            server::Server,
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_util::GameMode;
+        use std::{
+            net::{Ipv4Addr, SocketAddr},
+            sync::Arc,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let make_player = |name: &str| {
+            let (transport, _peer) = tokio::io::duplex(64);
+            let (read, write) = tokio::io::split(transport);
+            let pending = PendingConnection::from_transport(
+                Box::new(read),
+                Box::new(write),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                1,
+                PacketRateLimiter::new(false, 0.0, 0.0),
+                Arc::downgrade(&server),
+            );
+            let profile = GameProfile {
+                id: uuid::Uuid::from_u128(42),
+                name: name.to_string(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            };
+            let client =
+                JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
+            Arc::new(Player::new(
+                Arc::new(ClientPlatform::Java(client)),
+                profile,
+                PlayerConfig::default(),
+                &world,
+                GameMode::Survival,
+            ))
+        };
+        let first = make_player("First");
+        let duplicate = make_player("Second");
+        let admitted = server.try_admit_player(&world, &first);
+        let rejected = server.try_admit_player(&world, &duplicate);
+        server.stop();
+        server.shutdown().await;
+        assert!(admitted.is_ok());
+        assert!(matches!(
+            rejected,
+            Err((crate::net::DisconnectReason::LoggedInOtherLocation, _))
+        ));
+        assert!(Arc::ptr_eq(
+            &server
+                .get_player_by_uuid(first.gameprofile.id)
+                .ok_or("Lost winner")?,
+            &first
+        ));
+        Ok(())
+    }
 }

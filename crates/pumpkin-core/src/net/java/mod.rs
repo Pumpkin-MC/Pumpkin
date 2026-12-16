@@ -360,6 +360,7 @@ impl JavaClient {
     }
 
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        self.last_packet_time.store(Instant::now());
         let Some(mut network_reader) = self
             .network_reader
             .lock()
