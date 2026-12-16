@@ -640,19 +640,27 @@ impl World {
         self: &Arc<Self>,
         deferred: &DeferredRegions,
     ) -> Result<(), super::region::RegionAccessError> {
+        enum EnvironmentTick {
+            Activate(super::ActiveChunkChanges),
+            Advanced((Option<super::EnvironmentUpdate>, bool)),
+        }
+
         let result = self
             .run_simulation(|world| {
                 let changes = world.collect_active_chunk_changes();
-                if changes.loaded_for_poi.is_empty() && changes.migrations.is_empty() {
-                    Ok(world.advance_world(changes))
+                if changes.loaded_for_poi.is_empty()
+                    && changes.migrations.is_empty()
+                    && changes.pending_veins.is_empty()
+                {
+                    EnvironmentTick::Advanced(world.advance_world(changes))
                 } else {
-                    Err(changes)
+                    EnvironmentTick::Activate(changes)
                 }
             })
             .await?;
         let (weather, raids) = match result {
-            Ok(result) => result,
-            Err(mut changes) => {
+            EnvironmentTick::Advanced(result) => result,
+            EnvironmentTick::Activate(mut changes) => {
                 let loaded = std::mem::take(&mut changes.loaded_for_poi)
                     .into_iter()
                     .filter(|pos| self.level.is_chunk_loaded(pos))
@@ -699,6 +707,23 @@ impl World {
                             world.migrate_pending_block_entities(pos);
                         }
                     },
+                )
+                .await?;
+                // The water tick belongs to the chunk containing the vein, even
+                // when a neighboring chunk was the last one to load.
+                let mut veins = std::mem::take(&mut changes.pending_veins);
+                veins.retain(|chunk| {
+                    let pos = Vector2::new(chunk.x, chunk.z);
+                    if deferred.contains_chunk(pos) {
+                        self.wet_vein_retries.push(pos);
+                        return false;
+                    }
+                    true
+                });
+                self.run_chunk_updates(
+                    veins,
+                    |chunk| Vector2::new(chunk.x, chunk.z),
+                    Self::finish_sculk_veins,
                 )
                 .await?;
                 self.run_simulation(move |world| world.advance_world(changes))
@@ -1463,6 +1488,12 @@ mod tests {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         let chunks = [pos.chunk_position(), Vector2::new(256, 0)];
+        for chunk in chunks {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
         world.level.maintain_regions_for(chunks).await?;
         let first = world
             .regions()
@@ -1665,6 +1696,67 @@ mod tests {
         world.tick(&server).await?;
         assert!(!world.has_pending_block_updates());
         assert!(world.level.chunk_save_hook.load().is_some());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sculk_water_waits_for_its_region_after_a_neighbor_loads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, block_properties::WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::generation::feature::features::sculk::vein::VeinRules;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 0);
+        let owner = pos.chunk_position();
+        let neighbor = pos.north().chunk_position();
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 64, 0, Block::WATER.default_state.id);
+        chunk.custom_data.lock().unwrap().put(
+            VeinRules::PENDING_VEINS,
+            NbtTag::LongArray(vec![pos.as_long()]),
+        );
+        world.level.loaded_chunks.insert(owner, chunk.clone());
+        world
+            .level
+            .loaded_chunks
+            .insert(neighbor, ChunkData::empty_sync(0, -1));
+        world.level.maintain_regions_for([owner, neighbor]).await?;
+
+        // Another flow holds the vein's chunk when its neighbor loads.
+        let held = world
+            .level
+            .reserve_vein_owner(&chunk)
+            .ok_or("Missing vein chunk")?;
+        world.pending_activation.push(neighbor);
+        world.update_active_chunks();
+        drop(held);
+
+        // Only the retry remains. It must still wait for the region's next turn.
+        let route = world
+            .regions()
+            .region_at(owner)
+            .ok_or("Missing vein region")?;
+        let mut deferred = super::DeferredRegions::default();
+        world
+            .regions()
+            .defer_regions(&mut deferred, &std::iter::once(route).collect());
+        world.tick_world_environment(&deferred).await?;
+        assert_eq!(
+            world.get_block_state_id(&pos.down()),
+            Block::AIR.default_state.id
+        );
+
+        world
+            .tick_world_environment(&super::DeferredRegions::default())
+            .await?;
+        let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
+        assert_eq!(world.get_block_state_id(&pos.down()), falling);
+        assert!(world.wet_vein_retries.is_empty());
         server.shutdown().await;
         Ok(())
     }
