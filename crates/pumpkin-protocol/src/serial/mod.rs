@@ -21,6 +21,19 @@ pub trait PacketReadSlice<'a>: Sized {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error>;
 }
 
+pub trait PacketCollectionReadSlice<'a>: Sized {
+    fn read_collection_slice(buf: &mut &'a [u8], len: usize) -> Result<Self, Error>;
+}
+
+pub trait PacketCollectionRead: Sized {
+    fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error>;
+}
+
+pub trait PacketCollectionWrite {
+    fn collection_len(&self) -> usize;
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error>;
+}
+
 pub(crate) fn read_str_slice<'a>(buf: &mut &'a [u8]) -> Result<&'a str, Error> {
     use crate::codec::var_uint::VarUInt;
     use std::io::ErrorKind;

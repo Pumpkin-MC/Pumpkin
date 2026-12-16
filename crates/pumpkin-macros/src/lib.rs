@@ -9,6 +9,18 @@ use syn::spanned::Spanned;
 use syn::{self, Attribute, DeriveInput, Token, Type, parse_quote};
 use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_input};
 
+/// Default maximum number of items allowed when reading a `Vec` field without an explicit
+/// `#[serial(max_items = ...)]` bound.
+const DEFAULT_MAX_VEC_ITEMS: u32 = 65536;
+
+/// Parsed `#[serial(...)]` attributes for a field or enum.
+struct SerialAttrs {
+    is_big_endian: bool,
+    no_prefix: bool,
+    is_varint: bool,
+    max_items: Option<syn::Expr>,
+}
+
 /// Derives the `Payload` trait for an event struct, enabling it to be used in the plugin system.
 ///
 /// # Arguments
@@ -410,158 +422,100 @@ pub fn pumpkin_block_from_tag(args: TokenStream, item: TokenStream) -> TokenStre
     output
 }
 
-// #[proc_macro_error]
-// #[proc_macro_attribute]
-// pub fn block_property(input: TokenStream, item: TokenStream) -> TokenStream {
-//     let ast: syn::DeriveInput = syn::parse(item.clone()).unwrap();
-//     let name = &ast.ident;
-//     let (impl_generics, ty_generics, _) = ast.generics.split_for_impl();
+struct SerialValidationOptions {
+    is_enum: bool,
+    is_vec: bool,
+    allow_big_endian: bool,
+    allow_no_prefix_vec: bool,
+}
 
-//     let input_string = input.to_string();
-//     let input_parts: Vec<&str> = input_string.split("[").collect();
-//     let property_name = input_parts[0].trim_ascii().trim_matches(&['"', ','][..]);
-//     let mut property_values: Vec<&str> = Vec::new();
-//     if input_parts.len() > 1 {
-//         property_values = input_parts[1]
-//             .trim_matches(']')
-//             .split(", ")
-//             .map(|p| p.trim_ascii().trim_matches(&['"', ','][..]))
-//             .collect::<Vec<&str>>();
-//     }
+fn validate_serial(
+    target_span: proc_macro2::Span,
+    fallback_span: proc_macro2::Span,
+    serial: &SerialAttrs,
+    opts: SerialValidationOptions,
+) -> syn::Result<()> {
+    if serial.is_varint && !opts.is_enum {
+        return Err(syn::Error::new(
+            target_span,
+            "`#[serial(varint)]` is only supported on enums",
+        ));
+    }
+    if serial.max_items.is_some() && (opts.is_enum || !opts.is_vec) {
+        return Err(syn::Error::new(
+            target_span,
+            "`max_items` can only be used on `Vec` fields",
+        ));
+    }
+    if serial.no_prefix && serial.max_items.is_some() {
+        return Err(syn::Error::new(
+            target_span,
+            "`max_items` cannot be used with `no_prefix`",
+        ));
+    }
+    if serial.no_prefix && (opts.is_enum || !opts.is_vec) {
+        return Err(syn::Error::new(
+            target_span,
+            "`no_prefix` can only be used on `Vec` fields",
+        ));
+    }
+    if opts.is_vec && serial.no_prefix && !opts.allow_no_prefix_vec {
+        return Err(syn::Error::new(
+            fallback_span,
+            "Cannot handle non-prefixed vecs",
+        ));
+    }
+    if opts.is_vec && serial.is_big_endian {
+        return Err(syn::Error::new(
+            target_span,
+            "`big_endian` is not supported on `Vec` fields",
+        ));
+    }
+    if !opts.allow_big_endian && serial.is_big_endian {
+        return Err(syn::Error::new(
+            fallback_span,
+            "Cannot handle big-endian encoded fields",
+        ));
+    }
+    Ok(())
+}
 
-//     let item: proc_macro2::TokenStream = item.into();
+fn emit_vec_read_field(
+    ident: &syn::Ident,
+    max_items: Option<&syn::Expr>,
+    read_len_expr: proc_macro2::TokenStream,
+    read_collection_expr: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let field_name = ident.to_string();
+    let max_bound = match max_items {
+        Some(max_expr) => quote! {
+            const MAX_LEN: u32 = #max_expr;
+        },
+        None => quote! {
+            const MAX_LEN: u32 = #DEFAULT_MAX_VEC_ITEMS;
+        },
+    };
 
-//     let (variants, is_enum): (Vec<proc_macro2::Ident>, bool) = match ast.data {
-//         syn::Data::Enum(enum_item) => (
-//             enum_item.variants.into_iter().map(|v| v.ident).collect(),
-//             true,
-//         ),
-//         syn::Data::Struct(s) => {
-//             let fields = match s.fields {
-//                 Fields::Named(f) => abort!(f.span(), "Block properties can't have named fields"),
-//                 Fields::Unnamed(fields) => fields.unnamed,
-//                 Fields::Unit => abort!(s.fields.span(), "Block properties must have fields"),
-//             };
-//             if fields.len() != 1 {
-//                 abort!(
-//                     fields.span(),
-//                     "Block properties `struct's must have exactly one field"
-//                 );
-//             }
-//             let field = fields.first().unwrap();
-//             let ty = &field.ty;
-//             let struct_type = match field.ty {
-//                 syn::Type::Path(ref type_path) => {
-//                     type_path.path.segments.first().unwrap().ident.to_string()
-//                 }
-//                 ref other => abort!(
-//                     other.span(),
-//                     "Block properties can only have primitive types"
-//                 ),
-//             };
-//             match struct_type.as_str() {
-//                 "bool" => (
-//                     vec![
-//                         proc_macro2::Ident::new("true", proc_macro2::Span::call_site()),
-//                         proc_macro2::Ident::new("false", proc_macro2::Span::call_site()),
-//                     ],
-//                     false,
-//                 ),
-//                 other => abort!(
-//                     ty.span(),
-//                     format!("`{other}` is not supported (why not implement it yourself?)")
-//                 ),
-//             }
-//         }
-//         _ => abort_call_site!("Block properties can only be `enum`s or `struct's"),
-//     };
+    quote! {
+        #ident: {
+            let len = #read_len_expr;
+            {
+                #max_bound
+                if len > MAX_LEN {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "{} length {} exceeds maximum {}",
+                            #field_name, len, MAX_LEN
+                        ),
+                    ));
+                }
+            }
+            #read_collection_expr
+        }
+    }
+}
 
-//     let values = variants.iter().enumerate().map(|(i, v)| match is_enum {
-//         true => {
-//             let mut value = v.to_string().to_snake_case();
-//             if !property_values.is_empty() && i < property_values.len() {
-//                 value = property_values[i].to_string();
-//             }
-//             quote! {
-//                 Self::#v => #value.to_string(),
-//             }
-//         }
-//         false => {
-//             let value = v.to_string();
-//             quote! {
-//                 Self(#v) => #value.to_string(),
-//             }
-//         }
-//     });
-
-//     let from_values = variants.iter().enumerate().map(|(i, v)| match is_enum {
-//         true => {
-//             let mut value = v.to_string().to_snake_case();
-//             if !property_values.is_empty() && i < property_values.len() {
-//                 value = property_values[i].to_string();
-//             }
-//             quote! {
-//                 #value => Self::#v,
-//             }
-//         }
-//         false => {
-//             let value = v.to_string();
-//             quote! {
-//                 #value => Self(#v),
-//             }
-//         }
-//     });
-
-//     let extra_fns = variants.iter().map(|v| {
-//         let title = proc_macro2::Ident::new(
-//             &v.to_string().to_pascal_case(),
-//             proc_macro2::Span::call_site(),
-//         );
-//         quote! {
-//             pub fn #title() -> Self {
-//                 Self(#v)
-//             }
-//         }
-//     });
-
-//     let extra = if is_enum {
-//         quote! {}
-//     } else {
-//         quote! {
-//             impl #name {
-//                 #(#extra_fns)*
-//             }
-//         }
-//     };
-
-//     let code = quote! {
-//         #item
-//         impl #impl_generics pumpkin_world::block::properties::BlockPropertyMetadata for #name #ty_generics {
-//             fn name(&self) -> &'static str {
-//                 #property_name
-//             }
-//             fn value(&self) -> String {
-//                 match self {
-//                     #(#values)*
-//                 }
-//             }
-//             fn from_value(value: String) -> Self {
-//                 match value.as_str() {
-//                     #(#from_values)*
-//                     _ => panic!("Invalid value for block property"),
-//                 }
-//             }
-//         }
-//         #extra
-//     };
-
-//     code.into()
-// }
-
-/// Derives the `PacketWrite` trait for a struct, enabling serialization.
-///
-/// # Arguments
-/// - `input` – The input `TokenStream` representing the struct to derive `PacketWrite` for.
 #[rustfmt::skip]
 #[proc_macro_derive(PacketWrite, attributes(serial))]
 pub fn derive_serialize(input: TokenStream) -> TokenStream {
@@ -573,37 +527,79 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
     }
 
     let fields = if let syn::Data::Struct(data) = &input.data {
-        data.fields.iter().map(|f| {
+        let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
-            let (is_big_endian, no_prefix) = check_serial_attributes(&f.attrs);
+            let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            validate_serial(
+                f.span(),
+                name.span(),
+                &serial,
+                SerialValidationOptions {
+                    is_enum: false,
+                    is_vec,
+                    allow_big_endian: true,
+                    allow_no_prefix_vec: true,
+                },
+            )?;
 
-            if is_vec && !no_prefix {
-                // Vec with prefix: write VarUInt length, then data
-                if is_big_endian {
-                    quote! {
-                        crate::codec::var_uint::VarUInt(self.#ident.len() as u32).write(writer)?;
-                        self.#ident.write_be(writer)?;
+            if is_vec {
+                let field_name = ident.to_string();
+                let max_bound = match serial.max_items {
+                    Some(max_expr) => quote! {
+                        const MAX_LEN: u32 = #max_expr;
+                    },
+                    None => quote! {
+                        const MAX_LEN: u32 = #DEFAULT_MAX_VEC_ITEMS;
+                    },
+                };
+                let max_check = quote! {
+                    let len = <_ as crate::serial::PacketCollectionWrite>::collection_len(&self.#ident);
+                    {
+                        #max_bound
+                        if len > (MAX_LEN as usize) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!(
+                                    "{} length {} exceeds maximum {}",
+                                    #field_name,
+                                    len,
+                                    MAX_LEN
+                                ),
+                            ));
+                        }
                     }
+                };
+
+                if serial.no_prefix {
+                    Ok(quote! {
+                        #max_check
+                        <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
+                    })
                 } else {
-                    quote! {
-                        crate::codec::var_uint::VarUInt(self.#ident.len() as u32).write(writer)?;
-                        self.#ident.write(writer)?;
-                    }
+                    Ok(quote! {
+                        #max_check
+                        crate::codec::var_uint::VarUInt(
+                            len as u32
+                        ).write(writer)?;
+                        <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
+                    })
                 }
+            } else if serial.is_big_endian {
+                Ok(quote! {
+                    self.#ident.write_be(writer)?;
+                })
             } else {
-                // Non-Vec or Vec with no_prefix: write directly
-                if is_big_endian {
-                    quote! {
-                        self.#ident.write_be(writer)?;
-                    }
-                } else {
-                    quote! {
-                        self.#ident.write(writer)?;
-                    }
-                }
+                Ok(quote! {
+                    self.#ident.write(writer)?;
+                })
             }
-        })
+        }).collect();
+
+        match field_tokens {
+            Ok(tokens) => tokens,
+            Err(err) => return err.to_compile_error().into(),
+        }
     } else {
         return syn::Error::new(name.span(), "Only structs and enums are supported")
             .to_compile_error()
@@ -632,10 +628,6 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Derives the `PacketRead` trait for a struct, enabling deserialization.
-///
-/// # Arguments
-/// - `input` – The input `TokenStream` representing the struct to derive `PacketRead` for.
 #[rustfmt::skip]
 #[proc_macro_derive(PacketRead, attributes(serial))]
 pub fn derive_deserialize(input: TokenStream) -> TokenStream {
@@ -647,33 +639,49 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
     }
 
     let fields = if let syn::Data::Struct(data) = &input.data {
-        data.fields.iter().map(|f| {
+        let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
-            let (is_big_endian, no_prefix) = check_serial_attributes(&f.attrs);
+            let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            validate_serial(
+                f.span(),
+                name.span(),
+                &serial,
+                SerialValidationOptions {
+                    is_enum: false,
+                    is_vec,
+                    allow_big_endian: true,
+                    allow_no_prefix_vec: false,
+                },
+            )?;
 
-            if is_vec && no_prefix {
-                return syn::Error::new(name.span(), "Cannot handle non-prefixed vecs")
-                    .to_compile_error();
-            }
-
-            // Non-Vec or Vec without no_prefix: read directly
-            if is_big_endian {
-                quote! {
+            if is_vec {
+                Ok(emit_vec_read_field(
+                    ident,
+                    serial.max_items.as_ref(),
+                    quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
+                    quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
+                ))
+            } else if serial.is_big_endian {
+                Ok(quote! {
                     #ident: PacketRead::read_be(reader)?
-                }
+                })
             } else {
-                quote! {
+                Ok(quote! {
                     #ident: PacketRead::read(reader)?
-                }
+                })
             }
-        })
+        }).collect();
+
+        match field_tokens {
+            Ok(tokens) => tokens,
+            Err(err) => return err.to_compile_error().into(),
+        }
     } else {
         return syn::Error::new(name.span(), "Only structs and enums are supported")
             .to_compile_error()
             .into();
     };
-
 
     let type_generic = match input.generics.params.len() {
         0 => quote! {},
@@ -698,10 +706,6 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Derives the `PacketReadSlice` trait for a struct, enabling deserialization from a slice.
-///
-/// # Arguments
-/// - `input` – The input `TokenStream` representing the struct to derive `PacketReadSlice` for.
 #[rustfmt::skip]
 #[proc_macro_derive(PacketReadSlice, attributes(serial))]
 pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
@@ -713,26 +717,40 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
     }
 
     let fields = if let syn::Data::Struct(data) = &input.data {
-        data.fields.iter().map(|f| {
+        let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
-            let (is_big_endian, no_prefix) = check_serial_attributes(&f.attrs);
+            let serial = check_serial_attributes(&f.attrs)?;
             let is_vec = is_vec(&f.ty);
+            validate_serial(
+                f.span(),
+                name.span(),
+                &serial,
+                SerialValidationOptions {
+                    is_enum: false,
+                    is_vec,
+                    allow_big_endian: false,
+                    allow_no_prefix_vec: false,
+                },
+            )?;
 
-            if is_vec && no_prefix {
-                return syn::Error::new(name.span(), "Cannot handle non-prefixed vecs.")
-                    .to_compile_error();
+            if is_vec {
+                Ok(emit_vec_read_field(
+                    ident,
+                    serial.max_items.as_ref(),
+                    quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
+                    quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
+                ))
+            } else {
+                Ok(quote! {
+                    #ident: PacketReadSlice::read_slice(buf)?
+                })
             }
+        }).collect();
 
-            // Non-Vec or Vec without no_prefix: read directly
-            if is_big_endian {
-                return syn::Error::new(name.span(), "Cannot handle big-endian encoded fields")
-                    .to_compile_error();
-            }
-
-            quote! {
-                #ident: PacketReadSlice::read_slice(buf)?
-            }
-        })
+        match field_tokens {
+            Ok(tokens) => tokens,
+            Err(err) => return err.to_compile_error().into(),
+        }
     } else {
         return syn::Error::new(name.span(), "Only structs and enums are supported")
             .to_compile_error()
@@ -793,7 +811,7 @@ impl EnumRepr {
 
 /// Reads the discriminant layout from `#[repr(..)]` plus an optional
 /// `#[serial(varint)]` / `#[serial(big_endian)]` on the enum itself.
-fn parse_enum_repr(input: &DeriveInput) -> EnumRepr {
+fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
     let mut ty = None;
     for attr in &input.attrs {
         if attr.path().is_ident("repr")
@@ -804,13 +822,14 @@ fn parse_enum_repr(input: &DeriveInput) -> EnumRepr {
     }
 
     let Some(ty) = ty else {
-        abort!(
-            input.ident,
-            "Serializable enums need an explicit `#[repr(..)]` integer type"
-        );
+        return Err(syn::Error::new(
+            input.ident.span(),
+            "Serializable enums need an explicit `#[repr(..)]` integer type",
+        ));
     };
 
-    let (is_big_endian, _) = check_serial_attributes(&input.attrs);
+    let serial = check_serial_attributes(&input.attrs)?;
+    let is_big_endian = serial.is_big_endian;
     let mut is_varint = false;
     for attr in &input.attrs {
         if attr.path().is_ident("serial") {
@@ -823,39 +842,56 @@ fn parse_enum_repr(input: &DeriveInput) -> EnumRepr {
         }
     }
 
-    let varint = is_varint.then(|| match ty.to_string().as_str() {
-        "i32" => quote! { crate::codec::var_int::VarInt },
-        "u32" => quote! { crate::codec::var_uint::VarUInt },
-        "i64" => quote! { crate::codec::var_long::VarLong },
-        "u64" => quote! { crate::codec::var_ulong::VarULong },
-        other => abort!(ty, "No variable-length encoding exists for `{}`", other),
-    });
+    let varint = if is_varint {
+        Some(match ty.to_string().as_str() {
+            "i32" => quote! { crate::codec::var_int::VarInt },
+            "u32" => quote! { crate::codec::var_uint::VarUInt },
+            "i64" => quote! { crate::codec::var_long::VarLong },
+            "u64" => quote! { crate::codec::var_ulong::VarULong },
+            other => {
+                return Err(syn::Error::new(
+                    ty.span(),
+                    format!("No variable-length encoding exists for `{}`", other),
+                ));
+            }
+        })
+    } else {
+        None
+    };
 
-    EnumRepr {
+    Ok(EnumRepr {
         ty,
         varint,
         is_big_endian,
-    }
+    })
 }
 
-/// Collects the variants of a field-less enum, aborting on anything else.
-fn unit_enum_variants(data: &syn::DataEnum) -> Vec<&syn::Ident> {
+fn unit_enum_variants(data: &syn::DataEnum) -> syn::Result<Vec<&syn::Ident>> {
     data.variants
         .iter()
         .map(|variant| {
             if !matches!(variant.fields, Fields::Unit) {
-                abort!(variant, "Only field-less enum variants are supported");
+                return Err(syn::Error::new(
+                    variant.span(),
+                    "Only field-less enum variants are supported",
+                ));
             }
-            &variant.ident
+            Ok(&variant.ident)
         })
         .collect()
 }
 
 fn derive_enum_read(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::TokenStream {
     let name = &input.ident;
-    let repr = parse_enum_repr(input);
+    let repr = match parse_enum_repr(input) {
+        Ok(repr) => repr,
+        Err(err) => return err.to_compile_error(),
+    };
     let ty = &repr.ty;
-    let variants = unit_enum_variants(data);
+    let variants = match unit_enum_variants(data) {
+        Ok(variants) => variants,
+        Err(err) => return err.to_compile_error(),
+    };
     let read = repr.read_expr(&quote! { reader });
 
     quote! {
@@ -878,9 +914,15 @@ fn derive_enum_read(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::T
 
 fn derive_enum_read_slice(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::TokenStream {
     let name = &input.ident;
-    let repr = parse_enum_repr(input);
+    let repr = match parse_enum_repr(input) {
+        Ok(repr) => repr,
+        Err(err) => return err.to_compile_error(),
+    };
     let ty = &repr.ty;
-    let variants = unit_enum_variants(data);
+    let variants = match unit_enum_variants(data) {
+        Ok(variants) => variants,
+        Err(err) => return err.to_compile_error(),
+    };
     let read = repr.read_slice_expr();
 
     quote! {
@@ -904,8 +946,14 @@ fn derive_enum_read_slice(input: &DeriveInput, data: &syn::DataEnum) -> proc_mac
 /// Emits `PacketWrite` for a field-less enum.
 fn derive_enum_write(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::TokenStream {
     let name = &input.ident;
-    let repr = parse_enum_repr(input);
-    let _ = unit_enum_variants(data);
+    let repr = match parse_enum_repr(input) {
+        Ok(repr) => repr,
+        Err(err) => return err.to_compile_error(),
+    };
+    let _ = match unit_enum_variants(data) {
+        Ok(variants) => variants,
+        Err(err) => return err.to_compile_error(),
+    };
     let write = repr.write_expr();
 
     quote! {
@@ -923,26 +971,42 @@ fn derive_enum_write(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::
 /// - `attrs` – Slice of `Attribute`s to inspect for serial-specific metadata.
 ///
 /// # Returns
-/// Tuple `(is_big_endian, no_prefix)` indicating whether the field is big-endian
-/// and/or has no length prefix.
-fn check_serial_attributes(attrs: &[Attribute]) -> (bool, bool) {
-    let mut is_big_endian = false;
-    let mut no_prefix = false;
+/// Parsed `SerialAttrs` indicating whether the field is big-endian, has no length
+/// prefix, and/or declares a `max_items` bound.
+fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
+    let mut out = SerialAttrs {
+        is_big_endian: false,
+        no_prefix: false,
+        is_varint: false,
+        max_items: None,
+    };
 
     for attr in attrs {
         if attr.path().is_ident("serial") {
-            let _ = attr.parse_nested_meta(|meta| {
+            attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("big_endian") {
-                    is_big_endian = true;
+                    out.is_big_endian = true;
+                    Ok(())
                 } else if meta.path.is_ident("no_prefix") {
-                    no_prefix = true;
+                    out.no_prefix = true;
+                    Ok(())
+                } else if meta.path.is_ident("varint") {
+                    out.is_varint = true;
+                    Ok(())
+                } else if meta.path.is_ident("max_items") {
+                    let expr: syn::Expr = meta.value()?.parse()?;
+                    out.max_items = Some(expr);
+                    Ok(())
+                } else {
+                    Err(meta.error(
+                        "expected `big_endian`, `no_prefix`, `varint`, or `max_items = ...`",
+                    ))
                 }
-                Ok(())
-            });
+            })?;
         }
     }
 
-    (is_big_endian, no_prefix)
+    Ok(out)
 }
 
 /// Returns true if the type is a `Vec<_>`.

@@ -9,7 +9,7 @@ use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3}
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::PacketWrite,
+    serial::{PacketCollectionWrite, PacketWrite},
 };
 
 impl PacketWrite for bool {
@@ -107,8 +107,12 @@ impl<T: PacketWrite, const N: usize> PacketWrite for [T; N] {
     }
 }
 
-impl<T: PacketWrite> PacketWrite for Vec<T> {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+impl<T: PacketWrite> PacketCollectionWrite for Vec<T> {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         for item in self {
             item.write(writer)?;
         }

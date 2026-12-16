@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::{PacketRead, PacketReadSlice, read_str_slice},
+    serial::{PacketCollectionRead, PacketRead, PacketReadSlice, read_str_slice},
 };
 
 impl PacketRead for bool {
@@ -170,20 +170,13 @@ impl PacketRead for String {
     }
 }
 
-impl<T: PacketRead> PacketRead for Vec<T> {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let len = VarUInt::read(reader)?.0 as usize;
-        if len > 65536 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("Vector length {len} exceeds limit of 65536"),
-            ));
-        }
-        let mut buf = Self::with_capacity(len.min(1024));
+impl<T: PacketRead> PacketCollectionRead for Vec<T> {
+    fn read_collection<R: Read>(reader: &mut R, len: usize) -> Result<Self, Error> {
+        let mut items = Vec::with_capacity(len.min(1024));
         for _ in 0..len {
-            buf.push(T::read(reader)?);
+            items.push(T::read(reader)?);
         }
-        Ok(buf)
+        Ok(items)
     }
 }
 
