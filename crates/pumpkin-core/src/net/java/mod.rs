@@ -1311,8 +1311,10 @@ impl JavaClient {
             }
             id if id == SAttack::to_id(version) => {
                 let packet = SAttack::read(&mut payload, &version)?;
-                if regions.entity(packet.entity_id.0) {
-                    self.handle_attack(player, &packet, server);
+                if let Some(target) = regions.pending_attack.take() {
+                    Self::finish_attack(player, target, server, regions);
+                } else if regions.entity(packet.entity_id.0) {
+                    self.handle_attack(player, &packet, server, regions);
                 }
             }
             id if id == STeleportToEntity::to_id(version) => {

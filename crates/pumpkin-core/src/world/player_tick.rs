@@ -47,6 +47,7 @@ struct PlayerTurn {
     // has already counted and must not fire PacketReceivedEvent again.
     remaining: usize,
     pending: Option<RawPacket>,
+    pending_attack: Option<Arc<dyn EntityBase>>,
     targets: Vec<RegionRoute>,
 }
 
@@ -57,6 +58,7 @@ impl PlayerTurn {
             player,
             remaining: Player::MAX_PACKETS_PER_TICK,
             pending: None,
+            pending_attack: None,
             targets: Vec::new(),
         }
     }
@@ -169,7 +171,9 @@ impl PlayerTurn {
             };
             let mut regions =
                 context.map_or_else(PacketRegions::default, |ctx| PacketRegions::new(world, ctx));
+            regions.pending_attack = self.pending_attack.take();
             player.handle_inbound_packet(server, packet, &mut regions);
+            self.pending_attack = regions.pending_attack;
             if !regions.missing.is_empty() {
                 self.targets.extend(regions.missing);
                 return TurnResult::Retry;

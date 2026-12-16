@@ -772,6 +772,101 @@ async fn rewritten_move_changes_the_next_packet_owner_without_resetting_the_limi
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::ai::test_support::{java_sound_recipient, regional_server},
+        plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority,
+            player::player_interact_entity_event::PlayerInteractEntityEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{
+        ClientPacket, MultiVersionJavaPacket, RawPacket, codec::var_int::VarInt,
+        java::server::play::SAttack,
+    };
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Redirect {
+        target: Arc<dyn EntityBase>,
+        calls: AtomicUsize,
+    }
+    impl EventRwHandler<PlayerInteractEntityEvent> for Redirect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerInteractEntityEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                event.target = self.target.clone();
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Attacker")?;
+    player.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+    player.set_client_loaded(true);
+    let cow = |x| {
+        CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(x, 64.0, 8.0),
+            &EntityType::COW,
+        ))
+    };
+    let near = cow(9.);
+    let far = cow(4104.);
+    assert!(world.add_entity_silent(near.clone()));
+    assert!(world.add_entity_silent(far.clone()));
+    let chunks = [Vector2::new(0, 0), Vector2::new(256, 0)];
+    load_player_regions(&world, &chunks).await?;
+    let target = world
+        .regions()
+        .region_at(chunks[1])
+        .ok_or("Missing target")?;
+    let held = world.regions().owner(target)?.begin(target).await?;
+    let redirect = Arc::new(Redirect {
+        target: far.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    server
+        .plugin_manager
+        .register_blocking(redirect.clone(), EventPriority::Normal, None);
+    let health = || far.get_living_entity().unwrap().health.load();
+    let before = health();
+    let mut data = Vec::new();
+    SAttack {
+        entity_id: VarInt(near.get_entity().entity_id),
+    }
+    .write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
+    player.inbound_packets.push(RawPacket {
+        id: SAttack::to_id(CURRENT_MC_VERSION),
+        payload: data.into(),
+    });
+    let (retry, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+    let mut packets =
+        std::pin::pin!(PACKET_RETRY_ROUTE.scope(retry, world.process_player_packets(&server)));
+    let limit = std::time::Duration::from_secs(5);
+    tokio::select! {
+        result = &mut packets => panic!("Attack finished while the target was busy: {result:?}"),
+        route = tokio::time::timeout(limit, waiting.recv()) => assert_eq!(route?, Some(target)),
+    }
+    assert_eq!(health(), before);
+    drop(held);
+    tokio::time::timeout(limit, packets).await??;
+    assert_eq!(redirect.calls.load(Ordering::Relaxed), 1);
+    assert!(health() < before);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn player_ticks_retry_after_a_merge_and_skip_disconnected_players()
 -> Result<(), Box<dyn std::error::Error>> {
