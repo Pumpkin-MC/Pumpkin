@@ -422,48 +422,49 @@ impl World {
         T: Send + 'static,
         F: FnOnce(Arc<Self>) -> T + Send + 'static,
     {
-        if self.regions().region_at(pos).is_none() {
-            if RegionContext::current().is_some() {
-                return Err(RegionAccessError::Unavailable { x: pos.x, z: pos.y });
-            }
-            self.level.maintain_regions_for([pos]).await?;
-        }
-        let route = self
-            .regions()
-            .region_at(pos)
-            .ok_or(RegionAccessError::Unavailable { x: pos.x, z: pos.y })?;
-        let scheduler = self.regions().scheduler(route)?;
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let world = self.clone();
-        Ok(scheduler
-            .run(0, move |context| async move {
-                let retained = context.retain()?;
-                executor
-                    .run(move || {
-                        let _retained = retained;
-                        Ok(context.execute(|| work(world)))
-                    })
-                    .await?
-            })
-            .await?)
+        let mut work = work;
+        loop {
+            if self.regions().region_at(pos).is_none() && RegionContext::current().is_none() {
+                self.level.maintain_regions_for([pos]).await?;
+            }
+            let route = self
+                .regions()
+                .region_at(pos)
+                .ok_or(RegionAccessError::Unavailable { x: pos.x, z: pos.y })?;
+            let run = move |world: &Arc<Self>, _: &RegionContext, mut jobs: Vec<F>| {
+                if world.regions().region_at(pos) != Some(route) {
+                    return Ok(Err(jobs));
+                }
+                let job = jobs.pop().ok_or(SchedulerError::InactiveRegionContext)?;
+                Ok(Ok(job(world.clone())))
+            };
+            match self
+                .run_tick_group(vec![route], vec![work], &executor, Arc::new(run))
+                .await?
+            {
+                RegionGroupResult::Finished(Ok(value)) => return Ok(value),
+                RegionGroupResult::Retired(mut jobs)
+                | RegionGroupResult::Finished(Err(mut jobs)) => {
+                    work = jobs.pop().ok_or(SchedulerError::InactiveRegionContext)?;
+                }
+            }
+        }
     }
 
-    fn player_chunk_routes(&self, player: &Player, chunks: &[Vector2<i32>]) -> Vec<RegionRoute> {
+    fn player_chunk_routes(
+        &self,
+        player: &Player,
+        chunks: &[Vector2<i32>],
+    ) -> Option<Vec<RegionRoute>> {
         let mut routes = FxHashMap::default();
-        if let Some(route) = self
+        let route = self
             .regions()
-            .published_region_for_member(player.get_entity().region_member())
-            .or_else(|| {
-                self.regions()
-                    .region_for_member(player.get_entity().region_member())
-            })
-        {
-            routes.insert(route.id, route);
-        }
+            .published_region_for_member(player.get_entity().region_member())?;
+        routes.insert(route.id, route);
         for &chunk in chunks {
-            if let Some(route) = self.regions().region_at(chunk) {
-                routes.insert(route.id, route);
-            }
+            let route = self.regions().region_at(chunk)?;
+            routes.insert(route.id, route);
             let area = BoundingBox::new(
                 pumpkin_util::math::vector3::Vector3::new(
                     f64::from(chunk.x) * 16.0,
@@ -485,7 +486,7 @@ impl World {
                 }
             }
         }
-        routes.into_values().collect()
+        Some(routes.into_values().collect())
     }
 
     /// Applies a chunk operation to a player who may have moved since it started.
@@ -512,13 +513,17 @@ impl World {
             {
                 return Ok(None);
             }
-            let routes = self.player_chunk_routes(&player, &chunks);
-            if routes.is_empty() {
+            let routes = if let Some(routes) = self.player_chunk_routes(&player, &chunks) {
+                routes
+            } else {
                 self.level
                     .maintain_regions_for(chunks.iter().copied())
                     .await?;
-            }
-            let routes = self.player_chunk_routes(&player, &chunks);
+                let Some(routes) = self.player_chunk_routes(&player, &chunks) else {
+                    return Ok(None);
+                };
+                routes
+            };
             let retired = |error: &SchedulerError| {
                 matches!(
                     error,
@@ -560,9 +565,9 @@ impl World {
                                     return Ok(Ok(None));
                                 }
                                 let required = world.player_chunk_routes(&selected, &checking);
-                                if required.is_empty()
-                                    || required.iter().any(|&route| !context.contains_route(route))
-                                {
+                                if required.is_none_or(|routes| {
+                                    routes.iter().any(|&route| !context.contains_route(route))
+                                }) {
                                     return Ok(Err(callback));
                                 }
                                 Ok(Ok(Some(callback(world, selected))))
@@ -603,13 +608,18 @@ impl World {
         if !regional {
             return self.run_simulation(work).await.map_err(Into::into);
         }
+        let region_map_guard = self.regions().lock_region_map().await?;
         let owners = self.regions().owners();
+        let guarded = move |world| {
+            let _region_map_guard = region_map_guard;
+            work(world)
+        };
         if owners.is_empty() {
-            return self.run_simulation(work).await.map_err(Into::into);
+            return self.run_simulation(guarded).await.map_err(Into::into);
         }
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let world = self.clone();
-        Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(work(world))).await?)
+        Ok(RegionOwner::run_group_on(owners, &executor, move |_| Ok(guarded(world))).await?)
     }
 
     /// Runs CPU work on the simulation pool without acquiring any region locks.
@@ -631,7 +641,7 @@ impl World {
     pub(super) async fn run_chunk_updates<T, F>(
         self: &Arc<Self>,
         items: Vec<T>,
-        chunk: impl Fn(&T) -> Vector2<i32>,
+        chunk: impl Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
         apply: F,
     ) -> Result<(), RegionAccessError>
     where
@@ -652,7 +662,7 @@ impl World {
     pub(super) async fn run_counted_chunk_updates<T, F>(
         self: &Arc<Self>,
         items: Vec<T>,
-        chunk: impl Fn(&T) -> Vector2<i32>,
+        chunk: impl Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
         apply: F,
     ) -> Result<usize, RegionAccessError>
     where
@@ -690,31 +700,13 @@ impl World {
         if self.regions().is_closed() {
             return Err(SchedulerError::Stopped.into());
         }
-        // We looked up all the chunks under one read lock. Grouping them
-        // by region is enough to keep two workers off the same chunk.
-        let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let apply = Arc::new(apply);
-        let callback = apply.clone();
-        let work = Arc::new(move |world: &Arc<Self>, _: &RegionContext, items: Vec<T>| {
-            Ok(callback(world, items))
-        });
-        let jobs = groups
-            .into_iter()
-            .map(|(route, items)| self.run_tick_group(vec![route], items, &executor, work.clone()));
-        let mut pending = Vec::new();
-        let mut total = 0;
-        for result in futures::future::join_all(jobs).await {
-            match result? {
-                RegionGroupResult::Finished(count) => total += count,
-                RegionGroupResult::Retired(items) => pending.extend(items),
-            }
-        }
-        if !pending.is_empty() {
-            total += self
-                .run_shared_gameplay(move |world| apply(&world, pending))
-                .await?;
-        }
-        Ok(total)
+        self.dispatch_batches(
+            groups,
+            Arc::new(move |item: &T| Some(chunk(item))),
+            false,
+            Arc::new(apply),
+        )
+        .await
     }
 
     pub(crate) async fn run_region_batches<T, F, P>(
@@ -725,10 +717,10 @@ impl World {
     ) -> Result<(), RegionAccessError>
     where
         T: Send + 'static,
-        P: Fn(&T) -> Vector2<i32>,
+        P: Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
         F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
     {
-        self.run_batches(items, |item| Some(chunk(item)), false, work)
+        self.run_batches(items, move |item| Some(chunk(item)), false, work)
             .await
     }
 
@@ -741,22 +733,25 @@ impl World {
     ) -> Result<(), RegionAccessError>
     where
         T: Send + 'static,
-        P: Fn(&T) -> Option<Vector2<i32>>,
+        P: Fn(&T) -> Option<Vector2<i32>> + Send + Sync + 'static,
         F: Fn(&Arc<Self>, T) + Send + Sync + 'static,
     {
         let batches = self
-            .collect_region_batches(items, chunk, skip_stale)
+            .collect_region_batches(items, &chunk, skip_stale)
             .await?;
         self.dispatch_batches(
             batches.into_values(),
+            Arc::new(chunk),
             skip_stale,
             Arc::new(move |world: &Arc<Self>, items: Vec<T>| {
                 for item in items {
                     work(world, item);
                 }
+                0
             }),
         )
         .await
+        .map(|_| ())
     }
 
     /// Shares CPU jobs between small regions without sharing their locks.
@@ -769,7 +764,7 @@ impl World {
     ) -> Result<(), RegionAccessError>
     where
         T: Send + 'static,
-        P: Fn(&T) -> Vector2<i32>,
+        P: Fn(&T) -> Vector2<i32> + Send + Sync + 'static,
         F: Fn(&Arc<Self>, Vec<T>) + Send + Sync + 'static,
     {
         let batches = self
@@ -777,12 +772,17 @@ impl World {
             .await?;
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
         let workers = executor.current_num_threads();
-        let work = Arc::new(work);
+        let chunk = Arc::new(move |item: &T| Some(chunk(item)));
+        let work = Arc::new(move |world: &Arc<Self>, items: Vec<T>| {
+            work(world, items);
+            0
+        });
         // Nested calls must keep the caller's reservations and dependency checks.
         if batches.len() <= workers * 2 || RegionContext::current().is_some() {
             return self
-                .dispatch_batches(batches.into_values(), false, work)
-                .await;
+                .dispatch_batches(batches.into_values(), chunk, false, work)
+                .await
+                .map(|_| ());
         }
 
         let callbacks = batches.values().map(|(_, items)| items.len()).sum();
@@ -790,17 +790,22 @@ impl World {
         let results = futures::future::join_all(jobs.into_iter().map(|job| {
             let world = self.clone();
             let work = work.clone();
+            let chunk = chunk.clone();
             let executor = executor.clone();
             async move {
                 if job.len() == 1 {
-                    return world.dispatch_batches(job, false, work).await;
+                    return world
+                        .dispatch_batches(job, chunk, false, work)
+                        .await
+                        .map(|_| ());
                 }
                 let worker = world.clone();
                 let callback = work.clone();
+                let position = chunk.clone();
                 let (busy, result) = executor
-                    .run(move || worker.run_ready_chunk_ticks(job, &*callback))
+                    .run(move || worker.run_ready_chunk_batches(job, &*position, &*callback))
                     .await?;
-                world.dispatch_batches(busy, false, work).await?;
+                world.dispatch_batches(busy, chunk, false, work).await?;
                 result
             }
         }))
@@ -811,24 +816,39 @@ impl World {
         Ok(())
     }
 
-    fn run_ready_chunk_ticks<T>(
+    /// Runs batches whose regions are available now. The caller can retry
+    /// the remaining batches once their regions are free or their routes change.
+    pub(super) fn run_ready_chunk_batches<T>(
         self: &Arc<Self>,
         mut job: Vec<RegionBatch<T>>,
-        work: &impl Fn(&Arc<Self>, Vec<T>),
+        chunk: &impl Fn(&T) -> Option<Vector2<i32>>,
+        work: &impl Fn(&Arc<Self>, Vec<T>) -> usize,
     ) -> (Vec<RegionBatch<T>>, Result<(), RegionAccessError>) {
         let mut result = Ok(());
         job.retain_mut(|(route, items)| {
             // A failed callback must not discard the other regions in this job.
             let attempt = catch_unwind(AssertUnwindSafe(|| {
                 let scheduler = self.regions().scheduler(*route)?;
-                let ran = scheduler.owner().try_run(|_| {
-                    work(self, std::mem::take(items));
+                scheduler.owner().try_run(|_| {
+                    if self
+                        .regions()
+                        .covers_chunks(*route, items.iter().filter_map(chunk))
+                    {
+                        work(self, std::mem::take(items));
+                    }
                 })?;
-                Ok(ran.is_none())
+                Ok(!items.is_empty())
             }))
             .unwrap_or_else(|_| Err(SchedulerError::Backend("CPU job panicked".into())));
             match attempt {
                 Ok(busy) => busy,
+                Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
+                    if !items.is_empty()
+                        && !self.regions().is_closed()
+                        && !self.regions().is_current(*route) =>
+                {
+                    true
+                }
                 Err(err) => {
                     result = Err(RegionAccessError::from(err));
                     false
@@ -873,7 +893,7 @@ impl World {
         let mut batches = FxHashMap::default();
         for (chunk, item) in items {
             let Some(route) = routes[&chunk] else {
-                if skip_stale {
+                if skip_stale || !self.level.is_chunk_loaded(&chunk) {
                     continue;
                 }
                 return Err(RegionAccessError::Unavailable {
@@ -890,51 +910,61 @@ impl World {
         Ok(batches)
     }
 
-    async fn dispatch_batches<T, F>(
+    async fn dispatch_batches<T, F, P>(
         self: &Arc<Self>,
         batches: impl IntoIterator<Item = RegionBatch<T>>,
+        chunk: Arc<P>,
         skip_stale: bool,
         work: Arc<F>,
-    ) -> Result<(), RegionAccessError>
+    ) -> Result<usize, RegionAccessError>
     where
         T: Send + 'static,
-        F: Fn(&Arc<Self>, Vec<T>) + Send + Sync + 'static,
+        P: Fn(&T) -> Option<Vector2<i32>> + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, Vec<T>) -> usize + Send + Sync + 'static,
     {
         let executor = CpuExecutor::shared(CpuWorkClass::Simulation)?;
-        let results = futures::future::join_all(batches.into_iter().map(|(route, items)| {
-            let executor = executor.clone();
-            let world = self.clone();
-            let work = work.clone();
-            async move {
-                let result = async {
-                    let owner = world.regions().owner(route)?;
-                    let world = world.clone();
-                    owner
-                        .run_on(route, &executor, move |_| {
-                            work(&world, items);
-                            Ok(())
-                        })
-                        .await
-                }
-                .await;
+        let position = chunk.clone();
+        let run = Arc::new(
+            move |world: &Arc<Self>, context: &RegionContext, items: Vec<T>| {
+                // A region can lose a chunk without retiring. Check the whole
+                // batch before running its first callback so a retry is safe.
                 if skip_stale
-                    && matches!(
-                        result,
-                        Err(SchedulerError::Stopped | SchedulerError::StaleRegion { .. })
-                    )
-                    && !world.regions().is_current(route)
+                    || world
+                        .regions()
+                        .covers_chunks(context.route(), items.iter().filter_map(&*position))
                 {
-                    Ok(())
+                    Ok(Ok(work(world, items)))
                 } else {
-                    result
+                    Ok(Err(items))
+                }
+            },
+        );
+        let mut batches: Vec<_> = batches.into_iter().collect();
+        let mut total = 0;
+        while !batches.is_empty() {
+            let jobs = batches.into_iter().map(|(route, items)| {
+                self.run_tick_group(vec![route], items, &executor, run.clone())
+            });
+            let mut retry = Vec::new();
+            for result in futures::future::join_all(jobs).await {
+                match result? {
+                    RegionGroupResult::Finished(Ok(count)) => total += count,
+                    RegionGroupResult::Retired(items) | RegionGroupResult::Finished(Err(items)) => {
+                        retry.extend(items);
+                    }
                 }
             }
-        }))
-        .await;
-        for result in results {
-            result?;
+            if skip_stale || retry.is_empty() {
+                break;
+            }
+            retry.retain(|item| chunk(item).is_some_and(|pos| self.level.is_chunk_loaded(&pos)));
+            batches = self
+                .collect_region_batches(retry, &*chunk, false)
+                .await?
+                .into_values()
+                .collect();
         }
-        Ok(())
+        Ok(total)
     }
 }
 

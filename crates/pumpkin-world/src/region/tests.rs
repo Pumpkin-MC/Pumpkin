@@ -539,6 +539,7 @@ async fn cancelled_merge_resumes_before_publishing_replacement_owners() {
     world.load(64, 0);
     world.maintain();
     let original = world.route(0, 0);
+    let snapshot = world.directory.tick_route_snapshot();
     let owner = world.directory.owner(original).unwrap();
     let session = owner.begin(original).await.unwrap();
     let context = session.context();
@@ -565,6 +566,15 @@ async fn cancelled_merge_resumes_before_publishing_replacement_owners() {
     assert!(unpublished);
     assert_ne!(world.route(0, 0), original);
     assert_eq!(world.route(0, 0), world.route(64, 0));
+    let mut deferred = DeferredRegions::default();
+    let late = world.directory.defer_regions_from_snapshot(
+        &mut deferred,
+        &std::iter::once(original).collect(),
+        Some(&snapshot),
+    );
+    assert!(deferred.contains(world.route(0, 0)));
+    assert!(!late.contains_chunk(Vector2::new(0, 0)));
+    assert!(late.contains_chunk(Vector2::new(64, 0)));
     assert!(matches!(
         session.step(None, |(), _| ()),
         Err(SchedulerError::Stopped)
