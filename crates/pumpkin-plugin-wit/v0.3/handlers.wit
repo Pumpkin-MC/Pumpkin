@@ -1,0 +1,65 @@
+/// The callbacks a plugin registers, as objects the server owns.
+///
+/// A plugin creates a handler, writes it to the stream its `plugin.handlers` returned, then
+/// passes the same id to the call that registers it (`context.register-event`, the scheduler,
+/// a command node, `mob.add-custom-ai-goal`, `world.set-chunk-generator`). The server calls the
+/// handler's method on every dispatch and drops it once nothing can call it any more: after
+/// `unregister` or `cancel`, after a delayed task runs, or when the plugin unloads. Dropping it
+/// runs the plugin's destructor.
+@since(version = 0.3.0)
+interface handlers {
+    use server.{server};
+    use event.{event};
+    use command.{command-sender, consumed-args, command-error, suggestion-request, command-suggestions};
+    use %world.{entity, chunk-buffer, generation-phase};
+
+    /// Handles one event type, see `context.register-event`.
+    resource event-handler {
+        handle: async func(server: server, event: borrow<event>);
+    }
+
+    /// Runs a command node, see `command-node.execute-with-handler-id`.
+    resource command-handler {
+        execute: async func(sender: command-sender, server: server, args: consumed-args) -> result<s32, command-error>;
+    }
+
+    /// Suggests completions for an argument, see `command-node.suggest-with-handler-id`.
+    resource suggestion-handler {
+        suggest: async func(sender: command-sender, server: server, request: suggestion-request) -> command-suggestions;
+    }
+
+    /// Runs a scheduled task, see `scheduler`.
+    resource task-handler {
+        run: async func(server: server);
+    }
+
+    /// A custom mob goal, see `mob.add-custom-ai-goal`.
+    resource ai-goal {
+        can-start: async func(server: server, entity: entity) -> bool;
+        should-continue: async func(server: server, entity: entity) -> bool;
+        start: async func(server: server, entity: entity);
+        tick: async func(server: server, entity: entity);
+        stop: async func(server: server, entity: entity);
+    }
+
+    /// Generates chunks for a world, see `world.set-chunk-generator`.
+    resource chunk-generator {
+        generate: async func(phase: generation-phase, chunk: chunk-buffer);
+    }
+
+    variant handler {
+        event(event-handler),
+        command(command-handler),
+        suggestion(suggestion-handler),
+        task(task-handler),
+        ai-goal(ai-goal),
+        chunk-generator(chunk-generator),
+    }
+
+    /// A handler and the id registration calls name it by. Ids are the plugin's to pick and must
+    /// not repeat within the component.
+    record new-handler {
+        id: u32,
+        handler: handler,
+    }
+}

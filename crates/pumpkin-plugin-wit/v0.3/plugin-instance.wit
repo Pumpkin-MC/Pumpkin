@@ -4,6 +4,7 @@ interface plugin-instance {
     use metadata.{plugin-metadata};
     use context.{context};
     use ipc.{plugin-id, ipc-message};
+    use handlers.{new-handler};
 
     /// One plugin. What it registers during calls on it belongs to it, and goes away once its
     /// `on-unload` returns.
@@ -12,6 +13,11 @@ interface plugin-instance {
         /// else. It only wires the plugin up and must not call host imports; setup that awaits
         /// host calls belongs in `on-load`.
         constructor();
+
+        /// The handlers this plugin registers. The host calls it once, right after creating the
+        /// plugin, and reads it until the plugin unloads. Write a handler here before the call that
+        /// registers its id; the host already holds it when that call runs.
+        handlers: func() -> stream<new-handler>;
 
         /// Returns the plugin's metadata. A pure snapshot that must never call host imports.
         metadata: func() -> plugin-metadata;
