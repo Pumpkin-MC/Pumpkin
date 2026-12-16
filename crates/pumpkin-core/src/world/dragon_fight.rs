@@ -35,7 +35,10 @@ use super::{
     World,
     bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
 };
-use crate::entity::{Entity, EntityBase, decoration::end_crystal::EndCrystalEntity};
+use crate::entity::{
+    Entity, EntityBase, boss::ender_dragon::EnderDragonEntity,
+    decoration::end_crystal::EndCrystalEntity,
+};
 
 // ── Constants (match vanilla exactly) ────────────────────────────────────────
 
@@ -84,6 +87,8 @@ pub struct DragonFight {
     pub respawn_crystals: Vec<Uuid>,
 
     // ── Transient counters & testing flags ────────────────────────────────────
+    pub(super) arena_revision: u64,
+    pub(super) arena_updates: usize,
     pub skip_arena_loaded_check: bool,
     pub alive_crystals: i32,
     ticks_since_dragon_seen: i32,
@@ -97,6 +102,28 @@ pub struct DragonFight {
     visible: bool,
     spikes: [EndSpike; 10],
     bossbar_players: Vec<Uuid>,
+}
+
+// A callback may save the server or destroy another crystal. Track nested changes
+// without holding a mutex while plugins run.
+#[must_use]
+pub(crate) struct ArenaUpdate<'a>(&'a Mutex<DragonFight>);
+
+impl<'a> ArenaUpdate<'a> {
+    const fn begin(mutex: &'a Mutex<DragonFight>, fight: &mut DragonFight) -> Self {
+        fight.arena_updates += 1;
+        fight.arena_revision += 1;
+        Self(mutex)
+    }
+}
+
+impl Drop for ArenaUpdate<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .arena_updates -= 1;
+    }
 }
 
 impl Default for DragonFight {
@@ -130,6 +157,8 @@ impl DragonFight {
             origin,
             gateways,
             respawn_crystals: Vec::new(),
+            arena_revision: 0,
+            arena_updates: 0,
             skip_arena_loaded_check: false,
             alive_crystals: 0,
             ticks_since_dragon_seen: 0,
@@ -356,15 +385,9 @@ impl DragonFight {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
 
-        // A checkpoint must not split a pillar rebuild or the final crystal cleanup.
-        if let Some(stage) = fight.respawn_stage
-            && let Ok(_step) = world.dimension_data_save_lock.try_lock()
-        {
-            let time = fight.respawn_time;
-            fight.respawn_time = time.saturating_add(1);
-            let crystals = fight.respawn_crystals.clone();
+        if fight.is_respawning() {
             drop(fight);
-            Self::tick_respawn_stage(fight_mutex, world, stage, time, &crystals);
+            Self::tick_respawn(fight_mutex, world);
             fight = fight_mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -628,13 +651,17 @@ impl DragonFight {
         };
 
         uuid.or_else(|| {
-            let dragon = Self::create_new_dragon(world, origin);
+            let dragon = Self::create_new_dragon(world, origin, None);
             let uuid = dragon.get_entity().entity_uuid;
             world.spawn_entity(dragon).then_some(uuid)
         })
     }
 
-    fn create_new_dragon(world: &Arc<World>, origin: BlockPos) -> Arc<dyn EntityBase> {
+    fn create_new_dragon(
+        world: &Arc<World>,
+        origin: BlockPos,
+        summoning_crystal: Option<Uuid>,
+    ) -> Arc<dyn EntityBase> {
         let uuid = Uuid::new_v4();
         let position = Vector3::new(
             origin.0.x as f64,
@@ -644,10 +671,8 @@ impl DragonFight {
         let dragon =
             crate::entity::r#type::from_type(&EntityType::ENDER_DRAGON, position, world, uuid);
 
-        if let Some(dragon_entity) = dragon
-            .cast_any()
-            .downcast_ref::<crate::entity::boss::ender_dragon::EnderDragonEntity>(
-        ) {
+        if let Some(dragon_entity) = dragon.cast_any().downcast_ref::<EnderDragonEntity>() {
+            dragon_entity.summoning_crystal.store(summoning_crystal);
             dragon_entity.start_fight(origin);
             let yaw = world
                 .random
@@ -698,11 +723,12 @@ impl DragonFight {
         let players = fight.bossbar_players.clone();
         let origin = fight.origin;
         let death = killed.then(|| {
+            let update = ArenaUpdate::begin(mutex, &mut fight);
             fight.visible = false;
             fight.previously_killed = true;
             fight.dragon_killed = true;
             let portal = fight.portal_location(&world);
-            (portal, fight.gateways.pop())
+            (portal, fight.gateways.pop(), update)
         });
         drop(fight);
         if visible {
@@ -723,7 +749,7 @@ impl DragonFight {
                 }
             }
         }
-        if let Some((portal, gateway)) = death {
+        if let Some((portal, gateway, _update)) = death {
             super::end_podium::place(&world, portal, true);
             if let Some(index) = gateway {
                 Self::spawn_new_gateway(&world, index);
@@ -762,6 +788,15 @@ impl DragonFight {
             .iter()
             .map(|spike| Self::spike_crystals(world, spike).len() as i32)
             .sum();
+    }
+
+    pub(crate) fn removing_crystal(world: &World, id: Uuid) -> Option<ArenaUpdate<'_>> {
+        let mutex = world.dragon_fight.as_ref()?;
+        let mut fight = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (fight.is_respawning() && fight.respawn_crystals.contains(&id))
+            .then(|| ArenaUpdate::begin(mutex, &mut fight))
     }
 
     pub fn on_crystal_destroyed(
@@ -833,6 +868,7 @@ impl DragonFight {
         fight.respawn_stage = Some(DragonRespawnStage::Start);
         fight.respawn_time = 0;
         fight.respawn_crystals = crystals;
+        let _update = ArenaUpdate::begin(mutex, &mut fight);
         drop(fight);
         let mut previous = None;
         loop {
@@ -871,7 +907,7 @@ impl DragonFight {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
         let origin = lock().origin;
-        let dragon = Self::create_new_dragon(world, origin);
+        let dragon = Self::create_new_dragon(world, origin, crystals.first().copied());
         let uuid = dragon.get_entity().entity_uuid;
         let current = |fight: &Self| {
             fight.respawn_stage == Some(DragonRespawnStage::SummoningDragon)
@@ -909,6 +945,51 @@ impl DragonFight {
         true
     }
 
+    fn tick_respawn(mutex: &Mutex<Self>, world: &Arc<World>) {
+        let mut fight = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(stage) = fight.respawn_stage else {
+            return;
+        };
+        if fight.arena_updates != 0 || world.dimension_data_save_lock.try_lock().is_err() {
+            return;
+        }
+        let time = fight.respawn_time;
+        fight.respawn_time = time.saturating_add(1);
+        let crystals = fight.respawn_crystals.clone();
+        let _update = ArenaUpdate::begin(mutex, &mut fight);
+        drop(fight);
+        Self::tick_respawn_stage(mutex, world, stage, time, &crystals);
+    }
+
+    fn recover_missing_crystals(mut fight: std::sync::MutexGuard<'_, Self>, world: &Arc<World>) {
+        // The arena can reach disk before the completed fight replaces its old save.
+        let entities = world.entities.load();
+        let mut matches = entities.iter().filter(|entity| {
+            entity.get_entity().entity_type == &EntityType::ENDER_DRAGON
+                && entity
+                    .get_living_entity()
+                    .is_some_and(crate::entity::living::LivingEntity::is_alive)
+                && entity
+                    .cast_any()
+                    .downcast_ref::<EnderDragonEntity>()
+                    .and_then(|dragon| dragon.summoning_crystal.load())
+                    .is_some_and(|id| fight.respawn_crystals.contains(&id))
+                && fight
+                    .arena_chunks()
+                    .any(|pos| pos == entity.get_entity().chunk_pos.load())
+        });
+        if let (Some(dragon), None) = (matches.next(), matches.next()) {
+            fight.dragon_uuid = Some(dragon.get_entity().entity_uuid);
+            fight.dragon_killed = false;
+            fight.respawn_stage = None;
+            fight.respawn_time = 0;
+        } else {
+            Self::abort_respawn_sequence(fight, world);
+        }
+    }
+
     fn tick_respawn_stage(
         fight_mutex: &Mutex<Self>,
         world: &Arc<World>,
@@ -932,7 +1013,7 @@ impl DragonFight {
             .collect();
 
         if live_crystals.is_empty() {
-            Self::abort_respawn_sequence(lock(), world);
+            Self::recover_missing_crystals(lock(), world);
             return;
         }
 

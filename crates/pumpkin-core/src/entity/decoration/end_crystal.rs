@@ -103,6 +103,8 @@ impl EntityBase for EndCrystalEntity {
         self.set_show_bottom(nbt.get_numeric_byte("ShowBottom").unwrap_or(1) != 0);
     }
     fn kill(&self, _caller: &dyn EntityBase) {
+        let world = self.entity.world.load();
+        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
         self.on_destroyed(None);
         self.entity.kill_and_emit_event(self);
     }
@@ -138,6 +140,7 @@ impl EntityBase for EndCrystalEntity {
         }
 
         let world = self.entity.world.load();
+        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
         if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
             return true;
         }

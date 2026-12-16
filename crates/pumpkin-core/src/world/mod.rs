@@ -10077,31 +10077,7 @@ impl World {
         }
     }
 
-    async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        let _save_guard = self.dimension_data_save_lock.lock().await;
-        let raids_data = {
-            let _raids_tick = self
-                .raids_tick_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .to_save_data()
-        };
-        let mut arena = Vec::new();
-        let mut finished_ritual = false;
-        let dragon_data = self.dragon_fight.as_ref().map(|fight| {
-            let fight = fight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Keep the last ritual's IDs until its crystal removals have reached disk.
-            if fight.is_respawning() || !fight.respawn_crystals.is_empty() {
-                finished_ritual = !fight.is_respawning();
-                arena.extend(fight.arena_chunks());
-            }
-            fight.save()
-        });
+    async fn snapshot_entities(&self, save_all_entities: bool, arena: &[Vector2<i32>]) {
         // Only chunks already active before the entity snapshot may be saved as empty.
         if save_all_entities {
             let live = self.level.live_entity_chunk_positions();
@@ -10127,31 +10103,73 @@ impl World {
             self.save_entities_by_chunk(&entities, positions, false)
                 .await;
         }
-        let snapshot = if arena.is_empty() {
-            Ok(())
-        } else {
-            self.level
-                .save_chunk_snapshot(&arena)
-                .await
-                .map_err(|err| format!("Failed to save dragon arena: {err}"))
+    }
+
+    async fn snapshot_dragon_fight(
+        &self,
+        save_all_entities: bool,
+    ) -> Result<Option<NbtCompound>, String> {
+        let Some(mutex) = &self.dragon_fight else {
+            self.snapshot_entities(save_all_entities, &[]).await;
+            return Ok(None);
         };
-        if finished_ritual
-            && snapshot.is_ok()
-            && let Some(fight) = &self.dragon_fight
-        {
-            let mut fight = fight
+        let lock = || {
+            mutex
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !fight.is_respawning() {
-                fight.respawn_crystals.clear();
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        // A crystal removal can invalidate the first snapshot. Retry once for the
+        // aborted ritual, but never wait on a plugin that is itself calling save-all.
+        for _ in 0..2 {
+            let (revision, data, arena) = {
+                let fight = lock();
+                if fight.arena_updates != 0 {
+                    return Err("Dragon arena update in progress".into());
+                }
+                let arena = if fight.is_respawning() || fight.arena_revision != 0 {
+                    fight.arena_chunks().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                (fight.arena_revision, fight.save(), arena)
+            };
+            self.snapshot_entities(save_all_entities, &arena).await;
+            if !arena.is_empty() {
+                self.level
+                    .save_chunk_snapshot(&arena)
+                    .await
+                    .map_err(|err| format!("Failed to save dragon arena: {err}"))?;
+            }
+            let mut fight = lock();
+            if fight.arena_revision == revision && fight.arena_updates == 0 {
+                fight.arena_revision = 0;
+                if !fight.is_respawning() {
+                    fight.respawn_crystals.clear();
+                }
+                return Ok(Some(data));
             }
         }
+        Err("Dragon arena changed during save".into())
+    }
+
+    async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        let raids_data = {
+            let _raids_tick = self
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_save_data()
+        };
+        let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
-            snapshot?;
-            if let Some(data) = dragon_data {
+            if let Some(data) = snapshot? {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
                     dragon_fight::SAVE_FILE,

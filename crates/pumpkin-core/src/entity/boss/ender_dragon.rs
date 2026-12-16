@@ -32,6 +32,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering::Relaxed},
 };
+use uuid::Uuid;
 pub mod flight_history;
 mod parts;
 mod path;
@@ -51,6 +52,7 @@ pub struct EnderDragonEntity {
     sitting_damage_received: AtomicCell<f32>,
     nearest_crystal: Mutex<Option<Weak<dyn EntityBase>>>,
     fight_origin: AtomicCell<BlockPos>,
+    pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
     phase_manager: PhaseManager,
     phase: AtomicCell<EnderDragonPhase>,
     yaw_rot_accel: Mutex<f32>,
@@ -75,6 +77,7 @@ impl EnderDragonEntity {
             dragon_death_time: AtomicI32::default(),
             sitting_damage_received: AtomicCell::default(),
             nearest_crystal: Mutex::default(),
+            summoning_crystal: AtomicCell::default(),
             fight_origin: AtomicCell::new(BlockPos::new(0, 0, 0)),
             phase_manager: PhaseManager::new(),
             phase: AtomicCell::new(EnderDragonPhase::Hovering),
@@ -656,6 +659,9 @@ impl Mob for EnderDragonEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(uuid) = self.summoning_crystal.load() {
+            nbt.put_uuid("PumpkinSummoningCrystal", uuid);
+        }
         nbt.put_int("DragonPhase", self.current_phase().network_id());
         nbt.put_int("DragonDeathTime", self.dragon_death_time.load(Relaxed));
         nbt.put_float(
@@ -665,6 +671,8 @@ impl Mob for EnderDragonEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        self.summoning_crystal
+            .store(nbt.get_uuid("PumpkinSummoningCrystal"));
         if let Some(id) = nbt.get_numeric_int("DragonPhase") {
             self.set_phase(EnderDragonPhase::from_id(id));
         }
