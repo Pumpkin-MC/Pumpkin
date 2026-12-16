@@ -77,6 +77,11 @@
 //! - Loading: the ticks go to `pending` with their delay frozen. The chunk is registered
 //!   in `scheduled_chunks`. The ticks get their `trigger_tick` when the chunk first
 //!   ticks (vanilla `unpack`), so time spent unloaded doesn't count.
+//! - Running, skipping or waiting on ticks does not mark the chunk dirty. Like vanilla
+//!   (`LevelChunkTicks` never calls `markUnsaved`), the ticks are only written when
+//!   something else marks the chunk unsaved, usually the block change a tick makes.
+//!   Persistent ticks (`schedule_persistent_block_tick`) are a Pumpkin addition that
+//!   marks the chunk dirty when scheduled.
 //!
 //! # Locks
 //! - Always lock in this order: a `loaded_chunks` shard, then `scheduled_chunks`, then
