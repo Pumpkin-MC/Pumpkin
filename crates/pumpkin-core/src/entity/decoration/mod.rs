@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) struct LastDamage {
     pub(crate) cause: Option<Arc<dyn EntityBase>>,
+    pub(crate) time: i64,
 }
 
 fn mob_damage_blocked(entity: &super::Entity, cause: Option<&dyn EntityBase>) -> bool {
@@ -48,7 +49,14 @@ fn kill_with_damage(
     // The victim is already the event source. A strong self-reference would keep it alive.
     let cause = cause.filter(|other| !std::ptr::eq(other.get_entity(), entity));
     let cause = GameEventContext::new(cause, None).captured_source;
-    if entity.is_removed() || damage.set(LastDamage { cause }).is_err() {
+    if entity.is_removed()
+        || damage
+            .set(LastDamage {
+                cause,
+                time: world.get_world_age(),
+            })
+            .is_err()
+    {
         return false;
     }
     if !world.discard_entity(source) {

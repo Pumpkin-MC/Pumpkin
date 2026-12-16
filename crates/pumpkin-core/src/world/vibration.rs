@@ -1,13 +1,21 @@
 use super::{World, game_event::GameEventContext};
 use crate::entity::{EntityBase, player::advancement::trigger::AdvancementTrigger};
+use crate::net::ClientPlatform;
 use pumpkin_data::{
     BlockDirection,
     game_event::GameEvent,
     tag::{self, Taggable},
 };
+use pumpkin_data::{game_event::PositionSourceType, particle::Particle};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::bedrock::client::level_event::{CVibrationSignal, VibrationTarget};
+use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle};
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use uuid::Uuid;
 
 pub const PARTICLE_SEND_DISTANCE: f64 = 32.0;
@@ -230,11 +238,7 @@ pub fn is_valid_vibration(
             return false;
         }
     }
-    !dampens_vibrations(context)
-}
-
-pub fn dampens_vibrations(context: &GameEventContext<'_>) -> bool {
-    context.affected_state.is_some_and(|state| {
+    !context.affected_state.is_some_and(|state| {
         pumpkin_data::Block::from_state_id(state.id)
             .has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
     })
@@ -257,15 +261,145 @@ pub fn is_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64
 
 pub fn last_damaging_entity(source: &Arc<dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
     use crate::entity::decoration::{
-        item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity, painting::PaintingEntity,
+        armor_stand::ArmorStandEntity, item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity,
+        painting::PaintingEntity,
     };
     let entity = source.cast_any();
     let damage = entity
-        .downcast_ref::<ItemFrameEntity>()
-        .and_then(|frame| frame.last_damage.get())
+        .downcast_ref::<ArmorStandEntity>()
+        .and_then(|stand| {
+            let time = stand.get_entity().world.load().get_world_age();
+            stand
+                .last_damage
+                .get()
+                .filter(|damage| time.saturating_sub(damage.time) <= 40)
+        })
+        .or_else(|| entity.downcast_ref::<ItemFrameEntity>()?.last_damage.get())
         .or_else(|| entity.downcast_ref::<PaintingEntity>()?.last_damage.get())
         .or_else(|| entity.downcast_ref::<LeashKnotEntity>()?.last_damage.get());
     damage.map_or_else(|| Some(source.clone()), |damage| damage.cause.clone())
+}
+
+fn adjacent_chunks_ticking(position: BlockPos, world: &World) -> bool {
+    let chunk = position.chunk_position();
+    let active = world
+        .active_chunks
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    (chunk.x - 1..=chunk.x + 1).all(|x| {
+        (chunk.y - 1..=chunk.y + 1).all(|z| {
+            let pos = Vector2::new(x, z);
+            active.contains(&pos) && world.level.is_chunk_loaded(&pos)
+        })
+    })
+}
+
+fn particle(position: BlockPos, world: &World, origin: Vector3<f64>, delay: i32) -> bool {
+    let mut payload = Vec::new();
+    if VarInt(PositionSourceType::Block.to_id())
+        .encode(&mut payload)
+        .is_err()
+    {
+        return false;
+    }
+    payload.extend_from_slice(&position.as_long().to_be_bytes());
+    if VarInt(delay).encode(&mut payload).is_err() {
+        return false;
+    }
+    let packet = CParticle::new(
+        false,
+        false,
+        origin,
+        Vector3::new(0.0, 0.0, 0.0),
+        0.0,
+        1,
+        VarInt(i32::from(Particle::Vibration.to_id())),
+        &payload,
+    );
+    let mut sent = false;
+    for player in world.players.load().iter() {
+        if player
+            .get_entity()
+            .block_pos
+            .load()
+            .to_centered_f64()
+            .squared_distance_to_vec(&origin)
+            < PARTICLE_SEND_DISTANCE * PARTICLE_SEND_DISTANCE
+        {
+            sent |= match player.client.as_ref() {
+                ClientPlatform::Java(client) => client
+                    .serialize_packet(&packet)
+                    .is_ok_and(|bytes| client.try_enqueue_packet_data(bytes)),
+                ClientPlatform::Bedrock(client) => client
+                    .serialize_packet(&CVibrationSignal {
+                        origin: origin.to_f32_lossy(),
+                        target: VibrationTarget::Position(
+                            position.to_centered_f64().to_f32_lossy(),
+                        ),
+                        travel_ticks: delay,
+                    })
+                    .is_ok_and(|bytes| client.try_enqueue_packet_data(bytes)),
+                ClientPlatform::SimulatedPlayer(_) => false,
+            };
+        }
+    }
+    sent
+}
+pub fn tick_block_listener(
+    world: &World,
+    position: BlockPos,
+    listener: &Mutex<VibrationData>,
+    dirty: &AtomicBool,
+    receive: impl FnOnce(VibrationInfo),
+) {
+    let time = world.get_world_age();
+    let mut data = listener
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if data.current.is_none() && data.candidate.is_none() {
+        data.reload_particle = false;
+        return;
+    }
+    let selecting = data.current.is_none();
+    let old_delay = data.delay;
+    let mut particles = Vec::new();
+    let arrived = data.tick(
+        time,
+        position.to_centered_f64(),
+        || true,
+        |pos, delay| {
+            particles.push((pos, delay));
+            false
+        },
+    );
+    let reload = data.reload_particle;
+    let event = if arrived { data.current.clone() } else { None };
+    let changed = (selecting && data.current.is_some()) || (!arrived && old_delay != data.delay);
+    drop(data);
+    if changed {
+        dirty.store(true, Ordering::Relaxed);
+    }
+    let mut sent = false;
+    for (pos, delay) in particles {
+        sent = particle(position, world, pos, delay);
+    }
+    if reload && sent {
+        listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reload_particle = false;
+    }
+    if let Some(event) = event
+        && adjacent_chunks_ticking(position, world)
+    {
+        receive(event);
+        listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current = None;
+        dirty.store(true, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

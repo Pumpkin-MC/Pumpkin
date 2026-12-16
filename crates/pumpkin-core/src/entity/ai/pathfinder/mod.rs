@@ -518,6 +518,7 @@ pub struct PathNavigation {
     pub can_path_to_targets_below_surface: bool,
     /// Frogs never cut a corner onto a water border node.
     pub cuts_water_border_corners: bool,
+    pub(crate) allowed_fall_damage: f32,
     path_length_override: Option<f32>,
     path_finder: Option<PathFinder>,
     update_pathfinder_max_visited_nodes: bool,
@@ -575,6 +576,7 @@ impl PathNavigation {
             avoid_sun: false,
             can_path_to_targets_below_surface: false,
             cuts_water_border_corners: true,
+            allowed_fall_damage: 0.0,
             path_length_override: None,
             path_finder: None,
             update_pathfinder_max_visited_nodes: false,
@@ -737,6 +739,7 @@ impl PathNavigation {
             world.navigation_change_sequence.load(Ordering::Acquire),
         );
         let mut mob_data = MobData::from_entity(entity, &world);
+        mob_data.max_fall_distance += self.allowed_fall_damage;
         let context = PathfindingContext::new(BlockPos::floored_v(mob_data.position).0, world);
         mob_data.can_swim = self.can_float;
 

@@ -50,7 +50,7 @@ impl NoteBlock {
             );
         }
     }
-    fn get_note_pitch(note: u16) -> f32 {
+    pub(crate) fn get_note_pitch(note: u16) -> f32 {
         ((f32::from(note) - 12.0) / 12.0).exp2()
     }
 

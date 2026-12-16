@@ -25,10 +25,10 @@ use wasmtime::{
     component::{Accessor, Component, Func, Instance, Linker, Val, types::ComponentItem},
 };
 
-const METADATA_INSTANCE: &str = "pumpkin:plugin/metadata@0.2.0";
-const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.2.0";
-const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.2.0";
-const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.2.0";
+const METADATA_INSTANCE: &str = "pumpkin:plugin/metadata@0.2.1";
+const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.2.1";
+const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.2.1";
+const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.2.1";
 
 const ASYNC_CALLBACKS: [&str; 13] = [
     "on-load",
@@ -386,7 +386,7 @@ struct EnchantmentResource;
 fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
     macro_rules! interface {
         ($name:literal, $($resource:literal => $ty:ty),* $(,)?) => {{
-            let mut interface = linker.instance(concat!("pumpkin:plugin/", $name, "@0.2.0")).expect("interface");
+            let mut interface = linker.instance(concat!("pumpkin:plugin/", $name, "@0.2.1")).expect("interface");
             $(interface.resource($resource, wasmtime::component::ResourceType::host::<$ty>(), |_, _| Ok(())).expect("resource");)*
             interface
         }};
@@ -646,7 +646,7 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
         )
         .expect("fill layer");
     let mut display = linker
-        .instance("pumpkin:plugin/display@0.2.0")
+        .instance("pumpkin:plugin/display@0.2.1")
         .expect("display");
     for name in [
         "[static]display-entity.from-entity",
@@ -722,7 +722,7 @@ fn install_sdk_host(linker: &mut Linker<Arc<State>>) {
         )
         .expect("get data");
     let mut logging = linker
-        .instance("pumpkin:plugin/logging@0.2.0")
+        .instance("pumpkin:plugin/logging@0.2.1")
         .expect("logging");
     logging
         .func_wrap("log-tracing", |store, (bytes,): (Vec<u8>,)| {
