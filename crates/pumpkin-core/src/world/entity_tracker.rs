@@ -1838,9 +1838,15 @@ impl TrackedEntity {
     }
 
     /// Sends `packet` to the paired Bedrock viewers without holding the viewer lock while
-    /// packet observers run, each send checked against the viewer's current pairing.
+    /// packet observers run, each send checked against the viewer's current pairing. A warden
+    /// still waits for its queued spawn, like its other updates.
     pub fn send_to_paired_bedrock_viewers<P: BClientPacket + Sync>(&self, packet: &P) {
-        self.send_bedrock_if(packet, |_| true);
+        let needs_spawn = self.entity.get_entity().entity_type == &EntityType::WARDEN;
+        for viewer in self.bedrock_viewers() {
+            if !needs_spawn || viewer.bedrock_spawn_queued.load(Ordering::Acquire) {
+                self.send_bedrock_viewer(&viewer, packet, || Some(()));
+            }
+        }
     }
 
     pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(

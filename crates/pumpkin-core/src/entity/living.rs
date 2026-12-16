@@ -69,7 +69,7 @@ use rand::RngExt;
 
 /// Attribute id and modifier id of each modifier an equipment slot added.
 pub(crate) type EquipmentModifierIds =
-    FxHashMap<EquipmentSlot, Vec<crate::entity::attributes::living::EquipmentModifier>>;
+    FxHashMap<EquipmentSlot, crate::entity::attributes::living::EquipmentSlotModifiers>;
 
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
@@ -97,6 +97,8 @@ pub struct LivingEntity {
     pub health: AtomicCell<f32>,
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
+    /// Absorption changed since the last Bedrock `minecraft:absorption` sync.
+    pub(crate) absorption_synced: AtomicBool,
     /// Frozen ticks the powder snow slow was last asked for, so unchanged ticks skip it.
     pub(crate) powder_snow_slow_ticks: AtomicI32,
     /// Set while the entity reads its saved NBT: restoring attributes asks no plugin.
@@ -532,6 +534,7 @@ impl LivingEntity {
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
+            absorption_synced: AtomicBool::new(false),
             powder_snow_slow_ticks: AtomicI32::new(0),
             loading_nbt: AtomicBool::new(false),
             death_time: AtomicU8::new(0),
@@ -1249,8 +1252,11 @@ impl LivingEntity {
         // Must be at least 0
         let new_abs = new_abs.max(0.0);
 
-        // Set local state
-        self.absorption.store(new_abs);
+        // Set local state; a changed amount, a clamp included, goes to Bedrock with the next
+        // attribute sync.
+        if self.absorption.swap(new_abs).to_bits() != new_abs.to_bits() {
+            self.absorption_synced.store(true, Relaxed);
+        }
 
         // Send absorption metadata for players (visual yellow hearts)
         if self.entity.entity_type == &EntityType::PLAYER {

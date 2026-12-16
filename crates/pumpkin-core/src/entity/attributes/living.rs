@@ -7,7 +7,7 @@ use pumpkin_data::item_stack::ItemStack;
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
 use pumpkin_util::stack_list::StackList;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pumpkin_protocol::bedrock::client::update_attributes::CUpdateAttributes as BeUpdateAttributes;
 use pumpkin_protocol::java::client::play::CUpdateAttributes as JeUpdateAttributes;
@@ -33,6 +33,17 @@ pub(crate) struct EquipmentModifier {
     requested: (u64, ModifierOperation),
     installed: bool,
 }
+
+/// A slot's equipment modifiers and the update that set them; a newer update for the slot
+/// takes over from one still asking plugins.
+#[derive(Debug, Default)]
+pub(crate) struct EquipmentSlotModifiers {
+    request: u64,
+    modifiers: Vec<EquipmentModifier>,
+}
+
+/// Ids equipment updates, so an older one cannot commit over a newer one.
+static NEXT_EQUIPMENT_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 /// Marks a [`LivingEntity`] as reading its saved NBT until dropped.
 pub struct NbtLoad<'a>(&'a LivingEntity);
@@ -90,7 +101,7 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(_, modifiers)| modifiers.iter().any(|modifier| modifier.installed))
+            .filter(|(_, entry)| entry.modifiers.iter().any(|modifier| modifier.installed))
             .map(|(slot, _)| slot.clone())
             .collect();
         for slot in tracked {
@@ -144,15 +155,20 @@ impl LivingEntity {
 
     /// Swaps the slot's equipment modifiers for the ones `stack` gives.
     ///
-    /// Modifiers the slot already has and still wants (a durability-only change) stay as
-    /// they are, without asking plugins again.
+    /// Plugins are asked first, then everything is committed at once, and only if no newer
+    /// update for the slot (e.g. one a listener made) took over meanwhile. Modifiers the slot
+    /// already has and still wants (a durability-only change) stay as they are, without
+    /// asking plugins again.
     fn apply_equipment_slot_attribute_modifiers(&self, slot: &EquipmentSlot, stack: &ItemStack) {
+        let request = NEXT_EQUIPMENT_REQUEST.fetch_add(1, Ordering::Relaxed);
         let previous = {
             let mut map = self
                 .equipment_attribute_modifier_ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.remove(slot).unwrap_or_default()
+            let entry = map.entry(slot.clone()).or_default();
+            entry.request = request;
+            entry.modifiers.clone()
         };
         let desired = Self::equipment_modifiers(slot, stack);
         let wanted = |attr_id: u8, id: &str| {
@@ -161,24 +177,22 @@ impl LivingEntity {
                 .any(|(attribute, modifier, _)| attribute.id == attr_id && *modifier.id == *id)
         };
 
-        // A removal a plugin cancels stays tracked, so the next change can still take it off.
-        let mut applied = Vec::new();
+        let mut removals = Vec::new();
         for previous in &previous {
             if wanted(previous.attribute, &previous.id) || !previous.installed {
                 continue;
             }
-            if let Some(attr) = attributes_by_id(previous.attribute)
-                && !self.remove_attribute_modifier(
-                    attr,
+            if let Some(attribute) = attributes_by_id(previous.attribute) {
+                let approval = self.approve_modifier_removal(
+                    attribute,
                     &previous.id,
                     AttributeCause::Item(AttributeItemCause::Equipment),
-                )
-                && self.get_attribute_modifier(attr, &previous.id).is_some()
-            {
-                applied.push(previous.clone());
+                );
+                removals.push((previous, attribute, approval));
             }
         }
-
+        let mut applied = Vec::new();
+        let mut additions = Vec::new();
         for (attribute, modifier, cause) in desired {
             let requested = modifier_value(modifier.amount, modifier.operation);
             let id = modifier.id.clone();
@@ -193,7 +207,38 @@ impl LivingEntity {
                 applied.push(same.clone());
                 continue;
             }
-            self.add_attribute_modifier(attribute, modifier, cause);
+            // Vanilla `AttributeMap.getInstance` is null for attributes the type lacks.
+            let approved = if self.has_attribute(attribute) {
+                self.approve_modifier_add(attribute, modifier, cause)
+            } else {
+                None
+            };
+            additions.push((attribute, id, requested, approved));
+        }
+
+        let mut map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.get(slot).is_none_or(|entry| entry.request != request) {
+            return;
+        }
+        // A removal a plugin cancels stays tracked, so the next change can still take it off.
+        for (previous, attribute, approval) in removals {
+            if let Some(approval) = approval {
+                self.remove_approved_modifier(attribute, &previous.id, &approval);
+            }
+            if self
+                .get_attribute_modifier(attribute, &previous.id)
+                .is_some()
+            {
+                applied.push(previous.clone());
+            }
+        }
+        for (attribute, id, requested, approved) in additions {
+            if let Some(modifier) = approved {
+                self.add_approved_modifier(attribute, modifier, false);
+            }
             // A cancelled change may leave the previous amount in place; it stays tracked.
             applied.push(EquipmentModifier {
                 attribute: attribute.id,
@@ -202,8 +247,11 @@ impl LivingEntity {
                 requested,
             });
         }
-
-        self.track_equipment_modifiers(slot, applied);
+        if applied.is_empty() {
+            map.remove(slot);
+        } else if let Some(entry) = map.get_mut(slot) {
+            entry.modifiers = applied;
+        }
     }
 
     /// Vanilla `ItemStack.forEachModifier`: the stack's own modifiers, then its enchantments'.
@@ -258,15 +306,6 @@ impl LivingEntity {
         desired
     }
 
-    fn track_equipment_modifiers(&self, slot: &EquipmentSlot, applied: Vec<EquipmentModifier>) {
-        if !applied.is_empty() {
-            self.equipment_attribute_modifier_ids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(slot.clone(), applied);
-        }
-    }
-
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     pub(crate) fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
         // Runs every tick, so the load before the swap keeps clean cache lines clean.
@@ -302,8 +341,8 @@ impl LivingEntity {
     /// Vanilla `ServerEntity.sendDirtyEntityData` for attributes: sends the ones changed since
     /// the last call to the entity's viewers and, for a player, to itself.
     pub fn send_dirty_attributes(&self) {
-        // One slot per attribute, on the stack.
-        let changed = StackList::<&'static Attributes, ATTRIBUTE_COUNT>::collect(
+        // One slot per attribute plus absorption, on the stack.
+        let mut changed = StackList::<&'static Attributes, { ATTRIBUTE_COUNT + 1 }>::collect(
             &Attributes::ALL[0],
             self.attributes
                 .read()
@@ -315,12 +354,23 @@ impl LivingEntity {
                 })
                 .filter_map(|(id, _)| attributes_by_id(*id)),
         );
+        // Bedrock also resyncs absorption, which it carries on `MAX_ABSORPTION`:
+        // one list, Java sends its first `java_len` entries.
+        let java_len = changed.len();
+        if self.absorption_synced.load(Ordering::Relaxed)
+            && self.absorption_synced.swap(false, Ordering::Relaxed)
+            && !changed
+                .iter()
+                .any(|attribute| attribute.id == Attributes::MAX_ABSORPTION.id)
+        {
+            changed.push(&Attributes::MAX_ABSORPTION);
+        }
         if changed.is_empty() {
             return;
         }
         let packets = || {
             (
-                java_attribute_update(self, &changed),
+                java_attribute_update(self, &changed[..java_len]),
                 bedrock_attribute_update(self, &changed),
             )
         };
@@ -922,6 +972,104 @@ mod tests {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(&Attributes::ATTACK_SPEED.id)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_attributes_carry_current_health_and_absorption() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = test_support::living(&world, &EntityType::PIG);
+        living.health.store(4.0);
+        living.set_absorption(2.0);
+        // A changed amount is queued for the next Bedrock sync.
+        assert!(living.absorption_synced.swap(false, Ordering::Relaxed));
+        let attributes = [
+            &Attributes::MAX_HEALTH,
+            &Attributes::MAX_ABSORPTION,
+            &Attributes::ARMOR,
+        ];
+
+        let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
+        let health = &packet.attribute_list[0];
+        assert_eq!(health.name, "minecraft:health");
+        assert_eq!(health.current_value.to_bits(), 4.0f32.to_bits());
+        assert_eq!(health.max_value.to_bits(), 10.0f32.to_bits());
+        let absorption = &packet.attribute_list[1];
+        assert_eq!(absorption.name, "minecraft:absorption");
+        assert_eq!(absorption.current_value.to_bits(), 2.0f32.to_bits());
+        // Armor is Java-only.
+        assert_eq!(packet.attribute_list.len(), 2);
+
+        // Health above a lowered max is sent capped at that max.
+        living.health.store(30.0);
+        let packet = bedrock_attribute_update(&living, &attributes).ok_or("no packet")?;
+        assert_eq!(
+            packet.attribute_list[0].current_value.to_bits(),
+            10.0f32.to_bits()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_changing_the_slot_mid_update_keeps_its_modifiers_tracked() -> TestResult {
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let mut axe = ItemStack::new(1, &Item::IRON_AXE);
+        axe.add_enchantment(&Enchantment::EFFICIENCY, 3);
+        let (inner, nested) = (living.clone(), AtomicBool::new(false));
+        // While the sword is asked about, a listener puts the axe in the same slot.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.attribute.id == Attributes::ATTACK_DAMAGE.id
+                    && matches!(event.action, AttributeAction::AddModifier)
+                    && !nested.swap(true, Ordering::Relaxed)
+                {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::MAIN_HAND,
+                        axe.clone(),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+        let mining = &Attributes::MINING_EFFICIENCY;
+        let damage = &Attributes::ATTACK_DAMAGE;
+        let base_damage = living.get_attribute_value(damage);
+
+        living.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        )]);
+        assert!(
+            living
+                .get_attribute_modifier(mining, "minecraft:enchantment.efficiency/mainhand")
+                .is_some()
+        );
+
+        // The newer update owns the slot, so taking the item off removes all of it.
+        living.apply_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            ItemStack::EMPTY.clone(),
+        )]);
+        assert_eq!(
+            living.get_attribute_value(mining).to_bits(),
+            0.0f64.to_bits()
+        );
+        assert_eq!(
+            living.get_attribute_value(damage).to_bits(),
+            base_damage.to_bits()
         );
         server.shutdown().await;
         Ok(())
