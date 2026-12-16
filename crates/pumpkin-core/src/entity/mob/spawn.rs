@@ -7,7 +7,7 @@ use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity_variant::{AxolotlVariant, FoxVariant, HorseVariant, RabbitVariant};
-use rand::RngExt;
+use pumpkin_util::random::RandomImpl;
 
 use crate::entity::EntityBase;
 use crate::entity::attributes::{Modifier, ModifierOperation};
@@ -195,30 +195,37 @@ pub enum SpawnGroupData {
 impl MobEntity {
     /// Vanilla `Mob.finalizeSpawn`: random follow range bonus and left-handedness.
     pub fn finalize_spawn_base(&self) {
-        let mut rng = rand::rng();
         let living = &self.living_entity;
-        let has_follow_range = living
+        let world = living.entity.world.load();
+        let needs_bonus = living
             .attributes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&Attributes::FOLLOW_RANGE.id);
-        if has_follow_range
+            .contains_key(&Attributes::FOLLOW_RANGE.id)
             && living
                 .get_attribute_modifier(&Attributes::FOLLOW_RANGE, RANDOM_SPAWN_BONUS_ID)
-                .is_none()
-        {
+                .is_none();
+        // Drawn first: the random lock is not held across the attribute event.
+        let (bonus, left_handed) = {
+            let mut rng = world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let bonus = needs_bonus.then(|| rng.next_triangular(0.0, 0.114_850_000_000_000_01));
+            (bonus, rng.next_f32() < 0.05)
+        };
+        if let Some(amount) = bonus {
             living.add_permanent_attribute_modifier(
                 &Attributes::FOLLOW_RANGE,
                 Modifier {
                     id: RANDOM_SPAWN_BONUS_ID.into(),
-                    // Triangle distribution around 0.
-                    amount: 0.114_85 * f64::from(rng.random::<f32>() - rng.random::<f32>()),
+                    amount,
                     operation: ModifierOperation::AddMultipliedBase,
                 },
                 AttributeCause::Mob(AttributeMobCause::Spawn),
             );
         }
-        self.set_left_handed(rng.random::<f32>() < 0.05);
+        self.set_left_handed(left_handed);
     }
 
     /// Queues a mob to be added and mounted onto this one when it enters the world.

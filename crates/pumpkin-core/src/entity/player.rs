@@ -5630,6 +5630,9 @@ impl Player {
                 let yaw = event.yaw;
                 let pitch = event.pitch;
                 let new_world = event.new_world;
+                if !new_world.can_enter_chunk(self, position).await {
+                    return;
+                }
 
                 self.reset_mining();
                 self.set_client_loaded(false);
@@ -5727,7 +5730,9 @@ impl Player {
                 self.send_health();
 
                 new_world.send_world_info(&player);
-                new_world.send_center_chunk(&player).await;
+                if !new_world.send_center_chunk(&player).await {
+                    return;
+                }
 
                 player.request_teleport(position, yaw, pitch);
 
