@@ -16,6 +16,7 @@ impl OverlayFeature {
     #[expect(clippy::too_many_arguments)]
     pub fn generate<T: GenerationCache>(
         &self,
+        sequence: bool,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
         min_y: i8,
@@ -30,8 +31,8 @@ impl OverlayFeature {
                 PlacedFeatureWrapper::Named(name) => (*name, PLACED_FEATURES.get(name)),
                 PlacedFeatureWrapper::Direct(feature) => (feature_name, Some(feature)),
             };
-            if let Some(placed_feature) = placed_feature {
-                placed_any |= placed_feature.generate(
+            let placed = placed_feature.is_some_and(|placed_feature| {
+                placed_feature.generate(
                     chunk,
                     block_registry,
                     min_y,
@@ -39,9 +40,13 @@ impl OverlayFeature {
                     target_feature_name,
                     random,
                     origin,
-                );
+                )
+            });
+            if sequence && !placed {
+                return false;
             }
+            placed_any |= placed;
         }
-        placed_any
+        sequence || placed_any
     }
 }

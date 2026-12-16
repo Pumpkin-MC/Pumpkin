@@ -255,9 +255,7 @@ impl ShulkerEntity {
             }
             .name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
         self.store_peek(amount);
     }
@@ -519,9 +517,7 @@ impl ShulkerEntity {
             world.emit_game_event_with_context(
                 GameEvent::Teleport.name(),
                 old_pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: Some(self),
-                },
+                &GameEventContext::new(Some(self), None),
             );
             let packed = old_pos.pack_difference_in_position(
                 &candidate,

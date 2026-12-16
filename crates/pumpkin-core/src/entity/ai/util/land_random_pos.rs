@@ -3,6 +3,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
 use super::{goal_utils, random_pos};
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
@@ -11,8 +12,18 @@ use crate::world::World;
 /// and water is rejected.
 #[must_use]
 pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Option<Vector3<f64>> {
+    get_pos_with_brain(mob, horizontal_dist, vertical_dist, None)
+}
+
+#[must_use]
+pub fn get_pos_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     get_pos_weighted(mob, horizontal_dist, vertical_dist, |pos| {
-        f64::from(mob.get_walk_target_value(&pos))
+        goal_utils::walk_target_value(mob, &pos, brain)
     })
 }
 
@@ -63,6 +74,7 @@ pub fn get_pos_towards(
         f64::from(horizontal_dist),
         vertical_dist,
         towards_pos - mob.get_entity().pos.load(),
+        None,
     )
 }
 
@@ -73,12 +85,24 @@ pub fn get_pos_away(
     vertical_dist: i32,
     away_from: Vector3<f64>,
 ) -> Option<Vector3<f64>> {
-    get_pos_away_between(
+    get_pos_away_with_brain(mob, horizontal_dist, vertical_dist, away_from, None)
+}
+
+#[must_use]
+pub fn get_pos_away_with_brain(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    away_from: Vector3<f64>,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
+    get_pos_away_between_with_brain(
         mob,
         0.0,
         f64::from(horizontal_dist),
         vertical_dist,
         away_from,
+        brain,
     )
 }
 
@@ -91,6 +115,25 @@ pub fn get_pos_away_between(
     vertical_dist: i32,
     away_from: Vector3<f64>,
 ) -> Option<Vector3<f64>> {
+    get_pos_away_between_with_brain(
+        mob,
+        min_horizontal_dist,
+        max_horizontal_dist,
+        vertical_dist,
+        away_from,
+        None,
+    )
+}
+
+#[must_use]
+pub fn get_pos_away_between_with_brain(
+    mob: &dyn Mob,
+    min_horizontal_dist: f64,
+    max_horizontal_dist: f64,
+    vertical_dist: i32,
+    away_from: Vector3<f64>,
+    brain: Option<&BrainState>,
+) -> Option<Vector3<f64>> {
     let mut away_direction = mob.get_entity().pos.load() - away_from;
     if away_direction.length() == 0.0 {
         let mut rng = mob.get_random();
@@ -102,6 +145,7 @@ pub fn get_pos_away_between(
         max_horizontal_dist,
         vertical_dist,
         away_direction,
+        brain,
     )
 }
 
@@ -111,6 +155,7 @@ fn get_pos_in_direction(
     max_horizontal_dist: f64,
     vertical_dist: i32,
     direction: Vector3<f64>,
+    brain: Option<&BrainState>,
 ) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, max_horizontal_dist);
     let world = mob.get_entity().world.load_full();
@@ -137,7 +182,7 @@ fn get_pos_in_direction(
                 toward_direction(mob, &world, max_horizontal_dist, restrict, offset, &mut rng)?;
             move_pos_up_out_of_solid(mob, &world, &mut context, pos)
         },
-        |pos| f64::from(mob.get_walk_target_value(pos)),
+        |pos| goal_utils::walk_target_value(mob, pos, brain),
     )
 }
 

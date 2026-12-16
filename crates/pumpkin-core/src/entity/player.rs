@@ -5626,6 +5626,9 @@ impl Player {
                 let yaw = event.yaw;
                 let pitch = event.pitch;
                 let new_world = event.new_world;
+                if !new_world.can_enter_chunk(self, position).await {
+                    return;
+                }
 
                 self.reset_mining();
                 self.set_client_loaded(false);
@@ -5723,7 +5726,9 @@ impl Player {
                 self.send_health();
 
                 new_world.send_world_info(&player);
-                new_world.send_center_chunk(&player).await;
+                if !new_world.send_center_chunk(&player).await {
+                    return;
+                }
 
                 player.request_teleport(position, yaw, pitch);
 
@@ -6870,6 +6875,11 @@ impl Player {
         };
         // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+            position.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(Some(self.as_ref()), Some(state)),
+        );
         server
             .block_registry
             .broken(world, block, self, position, &server, state);

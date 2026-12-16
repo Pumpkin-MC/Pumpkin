@@ -149,8 +149,13 @@ impl PluginRuntime {
             let plugin_pre =
                 crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
 
-            let (plugin, store, metadata) =
-                crate::init_plugin(engine, plugin_pre, &self.legacy_sync_reentry).await?;
+            let (plugin, store, metadata) = crate::init_plugin(
+                engine,
+                plugin_pre,
+                &self.legacy_sync_reentry,
+                &self.cache_dir,
+            )
+            .await?;
             (
                 Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
                 store,
@@ -651,6 +656,15 @@ mod tests {
             );
         }
         component.finish()
+    }
+
+    #[test]
+    fn accepts_the_current_plugin_api_version() {
+        let version = "0.2.1";
+        assert!(matches!(
+            plugin_api_version(&component(Some(version), &[])),
+            Ok(detected) if detected == version
+        ));
     }
 
     #[test]
