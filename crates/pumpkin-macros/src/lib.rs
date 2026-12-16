@@ -870,9 +870,7 @@ impl EnumRepr {
     }
 }
 
-/// Reads the discriminant layout from `#[repr(..)]` plus an optional
-/// `#[serial(varint)]` / `#[serial(big_endian)]` on the enum itself.
-fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
+fn parse_enum_repr_ty(input: &DeriveInput) -> syn::Result<syn::Ident> {
     let mut ty = None;
     for attr in &input.attrs {
         if attr.path().is_ident("repr")
@@ -882,26 +880,22 @@ fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
         }
     }
 
-    let Some(ty) = ty else {
-        return Err(syn::Error::new(
+    ty.ok_or_else(|| {
+        syn::Error::new(
             input.ident.span(),
             "Serializable enums need an explicit `#[repr(..)]` integer type",
-        ));
-    };
+        )
+    })
+}
+
+/// Reads the discriminant layout from `#[repr(..)]` plus an optional
+/// `#[serial(varint)]` / `#[serial(big_endian)]` on the enum itself.
+fn parse_enum_repr(input: &DeriveInput) -> syn::Result<EnumRepr> {
+    let ty = parse_enum_repr_ty(input)?;
 
     let serial = check_serial_attributes(&input.attrs)?;
     let is_big_endian = serial.is_big_endian;
-    let mut is_varint = false;
-    for attr in &input.attrs {
-        if attr.path().is_ident("serial") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("varint") {
-                    is_varint = true;
-                }
-                Ok(())
-            });
-        }
-    }
+    let is_varint = serial.is_varint;
 
     let varint = if is_varint {
         Some(match ty.to_string().as_str() {
@@ -1024,6 +1018,44 @@ fn derive_enum_write(input: &DeriveInput, data: &syn::DataEnum) -> proc_macro2::
             }
         }
     }
+}
+
+#[proc_macro_derive(TryFromRepr)]
+pub fn derive_try_from_repr(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_try_from_repr(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn expand_try_from_repr(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let name = &input.ident;
+
+    let syn::Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new(
+            name.span(),
+            "`TryFromRepr` only supports enums",
+        ));
+    };
+
+    let ty = parse_enum_repr_ty(input)?;
+    let variants = unit_enum_variants(data)?;
+
+    Ok(quote! {
+        impl ::core::convert::TryFrom<#ty> for #name {
+            type Error = #ty;
+
+            fn try_from(value: #ty) -> ::core::result::Result<Self, Self::Error> {
+                #(
+                    if value == Self::#variants as #ty {
+                        return ::core::result::Result::Ok(Self::#variants);
+                    }
+                )*
+                ::core::result::Result::Err(value)
+            }
+        }
+    })
 }
 
 /// Checks a field's `#[serial(...)]` attributes.
