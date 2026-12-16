@@ -1958,6 +1958,133 @@ async fn brain_load_during_emergence_exit_recovers_only_an_orphaned_pose() -> Te
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn brain_replaced_during_dig_metadata_releases_the_committed_pose() -> TestResult {
+    use crate::plugin::server::packet::PacketSentEvent;
+    use pumpkin_protocol::{Packet, bedrock::client::CSetActorData};
+    use std::sync::atomic::AtomicBool;
+
+    struct Reload(Arc<WardenEntity>, NbtCompound, AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for Reload {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CSetActorData::PACKET_ID
+                    && self.0.get_entity().pose.load() == EntityPose::Digging
+                    && !self.2.swap(true, Ordering::Relaxed)
+                {
+                    self.0.read_custom_nbt(&self.1);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let viewer = bedrock_viewer(&server, &world, 1).await?;
+    let body = warden(&world);
+    let entity = body.get_entity();
+    assert!(world.add_entity_silent(body.clone()));
+    world
+        .entity_tracker
+        .get_tracked_entity(entity.entity_id)
+        .ok_or("missing Warden tracker")?
+        .add_pairing(&viewer);
+    body.finalize_spawn(&world, EntitySpawnReason::Command, None);
+    let mut saved = NbtCompound::new();
+    body.write_custom_nbt(&mut saved);
+    let handler = Arc::new(Reload(body.clone(), saved, AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking(handler.clone(), EventPriority::Normal, None);
+    entity.on_ground.store(true, Ordering::Relaxed);
+    body.mob_entity.with_brain(body.as_ref(), |brain| {
+        brain.erase(types::DIG_COOLDOWN.id());
+        ai::update_activity(brain);
+    });
+    body.custom_server_ai_step(body.as_ref());
+    assert!(handler.2.load(Ordering::Relaxed));
+    assert_eq!(entity.pose.load(), EntityPose::Digging);
+    assert!(body.prepare_mob_tick());
+    assert_eq!(entity.pose.load(), EntityPose::Standing);
+    assert!(!body.is_invulnerable_to(&DamageType::MOB_ATTACK, None, None));
+    viewer.client.bedrock().unwrap().clear_player();
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacing_a_live_brain_releases_only_its_behavior_pose() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let restored = warden(&world);
+    restored.finalize_spawn(&world, EntitySpawnReason::Command, None);
+    let mut saved = NbtCompound::new();
+    restored.write_custom_nbt(&mut saved);
+    let target = cow(&world, 5.0);
+    assert!(world.add_entity_silent(target.clone()));
+    for (pose, bit) in [
+        (EntityPose::Digging, flag::DIGGING),
+        (EntityPose::Roaring, flag::ROARING),
+        (EntityPose::Sniffing, flag::SNIFFING),
+    ] {
+        let body = warden(&world);
+        let entity = body.get_entity();
+        entity.on_ground.store(true, Ordering::Relaxed);
+        if pose != EntityPose::Digging {
+            body.finalize_spawn(&world, EntitySpawnReason::Command, None);
+        }
+        body.mob_entity.with_brain(body.as_ref(), |brain| {
+            if pose == EntityPose::Roaring {
+                brain.set(types::ROAR_TARGET, target.clone());
+            } else if pose == EntityPose::Sniffing {
+                brain.set(types::NEAREST_ATTACKABLE, target.clone());
+            }
+            ai::update_activity(brain);
+        });
+        world.level_time.lock().unwrap().world_age = 1;
+        body.custom_server_ai_step(body.as_ref());
+        let flag_set =
+            || entity.bedrock_flags_two.load(Ordering::Relaxed) & (1i64 << (bit - 64)) != 0;
+        assert_eq!(entity.pose.load(), pose);
+        assert!(flag_set());
+        if pose == EntityPose::Digging {
+            assert!(body.is_invulnerable_to(&DamageType::MOB_ATTACK, None, None));
+        }
+        if pose == EntityPose::Sniffing {
+            let mut sniff = NbtCompound::new();
+            body.write_custom_nbt(&mut sniff);
+            body.read_custom_nbt(&sniff);
+            for _ in 0..2 {
+                assert!(body.prepare_mob_tick());
+                body.custom_server_ai_step(body.as_ref());
+                assert_eq!(entity.pose.load(), pose);
+                assert!(flag_set());
+            }
+        }
+        body.read_custom_nbt(&saved);
+        assert!(body.prepare_mob_tick());
+        assert_eq!(
+            entity.pose.load(),
+            EntityPose::Standing,
+            "interrupted {pose:?}"
+        );
+        assert!(!flag_set());
+        assert_eq!(entity.height(), EntityType::WARDEN.height());
+        assert!(!body.is_invulnerable_to(&DamageType::MOB_ATTACK, None, None));
+        body.custom_server_ai_step(body.as_ref());
+        assert!(!entity.is_removed());
+        assert!(body.mob_entity.with_brain(body.as_ref(), |brain| {
+            brain.has_memory_value(types::DIG_COOLDOWN.id())
+        }));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn ordinary_brain_load_does_not_inject_a_pose_transition() -> TestResult {
     let folder = tempfile::tempdir()?;

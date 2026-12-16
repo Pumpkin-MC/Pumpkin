@@ -107,8 +107,9 @@ fn bedrock_sound(entity: &Entity, sound: &str) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PendingStand {
+enum PoseExit {
+    // Only poses entered by a behavior belong to the Brain that started it.
+    Behavior(EntityPose, Arc<()>),
     Retry(EntityPose),
     // Keep the short hitbox after a plugin veto without firing an event every tick.
     VetoedEmergence(i32),
@@ -116,7 +117,7 @@ enum PendingStand {
 }
 
 pub struct WardenEntity {
-    pending_stand: crossbeam::atomic::AtomicCell<Option<PendingStand>>,
+    pose_exit: crossbeam::atomic::AtomicCell<Option<PoseExit>>,
     eye_offset: f32,
     listener: Mutex<listener::Listener>,
     heartbeat_interval: AtomicI32,
@@ -154,7 +155,7 @@ impl WardenEntity {
             Some(|kind| kind != &EntityType::WARDEN && kind != &EntityType::ARMOR_STAND);
         Arc::new(Self {
             mob_entity,
-            pending_stand: crossbeam::atomic::AtomicCell::new(None),
+            pose_exit: crossbeam::atomic::AtomicCell::new(None),
             eye_offset,
             listener: Mutex::default(),
             anger: Mutex::default(),
@@ -399,11 +400,18 @@ impl WardenEntity {
             entity.pose.load() == previous && self.still_current(&world, &owner)
         });
         let current = self.still_current(&world, &owner);
-        if current && entity.pose.load() == pose {
-            // The new behavior now owns the exit, even if its memory
-            // expires before the animation finishes.
-            self.pending_stand.take();
-            return true;
+        if entity.pose.load() == pose {
+            // Metadata observers can replace the Brain after the pose commits.
+            // Keep the initiating identity so the next tick can detect that exit.
+            if matches!(
+                pose,
+                EntityPose::Digging | EntityPose::Sniffing | EntityPose::Roaring
+            ) {
+                self.pose_exit.store(Some(PoseExit::Behavior(pose, owner)));
+            } else if current {
+                self.pose_exit.take();
+            }
+            return current;
         }
         if pose == EntityPose::Standing
             && previous != pose
@@ -412,33 +420,48 @@ impl WardenEntity {
             && Arc::ptr_eq(&world, &entity.world.load())
         {
             let pending = match previous {
-                EntityPose::Emerging if !current => PendingStand::AwaitEmergence,
-                EntityPose::Emerging => PendingStand::VetoedEmergence(EMERGE_EXIT_RETRY_TICKS),
-                _ => PendingStand::Retry(previous),
+                EntityPose::Emerging if !current => PoseExit::AwaitEmergence,
+                EntityPose::Emerging => PoseExit::VetoedEmergence(EMERGE_EXIT_RETRY_TICKS),
+                _ => PoseExit::Retry(previous),
             };
-            self.pending_stand.store(Some(pending));
+            self.pose_exit.store(Some(pending));
         }
         false
     }
 
-    fn retry_interrupted_exit(&self) {
-        let Some(pending) = self.pending_stand.take() else {
+    fn retry_interrupted_exit(&self, owner: &Arc<()>) {
+        let Some(pending) = self.pose_exit.take() else {
             return;
         };
         let pose = self.get_entity().pose.load();
         match pending {
-            PendingStand::Retry(previous) if pose != previous => return,
-            PendingStand::VetoedEmergence(remaining) => {
+            PoseExit::Behavior(previous, ref started_by) => {
+                if pose != previous {
+                    return;
+                }
+                // A restored sniff resumes from memory without setting its pose again.
+                if Arc::ptr_eq(started_by, owner)
+                    || (pose == EntityPose::Sniffing
+                        && self.mob_entity.with_brain(self, |brain| {
+                            brain.has_memory_value(types::IS_SNIFFING.id())
+                        }))
+                {
+                    self.pose_exit.store(Some(pending));
+                    return;
+                }
+            }
+            PoseExit::Retry(previous) if pose != previous => return,
+            PoseExit::VetoedEmergence(remaining) => {
                 if pose != EntityPose::Emerging {
                     return;
                 }
                 if remaining > 1 {
-                    self.pending_stand
-                        .store(Some(PendingStand::VetoedEmergence(remaining - 1)));
+                    self.pose_exit
+                        .store(Some(PoseExit::VetoedEmergence(remaining - 1)));
                     return;
                 }
             }
-            PendingStand::AwaitEmergence => {
+            PoseExit::AwaitEmergence => {
                 if pose != EntityPose::Emerging {
                     return;
                 }
@@ -447,11 +470,11 @@ impl WardenEntity {
                 if self.mob_entity.with_brain(self, |brain| {
                     brain.has_memory_value(types::IS_EMERGING.id())
                 }) {
-                    self.pending_stand.store(Some(pending));
+                    self.pose_exit.store(Some(pending));
                     return;
                 }
             }
-            PendingStand::Retry(_) => {}
+            PoseExit::Retry(_) => {}
         }
         self.change_pose(EntityPose::Standing);
     }
@@ -579,7 +602,7 @@ impl Mob for WardenEntity {
             // Replacing a live Brain drops the running behavior without
             // calling its stop hook. A restored emergence can reclaim the pose.
             if self.get_entity().pose.load() == EntityPose::Emerging {
-                self.pending_stand.store(Some(PendingStand::AwaitEmergence));
+                self.pose_exit.store(Some(PoseExit::AwaitEmergence));
             }
             // Older Pumpkin saves wrote the generic Mob Brain but neither
             // Warden compound. Those persistent mobs never ran finalize_spawn.
@@ -727,7 +750,7 @@ impl Mob for WardenEntity {
         if !self.still_current(&world, &owner) {
             return false;
         }
-        self.retry_interrupted_exit();
+        self.retry_interrupted_exit(&owner);
         if !self.still_current(&world, &owner) {
             return false;
         }
