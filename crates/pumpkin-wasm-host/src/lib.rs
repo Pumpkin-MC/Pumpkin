@@ -89,6 +89,7 @@ pub mod block_entity;
 pub mod boss_bar;
 pub mod commands;
 pub mod common;
+pub mod component_loader;
 pub mod concurrent_store;
 pub mod context;
 pub mod datapack;

@@ -15,6 +15,7 @@ use crate::{
         },
     },
 };
+use pumpkin_core::plugin::LoaderRetry;
 use pumpkin_core::plugin::{Context, DynEventHandler, Payload};
 
 impl pumpkin::plugin::context::Host for PluginHostState {}
@@ -791,5 +792,44 @@ impl pumpkin::plugin::context::HostContextWithStore<PluginHostState> for HasSelf
             context.reload_commands_for_everyone();
         })
         .await
+    }
+
+    async fn unregister_command(
+        accessor: &Accessor<PluginHostState, Self>,
+        context: Resource<WitContext>,
+        name: String,
+    ) -> wasmtime::Result<()> {
+        let context = accessor.with(|mut host| host.get().get(&context).cloned())?;
+        crate::run_blocking(accessor, move || {
+            context.unregister_command(&name);
+        })
+        .await
+    }
+
+    async fn register_plugin_loader(
+        accessor: &Accessor<PluginHostState, Self>,
+        context: Resource<WitContext>,
+        loader: u32,
+    ) -> wasmtime::Result<()> {
+        let (context, plugin) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((state.get(&context)?.clone(), state.plugin.clone()))
+        })?;
+        let plugin = plugin.ok_or_else(|| wasmtime::Error::msg("Plugin instance not available"))?;
+        let id = loader;
+        let loader = Arc::new(crate::component_loader::ComponentLoader::new(
+            plugin, loader,
+        ));
+        // Adding a loader offers it the files waiting for one, which asks this store. The store
+        // runs this import until it returns, so the offer has to wait for that
+        tokio::spawn(async move {
+            if context.register_plugin_loader(loader).await == LoaderRetry::Refused {
+                tracing::warn!(
+                    "Plugin {} could not add its loader {id}",
+                    context.get_metadata().name
+                );
+            }
+        });
+        Ok(())
     }
 }
