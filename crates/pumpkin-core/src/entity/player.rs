@@ -2908,12 +2908,14 @@ impl Player {
 
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
-        self.sync_position_to_trackers();
         self.set_stat(
             statistics::StatisticCategory::Custom,
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+        // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
+        self.send_position_correction();
+        self.sync_position_to_trackers();
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3111,7 +3113,7 @@ impl Player {
 
     /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
     /// `stand_up` is set, and clears the sleeping position.
-    pub(crate) fn stop_sleeping(&self, stand_up: bool) {
+    fn stop_sleeping(&self, stand_up: bool) {
         let world = self.world();
         if let Some(bed_pos) = self.sleeping_bed_pos.load()
             && let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos)
@@ -4053,9 +4055,9 @@ impl Player {
             }
         }
 
-        // Vanilla `LivingEntity.tick`.
+        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
         if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
-            self.stop_sleeping(true);
+            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
