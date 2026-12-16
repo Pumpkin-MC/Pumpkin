@@ -34,6 +34,15 @@ impl LegacySyncReentry {
         }
     }
 
+    /// A policy whose detached work keeps a root's admission for `grace` after the root
+    /// ended, instead of [`crate::chain::DETACHED_ADMISSION_GRACE`].
+    #[cfg(test)]
+    pub(crate) fn with_detached_grace(grace: std::time::Duration) -> Self {
+        Self {
+            root_admission: RootAdmission::with_detached_grace(grace),
+        }
+    }
+
     /// The current context with a lease on its chain's admission, or `None` when there
     /// is no live chain to join and the caller must take a root admission.
     pub(crate) fn inherited_context(

@@ -1279,6 +1279,73 @@ async fn abandoned_native_export_keeps_its_chain() {
     }
 }
 
+/// Work that outlives its root keeps the admission only for the grace period: a worker
+/// that does not return cannot hold back every other root, and once the chain lost the
+/// admission its callbacks wait for a fresh one instead of joining the old chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_work_loses_the_admission_after_its_grace() {
+    let policy = LegacySyncReentry::with_detached_grace(Duration::from_millis(100));
+    let importing = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+    let later = legacy_store(test_store(), &policy).await;
+    let (gate, gate_open) = std::sync::mpsc::channel::<()>();
+    let (done, finished) = tokio::sync::oneshot::channel();
+
+    let handle = importing.handle();
+    let callee = other.clone();
+    let root = importing
+        .call_guest(move |_| {
+            Box::pin(async move {
+                let root = ReentryContext::current().expect("a guest call runs in a chain");
+                let runtime = tokio::runtime::Handle::current();
+                let import = handle.spawn_blocking_in_active_context(move || {
+                    let _ = gate_open.recv();
+                    let result = runtime.block_on(timeout(
+                        Duration::from_secs(2),
+                        callee.call_guest(|_| Box::pin(async { Ok(ReentryContext::current()) })),
+                    ));
+                    let _ = done.send(result);
+                });
+                // The guest cancels the import; the blocking work keeps waiting.
+                assert!(
+                    timeout(Duration::from_millis(10), import).await.is_err(),
+                    "the blocking work is still waiting for its gate"
+                );
+                Ok(root)
+            })
+        })
+        .await
+        .expect("root call");
+
+    timeout(
+        Duration::from_secs(2),
+        later.call_guest(|_| Box::pin(async { Ok(()) })),
+    )
+    .await
+    .expect("detached work kept the admission past its grace")
+    .expect("later root");
+
+    gate.send(()).expect("open the blocking work's gate");
+    let callee_context = timeout(Duration::from_secs(5), finished)
+        .await
+        .expect("blocking work did not finish")
+        .expect("blocking work result")
+        .expect("callback of the detached work never got admission")
+        .expect("callback into another plugin failed")
+        .expect("the callback runs in a chain");
+    assert_ne!(
+        callee_context.chain_id, root.chain_id,
+        "the callback joined a chain that lost its admission"
+    );
+
+    for store in [importing, other, later] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_of_a_finished_root_waits_for_admission() {
     let policy = LegacySyncReentry::new();

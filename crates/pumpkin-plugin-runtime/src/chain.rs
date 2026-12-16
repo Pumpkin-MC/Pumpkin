@@ -8,13 +8,18 @@ use std::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
 
 pub const MAX_SYNC_REENTRY_DEPTH: usize = 64;
+
+/// How long work that outlives its root keeps the root's admission. After that the chain
+/// loses it: a worker that never returns cannot hold every Store sharing the policy, and its
+/// later callbacks wait for admission like any new root.
+pub const DETACHED_ADMISSION_GRACE: Duration = Duration::from_secs(5);
 
 static NEXT_ROOT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -27,33 +32,45 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
-    /// The chain holding the permit. Empty once its last lease is gone, so a copied
-    /// context of a finished chain is not admitted.
+    /// The chain holding the permit. Empty once its last lease is gone or its grace after
+    /// the root ended ran out, so a copied context of a finished chain is not admitted.
     holder: Mutex<Weak<ChainHold>>,
     gate: Arc<Semaphore>,
+    /// See [`DETACHED_ADMISSION_GRACE`].
+    detached_grace: Duration,
 }
 
-/// One root's admission. The permit is released when the last lease drops.
+/// One root's admission. The permit is released when the last lease drops, or when the
+/// chain's grace after its root ended runs out.
 struct ChainHold {
     context: ReentryContext,
     acquired_at: Instant,
-    _permit: OwnedSemaphorePermit,
+    state: Arc<RootAdmissionState>,
+    permit: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 /// A lease on a root's admission. The root and every piece of accepted work that
-/// carries its chain hold one, so that work can finish its descendant calls even
-/// after the root returned, while independent roots keep waiting.
-#[derive(Clone)]
-pub struct RootAdmissionGuard(Arc<ChainHold>);
+/// carries its chain hold one, so that work can finish its descendant calls after the
+/// root returned, for up to [`DETACHED_ADMISSION_GRACE`], while independent roots wait.
+pub struct RootAdmissionGuard {
+    hold: Arc<ChainHold>,
+    /// Whether this is the root's own guard, whose drop starts the grace of its leases.
+    root: bool,
+}
 
 impl RootAdmission {
     pub fn new() -> Self {
+        Self::with_detached_grace(DETACHED_ADMISSION_GRACE)
+    }
+
+    pub fn with_detached_grace(detached_grace: Duration) -> Self {
         Self {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
                 holder: Mutex::new(Weak::new()),
                 gate: Arc::new(Semaphore::new(1)),
+                detached_grace,
             }),
         }
     }
@@ -78,7 +95,8 @@ impl RootAdmission {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .upgrade()?;
-        (hold.context.chain_id == context.chain_id).then_some(RootAdmissionGuard(hold))
+        (hold.context.chain_id == context.chain_id)
+            .then_some(RootAdmissionGuard { hold, root: false })
     }
 
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
@@ -106,20 +124,86 @@ impl RootAdmission {
         let hold = Arc::new(ChainHold {
             context,
             acquired_at,
-            _permit: permit,
+            state: Arc::clone(&self.state),
+            permit: Mutex::new(Some(permit)),
         });
         *self
             .state
             .holder
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&hold);
-        Ok(RootAdmissionGuard(hold))
+        Ok(RootAdmissionGuard { hold, root: true })
     }
 }
 
 impl RootAdmissionGuard {
     pub fn context(&self) -> ReentryContext {
-        self.0.context
+        self.hold.context
+    }
+}
+
+impl Clone for RootAdmissionGuard {
+    fn clone(&self) -> Self {
+        Self {
+            hold: Arc::clone(&self.hold),
+            root: false,
+        }
+    }
+}
+
+impl Drop for RootAdmissionGuard {
+    fn drop(&mut self) {
+        // Leases still out belong to work that outlived the root: give it a grace period.
+        if self.root && Arc::strong_count(&self.hold) > 1 {
+            let grace = self.hold.state.detached_grace;
+            ChainHold::revoke_after(grace, Arc::downgrade(&self.hold));
+        }
+    }
+}
+
+impl ChainHold {
+    fn revoke_after(grace: Duration, hold: Weak<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            if let Some(hold) = hold.upgrade() {
+                hold.revoke();
+            }
+            return;
+        };
+        runtime.spawn(async move {
+            tokio::time::sleep(grace).await;
+            if let Some(hold) = hold.upgrade() {
+                hold.revoke();
+            }
+        });
+    }
+
+    /// Takes the admission from this chain: no new work joins it, and the next root may
+    /// start. Work already running in the chain keeps running.
+    fn revoke(&self) {
+        {
+            let mut holder = self
+                .state
+                .holder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if std::ptr::eq(holder.as_ptr(), self) {
+                *holder = Weak::new();
+            }
+        }
+        let permit = self
+            .permit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(permit) = permit {
+            tracing::debug!(
+                wasm_plugin_admission_id = self.context.admission_id,
+                wasm_plugin_chain_id = self.context.chain_id,
+                wasm_plugin_admission_held_micros = self.acquired_at.elapsed().as_micros(),
+                "Revoking legacy Wasm plugin root admission from work that outlived its root"
+            );
+            drop(permit);
+        }
     }
 }
 

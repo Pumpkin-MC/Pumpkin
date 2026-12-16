@@ -789,7 +789,8 @@ where
     ///
     /// Increments the reentry depth before spawning so callbacks inherit the same chain and
     /// root admission on the blocking thread. The operation holds a lease on that admission, so
-    /// its callbacks can still join the chain if the import is cancelled while it runs
+    /// its callbacks can still join the chain if the import is cancelled while it runs, until
+    /// the chain's grace of five seconds after its root ended runs out
     /// Without an active guest call, the operation runs without adding a reentry context
     ///
     /// # Errors
