@@ -1,17 +1,11 @@
-use semver::Version;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let particles: Vec<String> =
         serde_json::from_str(&fs::read_to_string("../../assets/particles.json").unwrap())
             .expect("Failed to parse particles.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("particles");
 
     let mut particle_enum = Enum::empty();
@@ -23,7 +17,5 @@ pub fn build() -> String {
     }
 
     interface.type_def(TypeDef::new("particle", TypeDefKind::Enum(particle_enum)));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

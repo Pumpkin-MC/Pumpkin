@@ -659,6 +659,15 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_current_plugin_api_version() {
+        let version = "0.2.1";
+        assert!(matches!(
+            plugin_api_version(&component(Some(version), &[])),
+            Ok(detected) if detected == version
+        ));
+    }
+
+    #[test]
     fn components_without_a_usable_metadata_export_are_rejected() {
         assert!(matches!(
             plugin_api_version(&component(None, &["wasi:random/random@0.2.6"])),

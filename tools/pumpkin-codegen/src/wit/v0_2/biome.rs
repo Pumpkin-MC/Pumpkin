@@ -1,7 +1,6 @@
-use semver::Version;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 /// Vanilla biome names, sorted, which is their network ID order.
 fn biome_names() -> Vec<String> {
@@ -55,11 +54,6 @@ pub fn build_worldgen_api() -> String {
 pub fn build() -> String {
     let biome_vec = biome_names();
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("biomes");
 
     let mut biome_enum = Enum::empty();
@@ -70,7 +64,5 @@ pub fn build() -> String {
     }
 
     interface.type_def(TypeDef::new("biome", TypeDefKind::Enum(biome_enum)));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

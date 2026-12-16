@@ -1,21 +1,13 @@
-use semver::Version;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{
-    Enum, Interface, Package, PackageName, Type, TypeDef, TypeDefKind, Variant, VariantCase,
-};
+use wit_encoder::{Enum, Interface, Type, TypeDef, TypeDefKind, Variant, VariantCase};
 
 pub fn build() -> String {
     let game_rules: BTreeMap<String, Value> =
         serde_json::from_str(&fs::read_to_string("../../assets/game_rules.json").unwrap())
             .expect("Failed to parse game_rules.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("game-rules");
 
     let mut rule_enum = Enum::empty();
@@ -35,7 +27,5 @@ pub fn build() -> String {
         TypeDefKind::Variant(value_variant),
     ));
 
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }
