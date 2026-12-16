@@ -1402,15 +1402,22 @@ where
 {
     let worlds = server.worlds.load();
     if *rule == GameRule::AdvanceTime {
-        worlds
+        return worlds
             .iter()
-            .all(|world| world.set_game_rule(rule, make_value()))
-    } else if let Some(world) = worlds.first() {
-        // Every world shares the same level data, so only advance_time needs all worlds.
-        world.set_game_rule(rule, make_value())
-    } else {
-        true
+            .all(|world| world.set_game_rule(rule, make_value()));
     }
+    let mut seen = Vec::new();
+    for world in worlds.iter() {
+        let storage = std::sync::Arc::as_ptr(&world.level_info);
+        if seen.contains(&storage) {
+            continue;
+        }
+        seen.push(storage);
+        if !world.set_game_rule(rule, make_value()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn update_gamerule(
