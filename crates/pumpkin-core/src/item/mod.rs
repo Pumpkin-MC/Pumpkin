@@ -49,6 +49,26 @@ pub trait ItemBehaviour: Send + Sync {
         self.normal_use_with_rotation(item, player, yaw, pitch);
     }
 
+    /// Handles an item use and returns whether the item registry may run its
+    /// existing `UseCooldown` checks.
+    ///
+    /// Returning `false` suppresses the registry cooldown, while returning
+    /// `true` allows the registry's existing cooldown checks to proceed. The
+    /// default implementation delegates to [`Self::normal_use_with_hand`] (and
+    /// thus any inherited no-op) and returns `true` without confirming that an
+    /// action occurred.
+    fn normal_use_with_hand_result(
+        &self,
+        item: &Item,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        hand: Hand,
+    ) -> bool {
+        self.normal_use_with_hand(item, player, yaw, pitch, hand);
+        true
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn use_on_block(
         &self,

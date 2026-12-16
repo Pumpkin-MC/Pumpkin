@@ -2405,8 +2405,12 @@ impl Player {
         let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
+        self.damage_item_in_inventory_slot(slot_index, amount)
+    }
 
-        let mut stack = self.inventory.get_slot(slot_index);
+    pub fn damage_item_in_inventory_slot(&self, slot_index: usize, amount: i32) -> bool {
+        let original = self.inventory.get_slot(slot_index);
+        let mut stack = original.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2418,7 +2422,12 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
+            // A PlayerItemDamageEvent listener may have replaced the item; keep its change.
+            if !self.inventory.get_slot(slot_index).are_equal(&original) {
+                return false;
+            }
             self.inventory.set_slot(slot_index, updated_stack.clone());
+            let equipment_slot = self.inventory.equipment_slot_for_index(slot_index);
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -2432,11 +2441,13 @@ impl Player {
                         &self.living_entity.entity.pos.load(),
                     );
                 }
-                self.world().send_entity_status(
-                    &self.living_entity.entity,
-                    super::equipment_break_status(slot),
-                    ActorEventID::None,
-                );
+                if let Some(slot) = &equipment_slot {
+                    self.world().send_entity_status(
+                        &self.living_entity.entity,
+                        super::equipment_break_status(slot),
+                        ActorEventID::None,
+                    );
+                }
             }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
@@ -2445,8 +2456,10 @@ impl Player {
             ));
             self.sync_inventory_to_client();
 
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+            if let Some(slot) = equipment_slot {
+                self.living_entity
+                    .send_equipment_changes(&[(slot, updated_stack)]);
+            }
 
             return true;
         }
@@ -7610,7 +7623,8 @@ impl Player {
             return xp;
         }
 
-        let xp_used = (repaired + 1) / 2;
+        // Half the repair, rounded up; `repaired + 1` would overflow at i32::MAX.
+        let xp_used = repaired / 2 + repaired % 2;
 
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
             && let Some(server) = self.world().server.upgrade()
