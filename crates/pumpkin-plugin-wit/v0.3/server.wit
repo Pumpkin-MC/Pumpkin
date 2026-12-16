@@ -212,6 +212,11 @@ interface server {
         /// Returns the total number of players currently connected to the server.
         get-player-count: func() -> u32;
 
+        /// Reserves `count` consecutive entity ids no server entity will use, for entities that
+        /// exist only on the client. Returns the first one.
+        @since(version = 0.3.0)
+        reserve-entity-ids: func(count: u32) -> result<s32, string>;
+
         /// Returns the rolling average Milliseconds Per Tick (MSPT).
         /// A value below 50.0 is required for a stable 20 TPS.
         get-mspt: func() -> f64;

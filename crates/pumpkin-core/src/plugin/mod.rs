@@ -1,6 +1,6 @@
 use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
-use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
+use loader::{HashedPluginData, LoaderError, PluginLoader, is_native_library_path};
 use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
@@ -61,10 +61,6 @@ static INIT_WAITS: SyncMutex<Vec<(PluginKey, PluginKey)>> = SyncMutex::new(Vec::
 pub use api::*;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Bump this whenever the public plugin API or any event layout changes in a way
-/// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 13;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -633,16 +629,14 @@ impl Default for PluginManager {
 }
 
 impl PluginManager {
-    /// Create a new plugin manager with the given extra loaders and the native fallback loader
+    /// Create a new plugin manager with the given loaders.
+    ///
+    /// Only `pumpkin-plugin-api` plugins load: every loader here reads the plugin WIT world,
+    /// either from a `.wasm` component or from a native library that exports it.
     #[must_use]
-    pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
-        // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
-        // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
-        let loaders = extra_loaders
+    pub fn new(loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
+        let loaders = loaders
             .into_iter()
-            .chain(std::iter::once(
-                Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>
-            ))
             .map(|loader| RegisteredLoader {
                 owner: None,
                 loader,
@@ -1421,6 +1415,13 @@ impl PluginManager {
             }
 
             if !loader_found {
+                // A shared library without the plugin WIT world reaches here, which is what a
+                // plugin built against an older Rust-ABI release looks like.
+                if is_native_library_path(&path) {
+                    warn!(
+                        "Plugin file {path:?} does not export the plugin API, skipping. Rebuild it against pumpkin-plugin-api."
+                    );
+                }
                 self.unloaded_files.write().await.insert(path.clone());
             }
         }

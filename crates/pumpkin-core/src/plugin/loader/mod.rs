@@ -5,8 +5,6 @@ use crate::{
 use std::{any::Any, path::Path, pin::Pin, sync::Arc};
 use thiserror::Error;
 
-pub mod native;
-
 pub type PluginLoadFuture<'a> = Pin<
     Box<
         dyn Future<
@@ -36,6 +34,19 @@ impl HashedPluginData {
             hash: calculate_hash_for_bytes(loaded_bytes),
             data,
         }
+    }
+}
+
+/// Whether `path` names a shared library for this platform.
+#[must_use]
+pub fn is_native_library_path(path: &Path) -> bool {
+    let ext = path.extension().unwrap_or_default();
+    if cfg!(target_os = "windows") {
+        ext.eq_ignore_ascii_case("dll")
+    } else if cfg!(target_os = "macos") {
+        ext.eq_ignore_ascii_case("dylib")
+    } else {
+        ext.eq_ignore_ascii_case("so")
     }
 }
 
@@ -96,19 +107,6 @@ pub enum LoaderError {
 
     #[error("Invalid loader data")]
     InvalidLoaderData,
-
-    #[error(
-        "Plugin was built for an incompatible API version. Please rebuild it against this Pumpkin build."
-    )]
-    ApiVersionMissing,
-
-    #[error(
-        "Plugin API version mismatch (plugin {plugin_version}, server {server_version}). Please rebuild it against this Pumpkin build."
-    )]
-    ApiVersionMismatch {
-        plugin_version: u32,
-        server_version: u32,
-    },
 
     #[error("Wasm plugin initialization error: {0}")]
     WasmInitializationError(Box<dyn std::error::Error + Send + Sync>),

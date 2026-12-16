@@ -1,0 +1,18 @@
+package pumpkin:plugin@0.3.0;
+
+/// Numeric ids for registry entries such as sounds, particles and entity types.
+///
+/// Registry values cross the API as ids the running server assigns. Ids are not stable across
+/// server versions, so resolve them from their namespaced keys at runtime and never store them.
+@since(version = 0.3.0)
+interface registry {
+    /// An id the running server assigned to a registry entry.
+    type registry-id = u32;
+
+    /// Returns the id of `key` (such as `minecraft:block.anvil.place`) in `registry` (such as
+    /// `minecraft:sound_event`), or none when the server lacks the registry or the key.
+    resolve: func(registry: string, key: string) -> option<registry-id>;
+
+    /// Returns the namespaced key of `id` in `registry`, or none when the server has no such id.
+    key-of: func(registry: string, id: registry-id) -> option<string>;
+}

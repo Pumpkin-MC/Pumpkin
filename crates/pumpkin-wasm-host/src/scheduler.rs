@@ -2,10 +2,13 @@ use std::cmp::Ordering;
 use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
-use crate::pumpkin::plugin::scheduler;
+use crate::pumpkin::plugin::scheduler::{
+    self, HostScheduledTask, ScheduledTask as WitScheduledTask,
+};
 use crate::state::PluginHostState;
 use pumpkin_core::server::Server;
 use std::collections::{BinaryHeap, HashSet};
+use wasmtime::component::Resource;
 
 use crate::runtime::guest_exports;
 pub type TaskId = u32;
@@ -224,6 +227,7 @@ pub fn tick(scheduler: &TaskScheduler, server: &Arc<Server>) {
 fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
     let plugin = task.plugin.clone();
     let handler_id = task.handler_id;
+    let last_run = task.period.is_none();
     let server_clone = server.clone();
 
     server.spawn_task(async move {
@@ -239,7 +243,7 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
                         Ok::<_, wasmtime::Error>((resource, rep))
                     })?;
                     let result = instance
-                        .call_handle_task(&mut guest, handler_id, server_resource)
+                        .call_handle_task(&mut guest, handler_id, server_resource, last_run)
                         .await;
                     guest.with(|mut store| {
                         let _ = store.data_mut().resource_table.delete::<Arc<Server>>(
@@ -256,8 +260,47 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
     });
 }
 
+/// What a `scheduled-task` handle names.
+pub struct ScheduledTaskHandle {
+    pub task_id: TaskId,
+    handler_id: u32,
+}
+
+impl HostScheduledTask for PluginHostState {
+    fn cancel(&mut self, task: Resource<WitScheduledTask>) -> wasmtime::Result<()> {
+        let &ScheduledTaskHandle {
+            task_id,
+            handler_id,
+        } = self.get(&task)?;
+        self.cancel_task(task_id)?;
+        self.handlers.release(handler_id);
+        Ok(())
+    }
+
+    fn drop(&mut self, task: Resource<WitScheduledTask>) -> wasmtime::Result<()> {
+        self.drop(task)
+    }
+}
+
+impl PluginHostState {
+    /// Cancels the task `task_id` of this store's plugin.
+    pub fn cancel_task(&mut self, task_id: TaskId) -> wasmtime::Result<()> {
+        let plugin = self
+            .plugin
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
+        plugin.task_scheduler.cancel_task(task_id);
+        Ok(())
+    }
+}
+
 impl scheduler::Host for PluginHostState {
-    fn schedule_delayed_task(&mut self, handler_id: u32, delay: u64) -> wasmtime::Result<u32> {
+    fn schedule_delayed_task(
+        &mut self,
+        handler_id: u32,
+        delay: u64,
+    ) -> wasmtime::Result<Resource<WitScheduledTask>> {
         let plugin = self
             .plugin
             .as_ref()
@@ -270,7 +313,10 @@ impl scheduler::Host for PluginHostState {
         let tick_count = server.tick_count.load(AtomicOrdering::Relaxed) as u64;
         let task_scheduler = Arc::clone(&plugin.task_scheduler);
         let task_id = task_scheduler.schedule_delayed_task(plugin, handler_id, delay, tick_count);
-        Ok(task_id)
+        self.add(ScheduledTaskHandle {
+            task_id,
+            handler_id,
+        })
     }
 
     fn schedule_repeating_task(
@@ -278,7 +324,7 @@ impl scheduler::Host for PluginHostState {
         handler_id: u32,
         delay: u64,
         period: u64,
-    ) -> wasmtime::Result<u32> {
+    ) -> wasmtime::Result<Resource<WitScheduledTask>> {
         let plugin = self
             .plugin
             .as_ref()
@@ -292,16 +338,9 @@ impl scheduler::Host for PluginHostState {
         let task_scheduler = Arc::clone(&plugin.task_scheduler);
         let task_id =
             task_scheduler.schedule_repeating_task(plugin, handler_id, delay, period, tick_count);
-        Ok(task_id)
-    }
-
-    fn cancel_task(&mut self, task_id: u32) -> wasmtime::Result<()> {
-        let plugin = self
-            .plugin
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| wasmtime::Error::msg("Plugin not found"))?;
-        plugin.task_scheduler.cancel_task(task_id);
-        Ok(())
+        self.add(ScheduledTaskHandle {
+            task_id,
+            handler_id,
+        })
     }
 }

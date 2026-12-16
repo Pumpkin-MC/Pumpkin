@@ -2,6 +2,8 @@
 interface recipe {
     use item-stack.{item-stack};
 
+    // TODO: Copies vanilla's `CraftingBookCategory` and `CookingBookCategory`, so a Minecraft
+    // update that changes it changes this enum, which is breaking.
     /// Recipe category for the recipe book.
     enum recipe-category {
         building,

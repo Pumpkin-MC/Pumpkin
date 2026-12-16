@@ -27,8 +27,9 @@ pub fn build() -> TokenStream {
     let mut to_name_match = TokenStream::new();
     let mut radius_match = TokenStream::new();
     let mut frequency_match = TokenStream::new();
+    let mut from_id_match = TokenStream::new();
 
-    for definition in &game_events {
+    for (id, definition) in game_events.iter().enumerate() {
         let event = &definition.name;
         let radius = definition.notification_radius;
         let frequency = definition.vibration_frequency;
@@ -45,6 +46,8 @@ pub fn build() -> TokenStream {
         });
         radius_match.extend(quote! { Self::#ident => #radius, });
         frequency_match.extend(quote! { Self::#ident => #frequency, });
+        let id = u32::try_from(id).unwrap();
+        from_id_match.extend(quote! { #id => Some(Self::#ident), });
     }
 
     quote! {
@@ -88,6 +91,15 @@ pub fn build() -> TokenStream {
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
                     #from_name_match
+                    _ => None,
+                }
+            }
+
+            /// The game event with registry id `id`.
+            #[must_use]
+            pub const fn from_id(id: u32) -> Option<Self> {
+                match id {
+                    #from_id_match
                     _ => None,
                 }
             }

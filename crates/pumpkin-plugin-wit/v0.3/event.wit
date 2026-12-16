@@ -2040,6 +2040,8 @@ interface event {
         cancelled: bool
     }
 
+    // TODO: One case per event, so adding an event, such as for something a Minecraft update adds,
+    // is breaking.
     enum event-type {
         player-join,
         player-leave,

@@ -41,6 +41,8 @@ interface player {
         wind-charge,
     }
 
+    // TODO: Copies the event types of vanilla's `ClientboundGameEventPacket`, so a Minecraft update
+    // that changes it changes this enum, which is breaking.
     /// Types of clientbound game events.
     enum client-game-event {
         no-respawn-block-available,
@@ -59,6 +61,8 @@ interface player {
         start-waiting-chunks,
     }
 
+    // TODO: Copies vanilla's `ServerLinks.KnownLinkType`, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Built-in known server link types displayed in the client Escape pause menu.
     enum known-server-link {
         bug-report,
@@ -111,6 +115,8 @@ interface player {
         signature: option<string>,
     }
 
+    // TODO: Copies vanilla's `PlayerModelPart`, so a Minecraft update that changes it changes this
+    // flags, which is breaking.
     /// Represents which skin parts are visible.
     flags skin-parts {
         cape,
@@ -122,6 +128,8 @@ interface player {
         hat,
     }
 
+    // TODO: Copies the Bedrock protocol's abilities, so a Minecraft update that changes it changes
+    // this enum, which is breaking.
     /// Represents the various abilities a Bedrock Edition player can have.
     enum bedrock-ability {
         /// Whether the player can build.
@@ -166,6 +174,8 @@ interface player {
         vertical-fly-speed,
     }
 
+    // TODO: Copies the Bedrock protocol's entity flags, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Represents the various status flags a Bedrock Edition entity can have.
     /// These flags control client-side rendering and behavior.
     enum bedrock-status-flag {
@@ -419,6 +429,8 @@ interface player {
         rotation-locked-to-vehicle,
     }
 
+    // TODO: One case per Java protocol version, so each Minecraft release adds one, which is
+    // breaking.
     /// Represents a specific version of the Minecraft Java Edition protocol.
     enum java-minecraft-version {
         v-1-7-2,
@@ -477,6 +489,8 @@ interface player {
         unknown,
     }
 
+    // TODO: One case per Bedrock protocol version, so each Bedrock release adds one, which is
+    // breaking.
     /// Represents a specific version of the Minecraft Bedrock Edition protocol.
     enum bedrock-minecraft-version {
         v-1-21,
@@ -517,6 +531,8 @@ interface player {
         hidden,
     }
 
+    // TODO: Copies the Bedrock protocol's device list, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Represents the operating system of a Bedrock Edition client.
     enum bedrock-device-os {
         android,
@@ -618,6 +634,8 @@ interface player {
         is-trusted-skin: bool,
     }
 
+    // TODO: Copies the Bedrock protocol's disconnect reasons, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Protocol-level disconnect reasons for Minecraft Bedrock Edition.
     enum bedrock-disconnect-reason {
         unknown,

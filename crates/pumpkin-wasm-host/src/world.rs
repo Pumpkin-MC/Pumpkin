@@ -1,6 +1,7 @@
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
+use pumpkin_world::chunk::palette::BlockPalette;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
@@ -83,9 +84,12 @@ use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
-pub(crate) fn from_wit_game_rule(rule: WitGameRule) -> GameRule {
-    // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
-    unsafe { std::mem::transmute::<u8, GameRule>(rule as u8) }
+pub(crate) fn from_wit_game_rule(id: WitGameRule) -> wasmtime::Result<GameRule> {
+    let rule = usize::try_from(id)
+        .ok()
+        .and_then(|i| GameRule::all().get(i))
+        .cloned();
+    crate::registry::expect_id(crate::registry::GAME_RULE, id, rule)
 }
 
 pub(crate) fn to_wit_game_rule_value(value: &GameRuleValue<i64, bool>) -> WitGameRuleValue {
@@ -129,6 +133,9 @@ fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
     }
     if flags.contains(WitBlockFlags::SKIP_BLOCK_ADDED_CALLBACK) {
         internal |= BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
+    }
+    if flags.contains(WitBlockFlags::UPDATE_KNOWN_SHAPE) {
+        internal |= BlockFlags::UPDATE_KNOWN_SHAPE;
     }
     internal
 }
@@ -330,7 +337,7 @@ impl WorldHostStateExt for PluginHostState {
     fn get_wit_biome(
         biome: &pumpkin_data::biome::Biome,
     ) -> wasmtime::Result<pumpkin::plugin::biomes::Biome> {
-        to_wit_biome(biome)
+        Ok(to_wit_biome(biome))
     }
 
     #[expect(
@@ -857,6 +864,38 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(world_ref.get_block_state_id(&internal_pos).as_u16())
     }
 
+    fn get_chunk_block_state_ids(
+        &mut self,
+        world: Resource<World>,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> wasmtime::Result<Option<Vec<u16>>> {
+        let world_ref = self.get(&world)?;
+        let pos = pumpkin_util::math::vector2::Vector2::new(chunk_x, chunk_z);
+        Ok(world_ref.level.read_chunk_sync(&pos, |chunk| {
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut ids = Vec::with_capacity(sections.len() * BlockPalette::VOLUME);
+            for section in sections.iter() {
+                if let BlockPalette::Homogeneous(id) = section {
+                    ids.resize(ids.len() + BlockPalette::VOLUME, id.as_u16());
+                    continue;
+                }
+                for y in 0..BlockPalette::SIZE {
+                    for z in 0..BlockPalette::SIZE {
+                        for x in 0..BlockPalette::SIZE {
+                            ids.push(section.get(x, y, z).as_u16());
+                        }
+                    }
+                }
+            }
+            ids
+        }))
+    }
+
     fn get_block_state(
         &mut self,
         world: Resource<World>,
@@ -1052,10 +1091,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         count: i32,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let particle_data =
-            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
-                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
-            })?;
+        let particle_data = from_wit_particle(particle)?;
         world_ref.spawn_particle(
             pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
             // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
@@ -1108,10 +1144,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         data: Vec<u8>,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let particle_data =
-            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
-                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
-            })?;
+        let particle_data = from_wit_particle(particle)?;
         let packet = pumpkin_protocol::java::client::play::CParticle::new(
             force,
             false,
@@ -1633,7 +1666,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         rule: WitGameRule,
     ) -> wasmtime::Result<WitGameRuleValue> {
         let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
+        let internal_rule = from_wit_game_rule(rule)?;
         let value = world_res.get_game_rule(&internal_rule);
         Ok(to_wit_game_rule_value(&value))
     }
@@ -1645,7 +1678,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         value: WitGameRuleValue,
     ) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
+        let internal_rule = from_wit_game_rule(rule)?;
         let internal_value = from_wit_game_rule_value(value);
         world_res.set_game_rule(&internal_rule, internal_value);
         Ok(())
@@ -3316,15 +3349,23 @@ impl pumpkin_world::generation::generator::CustomChunkGenerator for WasmChunkGen
     }
 }
 
+pub(crate) fn from_wit_particle(
+    id: pumpkin::plugin::particles::Particle,
+) -> wasmtime::Result<pumpkin_data::particle::Particle> {
+    let particle = u16::try_from(id)
+        .ok()
+        .and_then(pumpkin_data::particle::Particle::from_id);
+    crate::registry::expect_id(crate::registry::PARTICLE_TYPE, id, particle)
+}
+
 pub(crate) fn from_wit_sound(
-    sound: pumpkin::plugin::sounds::Sound,
+    id: pumpkin::plugin::sounds::Sound,
 ) -> wasmtime::Result<pumpkin_data::sound::Sound> {
-    // The WIT enum is generated from the same sound list as `Sound`, in the same order.
-    let index = sound as usize;
-    pumpkin_data::sound::Sound::slice()
-        .get(index)
-        .copied()
-        .ok_or_else(|| wasmtime::Error::msg(format!("Invalid sound index: {index}")))
+    let sound = usize::try_from(id)
+        .ok()
+        .and_then(|i| pumpkin_data::sound::Sound::slice().get(i))
+        .copied();
+    crate::registry::expect_id(crate::registry::SOUND_EVENT, id, sound)
 }
 
 #[must_use]
@@ -3462,83 +3503,16 @@ pub(crate) fn build_hybrid_generator(
     ))))
 }
 
-pub(crate) fn to_wit_biome(
-    biome: &pumpkin_data::biome::Biome,
-) -> wasmtime::Result<pumpkin::plugin::biomes::Biome> {
-    let name = biome
-        .registry_id
-        .strip_prefix("minecraft:")
-        .unwrap_or(biome.registry_id);
-    let index = pumpkin_data::biome::Biome::ALL
-        .binary_search_by_key(&name, |b| b.registry_id)
-        .map_err(|_| wasmtime::Error::msg(format!("Unknown biome: {}", biome.registry_id)))?;
-
-    // SAFETY: The WIT enum is generated with variants matching Biome::ALL in alphabetical order.
-    Ok(unsafe { std::mem::transmute::<u8, pumpkin::plugin::biomes::Biome>(index as u8) })
+#[must_use]
+pub(crate) fn to_wit_biome(biome: &pumpkin_data::biome::Biome) -> pumpkin::plugin::biomes::Biome {
+    u32::from(biome.id)
 }
 
 pub(crate) fn from_wit_biome(
-    biome: pumpkin::plugin::biomes::Biome,
+    id: pumpkin::plugin::biomes::Biome,
 ) -> wasmtime::Result<&'static pumpkin_data::biome::Biome> {
-    let index = biome as usize;
-    pumpkin_data::biome::Biome::ALL
-        .get(index)
-        .copied()
-        .ok_or_else(|| wasmtime::Error::msg(format!("Invalid biome index: {index}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wit_particle_ids_match_internal_particle_ids() {
-        let cases = [
-            (
-                pumpkin::plugin::particles::Particle::AngryVillager,
-                pumpkin_data::particle::Particle::AngryVillager,
-            ),
-            (
-                pumpkin::plugin::particles::Particle::HappyVillager,
-                pumpkin_data::particle::Particle::HappyVillager,
-            ),
-            (
-                pumpkin::plugin::particles::Particle::SulfurCubeGoo,
-                pumpkin_data::particle::Particle::SulfurCubeGoo,
-            ),
-        ];
-
-        for (wit, internal) in cases {
-            assert_eq!(
-                pumpkin_data::particle::Particle::from_id(wit as u16),
-                Some(internal)
-            );
-        }
-    }
-
-    #[test]
-    fn wit_sounds_match_internal_sounds() {
-        let cases = [
-            (
-                pumpkin::plugin::sounds::Sound::EntityAllayAmbientWithItem,
-                pumpkin_data::sound::Sound::EntityAllayAmbientWithItem,
-            ),
-            (
-                pumpkin::plugin::sounds::Sound::EntityExperienceOrbPickup,
-                pumpkin_data::sound::Sound::EntityExperienceOrbPickup,
-            ),
-            (
-                pumpkin::plugin::sounds::Sound::MusicDisc11,
-                pumpkin_data::sound::Sound::MusicDisc11,
-            ),
-            (
-                pumpkin::plugin::sounds::Sound::BlockRedShrubPlace,
-                pumpkin_data::sound::Sound::BlockRedShrubPlace,
-            ),
-        ];
-
-        for (wit, internal) in cases {
-            assert_eq!(from_wit_sound(wit).ok(), Some(internal));
-        }
-    }
+    let biome = u8::try_from(id)
+        .ok()
+        .and_then(pumpkin_data::biome::Biome::from_id);
+    crate::registry::expect_id(crate::registry::WORLDGEN_BIOME, id, biome)
 }

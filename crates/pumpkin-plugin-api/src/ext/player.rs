@@ -161,20 +161,3 @@ impl PlayerCooldownExt for Player {
         self.has_item_cooldown(&item.into_item_key())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::{CustomStatistic, StatisticCategory};
-
-    #[test]
-    fn statistic_types() {
-        assert_eq!(StatisticCategory::Mined as u8, 0);
-        assert_eq!(StatisticCategory::Crafted as u8, 1);
-        assert_eq!(StatisticCategory::Custom as u8, 8);
-
-        assert_eq!(CustomStatistic::LeaveGame as u8, 0);
-        assert_eq!(CustomStatistic::PlayTime as u8, 1);
-        assert_eq!(CustomStatistic::Deaths as u8, 32);
-        assert_eq!(CustomStatistic::PlayerKills as u8, 35);
-    }
-}

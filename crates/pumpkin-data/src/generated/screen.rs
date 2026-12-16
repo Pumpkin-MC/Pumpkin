@@ -28,3 +28,102 @@ pub enum WindowType {
     CartographyTable,
     Stonecutter,
 }
+impl WindowType {
+    #[doc = r" The window type with `minecraft:menu` registry id `id`."]
+    #[must_use]
+    pub const fn from_id(id: u32) -> Option<Self> {
+        match id {
+            0u32 => Some(Self::Generic9x1),
+            1u32 => Some(Self::Generic9x2),
+            2u32 => Some(Self::Generic9x3),
+            3u32 => Some(Self::Generic9x4),
+            4u32 => Some(Self::Generic9x5),
+            5u32 => Some(Self::Generic9x6),
+            6u32 => Some(Self::Generic3x3),
+            7u32 => Some(Self::Crafter3x3),
+            8u32 => Some(Self::Jukebox),
+            9u32 => Some(Self::Anvil),
+            10u32 => Some(Self::Beacon),
+            11u32 => Some(Self::BlastFurnace),
+            12u32 => Some(Self::BrewingStand),
+            13u32 => Some(Self::Crafting),
+            14u32 => Some(Self::Enchantment),
+            15u32 => Some(Self::Furnace),
+            16u32 => Some(Self::Grindstone),
+            17u32 => Some(Self::Hopper),
+            18u32 => Some(Self::Lectern),
+            19u32 => Some(Self::Loom),
+            20u32 => Some(Self::Merchant),
+            21u32 => Some(Self::ShulkerBox),
+            22u32 => Some(Self::Smithing),
+            23u32 => Some(Self::Smoker),
+            24u32 => Some(Self::CartographyTable),
+            25u32 => Some(Self::Stonecutter),
+            _ => None,
+        }
+    }
+    #[doc = r" The registry key without its `minecraft:` namespace."]
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Generic9x1 => "generic_9x1",
+            Self::Generic9x2 => "generic_9x2",
+            Self::Generic9x3 => "generic_9x3",
+            Self::Generic9x4 => "generic_9x4",
+            Self::Generic9x5 => "generic_9x5",
+            Self::Generic9x6 => "generic_9x6",
+            Self::Generic3x3 => "generic_3x3",
+            Self::Crafter3x3 => "crafter_3x3",
+            Self::Jukebox => "jukebox",
+            Self::Anvil => "anvil",
+            Self::Beacon => "beacon",
+            Self::BlastFurnace => "blast_furnace",
+            Self::BrewingStand => "brewing_stand",
+            Self::Crafting => "crafting",
+            Self::Enchantment => "enchantment",
+            Self::Furnace => "furnace",
+            Self::Grindstone => "grindstone",
+            Self::Hopper => "hopper",
+            Self::Lectern => "lectern",
+            Self::Loom => "loom",
+            Self::Merchant => "merchant",
+            Self::ShulkerBox => "shulker_box",
+            Self::Smithing => "smithing",
+            Self::Smoker => "smoker",
+            Self::CartographyTable => "cartography_table",
+            Self::Stonecutter => "stonecutter",
+        }
+    }
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "generic_9x1" => Some(Self::Generic9x1),
+            "generic_9x2" => Some(Self::Generic9x2),
+            "generic_9x3" => Some(Self::Generic9x3),
+            "generic_9x4" => Some(Self::Generic9x4),
+            "generic_9x5" => Some(Self::Generic9x5),
+            "generic_9x6" => Some(Self::Generic9x6),
+            "generic_3x3" => Some(Self::Generic3x3),
+            "crafter_3x3" => Some(Self::Crafter3x3),
+            "jukebox" => Some(Self::Jukebox),
+            "anvil" => Some(Self::Anvil),
+            "beacon" => Some(Self::Beacon),
+            "blast_furnace" => Some(Self::BlastFurnace),
+            "brewing_stand" => Some(Self::BrewingStand),
+            "crafting" => Some(Self::Crafting),
+            "enchantment" => Some(Self::Enchantment),
+            "furnace" => Some(Self::Furnace),
+            "grindstone" => Some(Self::Grindstone),
+            "hopper" => Some(Self::Hopper),
+            "lectern" => Some(Self::Lectern),
+            "loom" => Some(Self::Loom),
+            "merchant" => Some(Self::Merchant),
+            "shulker_box" => Some(Self::ShulkerBox),
+            "smithing" => Some(Self::Smithing),
+            "smoker" => Some(Self::Smoker),
+            "cartography_table" => Some(Self::CartographyTable),
+            "stonecutter" => Some(Self::Stonecutter),
+            _ => None,
+        }
+    }
+}

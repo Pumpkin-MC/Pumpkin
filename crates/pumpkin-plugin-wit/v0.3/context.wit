@@ -31,23 +31,45 @@ interface context {
         issued-at: string,
     }
 
+    /// An event handler's registration. Dropping it leaves the handler registered.
+    @since(version = 0.3.0)
+    resource event-registration {
+        /// Stops dispatching to the handler and drops it. Calling it again does nothing.
+        unregister: func();
+    }
+
     /// A contextual handle for plugin-related operations.
     resource context {
         /// Registers a handler for a specific event.
         ///
-        /// * `handler-id`: Unique ID for the event handler.
+        /// * `handler-id`: The `event-handler` to call, written to the plugin's handler stream.
         /// * `event-type`: The type of event to listen for.
         /// * `event-priority`: When this handler should be called relative to others.
         /// * `blocking`: If true, the returned event updates the event being
         ///   dispatched. Otherwise the result is ignored. Either kind of
         ///   handler may suspend
-        register-event: func(handler-id: u32, event-type: event-type, event-priority: event-priority, blocking: bool);
+        register-event: func(handler-id: u32, event-type: event-type, event-priority: event-priority, blocking: bool) -> event-registration;
 
         /// Registers a new command.
         ///
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
         register-command: async func(command: command, permission: string);
+
+        /// Unregisters a command and its aliases, then resends the command tree to every player.
+        ///
+        /// * `name`: The command's name.
+        @since(version = 0.3.0)
+        unregister-command: async func(name: string);
+
+        /// Registers a plugin loader the component exports through `plugin-loader`. Once this
+        /// returns, the server offers it every plugin file no loader claimed so far, and later
+        /// ones too. The loader goes away when this plugin unloads, after the plugins it loaded
+        /// unload.
+        ///
+        /// * `loader`: An id the component picks to tell its loaders apart.
+        @since(version = 0.3.0)
+        register-plugin-loader: async func(loader: u32);
 
         /// Resends the command tree to all currently connected players.
         reload-commands-for-everyone: async func();

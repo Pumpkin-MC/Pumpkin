@@ -298,6 +298,10 @@ impl Context {
             Arc::new(new_dispatcher)
         });
 
+        // TODO: Resending the tree on every registration fires a blocking
+        // `PlayerPermissionCheckEvent` per command per online player, so a plugin that registers
+        // many commands while players are online takes quadratic time (PatchBukkit's 1,941 stall
+        // boot for minutes). Batch the resend.
         self.reload_commands_for_everyone();
     }
 

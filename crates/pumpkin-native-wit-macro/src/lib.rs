@@ -53,6 +53,8 @@ fn bindgen_impl(input: TokenStream2) -> Result<TokenStream2> {
         store_data: config.store_data,
         default_import: config.default_import,
         imports: config.imports,
+        overrides: config.overrides,
+        types: config.types,
     };
 
     let mut code = opts
@@ -81,6 +83,8 @@ struct BindgenConfig {
     store_data: String,
     default_import: ImportMode,
     imports: HashMap<String, ImportMode>,
+    overrides: HashMap<String, String>,
+    types: HashMap<String, String>,
 }
 
 impl Parse for BindgenConfig {
@@ -93,6 +97,8 @@ impl Parse for BindgenConfig {
         let mut store_data = None::<String>;
         let mut default_import = ImportMode::default();
         let mut imports = HashMap::new();
+        let mut overrides = HashMap::new();
+        let mut types = HashMap::new();
 
         while !content.is_empty() {
             let key: Ident = content.parse()?;
@@ -117,6 +123,10 @@ impl Parse for BindgenConfig {
                             let name: LitStr = inner.parse()?;
                             inner.parse::<Token![:]>()?;
                             let mode = parse_import_mode(&inner)?;
+                            // Lets a world of another version take the same modes.
+                            if let Some(unversioned) = strip_version(&name.value()) {
+                                imports.entry(unversioned).or_insert(mode);
+                            }
                             imports.insert(name.value(), mode);
                         } else {
                             let kw: Ident = inner.parse()?;
@@ -133,6 +143,16 @@ impl Parse for BindgenConfig {
                             inner.parse::<Token![,]>()?;
                         }
                     }
+                }
+                "overrides" | "types" => {
+                    let inner;
+                    braced!(inner in content);
+                    let map = if key == "overrides" {
+                        &mut overrides
+                    } else {
+                        &mut types
+                    };
+                    parse_path_map(&inner, None, map)?;
                 }
                 other => {
                     return Err(syn::Error::new(
@@ -159,8 +179,54 @@ impl Parse for BindgenConfig {
             })?,
             default_import,
             imports,
+            overrides,
+            types,
         })
     }
+}
+
+/// Entries `"key": path`, or `"prefix": { "key": path, ... }` for `prefix.key` in overrides.
+fn parse_path_map(
+    input: ParseStream<'_>,
+    prefix: Option<&str>,
+    map: &mut HashMap<String, String>,
+) -> Result<()> {
+    while !input.is_empty() {
+        let name: LitStr = input.parse()?;
+        let name = prefix.map_or_else(
+            || name.value(),
+            |prefix| format!("{prefix}.{}", name.value()),
+        );
+        input.parse::<Token![:]>()?;
+        if input.peek(syn::token::Brace) {
+            let group;
+            braced!(group in input);
+            parse_path_map(&group, Some(&name), map)?;
+        } else {
+            let path: syn::Path = input.parse()?;
+            map.insert(name, quote_path(&path));
+        }
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    Ok(())
+}
+
+/// `key` without the package version after its `@`, if it has one.
+fn strip_version(key: &str) -> Option<String> {
+    let (head, tail) = key.split_once('@')?;
+    let version_len = tail
+        .split('.')
+        .take_while(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .map(|part| part.len() + 1)
+        .sum::<usize>();
+    let rest = tail.get(version_len.min(tail.len())..)?;
+    Some(if rest.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head}.{rest}")
+    })
 }
 
 fn parse_import_mode(input: ParseStream<'_>) -> Result<ImportMode> {

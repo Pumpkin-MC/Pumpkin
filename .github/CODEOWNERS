@@ -17,7 +17,6 @@
 
 # --- Plugins & Scheduler ---
 /crates/pumpkin-plugin-api/                                                 @Pumpkin-MC/plugins
-/crates/pumpkin-api-macros/                                                 @Pumpkin-MC/plugins
 /crates/pumpkin-plugin-runtime/                                             @Pumpkin-MC/plugins
 /crates/pumpkin-plugin-wit/                                                 @Pumpkin-MC/plugins
 /crates/pumpkin-core/src/plugin/                                            @Pumpkin-MC/plugins

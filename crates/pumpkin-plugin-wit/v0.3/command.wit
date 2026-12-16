@@ -19,7 +19,9 @@ interface command {
         literal: static func(name: string) -> command-node;
         argument: static func(name: string, %type: argument-type) -> command-node;
         then: func(node: command-node);
+        /// Runs the `command-handler` the plugin wrote to its handler stream with this id.
         execute-with-handler-id: func(handler-id: u32);
+        /// Suggests with the `suggestion-handler` the plugin wrote to its handler stream with this id.
         suggest-with-handler-id: func(handler-id: u32);
         require-with-handler-id: func(handler-id: u32);
     }
@@ -42,6 +44,8 @@ interface command {
         values: list<command-suggestion>,
     }
 
+    // TODO: Copies vanilla's `command_argument_type` registry, so a Minecraft update that changes
+    // it changes this variant, which is breaking.
     variant argument-type {
         %bool,
         float(tuple<option<f32>, option<f32>>),
@@ -203,6 +207,8 @@ interface command {
         notches20,
     }
 
+    // TODO: Copies vanilla's `SoundSource`, so a Minecraft update that changes it changes this
+    // enum, which is breaking.
     enum sound-category {
         master,
         music,
@@ -241,6 +247,7 @@ interface command {
         /// First name is primary, rest are aliases
         constructor(names: list<string>, description: string);
         then: func(node: command-node);
+        /// Runs the `command-handler` the plugin wrote to its handler stream with this id.
         execute-with-handler-id: func(handler-id: u32);
     }
 }

@@ -210,7 +210,7 @@ impl ToFromWasmEvent for InventoryCloseEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
-            window_type: data.window_type.map(from_wit_screen),
+            window_type: data.window_type.and_then(|id| from_wit_screen(id).ok()),
         }
     }
 }
@@ -247,7 +247,7 @@ impl ToFromWasmEvent for InventoryClickEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
-            window_type: data.window_type.map(from_wit_screen),
+            window_type: data.window_type.and_then(|id| from_wit_screen(id).ok()),
             click_type: from_wasm_click_type(data.click_type),
             slot: data.slot,
             raw_slot: data.raw_slot,

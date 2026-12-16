@@ -1,6 +1,6 @@
 //! Task scheduling
 //!
-//! Registering and cancelling are synchronous host calls, so you can do them anywhere; the task
+//! Scheduling and cancelling are synchronous host calls, so you can do them anywhere; the task
 //! body is an async callback that the host starts when the task fires, and it can await host
 //! imports like any other handler
 //!
@@ -8,94 +8,93 @@
 //!
 //! * [`schedule_delayed_task`] runs a task once
 //! * [`schedule_repeating_task`] runs it on a period
-//! * [`cancel_task`] stops future runs
+//! * [`ScheduledTask::cancel`] stops future runs
 
 use std::{
     collections::BTreeMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use crate::{
-    Server,
+    Server, handlers,
     host::scheduler,
-    registry::{LocalBoxFuture, Registry},
+    owner::{self, OwnerId},
+    registry::LocalBoxFuture,
 };
 
 type DelayedHandler = Box<dyn FnOnce(Server) -> LocalBoxFuture<'static, ()> + Send>;
 type RepeatingHandler = Box<dyn Fn(Server) -> LocalBoxFuture<'static, ()> + Send + Sync>;
 
-enum TaskHandler {
-    Delayed(Mutex<Option<DelayedHandler>>),
+pub(crate) enum TaskHandler {
+    Delayed {
+        callback: Mutex<Option<DelayedHandler>>,
+        key: u32,
+    },
     Repeating(RepeatingHandler),
 }
 
-static TASK_HANDLERS: Registry<TaskHandler> = Registry::new();
-struct TaskIds {
-    by_task: BTreeMap<u32, u32>,
-    by_handler: BTreeMap<u32, u32>,
-}
-
-impl TaskIds {
-    const fn new() -> Self {
-        Self {
-            by_task: BTreeMap::new(),
-            by_handler: BTreeMap::new(),
-        }
-    }
-
-    fn insert(&mut self, task_id: u32, handler_id: u32) {
-        self.by_task.insert(task_id, handler_id);
-        self.by_handler.insert(handler_id, task_id);
-    }
-
-    fn remove_task(&mut self, task_id: u32) -> Option<u32> {
-        let handler_id = self.by_task.remove(&task_id)?;
-        self.by_handler.remove(&handler_id);
-        Some(handler_id)
-    }
-
-    fn remove_handler(&mut self, handler_id: u32) {
-        if let Some(task_id) = self.by_handler.remove(&handler_id) {
-            self.by_task.remove(&task_id);
+impl TaskHandler {
+    /// The future of one run. A delayed task runs once, so later calls return `None`.
+    pub(crate) fn start(&self, server: Server) -> Option<LocalBoxFuture<'static, ()>> {
+        match self {
+            Self::Delayed { callback, key } => {
+                forget(*key);
+                let callback = callback
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                callback.map(|callback| callback(server))
+            }
+            Self::Repeating(callback) => Some(callback(server)),
         }
     }
 }
 
-static TASK_IDS: Mutex<TaskIds> = Mutex::new(TaskIds::new());
+type Tasks = BTreeMap<u32, (OwnerId, Arc<scheduler::ScheduledTask>)>;
 
-pub(crate) async fn dispatch(handler_id: u32, server: Server) {
-    let Some(handler) = TASK_HANDLERS.get(handler_id) else {
-        return;
-    };
-    let future = match &*handler {
-        TaskHandler::Delayed(callback) => {
-            TASK_HANDLERS.take(handler_id);
-            TASK_IDS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove_handler(handler_id);
-            // Another dispatch may already have cloned the entry. Only one may consume it.
-            let callback = callback
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            callback.map(|callback| callback(server))
-        }
-        TaskHandler::Repeating(callback) => Some(callback(server)),
-    };
-    if let Some(future) = future {
-        future.await;
+/// Every task that can still run, by key, so a plugin's tasks stop when it unloads.
+static TASKS: Mutex<Tasks> = Mutex::new(BTreeMap::new());
+
+static NEXT_KEY: AtomicU32 = AtomicU32::new(0);
+
+fn tasks() -> std::sync::MutexGuard<'static, Tasks> {
+    TASKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn forget(key: u32) {
+    tasks().remove(&key);
+}
+
+/// A scheduled task. Dropping it leaves the task scheduled.
+pub struct ScheduledTask {
+    key: u32,
+    task: Arc<scheduler::ScheduledTask>,
+}
+
+impl ScheduledTask {
+    fn track(key: u32, task: scheduler::ScheduledTask) -> Self {
+        let task = Arc::new(task);
+        tasks().insert(key, (owner::current(), Arc::clone(&task)));
+        Self { key, task }
+    }
+
+    /// Stops future runs. A run that is already suspended keeps going until it finishes or the
+    /// host cancels it; calling this again does nothing
+    pub fn cancel(&self) {
+        self.task.cancel();
+        forget(self.key);
     }
 }
 
-/// Schedules a task to run once after `delay_ticks` and returns the host's task id
+/// Schedules a task to run once after `delay_ticks`
 ///
-/// The closure is consumed when the task runs, so it may move captured values into its future.
-///
-/// There are two unrelated ids in play: the handler id is the key into this crate's table and only
-/// the host's callback uses it, while the returned task id is the host's name for this scheduled
-/// run and is what [`cancel_task`] takes
+/// The closure is consumed when the task runs, so it may move captured values into its future
 ///
 /// # Examples
 ///
@@ -109,24 +108,21 @@ pub(crate) async fn dispatch(handler_id: u32, server: Server) {
 ///         .await;
 /// });
 /// ```
-pub fn schedule_delayed_task<F, Fut>(delay_ticks: u64, handler: F) -> u32
+pub fn schedule_delayed_task<F, Fut>(delay_ticks: u64, handler: F) -> ScheduledTask
 where
     F: FnOnce(Server) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + 'static,
 {
     let handler: DelayedHandler = Box::new(move |server| Box::pin(handler(server)));
-    let id = TASK_HANDLERS.register(Arc::new(TaskHandler::Delayed(Mutex::new(Some(handler)))));
-    let task_id = scheduler::schedule_delayed_task(id, delay_ticks);
-    TASK_IDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(task_id, id);
-    task_id
+    let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
+    let id = handlers::send_task(TaskHandler::Delayed {
+        callback: Mutex::new(Some(handler)),
+        key,
+    });
+    ScheduledTask::track(key, scheduler::schedule_delayed_task(id, delay_ticks))
 }
 
 /// Schedules a task to run after `delay_ticks` and then every `period_ticks`
-///
-/// Returns the host's task id, which [`cancel_task`] takes
 ///
 /// A run can start while an earlier one is still suspended, so runs may overlap; the closure must
 /// not assume exclusive access to state it shares between runs
@@ -143,54 +139,36 @@ where
 ///         .await;
 /// });
 /// ```
-pub fn schedule_repeating_task<F, Fut>(delay_ticks: u64, period_ticks: u64, handler: F) -> u32
+pub fn schedule_repeating_task<F, Fut>(
+    delay_ticks: u64,
+    period_ticks: u64,
+    handler: F,
+) -> ScheduledTask
 where
     F: Fn(Server) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + 'static,
 {
     let handler: RepeatingHandler = Box::new(move |server| Box::pin(handler(server)));
-    let id = TASK_HANDLERS.register(Arc::new(TaskHandler::Repeating(handler)));
-    let task_id = scheduler::schedule_repeating_task(id, delay_ticks, period_ticks);
-    TASK_IDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(task_id, id);
-    task_id
+    let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
+    let id = handlers::send_task(TaskHandler::Repeating(handler));
+    ScheduledTask::track(
+        key,
+        scheduler::schedule_repeating_task(id, delay_ticks, period_ticks),
+    )
 }
 
-/// Cancels a scheduled task by the task id that scheduling returned
-///
-/// This stops future runs only; a run that is already suspended keeps going until it finishes or
-/// the host cancels it
-pub fn cancel_task(task_id: u32) {
-    scheduler::cancel_task(task_id);
-    let handler_id = TASK_IDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove_task(task_id);
-    if let Some(handler_id) = handler_id {
-        TASK_HANDLERS.take(handler_id);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::TaskIds;
-
-    #[test]
-    fn completed_and_cancelled_tasks_remove_both_ids() {
-        let mut ids = TaskIds::new();
-        ids.insert(400, 0);
-        ids.insert(401, 1);
-        ids.insert(402, 2);
-
-        ids.remove_handler(1);
-        assert_eq!(ids.remove_task(401), None);
-        assert_eq!(ids.remove_task(400), Some(0));
-        ids.remove_handler(0);
-        assert_eq!(ids.by_handler.get(&2), Some(&402));
-        assert_eq!(ids.remove_task(402), Some(2));
-        assert!(ids.by_task.is_empty());
-        assert!(ids.by_handler.is_empty());
+/// Cancels the tasks `owner` scheduled, so the host stops running them once it unloads.
+pub(crate) fn cancel_owned(owner: OwnerId) {
+    let owned: Vec<_> = {
+        let mut tasks = tasks();
+        let keys: Vec<u32> = tasks
+            .iter()
+            .filter(|(_, (entry, _))| *entry == owner)
+            .map(|(key, _)| *key)
+            .collect();
+        keys.iter().filter_map(|key| tasks.remove(key)).collect()
+    };
+    for (_, task) in owned {
+        task.cancel();
     }
 }

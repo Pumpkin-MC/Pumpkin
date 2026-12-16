@@ -382,6 +382,25 @@ where
         result
     }
 
+    /// Like [`Self::call`], for calls the generated bindings make on the accessor themselves,
+    /// such as the methods of a resource the guest exports.
+    pub async fn call_with<R, F>(
+        &mut self,
+        call: impl FnOnce(&'a Accessor<T>) -> F,
+    ) -> wasmtime::Result<R>
+    where
+        F: Future<Output = wasmtime::Result<R>>,
+    {
+        if let Some(message) = self.guest_call_failure.message() {
+            return Err(wasmtime::Error::msg(message));
+        }
+        let result = call(self.accessor).await;
+        if let Err(error) = &result {
+            self.guest_call_failure.record(error);
+        }
+        result
+    }
+
     /// Like [`Self::call`], for exports whose generated `TypedFunc` borrows its arguments and so
     /// cannot be moved into a `'static` job. Takes the untyped `Func` and re-types it here with
     /// owned arguments.

@@ -118,6 +118,8 @@ interface java-dialogs {
         custom(text-component),
     }
 
+    // TODO: Copies vanilla's `ServerLinks.KnownLinkType`, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Built-in link types recognized by the Java Edition client.
     enum link-type {
         bug-report,

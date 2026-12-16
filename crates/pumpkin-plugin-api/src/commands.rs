@@ -6,8 +6,7 @@
 //! calls, and only the callbacks the host runs later are async: one when the command executes and
 //! one when a client asks for suggestions
 //!
-//! `execute` and `suggest` store your handler in a table here, get an id and hand only that id to
-//! the host, the same way events and tasks work
+//! `execute` and `suggest` hand your handler to the server, the same way events and tasks work
 //!
 //! # Where to look
 //!
@@ -15,20 +14,14 @@
 //! * [`CommandSuggestionHandler`] answers a client's request for completions
 //! * [`Command::execute`] and [`CommandNode::execute`] attach a handler
 
-use std::sync::Arc;
-
 use crate::{
-    Server,
+    Server, handlers,
     host::command::{
         Command, CommandError, CommandNode, CommandSender, CommandSuggestions, ConsumedArgs,
         SuggestionRequest,
     },
-    registry::{LocalBoxFuture, Registry},
-    text::TextComponent,
+    registry::LocalBoxFuture,
 };
-
-static COMMAND_HANDLERS: Registry<dyn ErasedCommandHandler> = Registry::new();
-static COMMAND_SUGGESTION_HANDLERS: Registry<dyn ErasedSuggestionHandler> = Registry::new();
 
 /// Handles the execution of a registered command
 ///
@@ -89,7 +82,7 @@ pub trait CommandSuggestionHandler: Send + Sync + 'static {
     ) -> CommandSuggestions;
 }
 
-trait ErasedCommandHandler: Send + Sync {
+pub(crate) trait ErasedCommandHandler: Send + Sync {
     fn handle_erased(
         &self,
         sender: CommandSender,
@@ -109,7 +102,7 @@ impl<H: CommandHandler> ErasedCommandHandler for H {
     }
 }
 
-trait ErasedSuggestionHandler: Send + Sync {
+pub(crate) trait ErasedSuggestionHandler: Send + Sync {
     fn suggest_erased(
         &self,
         sender: CommandSender,
@@ -129,45 +122,10 @@ impl<H: CommandSuggestionHandler> ErasedSuggestionHandler for H {
     }
 }
 
-// A command id with no handler is a plugin bug, but trapping would take the whole plugin down, so
-// the sender gets a failure message instead
-pub(crate) async fn dispatch_command(
-    command_id: u32,
-    sender: CommandSender,
-    server: Server,
-    args: ConsumedArgs,
-) -> Result<i32, CommandError> {
-    // The registry lock is released before the handler runs
-    let Some(handler) = COMMAND_HANDLERS.get(command_id) else {
-        return Err(CommandError::CommandFailed(TextComponent::text(&format!(
-            "this command has no handler (id {command_id}), which is a bug in the plugin"
-        ))));
-    };
-    handler.handle_erased(sender, server, args).await
-}
-
-// An unknown suggestion id answers with an empty list for the same reason
-pub(crate) async fn dispatch_suggestion(
-    handler_id: u32,
-    sender: CommandSender,
-    server: Server,
-    request: SuggestionRequest,
-) -> CommandSuggestions {
-    let Some(handler) = COMMAND_SUGGESTION_HANDLERS.get(handler_id) else {
-        return CommandSuggestions {
-            start: request.start,
-            length: 0,
-            values: Vec::new(),
-        };
-    };
-    handler.suggest_erased(sender, server, request).await
-}
-
 impl Command {
     /// Attaches an execution handler to this command and returns the command for chaining
     ///
-    /// The handler is stored here and the host is given only its id, through
-    /// `execute-with-handler-id`
+    /// The server takes the handler and calls it when the command runs
     ///
     /// # Examples
     ///
@@ -177,8 +135,7 @@ impl Command {
     /// ```
     #[must_use]
     pub fn execute<H: CommandHandler>(self, handler: H) -> Self {
-        let id = COMMAND_HANDLERS.register(Arc::new(handler));
-        self.execute_with_handler_id(id)
+        self.execute_with_handler_id(handlers::send_command(Box::new(handler)))
     }
 }
 
@@ -189,8 +146,7 @@ impl CommandNode {
     /// the way to give a subcommand or an argument branch its own behaviour
     #[must_use]
     pub fn execute<H: CommandHandler>(self, handler: H) -> Self {
-        let id = COMMAND_HANDLERS.register(Arc::new(handler));
-        self.execute_with_handler_id(id)
+        self.execute_with_handler_id(handlers::send_command(Box::new(handler)))
     }
 
     /// Attaches a server-side suggestion handler to this argument node and returns the node
@@ -199,7 +155,6 @@ impl CommandNode {
     /// the handler runs each time a client does
     #[must_use]
     pub fn suggest<H: CommandSuggestionHandler>(self, handler: H) -> Self {
-        let id = COMMAND_SUGGESTION_HANDLERS.register(Arc::new(handler));
-        self.suggest_with_handler_id(id)
+        self.suggest_with_handler_id(handlers::send_suggestion(Box::new(handler)))
     }
 }

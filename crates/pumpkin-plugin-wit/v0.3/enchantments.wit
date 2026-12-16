@@ -2,8 +2,11 @@ package pumpkin:plugin@0.3.0;
 
 @since(version = 0.1.0)
 interface enchantments {
+  use registry.{registry-id};
   use text.{text-component};
 
+  // TODO: Copies vanilla's `EquipmentSlotGroup`, so a Minecraft update that changes it changes this
+  // enum, which is breaking.
   /// Equipment slot where an enchantment is active.
   enum attribute-modifier-slot {
     any,
@@ -19,52 +22,9 @@ interface enchantments {
     saddle,
   }
 
-  /// Vanilla enchantments enum.
-  enum enchantment {
-    aqua-affinity,
-    bane-of-arthropods,
-    binding-curse,
-    blast-protection,
-    breach,
-    channeling,
-    density,
-    depth-strider,
-    efficiency,
-    feather-falling,
-    fire-aspect,
-    fire-protection,
-    flame,
-    fortune,
-    frost-walker,
-    impaling,
-    infinity,
-    knockback,
-    looting,
-    loyalty,
-    luck-of-the-sea,
-    lunge,
-    lure,
-    mending,
-    multishot,
-    piercing,
-    power,
-    projectile-protection,
-    protection,
-    punch,
-    quick-charge,
-    respiration,
-    riptide,
-    sharpness,
-    silk-touch,
-    smite,
-    soul-speed,
-    sweeping-edge,
-    swift-sneak,
-    thorns,
-    unbreaking,
-    vanishing-curse,
-    wind-burst,
-  }
+  /// An id in the `minecraft:enchantment` registry, assigned by the running server.
+  /// Resolve it from a key with `registry.resolve`; ids can differ between servers.
+  type enchantment = registry-id;
 
   /// Represents a custom enchantment definition.
   record custom-enchantment {

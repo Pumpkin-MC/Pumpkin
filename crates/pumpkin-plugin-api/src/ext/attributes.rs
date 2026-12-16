@@ -30,22 +30,23 @@ impl AttributeModifier {
     }
 }
 
-use crate::wit::pumpkin::plugin::attributes::Attribute;
+use crate::registries::Attribute;
 use crate::wit::pumpkin::plugin::enchantments::AttributeModifierSlot;
 use crate::wit::pumpkin::plugin::item_stack::ItemAttributeModifier;
 
 impl ItemAttributeModifier {
-    /// Creates a new item attribute modifier for a specific equipment slot.
+    /// Creates a new item attribute modifier for a specific equipment slot, or `None` if the
+    /// server has no such attribute.
     #[must_use]
-    pub const fn new(
-        attribute: Attribute,
+    pub fn new(
+        attribute: impl Into<Attribute>,
         modifier: AttributeModifier,
         slot: AttributeModifierSlot,
-    ) -> Self {
-        Self {
-            attribute,
+    ) -> Option<Self> {
+        Some(Self {
+            attribute: attribute.into().id()?,
             modifier,
             slot,
-        }
+        })
     }
 }

@@ -13,6 +13,8 @@ interface display {
         center,
     }
 
+    // TODO: Copies vanilla's `ItemDisplayContext`, so a Minecraft update that changes it changes
+    // this enum, which is breaking.
     /// Item display transformation modes for item display entities.
     enum item-display-mode {
         none,

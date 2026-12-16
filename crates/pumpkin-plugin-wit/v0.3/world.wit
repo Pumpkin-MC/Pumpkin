@@ -16,6 +16,8 @@ interface %world {
 
     use uuid.{uuid};
 
+    // TODO: Copies vanilla's `EquipmentSlot`, so a Minecraft update that changes it changes this
+    // enum, which is breaking.
     /// Equipment slots available on living entities (mobs, armor stands, players).
     enum equipment-slot {
         main-hand,
@@ -57,6 +59,8 @@ interface %world {
         zombie-attack(f32),
     }
 
+    // TODO: Copies vanilla's `PathType`, so a Minecraft update that changes it changes this enum,
+    // which is breaking.
     /// Node and terrain classification types evaluated during mob pathfinding.
     enum path-node-type {
         blocked,
@@ -107,6 +111,8 @@ interface %world {
         black,
     }
 
+    // TODO: Copies vanilla's `villager_profession` registry, so a Minecraft update that changes it
+    // changes this enum, which is breaking.
     /// Villager profession identifiers.
     enum villager-profession {
         none,
@@ -258,6 +264,8 @@ interface %world {
         skip-block-entity-replaced-callback,
         /// Skips the callback when a block is added.
         skip-block-added-callback,
+        /// Skips the neighbour shape updates for this change (vanilla's `Block.UPDATE_KNOWN_SHAPE`).
+        update-known-shape,
     }
 
     /// Flammability properties of a block.
@@ -334,6 +342,8 @@ interface %world {
         properties: list<tuple<string, string>>,
     }
 
+    // TODO: Copies vanilla's `NoteBlockInstrument`, so a Minecraft update that changes it changes
+    // this enum, which is breaking.
     /// Musical instruments used by note blocks.
     enum noteblock-instrument {
         harp,
@@ -657,6 +667,7 @@ interface %world {
 
         // Goals & Targeting
         add-ai-goal: func(priority: u8, goal: builtin-ai-goal);
+        /// Adds the `ai-goal` the plugin wrote to its handler stream with this id.
         add-custom-ai-goal: func(priority: u8, goal-id: u32);
         clear-ai-goals: async func();
         set-ai-disabled: func(disabled: bool);
@@ -970,6 +981,11 @@ interface %world {
         /// Gets the block state ID at the specified position.
         get-block-state-id: func(pos: block-pos) -> u16;
 
+        /// Gets every block state ID of a loaded chunk in one call, or none when the chunk isn't loaded.
+        /// Indexed `((y - min-y) * 16 + z) * 16 + x`, the order of vanilla's chunk sections.
+        @since(version = 0.3.0)
+        get-chunk-block-state-ids: func(chunk-x: s32, chunk-z: s32) -> option<list<u16>>;
+
         /// Gets detailed block state information at the specified position.
         get-block-state: func(pos: block-pos) -> block-state;
 
@@ -1179,7 +1195,8 @@ interface %world {
         /// Saves all chunk data, block entities, and entities for this world to disk.
         save: async func() -> result<_, string>;
 
-        /// Sets a custom chunk generator for this world using a registered generator ID.
+        /// Generates this world's chunks with the `chunk-generator` the plugin wrote to its handler
+        /// stream with this id.
         set-chunk-generator: func(generator-id: u32);
 
         /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.

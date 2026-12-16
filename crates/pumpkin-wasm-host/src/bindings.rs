@@ -1,5 +1,51 @@
 #![allow(clippy::empty_enums)]
 
+/// API v0.2's native bindings, which call the shims of [`crate::v0_2::shims::shim_table`] for the
+/// functions whose shape differs from v0.3's.
+macro_rules! v0_2_native {
+    ({ $($imports:tt)* } $($iface:tt {
+        $($mode:tt $name:tt fn $shim:ident ($($arg:ident: $ty:ty),*) $(-> $ret:ty)?
+            = $host:ident::$method:ident;)*
+    })*) => {
+        pumpkin_native_wit::bindgen!({
+            path: "../pumpkin-plugin-wit/v0.2",
+            world: "plugin",
+            store_data: crate::state::PluginHostState,
+            imports: { $($imports)* },
+            overrides: {
+                $($iface: { $($name: crate::v0_2::shims::$shim,)* },)*
+                "pumpkin:plugin/context@0.2.0": {
+                    "[method]context.register-event": crate::v0_2::handles::context_register_event,
+                },
+                "pumpkin:plugin/scheduler@0.2.0": {
+                    "schedule-delayed-task": crate::v0_2::handles::scheduler_schedule_delayed_task,
+                    "schedule-repeating-task": crate::v0_2::handles::scheduler_schedule_repeating_task,
+                    "cancel-task": crate::v0_2::handles::scheduler_cancel_task,
+                },
+            },
+            // The v0.2 types the overrides take, and the ones of shape-identical types the
+            // v0.3 host uses because their v0.2 interface also holds a registry enum.
+            types: {
+                "pumpkin:plugin/enchantments@0.2.0/enchantment": crate::v0_2::Enchantment,
+                "pumpkin:plugin/item-stack@0.2.0/enchantment-value": crate::v0_2::EnchantmentValue,
+                "pumpkin:plugin/item-stack@0.2.0/item-attribute-modifier": crate::v0_2::ItemAttributeModifier,
+                "pumpkin:plugin/item-stack@0.2.0/data-component-value": crate::v0_2::DataComponentValue,
+                "pumpkin:plugin/event@0.2.0/enchantment-value": crate::v0_2::EnchantmentValue,
+                "pumpkin:plugin/event@0.2.0/enchant-item-event": crate::v0_2::EnchantItemEvent,
+                "pumpkin:plugin/event@0.2.0/entity-damage-event": crate::v0_2::EntityDamageEvent,
+                "pumpkin:plugin/event@0.2.0/inventory-click-event": crate::v0_2::InventoryClickEvent,
+                "pumpkin:plugin/event@0.2.0/inventory-close-event": crate::v0_2::InventoryCloseEvent,
+                "pumpkin:plugin/event@0.2.0/inventory-open-event": crate::v0_2::InventoryOpenEvent,
+                "pumpkin:plugin/world@0.2.0/block-flags": crate::v0_2::BlockFlags,
+                "pumpkin:plugin/attributes@0.2.0/attribute-modifier": crate::pumpkin::plugin::attributes::AttributeModifier,
+                "pumpkin:plugin/attributes@0.2.0/modifier-operation": crate::pumpkin::plugin::attributes::ModifierOperation,
+                "pumpkin:plugin/game-rules@0.2.0/game-rule-value": crate::pumpkin::plugin::game_rules::GameRuleValue,
+                "pumpkin:plugin/sounds@0.2.0/sound-category": crate::pumpkin::plugin::sounds::SoundCategory,
+            },
+        });
+    };
+}
+
 macro_rules! define_bindings {
     (
         imports: { $($imports:tt)* },
@@ -17,7 +63,63 @@ macro_rules! define_bindings {
                 world: "plugin",
                 store_data: crate::state::PluginHostState,
                 imports: { $($imports)* },
+                // A native plugin's handler objects are guest handles, not `ResourceAny`s.
+                types: {
+                    "pumpkin:plugin/handlers@0.3.0/new-handler": crate::handlers::NativeNewHandler,
+                    "pumpkin:plugin/handlers@0.3.0/handler": crate::handlers::NativeHandler,
+                },
             });
+        }
+
+        /// API v0.2. Its interfaces are v0.3's wherever their functions match in structure, and
+        /// [`crate::v0_2`] implements the few that take or return a v0.2 registry enum.
+        pub mod v0_2 {
+            wasmtime::component::bindgen!({
+                path: "../pumpkin-plugin-wit/v0.2",
+                world: "plugin",
+                exports: { default: async | store | trappable },
+                // Converting a registry enum from its case number goes through serde.
+                additional_derives: [serde::Deserialize],
+                with: {
+                    "pumpkin:plugin/advancement@0.2.0": crate::bindings::pumpkin::plugin::advancement,
+                    "pumpkin:plugin/bedrock-packets@0.2.0": crate::bindings::pumpkin::plugin::bedrock_packets,
+                    "pumpkin:plugin/block-entity@0.2.0": crate::bindings::pumpkin::plugin::block_entity,
+                    "pumpkin:plugin/boss-bar@0.2.0": crate::bindings::pumpkin::plugin::boss_bar,
+                    "pumpkin:plugin/command@0.2.0": crate::bindings::pumpkin::plugin::command,
+                    "pumpkin:plugin/common@0.2.0": crate::bindings::pumpkin::plugin::common,
+                    "pumpkin:plugin/context@0.2.0": crate::bindings::pumpkin::plugin::context,
+                    "pumpkin:plugin/datapack@0.2.0": crate::bindings::pumpkin::plugin::datapack,
+                    "pumpkin:plugin/display@0.2.0": crate::bindings::pumpkin::plugin::display,
+                    "pumpkin:plugin/enchantments@0.2.0": crate::bindings::pumpkin::plugin::enchantments,
+                    "pumpkin:plugin/entity@0.2.0": crate::bindings::pumpkin::plugin::entity,
+                    "pumpkin:plugin/entity-statuses@0.2.0": crate::bindings::pumpkin::plugin::entity_statuses,
+                    "pumpkin:plugin/event@0.2.0": crate::bindings::pumpkin::plugin::event,
+                    "pumpkin:plugin/forms@0.2.0": crate::bindings::pumpkin::plugin::forms,
+                    "pumpkin:plugin/gametest@0.2.0": crate::bindings::pumpkin::plugin::gametest,
+                    "pumpkin:plugin/gui@0.2.0": crate::bindings::pumpkin::plugin::gui,
+                    "pumpkin:plugin/i18n@0.2.0": crate::bindings::pumpkin::plugin::i18n,
+                    "pumpkin:plugin/inventory@0.2.0": crate::bindings::pumpkin::plugin::inventory,
+                    "pumpkin:plugin/ipc@0.2.0": crate::bindings::pumpkin::plugin::ipc,
+                    "pumpkin:plugin/item-stack@0.2.0": crate::bindings::pumpkin::plugin::item_stack,
+                    "pumpkin:plugin/java-dialogs@0.2.0": crate::bindings::pumpkin::plugin::java_dialogs,
+                    "pumpkin:plugin/java-packets@0.2.0": crate::bindings::pumpkin::plugin::java_packets,
+                    "pumpkin:plugin/logging@0.2.0": crate::bindings::pumpkin::plugin::logging,
+                    "pumpkin:plugin/permission@0.2.0": crate::bindings::pumpkin::plugin::permission,
+                    "pumpkin:plugin/player@0.2.0": crate::bindings::pumpkin::plugin::player,
+                    "pumpkin:plugin/recipe@0.2.0": crate::bindings::pumpkin::plugin::recipe,
+                    "pumpkin:plugin/scheduler@0.2.0": crate::bindings::pumpkin::plugin::scheduler,
+                    "pumpkin:plugin/scoreboard@0.2.0": crate::bindings::pumpkin::plugin::scoreboard,
+                    "pumpkin:plugin/server@0.2.0": crate::bindings::pumpkin::plugin::server,
+                    "pumpkin:plugin/status-effect@0.2.0": crate::bindings::pumpkin::plugin::status_effect,
+                    "pumpkin:plugin/text@0.2.0": crate::bindings::pumpkin::plugin::text,
+                    "pumpkin:plugin/uuid@0.2.0": crate::bindings::pumpkin::plugin::uuid,
+                    "pumpkin:plugin/world@0.2.0": crate::bindings::pumpkin::plugin::world,
+                },
+            });
+
+            pub mod native {
+                crate::v0_2::shims::shim_table!(v0_2_native! { $($imports)* });
+            }
         }
     };
 }

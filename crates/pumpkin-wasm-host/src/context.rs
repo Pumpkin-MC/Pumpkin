@@ -8,16 +8,39 @@ use crate::{
         self,
         plugin::{
             command::Command,
-            context::{Context as WitContext, MarketplaceMetadata},
+            context::{
+                Context as WitContext, EventRegistration as WitEventRegistration,
+                HostEventRegistration, MarketplaceMetadata,
+            },
             event::{EventPriority, EventType},
             permission::{Permission, PermissionDefault, PermissionLevel},
             server::Server,
         },
     },
 };
+use pumpkin_core::plugin::LoaderRetry;
 use pumpkin_core::plugin::{Context, DynEventHandler, Payload};
 
 impl pumpkin::plugin::context::Host for PluginHostState {}
+
+/// What an `event-registration` handle names.
+pub struct EventRegistration {
+    handler_id: u32,
+}
+
+impl HostEventRegistration for PluginHostState {
+    fn unregister(&mut self, registration: Resource<WitEventRegistration>) -> wasmtime::Result<()> {
+        // The server keeps dispatching to the id until the plugin unloads; with its object gone
+        // those dispatches do nothing.
+        let handler_id = self.get(&registration)?.handler_id;
+        self.handlers.release(handler_id);
+        Ok(())
+    }
+
+    fn drop(&mut self, registration: Resource<WitEventRegistration>) -> wasmtime::Result<()> {
+        self.drop(registration)
+    }
+}
 
 #[expect(clippy::too_many_lines)]
 fn event_type_to_name(event_type: EventType) -> &'static str {
@@ -632,7 +655,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
         event_type: EventType,
         event_priority: EventPriority,
         blocking: bool,
-    ) -> wasmtime::Result<()> {
+    ) -> wasmtime::Result<Resource<WitEventRegistration>> {
         let priority = match event_priority {
             EventPriority::Highest => pumpkin_core::plugin::EventPriority::Highest,
             EventPriority::High => pumpkin_core::plugin::EventPriority::High,
@@ -660,7 +683,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
 
         ctx.register_event_dyn(event_type_to_name(event_type), &handler);
 
-        Ok(())
+        self.add(EventRegistration { handler_id })
     }
 
     fn register_permission(
@@ -791,5 +814,44 @@ impl pumpkin::plugin::context::HostContextWithStore<PluginHostState> for HasSelf
             context.reload_commands_for_everyone();
         })
         .await
+    }
+
+    async fn unregister_command(
+        accessor: &Accessor<PluginHostState, Self>,
+        context: Resource<WitContext>,
+        name: String,
+    ) -> wasmtime::Result<()> {
+        let context = accessor.with(|mut host| host.get().get(&context).cloned())?;
+        crate::run_blocking(accessor, move || {
+            context.unregister_command(&name);
+        })
+        .await
+    }
+
+    async fn register_plugin_loader(
+        accessor: &Accessor<PluginHostState, Self>,
+        context: Resource<WitContext>,
+        loader: u32,
+    ) -> wasmtime::Result<()> {
+        let (context, plugin) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((state.get(&context)?.clone(), state.plugin.clone()))
+        })?;
+        let plugin = plugin.ok_or_else(|| wasmtime::Error::msg("Plugin instance not available"))?;
+        let id = loader;
+        let loader = Arc::new(crate::component_loader::ComponentLoader::new(
+            plugin, loader,
+        ));
+        // Adding a loader offers it the files waiting for one, which asks this store. The store
+        // runs this import until it returns, so the offer has to wait for that
+        tokio::spawn(async move {
+            if context.register_plugin_loader(loader).await == LoaderRetry::Refused {
+                tracing::warn!(
+                    "Plugin {} could not add its loader {id}",
+                    context.get_metadata().name
+                );
+            }
+        });
+        Ok(())
     }
 }

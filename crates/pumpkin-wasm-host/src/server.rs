@@ -102,6 +102,16 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         Ok(server.get_player_count() as u32)
     }
 
+    fn reserve_entity_ids(
+        &mut self,
+        _res: Resource<Server>,
+        count: u32,
+    ) -> wasmtime::Result<Result<i32, String>> {
+        Ok(i32::try_from(count)
+            .map(pumpkin_core::entity::Entity::reserve_ids)
+            .map_err(|_| format!("Cannot reserve {count} entity ids at once")))
+    }
+
     fn get_mspt(&mut self, _res: Resource<Server>) -> wasmtime::Result<f64> {
         let server = self.require_server()?;
         Ok(server.get_mspt())

@@ -111,7 +111,7 @@ impl ToFromWasmEvent for EnchantItemEvent {
         let enchantments_to_add = data
             .enchantments_to_add
             .into_iter()
-            .map(|ev| (from_wit_enchantment(ev.enchantment), ev.level as i32))
+            .filter_map(|ev| Some((from_wit_enchantment(ev.enchantment).ok()?, ev.level as i32)))
             .collect();
         Self {
             player: consume_player(state, &data.player),
