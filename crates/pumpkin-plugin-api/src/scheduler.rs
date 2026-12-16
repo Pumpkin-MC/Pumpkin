@@ -19,6 +19,7 @@ use std::{
 use crate::{
     Server,
     host::scheduler,
+    owner::{self, OwnerId},
     registry::{LocalBoxFuture, Registry},
 };
 
@@ -65,7 +66,7 @@ impl TaskIds {
 static TASK_IDS: Mutex<TaskIds> = Mutex::new(TaskIds::new());
 
 pub(crate) async fn dispatch(handler_id: u32, server: Server) {
-    let Some(handler) = TASK_HANDLERS.get(handler_id) else {
+    let Some((owner, handler)) = TASK_HANDLERS.get(handler_id) else {
         return;
     };
     let future = match &*handler {
@@ -85,7 +86,7 @@ pub(crate) async fn dispatch(handler_id: u32, server: Server) {
         TaskHandler::Repeating(callback) => Some(callback(server)),
     };
     if let Some(future) = future {
-        future.await;
+        owner::scope(owner, future).await;
     }
 }
 
@@ -170,6 +171,21 @@ pub fn cancel_task(task_id: u32) {
         .remove_task(task_id);
     if let Some(handler_id) = handler_id {
         TASK_HANDLERS.take(handler_id);
+    }
+}
+
+/// Cancels the tasks `owner` scheduled, so the host stops running them once it unloads.
+pub(crate) fn cancel_owned(owner: OwnerId) {
+    for handler_id in TASK_HANDLERS.ids_of(owner) {
+        let task_id = TASK_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_handler
+            .get(&handler_id)
+            .copied();
+        if let Some(task_id) = task_id {
+            cancel_task(task_id);
+        }
     }
 }
 

@@ -15,6 +15,7 @@ pub use crate::host::gametest::{
 };
 use crate::{
     host::world::Entity,
+    owner,
     registry::{LocalBoxFuture, Registry},
 };
 
@@ -104,23 +105,23 @@ pub fn register_entity_predicate(
 
 #[doc(hidden)]
 pub fn invoke_void(callback: &VoidCallbackId) {
-    if let Some(callback) = VOID_CALLBACKS.get(callback.id) {
-        callback();
+    if let Some((owner, callback)) = VOID_CALLBACKS.get(callback.id) {
+        owner::scope_sync(owner, || callback());
     }
 }
 
 #[doc(hidden)]
 pub fn invoke_test(callback: &TestCallbackId, test: Test) {
-    if let Some(callback) = TEST_CALLBACKS.get(callback.id) {
-        callback(test);
+    if let Some((owner, callback)) = TEST_CALLBACKS.get(callback.id) {
+        owner::scope_sync(owner, || callback(test));
     }
 }
 
 #[doc(hidden)]
 pub async fn invoke_async_test(callback: &AsyncTestCallbackId, test: Test) {
     // The registry lock is released before the test body runs
-    if let Some(callback) = ASYNC_TEST_CALLBACKS.get(callback.id) {
-        callback(test).await;
+    if let Some((owner, callback)) = ASYNC_TEST_CALLBACKS.get(callback.id) {
+        owner::scope(owner, callback(test)).await;
     }
 }
 
@@ -131,12 +132,12 @@ pub fn invoke_block_predicate(
 ) -> bool {
     BLOCK_PREDICATES
         .get(callback.id)
-        .is_some_and(|predicate| predicate(permutation))
+        .is_some_and(|(owner, predicate)| owner::scope_sync(owner, || predicate(permutation)))
 }
 
 #[doc(hidden)]
 pub fn invoke_entity_predicate(callback: &EntityPredicateCallbackId, entity: &Entity) -> bool {
     ENTITY_PREDICATES
         .get(callback.id)
-        .is_some_and(|predicate| predicate(entity))
+        .is_some_and(|(owner, predicate)| owner::scope_sync(owner, || predicate(entity)))
 }

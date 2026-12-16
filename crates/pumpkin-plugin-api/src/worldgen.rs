@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-pub use crate::host::biomes::Biome as PluginBiome;
-pub use crate::host::{biomes::Biome, world::GenerationPhase};
+pub use crate::host::world::GenerationPhase;
+pub use crate::registries::{Biome, Biome as PluginBiome};
 use crate::{
     host::world::ChunkBuffer,
+    owner,
     registry::{LocalBoxFuture, Registry},
 };
 
@@ -87,8 +88,8 @@ pub fn register_chunk_generator<G: ChunkGenerator>(generator: G) -> u32 {
 
 pub(crate) async fn dispatch(generator_id: u32, phase: GenerationPhase, chunk: ChunkBuffer) {
     // The registry lock is released before the generator runs
-    if let Some(generator) = CHUNK_GENERATORS.get(generator_id) {
-        generator.generate(phase, chunk).await;
+    if let Some((owner, generator)) = CHUNK_GENERATORS.get(generator_id) {
+        owner::scope(owner, generator.generate(phase, chunk)).await;
     }
 }
 

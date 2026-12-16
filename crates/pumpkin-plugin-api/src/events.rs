@@ -30,7 +30,7 @@ use std::{fmt, marker::PhantomData, sync::Arc};
 
 pub use crate::host::event::{Event, EventPriority, EventType};
 use crate::{
-    Context, Server,
+    Context, Server, owner,
     registry::{LocalBoxFuture, Registry},
 };
 
@@ -191,8 +191,8 @@ impl<E: EventKind, H: EventHandler<E>> ErasedEventHandler for HandlerWrapper<E, 
 
 pub(crate) async fn dispatch(event_id: u32, server: Server, event: &Event) {
     // The registry lock is released before the handler runs
-    if let Some(handler) = EVENT_HANDLERS.get(event_id) {
-        handler.handle_erased(server, event).await;
+    if let Some((owner, handler)) = EVENT_HANDLERS.get(event_id) {
+        owner::scope(owner, handler.handle_erased(server, event)).await;
     }
 }
 

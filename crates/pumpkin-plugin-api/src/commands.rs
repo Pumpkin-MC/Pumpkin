@@ -23,6 +23,7 @@ use crate::{
         Command, CommandError, CommandNode, CommandSender, CommandSuggestions, ConsumedArgs,
         SuggestionRequest,
     },
+    owner,
     registry::{LocalBoxFuture, Registry},
     text::TextComponent,
 };
@@ -138,12 +139,12 @@ pub(crate) async fn dispatch_command(
     args: ConsumedArgs,
 ) -> Result<i32, CommandError> {
     // The registry lock is released before the handler runs
-    let Some(handler) = COMMAND_HANDLERS.get(command_id) else {
+    let Some((owner, handler)) = COMMAND_HANDLERS.get(command_id) else {
         return Err(CommandError::CommandFailed(TextComponent::text(&format!(
             "this command has no handler (id {command_id}), which is a bug in the plugin"
         ))));
     };
-    handler.handle_erased(sender, server, args).await
+    owner::scope(owner, handler.handle_erased(sender, server, args)).await
 }
 
 // An unknown suggestion id answers with an empty list for the same reason
@@ -153,14 +154,14 @@ pub(crate) async fn dispatch_suggestion(
     server: Server,
     request: SuggestionRequest,
 ) -> CommandSuggestions {
-    let Some(handler) = COMMAND_SUGGESTION_HANDLERS.get(handler_id) else {
+    let Some((owner, handler)) = COMMAND_SUGGESTION_HANDLERS.get(handler_id) else {
         return CommandSuggestions {
             start: request.start,
             length: 0,
             values: Vec::new(),
         };
     };
-    handler.suggest_erased(sender, server, request).await
+    owner::scope(owner, handler.suggest_erased(sender, server, request)).await
 }
 
 impl Command {

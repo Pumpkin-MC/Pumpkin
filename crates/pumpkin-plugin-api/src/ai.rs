@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::{
     Server,
     host::world::Entity,
+    owner,
     registry::{LocalBoxFuture, Registry},
 };
 
@@ -115,32 +116,32 @@ pub fn register_ai_goal<G: AiGoal>(goal: G) -> u32 {
 pub(crate) async fn can_start(goal_id: u32, server: Server, entity: Entity) -> bool {
     // The registry lock is released before the goal runs
     match AI_GOALS.get(goal_id) {
-        Some(goal) => goal.can_start(server, entity).await,
+        Some((owner, goal)) => owner::scope(owner, goal.can_start(server, entity)).await,
         None => false,
     }
 }
 
 pub(crate) async fn should_continue(goal_id: u32, server: Server, entity: Entity) -> bool {
     match AI_GOALS.get(goal_id) {
-        Some(goal) => goal.should_continue(server, entity).await,
+        Some((owner, goal)) => owner::scope(owner, goal.should_continue(server, entity)).await,
         None => false,
     }
 }
 
 pub(crate) async fn start(goal_id: u32, server: Server, entity: Entity) {
-    if let Some(goal) = AI_GOALS.get(goal_id) {
-        goal.start(server, entity).await;
+    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
+        owner::scope(owner, goal.start(server, entity)).await;
     }
 }
 
 pub(crate) async fn tick(goal_id: u32, server: Server, entity: Entity) {
-    if let Some(goal) = AI_GOALS.get(goal_id) {
-        goal.tick(server, entity).await;
+    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
+        owner::scope(owner, goal.tick(server, entity)).await;
     }
 }
 
 pub(crate) async fn stop(goal_id: u32, server: Server, entity: Entity) {
-    if let Some(goal) = AI_GOALS.get(goal_id) {
-        goal.stop(server, entity).await;
+    if let Some((owner, goal)) = AI_GOALS.get(goal_id) {
+        owner::scope(owner, goal.stop(server, entity)).await;
     }
 }

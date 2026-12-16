@@ -25,19 +25,17 @@ use wasmtime::{
     component::{Accessor, Component, Func, Instance, Linker, Val, types::ComponentItem},
 };
 
-const METADATA_INSTANCE: &str = "pumpkin:plugin/metadata@0.3.0";
+const PLUGIN_INSTANCE: &str = "pumpkin:plugin/plugin-instance@0.3.0";
+const LOADER_INSTANCE: &str = "pumpkin:plugin/plugin-loader@0.3.0";
 const GAMETEST_INSTANCE: &str = "pumpkin:plugin/gametest-callbacks@0.3.0";
 const IPC_INSTANCE: &str = "pumpkin:plugin/ipc@0.3.0";
 const SCHEDULER_INSTANCE: &str = "pumpkin:plugin/scheduler@0.3.0";
 
-const ASYNC_CALLBACKS: [&str; 13] = [
-    "on-load",
-    "on-unload",
+const ASYNC_CALLBACKS: [&str; 10] = [
     "handle-event",
     "handle-command",
     "handle-command-suggestion",
     "handle-task",
-    "handle-ipc-message",
     "handle-ai-goal-can-start",
     "handle-ai-goal-should-continue",
     "handle-ai-goal-start",
@@ -140,20 +138,27 @@ fn component_declares_the_mixed_v0_3_world() {
         "handle-event should return nothing"
     );
 
-    let init = ty
-        .get_export(&engine, "init-plugin")
-        .map(|export| export.ty);
-    assert!(
-        matches!(init, Some(ComponentItem::ComponentFunc(func)) if !func.async_()),
-        "bootstrap initialization should stay synchronous"
-    );
+    // Creating the plugin and reading its metadata stay synchronous; its lifecycle is async
+    let plugin = instance_funcs(&engine, &component, PLUGIN_INSTANCE, false);
+    for sync in ["[constructor]plugin", "[method]plugin.metadata"] {
+        assert!(!is_async(&plugin, sync), "{sync} should stay synchronous");
+    }
+    for name in [
+        "[method]plugin.on-load",
+        "[method]plugin.on-unload",
+        "[method]plugin.on-ipc-message",
+    ] {
+        assert!(is_async(&plugin, name), "{name} should be async");
+    }
+    let loader = instance_funcs(&engine, &component, LOADER_INSTANCE, false);
+    for sync in ["can-load", "can-unload"] {
+        assert!(!is_async(&loader, sync), "{sync} should stay synchronous");
+    }
+    for name in ["load", "unload"] {
+        assert!(is_async(&loader, name), "{name} should be async");
+    }
 
-    // Metadata and the non-async GameTest callbacks keep their synchronous signatures
-    let metadata = instance_funcs(&engine, &component, METADATA_INSTANCE, false);
-    assert!(
-        !is_async(&metadata, "get-metadata"),
-        "get-metadata should stay synchronous"
-    );
+    // The non-async GameTest callbacks keep their synchronous signatures
     let gametest = instance_funcs(&engine, &component, GAMETEST_INSTANCE, false);
     assert!(
         is_async(&gametest, "invoke-async-test"),
@@ -266,8 +271,21 @@ fn export_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -
         .expect("the export is missing from the component")
 }
 
-fn ipc_params(sender: &str, bytes: &[u8]) -> [Val; 2] {
+fn plugin_func(store: &mut Store<Arc<State>>, instance: &Instance, name: &str) -> Func {
+    let plugin_instance = instance
+        .get_export_index(&mut *store, None, PLUGIN_INSTANCE)
+        .expect("the plugin-instance export is missing");
+    let index = instance
+        .get_export_index(&mut *store, Some(&plugin_instance), name)
+        .expect("the plugin method is missing");
+    instance
+        .get_func(store, index)
+        .expect("failed to look up the plugin method")
+}
+
+fn ipc_params(plugin: &Val, sender: &str, bytes: &[u8]) -> [Val; 3] {
     [
+        plugin.clone(),
         Val::String(sender.into()),
         Val::List(bytes.iter().map(|byte| Val::U8(*byte)).collect()),
     ]
@@ -307,29 +325,24 @@ async fn async_handler_awaits_a_host_import_while_other_calls_proceed() {
     .await;
     let state = Arc::clone(store.data());
 
-    let init = export_func(&mut store, &instance, "init-plugin");
-    let handle_ipc = export_func(&mut store, &instance, "handle-ipc-message");
-    let metadata_instance = instance
-        .get_export_index(&mut store, None, METADATA_INSTANCE)
-        .expect("the metadata instance export is missing");
-    let get_metadata_index = instance
-        .get_export_index(&mut store, Some(&metadata_instance), "get-metadata")
-        .expect("the get-metadata export is missing");
-    let get_metadata = instance
-        .get_func(&mut store, get_metadata_index)
-        .expect("failed to look up get-metadata");
+    let constructor = plugin_func(&mut store, &instance, "[constructor]plugin");
+    let handle_ipc = plugin_func(&mut store, &instance, "[method]plugin.on-ipc-message");
+    let get_metadata = plugin_func(&mut store, &instance, "[method]plugin.metadata");
 
     store
         .run_concurrent(async |accessor| {
-            init.call_concurrent(accessor, &[], &mut [])
+            let mut plugin = [Val::Bool(false)];
+            constructor
+                .call_concurrent(accessor, &[], &mut plugin)
                 .await
-                .expect("calling init-plugin failed");
+                .expect("constructing the plugin failed");
+            let plugin = &plugin[0];
 
             let mut metadata = [Val::Bool(false)];
             get_metadata
-                .call_concurrent(accessor, &[], &mut metadata)
+                .call_concurrent(accessor, std::slice::from_ref(plugin), &mut metadata)
                 .await
-                .expect("calling get-metadata failed");
+                .expect("calling metadata failed");
             let name = ("name".to_string(), Val::String("fixture".into()));
             assert!(
                 matches!(&metadata[0], Val::Record(fields) if fields.first() == Some(&name)),
@@ -338,12 +351,12 @@ async fn async_handler_awaits_a_host_import_while_other_calls_proceed() {
 
             // The slow call stays suspended in the guest on its host import while a second
             // call into the same instance completes, which a blocking wait could not allow
-            let slow_params = ipc_params("slow", b"slow");
+            let slow_params = ipc_params(plugin, "slow", b"slow");
             let mut slow_result = [Val::Bool(false)];
             let slow = handle_ipc.call_concurrent(accessor, &slow_params, &mut slow_result);
             let fast = async {
                 state.entered.notified().await;
-                let params = ipc_params("fast", b"fast");
+                let params = ipc_params(plugin, "fast", b"fast");
                 let mut result = [Val::Bool(false)];
                 handle_ipc
                     .call_concurrent(accessor, &params, &mut result)
@@ -756,10 +769,10 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
     let component = load(&engine);
     let (mut store, instance) = instantiate(&engine, &component, State::default()).await;
     let state = Arc::clone(store.data());
-    let init = export_func(&mut store, &instance, "init-plugin");
-    let on_load = export_func(&mut store, &instance, "on-load");
-    let on_unload = export_func(&mut store, &instance, "on-unload");
-    let ipc = export_func(&mut store, &instance, "handle-ipc-message");
+    let constructor = plugin_func(&mut store, &instance, "[constructor]plugin");
+    let on_load = plugin_func(&mut store, &instance, "[method]plugin.on-load");
+    let on_unload = plugin_func(&mut store, &instance, "[method]plugin.on-unload");
+    let ipc = plugin_func(&mut store, &instance, "[method]plugin.on-ipc-message");
     let command = export_func(&mut store, &instance, "handle-command");
     let suggest = export_func(&mut store, &instance, "handle-command-suggestion");
     let task = export_func(&mut store, &instance, "handle-task");
@@ -773,11 +786,13 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
         ));
     }
     store.run_concurrent(async |accessor| {
-        init.call_concurrent(accessor, &[], &mut []).await.expect("init");
+        let mut plugin = [Val::Bool(false)];
+        constructor.call_concurrent(accessor, &[], &mut plugin).await.expect("constructor");
+        let plugin = &plugin[0];
         let mut result = [Val::Bool(false)];
-        ipc.call_concurrent(accessor, &ipc_params("helpers", b""), &mut result).await.expect("helpers");
+        ipc.call_concurrent(accessor, &ipc_params(plugin, "helpers", b""), &mut result).await.expect("helpers");
         assert_eq!(ipc_reply(&result[0]).as_deref(), Some(&b"helpers passed"[..]), "{:?}", result[0]);
-        on_load.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result).await.expect("load");
+        on_load.call_concurrent(accessor, &[plugin.clone(), owned::<ContextResource>(accessor)], &mut result).await.expect("load");
         assert!(matches!(&result[0], Val::Result(Ok(None))));
         let id = |key| *state.ids.lock().expect("ids").get(key).expect("registered id");
         command.call_concurrent(accessor, &[Val::U32(id("command")), owned::<SenderResource>(accessor), owned::<ServerResource>(accessor), owned::<ArgsResource>(accessor)], &mut result).await.expect("command");
@@ -800,7 +815,7 @@ async fn sdk_helpers_and_registered_callbacks_run_in_a_component() {
         for phase in ["biomes", "noise", "surface", "features"] {
             generate.call_concurrent(accessor, &[Val::U32(0), Val::Enum(phase.into()), owned::<ChunkResource>(accessor)], &mut []).await.expect("generation");
         }
-        on_unload.call_concurrent(accessor, &[owned::<ContextResource>(accessor)], &mut result).await.expect("unload");
+        on_unload.call_concurrent(accessor, &[plugin.clone(), owned::<ContextResource>(accessor)], &mut result).await.expect("unload");
         assert!(matches!(&result[0], Val::Result(Ok(None))));
     }).await.expect("SDK exercise");
     assert_eq!(state.cancelled_tasks.load(Ordering::SeqCst), 6);
