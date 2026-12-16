@@ -1041,6 +1041,84 @@ impl KilledEntityPredicate {
     }
 }
 
+/// Victim snapshot captured when an arrow kills a living entity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KilledArrowVictim {
+    pub entity_type: &'static pumpkin_data::entity::EntityType,
+    pub horizontal_distance: f64,
+    pub absolute_distance: f64,
+    pub is_baby: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct KilledByArrowPredicate {
+    pub victims: Vec<EntityPredicate>,
+    pub unique_entity_types: Option<IntBounds>,
+    pub fired_from_weapon: Option<ItemPredicate>,
+}
+
+impl KilledByArrowPredicate {
+    #[must_use]
+    pub fn matches(
+        &self,
+        victims: &[KilledArrowVictim],
+        fired_from_weapon: Option<&pumpkin_data::item_stack::ItemStack>,
+    ) -> bool {
+        if let Some(weapon_pred) = &self.fired_from_weapon {
+            let Some(weapon) = fired_from_weapon else {
+                return false;
+            };
+            let enchants: Vec<(&str, u32)> = weapon
+                .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
+                .map_or_else(Vec::new, |e| {
+                    e.enchantment
+                        .iter()
+                        .filter_map(|(ench, lvl)| u32::try_from(*lvl).ok().map(|l| (ench.name, l)))
+                        .collect()
+                });
+            if !weapon_pred.matches(
+                weapon.item.registry_key,
+                u32::from(weapon.item_count),
+                &enchants,
+            ) {
+                return false;
+            }
+        }
+
+        if !self.victims.is_empty() {
+            let mut matched = vec![false; victims.len()];
+            for pred in &self.victims {
+                let Some(idx) = victims.iter().enumerate().position(|(idx, victim)| {
+                    !matched[idx]
+                        && pred.matches_with_distances(
+                            victim.entity_type.resource_name,
+                            Some(victim.horizontal_distance),
+                            Some(victim.absolute_distance),
+                            victim.is_baby,
+                        )
+                }) else {
+                    return false;
+                };
+                matched[idx] = true;
+            }
+        }
+
+        if let Some(unique_bounds) = &self.unique_entity_types {
+            let mut unique_ids = Vec::with_capacity(victims.len());
+            for victim in victims {
+                if !unique_ids.contains(&victim.entity_type.id) {
+                    unique_ids.push(victim.entity_type.id);
+                }
+            }
+            if !unique_bounds.matches(unique_ids.len() as i64) {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
 /// The entity in the player's crosshair within 100 blocks, while the player can see it.
 fn looking_at(player: &Player) -> Option<Arc<dyn EntityBase>> {
     const LOOK_RANGE: f64 = 100.0;
@@ -1532,7 +1610,7 @@ pub enum CriterionConditions {
     InventoryChanged(InventoryChangedPredicate),
     Location(LocationPredicate),
     PlayerKilledEntity(KilledEntityPredicate),
-    KilledByArrow,
+    KilledByArrow(KilledByArrowPredicate),
     ChangedDimension(DimensionPredicate),
     SleptInBed,
     ConsumeItem(ItemPredicate),
@@ -1877,7 +1955,21 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                     patterns: vec![f.to_string()],
                 }),
             }),
-            AC::KilledByArrow => Self::KilledByArrow,
+            AC::KilledByArrow {
+                victims,
+                unique_entity_types_min,
+                unique_entity_types_max,
+                fired_from_weapon,
+            } => Self::KilledByArrow(KilledByArrowPredicate {
+                victims: victims.iter().map(from_entity_condition).collect(),
+                unique_entity_types: (unique_entity_types_min.is_some()
+                    || unique_entity_types_max.is_some())
+                .then_some(IntBounds {
+                    min: unique_entity_types_min,
+                    max: unique_entity_types_max,
+                }),
+                fired_from_weapon: fired_from_weapon.as_ref().map(from_item_condition),
+            }),
             AC::SleptInBed => Self::SleptInBed,
             AC::EntityKilledPlayer => Self::EntityKilledPlayer,
             AC::UsedEnderEye => Self::UsedEnderEye,
@@ -2228,7 +2320,17 @@ impl CriterionConditions {
             "minecraft:player_killed_entity" => {
                 Self::PlayerKilledEntity(KilledEntityPredicate::from_value(&val))
             }
-            "minecraft:killed_by_arrow" => Self::KilledByArrow,
+            "minecraft:killed_by_arrow" => Self::KilledByArrow(KilledByArrowPredicate {
+                victims: val
+                    .get("victims")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().map(parse_entity_pred).collect())
+                    .unwrap_or_default(),
+                unique_entity_types: val
+                    .get("unique_entity_types")
+                    .and_then(IntBounds::from_value),
+                fired_from_weapon: val.get("fired_from_weapon").map(ItemPredicate::from_value),
+            }),
             "minecraft:changed_dimension" => {
                 Self::ChangedDimension(DimensionPredicate::from_value(&val))
             }
@@ -3096,5 +3198,69 @@ mod tests {
             }
             _ => panic!("Expected PlayerInteractedWithEntity variant"),
         }
+    }
+
+    #[test]
+    fn killed_by_arrow_predicate_matches_vanilla_advancements() {
+        use pumpkin_data::advancement::Advancement;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+
+        let victim = |entity_type: &'static EntityType| KilledArrowVictim {
+            entity_type,
+            horizontal_distance: 10.0,
+            absolute_distance: 10.0,
+            is_baby: Some(false),
+        };
+        let crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        let bow = ItemStack::new(1, &Item::BOW);
+
+        let CriterionConditions::KilledByArrow(two_birds) = CriterionConditions::from(
+            Advancement::ADVENTURE_TWO_BIRDS_ONE_ARROW.criteria_definitions[0].conditions,
+        ) else {
+            panic!("expected KilledByArrow for two_birds_one_arrow");
+        };
+        assert!(two_birds.matches(
+            &[victim(&EntityType::PHANTOM), victim(&EntityType::PHANTOM)],
+            Some(&crossbow),
+        ));
+        assert!(!two_birds.matches(&[victim(&EntityType::PHANTOM)], Some(&crossbow)));
+        assert!(!two_birds.matches(
+            &[victim(&EntityType::PHANTOM), victim(&EntityType::PHANTOM)],
+            Some(&bow),
+        ));
+
+        let CriterionConditions::KilledByArrow(whos_pillager) = CriterionConditions::from(
+            Advancement::ADVENTURE_WHOS_THE_PILLAGER_NOW.criteria_definitions[0].conditions,
+        ) else {
+            panic!("expected KilledByArrow for whos_the_pillager_now");
+        };
+        assert!(whos_pillager.matches(&[victim(&EntityType::PILLAGER)], Some(&crossbow)));
+        assert!(!whos_pillager.matches(&[victim(&EntityType::ZOMBIE)], Some(&crossbow)));
+        assert!(!whos_pillager.matches(&[victim(&EntityType::PILLAGER)], Some(&bow)));
+
+        let CriterionConditions::KilledByArrow(arbalistic) = CriterionConditions::from(
+            Advancement::ADVENTURE_ARBALISTIC.criteria_definitions[0].conditions,
+        ) else {
+            panic!("expected KilledByArrow for arbalistic");
+        };
+        let five_distinct = [
+            victim(&EntityType::ZOMBIE),
+            victim(&EntityType::SKELETON),
+            victim(&EntityType::SPIDER),
+            victim(&EntityType::CREEPER),
+            victim(&EntityType::COW),
+        ];
+        let five_with_duplicate = [
+            victim(&EntityType::ZOMBIE),
+            victim(&EntityType::SKELETON),
+            victim(&EntityType::SPIDER),
+            victim(&EntityType::COW),
+            victim(&EntityType::COW),
+        ];
+        assert!(arbalistic.matches(&five_distinct, Some(&crossbow)));
+        assert!(!arbalistic.matches(&five_with_duplicate, Some(&crossbow)));
+        assert!(!arbalistic.matches(&five_distinct, Some(&bow)));
     }
 }
