@@ -193,25 +193,23 @@ pub struct ChunkEntityData {
     /// Chunk Z
     pub z: i32,
     pub data: std::sync::Mutex<Vec<NbtCompound>>,
-    /// Whether the live entity list is authoritative. Activation consumes `data`, and
-    /// unloading restores the saved records and clears this flag.
+    /// Set once all saved entities have been registered in the world.
     pub live: AtomicBool,
+    /// Prevents unloading or eviction while the world registers the entities.
+    pub activation_lock: tokio::sync::Mutex<()>,
+    /// Changes after registration so a save can detect an outdated snapshot.
+    pub activation_revision: AtomicU64,
 
     pub dirty: AtomicBool,
 }
 
 impl ChunkEntityData {
-    /// Activation publishes entities under the data lock before setting the live flag.
+    /// Returns the revision published after all entities in this chunk were registered.
     #[must_use]
-    pub fn is_live_for_save(&self) -> bool {
-        if self.live.load(std::sync::atomic::Ordering::Acquire) {
-            return true;
-        }
-        let _data = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.live.load(std::sync::atomic::Ordering::Acquire)
+    pub fn live_revision(&self) -> Option<u64> {
+        self.live
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| self.activation_revision.load(std::sync::atomic::Ordering::Acquire))
     }
 }
 

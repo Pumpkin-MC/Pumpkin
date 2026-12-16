@@ -1591,7 +1591,7 @@ impl World {
         &self,
         entities: &[Arc<dyn EntityBase>],
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
-        unloading: bool,
+        snapshot: Option<&FxHashMap<ChunkPos, (pumpkin_world::level::SyncEntityChunk, u64)>>,
     ) {
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
@@ -1620,18 +1620,40 @@ impl World {
             } else {
                 self.level.get_entity_chunk(pos).await
             };
+            // Unloading removes these entities from the world. Wait for registration
+            // to finish so the chunk keeps their last saved state.
+            let unloading = if snapshot.is_none() {
+                Some(chunk.activation_lock.lock().await)
+            } else {
+                None
+            };
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let live = chunk.live.load(Relaxed);
+            // Registration may still be adding entities to the world. Keep
+            // the chunk's records until a save can see all of them.
+            if unloading.is_none() && chunk.activation_lock.try_lock().is_err() {
+                continue;
+            }
+            let live = chunk.live.load(Ordering::Acquire);
+            if let Some(snapshot) = snapshot {
+                match snapshot.get(&pos) {
+                    Some((saved, revision))
+                        if live
+                            && Arc::ptr_eq(saved, &chunk)
+                            && *revision == chunk.activation_revision.load(Ordering::Acquire) => {}
+                    None if !live => {}
+                    _ => continue,
+                }
+            }
             if !live && records.is_empty() {
                 continue;
             }
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
             chunk.mark_dirty(true);
-            if unloading {
+            if snapshot.is_none() {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
             }
@@ -3143,14 +3165,7 @@ impl World {
                 let autosave = self.level.autosave_ticks as i64;
                 if autosave == 0 || world_age % autosave != 0 {
                     self.level.level_channel.notify();
-                    if self.dragon_fight.is_some() {
-                        let world = self.clone();
-                        self.level.spawn_task(async move {
-                            if let Err(error) = world.save_dimension_data(false).await {
-                                error!("Failed to autosave dimension: {error}");
-                            }
-                        });
-                    }
+
                 }
             }
         }
@@ -3159,6 +3174,14 @@ impl World {
             if autosave > 0 && world_age % autosave == 0 {
                 self.level.should_save.store(true, Relaxed);
                 self.level.level_channel.notify();
+                if self.dragon_fight.is_some() {
+                    let world = self.clone();
+                    self.level.spawn_task(async move {
+                        if let Err(error) = world.save_dimension_data(false).await {
+                            error!("Failed to autosave dimension: {error}");
+                        }
+                    });
+                }
             }
         }
         let packets = self.level.coordinate_world_sync(|| {
@@ -6084,19 +6107,29 @@ impl World {
                     continue 'main;
                 }
 
-                let result = world.run_player_chunk_job(player.clone(), vec![position], move |world, player| {
-                    if !world.level.is_chunk_watched(&position) { return; }
-                    if let Some(entities) = world.activate_entity_chunk(&chunk) {
-                    for entity in entities {
-                        player.try_restore_vehicle(&entity);
+                // Entity data can arrive before the terrain. The chunk needs
+                // a region before we can add its entities to the world.
+                if !level.is_chunk_loaded(&position) {
+                    tokio::select! {
+                        () = player.client.await_close_interrupt() => break,
+                        () = level.cancel_token.cancelled() => break,
+                        terrain = level.try_get_or_fetch_chunk(position, |_| ()) => {
+                            if terrain.is_none() { continue; }
+                        }
                     }
-                } else {
-                    // Already live for other watchers: pair this player now so
-                    // spawn packets and vehicle restore do not wait on a tracker tick.
-                    world
-                        .entity_tracker
-                        .update_player_chunks(&player, &world, &[position]);
-                }                }).await;
+                }
+                let result = world.run_player_chunk_job(player.clone(), vec![position], move |world, player| {
+                    if !world.level.is_chunk_watched(&position) {
+                        return;
+                    }
+                    if let Some(entities) = world.activate_entity_chunk(&chunk) {
+                        for entity in entities {
+                            player.try_restore_vehicle(&entity);
+                        }
+                    } else {
+                        world.entity_tracker.update_player_chunks(&player, &world, &[position]);
+                    }
+                }).await;
                 if let Err(error) = result && !error.is_owner_unavailable() {
                     warn!("Failed to activate watched entity chunk {position:?}: {error}");
                 }
@@ -6203,16 +6236,23 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
-        let mut data = chunk
+        let position = Vector2::new(chunk.x, chunk.z);
+        // The cache may have replaced this chunk while it was loading.
+        // Register entities only from the entry that is still cached.
+        let chunk = self.level.cache_entity_chunk(position, chunk.clone());
+        let data = chunk
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if chunk.live.load(Ordering::Acquire) {
+        let _activation = chunk.activation_lock.try_lock().ok()?;
+        if chunk.live.load(Ordering::Acquire)
+            || !self
+                .level
+                .read_entity_chunk_sync(&position, |current| Arc::ptr_eq(current, &chunk))?
+        {
             return None;
         }
-
-        let entity_nbts = std::mem::take(&mut *data);
-        chunk.live.store(true, Ordering::Release);
+        let entity_nbts = data.clone();
         drop(data);
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
@@ -6246,12 +6286,9 @@ impl World {
                 }
             }
         }
+        entities.extend(self.register_generated_entities(&chunk));
+        chunk.activation_revision.fetch_add(1, Ordering::Release);
         chunk.live.store(true, Ordering::Release);
-        // An in-flight save may still need the dormant records or be flushing them.
-        if self.dimension_data_save_lock.try_lock().is_err() {
-            *data = entity_nbts;
-        }
-        entities.extend(self.activate_generated_entities(Vector2::new(chunk.x, chunk.z)));
         Some(entities)
     }
 
@@ -6259,21 +6296,55 @@ impl World {
         self: &Arc<Self>,
         position: Vector2<i32>,
     ) -> Vec<Arc<dyn EntityBase>> {
-        use pumpkin_world::generation::entity::GenerationSpawn;
-
-        if !self
-            .level
-            .read_entity_chunk_sync(&position, |chunk| chunk.live.load(Ordering::Acquire))
-            .unwrap_or(false)
-        {
-            return Vec::new();
-        }
-        let Some(generated) = self
-            .level
-            .read_chunk_sync(&position, |chunk| chunk.take_generated_entities())
-        else {
+        let Some(chunk) = self.level.get_entity_chunk_sync(&position) else {
             return Vec::new();
         };
+        let data = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(_activation) = chunk.activation_lock.try_lock() else {
+            return Vec::new();
+        };
+        drop(data);
+        if !chunk.live.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let entities = self.register_generated_entities(&chunk);
+        chunk.activation_revision.fetch_add(1, Ordering::Release);
+        entities
+    }
+
+    fn register_generated_entities(
+        self: &Arc<Self>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        use pumpkin_world::generation::entity::GenerationSpawn;
+
+        let position = Vector2::new(chunk.x, chunk.z);
+        // Terrain and entities are saved separately. Keep the generated NBT
+        // in the entity chunk until the mobs have joined the world, so a
+        // save during registration can still write them to disk.
+        let (generated, start) = {
+            let mut data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(generated) = self
+                .level
+                .read_chunk_sync(&position, |terrain| terrain.take_generated_entities())
+            else {
+                return Vec::new();
+            };
+            if generated.is_empty() {
+                return Vec::new();
+            }
+            let start = data.len();
+            data.extend(generated.iter().map(|spawn| spawn.nbt.clone()));
+            chunk.mark_dirty(true);
+            (generated, start)
+        };
+        let mut finalized = Vec::with_capacity(generated.len());
         let mut groups = FxHashMap::default();
         let mut entities = Vec::new();
         for spawn in generated {
@@ -6294,13 +6365,33 @@ impl World {
                     }
                     entity.init_data_tracker();
                     self.spawn_entity_non_save(entity.clone());
+                    finalized.push(entity.clone());
                     entities.push(entity);
                 }
                 GenerationSpawn::Structure { finalize } => {
-                    self.spawn_structure_entity(spawn.nbt, Some(spawn.biome), finalize);
+                    if let Some(entity) =
+                        self.spawn_structure_entity_inner(spawn.nbt, Some(spawn.biome), finalize)
+                    {
+                        finalized.push(entity);
+                    }
                 }
             }
         }
+        let records: Vec<_> = finalized
+            .into_iter()
+            .map(|entity| {
+                let mut record = NbtCompound::new();
+                entity.write_nbt(&mut record);
+                record
+            })
+            .collect();
+        let mut data = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        data.truncate(start);
+        data.extend(records);
+        chunk.mark_dirty(true);
         entities
     }
 
@@ -7465,7 +7556,7 @@ impl World {
             }
             (entities_to_remove, self.spawn_state.load_full())
         };
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
+        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), None)
             .await;
         drop(save_guard);
 
@@ -9882,10 +9973,19 @@ impl World {
 
     pub fn spawn_structure_entity(
         self: &Arc<Self>,
-        mut nbt: NbtCompound,
+        nbt: NbtCompound,
         biome: Option<&'static Biome>,
         finalize: bool,
     ) {
+        self.spawn_structure_entity_inner(nbt, biome, finalize);
+    }
+
+    fn spawn_structure_entity_inner(
+        self: &Arc<Self>,
+        mut nbt: NbtCompound,
+        biome: Option<&'static Biome>,
+        finalize: bool,
+    ) -> Option<Arc<dyn EntityBase>> {
         nbt.child_tags.remove("UUID");
         let explicit_variant = nbt.get_string("variant").map(ToString::to_string);
         if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), self) {
@@ -9906,8 +10006,9 @@ impl World {
                     mob.mob_set_variant_name(variant);
                 }
             }
-            self.spawn_entity(entity);
+            return self.spawn_entity(entity.clone()).then_some(entity);
         }
+        None
     }
 
     #[must_use]
@@ -10459,20 +10560,16 @@ impl World {
             return Ok(());
         }
         let positions: FxHashSet<_> = arena.iter().copied().collect();
-        let live_chunks = || -> FxHashSet<_> {
+        let live_chunks = || {
             if save_all_entities {
-                self.level
-                    .live_entity_chunk_positions()
-                    .into_iter()
-                    .collect()
+                self.level.snapshot_live_entity_chunks()
             } else {
                 positions
                     .iter()
-                    .copied()
-                    .filter(|pos| {
-                        self.level
-                            .get_entity_chunk_sync(pos)
-                            .is_some_and(|chunk| chunk.is_live_for_save())
+                    .filter_map(|pos| {
+                        let chunk = self.level.get_entity_chunk_sync(pos)?;
+                        let revision = chunk.live_revision()?;
+                        Some((*pos, (chunk, revision)))
                     })
                     .collect()
             }
@@ -10484,7 +10581,11 @@ impl World {
         let entities = loop {
             let entities = self.entities.load_full();
             let current = live_chunks();
-            if current.is_subset(&live) {
+            if current.iter().all(|(pos, (chunk, revision))| {
+                live.get(pos).is_some_and(|(saved, saved_revision)| {
+                    Arc::ptr_eq(chunk, saved) && revision == saved_revision
+                })
+            }) {
                 break entities;
             }
             // A full save may be the last one before storage closes. Only
@@ -10498,14 +10599,15 @@ impl World {
         };
 
         if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
+            self.save_entities_by_chunk(&entities, live.keys().copied(), Some(&live))
+                .await;
         } else {
             let arena_entities: Vec<_> = entities
                 .iter()
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&arena_entities, live, false)
+            self.save_entities_by_chunk(&arena_entities, live.keys().copied(), Some(&live))
                 .await;
         }
         Ok(())
