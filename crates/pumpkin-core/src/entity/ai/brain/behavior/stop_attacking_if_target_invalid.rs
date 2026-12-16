@@ -19,7 +19,12 @@ pub fn create() -> OneShot {
 pub fn create_with_callback(
     on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
 ) -> OneShot {
-    create_with(|_, _| false, on_target_erased, false)
+    create_with(
+        |_, _| false,
+        move |tick, target| on_target_erased(tick, target),
+        false,
+        true,
+    )
 }
 
 /// Proposes forgetting the target through the plugin event.
@@ -29,16 +34,22 @@ pub fn create_with_target_events(
     is_invalid_target: impl FnMut(&BrainTick<'_>, &Arc<dyn EntityBase>) -> bool + Send + Sync + 'static,
     on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
 ) -> OneShot {
-    create_with(is_invalid_target, on_target_erased, true)
+    create_with(
+        is_invalid_target,
+        move |tick, target| on_target_erased(tick, target),
+        true,
+        true,
+    )
 }
 
-fn create_with(
+pub(crate) fn create_with(
     mut is_invalid_target: impl FnMut(&BrainTick<'_>, &Arc<dyn EntityBase>) -> bool
     + Send
     + Sync
     + 'static,
-    on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
+    on_target_erased: impl Fn(&mut BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
     fire_target_event: bool,
+    stop_if_tired: bool,
 ) -> OneShot {
     let on_target_erased = Arc::new(on_target_erased);
     OneShot::new(
@@ -54,10 +65,11 @@ fn create_with(
             let Some(target) = tick.state.get(types::ATTACK_TARGET).cloned() else {
                 return false;
             };
-            let tired = tick
-                .state
-                .get(types::CANT_REACH_WALK_TARGET_SINCE)
-                .is_some_and(|since| tick.time - since > TIMEOUT_TO_GET_WITHIN_ATTACK_RANGE);
+            let tired = stop_if_tired
+                && tick
+                    .state
+                    .get(types::CANT_REACH_WALK_TARGET_SINCE)
+                    .is_some_and(|since| tick.time - since > TIMEOUT_TO_GET_WITHIN_ATTACK_RANGE);
             let still_valid = tick.mob.can_attack(target.as_ref())
                 && !tired
                 && target
@@ -155,6 +167,7 @@ mod tests {
                         .push(target.get_entity().entity_id);
                 },
                 fire_target_event,
+                true,
             ))],
         ));
         brain.set(types::ATTACK_TARGET, target);
