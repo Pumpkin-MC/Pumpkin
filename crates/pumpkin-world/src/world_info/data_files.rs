@@ -1026,27 +1026,34 @@ fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
     })
 }
 
-/// Reads persistent raids for one dimension from `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
-#[must_use]
-pub fn read_raids(dimension_folder: &Path) -> RaidsData {
-    let path = minecraft_data_dir(dimension_folder).join(RAIDS_FILE);
+pub fn read_saved_data(dimension_folder: &Path, name: &str) -> Option<NbtCompound> {
+    let path = minecraft_data_dir(dimension_folder).join(name);
     let file = match File::open(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RaidsData::default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
             warn!("Failed to open {}: {error}", path.display());
-            return RaidsData::default();
+            return None;
         }
     };
     let root = match read_gzip_compound_tag(file) {
         Ok(root) => root,
         Err(error) => {
             warn!("Failed to parse {}: {error}", path.display());
-            return RaidsData::default();
+            return None;
         }
     };
     let Some(data) = root.get_compound("data") else {
         warn!("{} missing 'data' compound, using defaults", path.display());
+        return None;
+    };
+    Some(data.clone())
+}
+
+/// Reads persistent raids for one dimension from `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
+#[must_use]
+pub fn read_raids(dimension_folder: &Path) -> RaidsData {
+    let Some(data) = read_saved_data(dimension_folder, RAIDS_FILE) else {
         return RaidsData::default();
     };
     let raids = data
@@ -1069,10 +1076,6 @@ pub fn read_raids(dimension_folder: &Path) -> RaidsData {
 
 /// Saves persistent raids for one dimension to `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
 pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), WorldInfoError> {
-    let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(RAIDS_FILE);
-    let temporary = directory.join(format!("raids.dat.{}.tmp", uuid::Uuid::new_v4()));
-
     let mut raids_list = Vec::with_capacity(data.raids.len());
     for entry in &data.raids {
         let mut compound = NbtCompound::new();
@@ -1101,6 +1104,18 @@ pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), Worl
     inner.put_list("raids", raids_list);
     inner.put_int("next_id", data.next_id);
     inner.put_int("tick", data.tick);
+
+    write_saved_data(dimension_folder, RAIDS_FILE, inner)
+}
+
+pub fn write_saved_data(
+    dimension_folder: &Path,
+    name: &str,
+    inner: NbtCompound,
+) -> Result<(), WorldInfoError> {
+    let directory = ensure_minecraft_data_dir(dimension_folder)?;
+    let path = directory.join(name);
+    let temporary = directory.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
 
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);

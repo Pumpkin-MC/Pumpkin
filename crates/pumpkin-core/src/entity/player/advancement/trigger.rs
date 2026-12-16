@@ -1,8 +1,12 @@
+use crate::entity::Entity;
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
 use crate::entity::player::advancement::predicate::{self, CriterionConditions};
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone)]
 pub enum AdvancementTrigger {
@@ -338,6 +342,15 @@ impl Player {
             }
             _ => (),
         }
+    }
+
+    pub(crate) fn trigger_interacted_with_entity(&self, entity: &Entity, stack: &ItemStack) {
+        self.trigger_advancement(AdvancementTrigger::PlayerInteractedWithEntity {
+            entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
+            item_id: stack.item.registry_key.to_string(),
+            is_baby: entity.age.load(Ordering::Relaxed) < 0,
+            player_wearing_safe_armor: PiglinAi::is_wearing_safe_armor(&self.living_entity),
+        });
     }
 
     /// Evaluates data-driven advancement triggers for the player.
