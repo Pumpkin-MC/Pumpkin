@@ -1,8 +1,7 @@
-use semver::Version;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
 struct PotionRaw {
@@ -17,11 +16,6 @@ pub fn build() -> String {
     let mut potions: Vec<(String, PotionRaw)> = raw_map.into_iter().collect();
     potions.sort_by_key(|(_, raw)| raw.id);
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("potions");
     let mut potion_enum = Enum::empty();
 
@@ -30,7 +24,5 @@ pub fn build() -> String {
     }
 
     interface.type_def(TypeDef::new("potion-type", TypeDefKind::Enum(potion_enum)));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

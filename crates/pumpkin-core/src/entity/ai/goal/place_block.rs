@@ -89,9 +89,7 @@ impl Goal for PlaceBlockGoal {
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             target_pos.to_f64(),
-            &GameEventContext {
-                source_entity: Some(source),
-            },
+            &GameEventContext::new(Some(source), None),
         );
         enderman.set_carried_block(None);
     }
