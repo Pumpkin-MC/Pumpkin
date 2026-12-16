@@ -22,8 +22,8 @@ use wasmtime::{
 use crate::{
     RuntimeSpawner,
     chain::{
-        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope, scope,
-        submitter_scope, sync_scope,
+        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope,
+        import_scope, import_sync_scope, scope, submitter_scope, sync_scope,
     },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
@@ -764,7 +764,8 @@ where
             .await
     }
 
-    /// Awaits host work in the importing guest call's chain with the reentry depth incremented
+    /// Awaits host work in the importing guest call's chain with the reentry depth incremented,
+    /// unless the import already did so on its way here (e.g. through an accessor job)
     ///
     /// Host imports are polled by Wasmtime's own event loop, outside the guest call's task-local
     /// scope, so the context comes from the guest call whose task group made the import
@@ -779,7 +780,7 @@ where
     ) -> wasmtime::Result<R> {
         let context = ReentryContext::for_import()?;
         Ok(match context {
-            Some(context) => scope(context, future).await,
+            Some(context) => import_scope(context, future).await,
             None => future.await,
         })
     }
@@ -804,7 +805,7 @@ where
         let (context, lease) = self.submitter_chain()?;
         tokio::task::spawn_blocking(move || {
             let output = match context {
-                Some(context) => sync_scope(context, operation),
+                Some(context) => import_sync_scope(context, operation),
                 None => operation(),
             };
             drop(lease);

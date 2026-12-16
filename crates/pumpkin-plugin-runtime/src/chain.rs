@@ -148,7 +148,7 @@ impl ReentryContext {
     /// the import, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
     pub fn current() -> Option<Self> {
         REENTRY_CONTEXT
-            .try_with(|context| *context)
+            .try_with(|scoped| scoped.map(|scoped| scoped.context))
             .unwrap_or_else(|_| {
                 let context = Self::importing_guest()?;
                 Some(Self {
@@ -159,13 +159,18 @@ impl ReentryContext {
     }
 
     /// The context for host work started on behalf of the current guest call: one level
-    /// deeper, so every import into another guest consumes a depth level.
+    /// deeper, so every import into another guest consumes a depth level. Host work an
+    /// import already started keeps its context, so an import consumes one level however
+    /// many host helpers it passes through.
     pub fn for_import() -> wasmtime::Result<Option<Self>> {
-        REENTRY_CONTEXT
-            .try_with(|context| *context)
-            .unwrap_or_else(|_| Self::importing_guest())
-            .map(Self::child)
-            .transpose()
+        match REENTRY_CONTEXT.try_with(|scoped| *scoped) {
+            Ok(Some(Scoped {
+                context,
+                import: true,
+            })) => Ok(Some(context)),
+            Ok(scoped) => scoped.map(|scoped| scoped.context.child()).transpose(),
+            Err(_) => Self::importing_guest().map(Self::child).transpose(),
+        }
     }
 
     /// The guest call whose task group the polling driver has entered: the one that made the
@@ -240,9 +245,16 @@ pub fn current_packet_writer() -> Option<u64> {
         .then_some(writer.id)
 }
 
+/// The context a scope runs in, and whether an import already consumed its depth level.
+#[derive(Clone, Copy)]
+struct Scoped {
+    context: ReentryContext,
+    import: bool,
+}
+
 tokio::task_local! {
     /// `None` marks work that must not join the driver's active chain.
-    static REENTRY_CONTEXT: Option<ReentryContext>;
+    static REENTRY_CONTEXT: Option<Scoped>;
 }
 
 /// The guest calls one Store is running, and the chain each of its task groups belongs to.
@@ -402,18 +414,51 @@ pub async fn driver_scope<F: Future>(reentry: Arc<ReentryState>, future: F) -> F
     .await
 }
 
+/// Runs a guest call in `context`.
 pub async fn scope<T>(context: ReentryContext, future: impl Future<Output = T>) -> T {
-    REENTRY_CONTEXT.scope(Some(context), future).await
+    let scoped = Scoped {
+        context,
+        import: false,
+    };
+    REENTRY_CONTEXT.scope(Some(scoped), future).await
 }
 
-/// Runs work a thread handed to the driver in that thread's chain, or in none if it had none.
+/// Runs host work an import started, in the context [`ReentryContext::for_import`] gave it.
+pub async fn import_scope<T>(context: ReentryContext, future: impl Future<Output = T>) -> T {
+    let scoped = Scoped {
+        context,
+        import: true,
+    };
+    REENTRY_CONTEXT.scope(Some(scoped), future).await
+}
+
+/// Runs work a thread handed to the driver in that thread's import context, or in no chain
+/// if it had none.
 pub async fn submitter_scope<T>(
     context: Option<ReentryContext>,
     future: impl Future<Output = T>,
 ) -> T {
-    REENTRY_CONTEXT.scope(context, future).await
+    let scoped = context.map(|context| Scoped {
+        context,
+        import: true,
+    });
+    REENTRY_CONTEXT.scope(scoped, future).await
 }
 
+/// Runs a guest call in `context`.
 pub fn sync_scope<T>(context: ReentryContext, operation: impl FnOnce() -> T) -> T {
-    REENTRY_CONTEXT.sync_scope(Some(context), operation)
+    let scoped = Scoped {
+        context,
+        import: false,
+    };
+    REENTRY_CONTEXT.sync_scope(Some(scoped), operation)
+}
+
+/// Runs synchronous host work an import started, like [`import_scope`].
+pub fn import_sync_scope<T>(context: ReentryContext, operation: impl FnOnce() -> T) -> T {
+    let scoped = Scoped {
+        context,
+        import: true,
+    };
+    REENTRY_CONTEXT.sync_scope(Some(scoped), operation)
 }

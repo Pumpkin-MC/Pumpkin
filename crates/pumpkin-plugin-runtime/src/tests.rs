@@ -1083,6 +1083,50 @@ async fn native_import_consumes_a_depth_level() {
         .expect("shut down test store");
 }
 
+/// A native import consumes one depth level, even when its host work goes through the
+/// active-context helpers as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_import_through_host_helpers_consumes_one_depth_level() {
+    let policy = LegacySyncReentry::new();
+    let store = legacy_store(test_store(), &policy).await;
+    let handle = store.handle();
+    let helpers = store.handle();
+    let (outer, awaited, blocking) = store
+        .call_guest(move |mut guest| {
+            Box::pin(async move {
+                let outer = ReentryContext::current().expect("a guest call runs in a chain");
+                let (awaited, blocking) = guest
+                    .call_native_concurrent(move || {
+                        handle.run_with_accessor_blocking(move |_| {
+                            Box::pin(async move {
+                                let awaited = helpers
+                                    .in_active_context(async { ReentryContext::current() })
+                                    .await?;
+                                let blocking = helpers
+                                    .spawn_blocking_in_active_context(ReentryContext::current)
+                                    .await?;
+                                Ok((awaited, blocking))
+                            })
+                        })
+                    })
+                    .await?;
+                Ok((outer, awaited, blocking))
+            })
+        })
+        .await
+        .expect("native import");
+    for inner in [awaited, blocking] {
+        let inner = inner.expect("the host work runs in the export's chain");
+        assert_eq!(inner.chain_id, outer.chain_id);
+        assert_eq!(inner.depth, outer.depth + 1);
+    }
+
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("shut down test store");
+}
+
 /// Blocking host work outlives a cancelled import, so it keeps its chain's admission: a
 /// later root cannot take it and then wait for that work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
