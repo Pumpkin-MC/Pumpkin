@@ -2394,9 +2394,7 @@ pub trait Mob: EntityBase + Send + Sync {
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             entity.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(player.as_ref()),
-            },
+            &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
         );
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
@@ -4190,9 +4188,7 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
     entity.world.load().emit_game_event_with_context(
         GameEvent::EntityInteract.name(),
         entity.pos.load(),
-        &crate::world::game_event::GameEventContext {
-            source_entity: Some(player.as_ref()),
-        },
+        &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
     );
 }
 

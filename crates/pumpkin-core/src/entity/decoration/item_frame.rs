@@ -10,6 +10,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
@@ -21,6 +22,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// frame's analog output and so frames from vanilla worlds keep their data
 /// across save cycles.
 pub struct ItemFrameEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     entity: Entity,
     item_stack: Mutex<ItemStack>,
     /// Rotation of the displayed item, always in `0..8`.
@@ -44,6 +46,7 @@ impl ItemFrameEntity {
         // it has to agree with `facing` or the frame spawns facing elsewhere.
         entity.data.store(i32::from(facing), Ordering::Relaxed);
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
             item_stack: Mutex::new(ItemStack::EMPTY.clone()),
             rotation: AtomicU8::new(0),
@@ -431,38 +434,40 @@ impl EntityBase for ItemFrameEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
         let fixed = self.is_fixed();
-        let is_creative_player = source.is_some_and(|s| {
-            s.cast_any()
-                .downcast_ref::<Player>()
-                .is_some_and(Player::is_creative)
-        });
-        let bypasses_invuln =
-            damage_type == DamageType::OUT_OF_WORLD || damage_type == DamageType::GENERIC_KILL;
-
-        if fixed {
-            if !bypasses_invuln && !is_creative_player {
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || (fixed
+                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
+                && !cause
+                    .and_then(EntityBase::get_player)
+                    .is_some_and(Player::is_creative))
+        {
+            return false;
+        }
+        let remove_item = !fixed
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
+            && !self.get_item().is_empty();
+        if remove_item {
+            self.drop_item(cause, false);
+        } else {
+            if super::mob_damage_blocked(&self.entity, cause)
+                || !super::kill_with_damage(self, &self.last_damage, cause)
+            {
                 return false;
             }
-            self.drop_item(source, true);
-            self.entity.remove();
-            return true;
-        }
-
-        let has_item = !self.get_item().is_empty();
-        let is_explosion =
-            damage_type == DamageType::EXPLOSION || damage_type == DamageType::PLAYER_EXPLOSION;
-
-        if !is_explosion && has_item {
-            self.drop_item(source, false);
-            self.entity.play_sound(self.get_remove_item_sound());
-        } else {
-            self.drop_item(source, true);
             self.entity.play_sound(self.get_break_sound());
-            self.entity.remove();
+            self.drop_item(cause, true);
+        }
+        self.entity.world.load().emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            self.entity.pos.load(),
+            &crate::world::game_event::GameEventContext::new(cause, None),
+        );
+        if remove_item {
+            self.entity.play_sound(self.get_remove_item_sound());
         }
         true
     }

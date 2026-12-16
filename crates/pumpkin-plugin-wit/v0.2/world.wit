@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface %world {
     use common.{position, entity-pose, block-pos, nbt-tree, hand};
     use block-entity.{block-entity, command-block-entity, block-entity-type};
@@ -775,6 +776,7 @@ interface %world {
         get-biome: func(pos: block-pos) -> biome;
 
         /// Returns the actual network ID, including custom biomes, when loaded.
+        @since(version = 0.2.1)
         get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position relative to the chunk.
@@ -1113,6 +1115,7 @@ interface %world {
         get-biome: func(pos: block-pos) -> biome;
 
         /// Returns the actual network ID, including custom biomes, when loaded.
+        @since(version = 0.2.1)
         get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position (if the chunk is loaded).
@@ -1184,6 +1187,7 @@ interface %world {
         /// Chunks that are already generated keep their terrain. Chunks still generating run their
         /// remaining phases on the new worker, on top of what earlier phases wrote. Prefer
         /// `server.create-world-with-worker` for new worlds.
+        @since(version = 0.2.1)
         set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
 
         /// Adds a worldgen worker as an overlay and returns its ID.
@@ -1193,6 +1197,7 @@ interface %world {
         /// Vanilla structures are placed on the base generator's terrain and biomes, not on what
         /// overlays change. Chunks that are already generated don't get the overlay. Overlays are removed when the
         /// plugin that added them unloads.
+        @since(version = 0.2.1)
         add-worldgen-worker: async func(
             priority: s32,
             wasm-bytes: list<u8>,
@@ -1201,6 +1206,7 @@ interface %world {
         ) -> result<u32, string>;
 
         /// Removes an overlay this plugin added with `add-worldgen-worker`.
+        @since(version = 0.2.1)
         remove-worldgen-worker: async func(id: u32) -> result<_, string>;
 
         /// Sets a namespaced custom data value on this world.
@@ -1249,6 +1255,7 @@ interface %world {
     }
 
     /// Controls how a chunk generation stage is executed.
+    @since(version = 0.2.1)
     enum phase-mode {
         /// Run vanilla generation directly without invoking the worker.
         vanilla,
@@ -1259,6 +1266,7 @@ interface %world {
     }
 
     /// Phases a worldgen overlay runs in, after the world's base generator.
+    @since(version = 0.2.1)
     flags overlay-phases {
         biomes,
         noise,
@@ -1268,6 +1276,7 @@ interface %world {
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.
+    @since(version = 0.2.1)
     record generator-phases {
         biomes: phase-mode,
         noise: phase-mode,

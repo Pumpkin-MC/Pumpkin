@@ -2887,8 +2887,8 @@ impl LivingEntity {
         if !ground && height_difference >= 0.0 {
             return;
         }
-        let prevent_fall_damage =
-            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
+        let reset = self.should_prevent_fall_damage();
+        let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
         // Vanilla `Entity.checkFallDamage` counts the landing move too.
         if height_difference < 0.0 {
             if !prevent_fall_damage {
@@ -2917,14 +2917,17 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0 || prevent_fall_damage {
-                return;
+            if !prevent_fall_damage && fall_distance > 0.0 {
+                self.entity.land_on_block(caller, fall_distance);
+            } else if !reset
+                && prevent_fall_damage
+                && (fall_distance > 0.0 || height_difference < 0.0)
+            {
+                // Nearby climbable blocks suppress damage even on a solid landing.
+                let world = self.entity.world.load_full();
+                let state = world.get_block_state(&self.entity.get_on_pos_legacy());
+                self.entity.emit_hit_ground(caller, &world, state);
             }
-            let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
         }
     }
 

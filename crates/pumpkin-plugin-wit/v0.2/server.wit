@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface server {
     use player.{player, ban-player-options, ban-ip-options, server-link, known-server-link, server-link-label};
     use common.{game-mode};
@@ -11,6 +12,7 @@ interface server {
     use datapack.{datapack-manager, datapack-info};
 
     /// Configuration for registering a custom biome in `minecraft:worldgen/biome`.
+    @since(version = 0.2.1)
     record custom-biome-config {
         /// Namespaced biome identifier outside the `"minecraft"` namespace (e.g. `"myplugin:crimson_highlands"`).
         id: string,
@@ -249,6 +251,7 @@ interface server {
         /// Opens or creates a world and attaches a hybrid worldgen worker before it generates chunks.
         /// A saved world supplies its vanilla noise settings and seed. An explicit seed overrides
         /// the saved one. Returns an error if the same world and dimension are already loaded.
+        @since(version = 0.2.1)
         create-world-with-worker: async func(
             name: string,
             dimension: dimension,
@@ -356,9 +359,11 @@ interface server {
         /// Clients receive the biome via `RegistryData` during configuration, so this fails once any
         /// player has joined. At 256 biomes, existing custom IDs can still be updated,
         /// but adding a new ID fails.
+        @since(version = 0.2.1)
         register-custom-biome: func(config: custom-biome-config) -> result<u8, string>;
 
         /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.
+        @since(version = 0.2.1)
         get-biome-raw-id: func(id: string) -> option<u8>;
 
         /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).

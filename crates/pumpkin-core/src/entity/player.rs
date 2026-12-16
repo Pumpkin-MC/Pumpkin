@@ -6875,6 +6875,11 @@ impl Player {
         };
         // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+            position.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(Some(self.as_ref()), Some(state)),
+        );
         server
             .block_registry
             .broken(world, block, self, position, &server, state);

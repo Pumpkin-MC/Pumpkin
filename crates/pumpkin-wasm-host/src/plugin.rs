@@ -40,7 +40,7 @@ pub enum PluginInitError {
 /// The metadata interface identifies the API version before the component is compiled.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ComponentNames {
-    /// The version of the exported `pumpkin:plugin/metadata` interface, such as `0.2.0`.
+    /// The version of the exported `pumpkin:plugin/metadata` interface, such as `0.2.1`.
     pub metadata_version: Option<String>,
     /// The guest binding language inferred from the WebAssembly `producers` custom section.
     pub binding_language: Option<String>,
