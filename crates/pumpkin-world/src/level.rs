@@ -716,6 +716,12 @@ impl Level {
         for pos in active_chunks {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
                 let chunk = chunk.value();
+                // Ticks from worldgen or disk don't register their chunk, so do it here.
+                if !self.chunks_with_scheduled_ticks.contains(pos)
+                    && (chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks())
+                {
+                    self.chunks_with_scheduled_ticks.insert(*pos);
+                }
                 let chunk_x_base = chunk.x * 16;
                 let chunk_z_base = chunk.z * 16;
                 let section_count = chunk.section.count;
