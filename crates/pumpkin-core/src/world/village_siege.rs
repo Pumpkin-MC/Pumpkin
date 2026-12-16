@@ -206,9 +206,9 @@ fn find_random_spawn_pos(world: &Arc<World>, pos: BlockPos) -> Option<Vector3<f6
 mod tests {
     use super::SiegeState;
     use crate::entity::ai::test_support;
+    use crate::world::TickingChunks;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::Difficulty;
-    use std::sync::Arc;
 
     fn set_up_wave(world: &crate::world::World, next_spawn_time: i32) {
         let mut wave = world.village_siege.siege.lock().unwrap();
@@ -239,7 +239,9 @@ mod tests {
                 info.game_rules.spawn_monsters = spawn_monsters;
                 info
             });
-            world.tick_weather_and_spawning(Arc::default(), 0).await?;
+            world
+                .tick_weather_and_spawning(TickingChunks::default(), 0)
+                .await?;
             assert!(!siege.siege.lock().unwrap().is_set_up);
         }
         server.shutdown().await;
@@ -270,10 +272,12 @@ mod tests {
         });
         let siege = &world.village_siege;
         set_up_wave(&world, 2);
-        world.tick_weather_and_spawning(Arc::default(), 0).await?;
+        world
+            .tick_weather_and_spawning(TickingChunks::default(), 0)
+            .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         world
-            .tick_late_chunks(Arc::new(std::iter::once(pos).collect()), 0)
+            .tick_late_chunks(std::iter::once(pos).collect(), 0)
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         assert_eq!(chunk.inhabited_time.load(Relaxed), 1);

@@ -29,7 +29,7 @@ use crate::{
         },
     },
     generation::get_world_gen_with_all_settings,
-    tick::{OrderedTick, ScheduledTick, TickPriority, order},
+    tick::{ActiveChunks, OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -97,7 +97,7 @@ impl LoadedChunkChanges {
 /// Positions in random tick order. Keeping only coordinates lets the level
 /// unload or replace a chunk while another region is still finishing its tick.
 struct LoadedActiveChunks {
-    active: Weak<FxHashSet<Vector2<i32>>>,
+    active: Weak<ActiveChunks>,
     revision: u64,
     positions: Arc<[Vector2<i32>]>,
 }
@@ -856,7 +856,7 @@ impl Level {
     /// loaded positions shared with weather and spawning for this tick.
     pub fn collect_chunk_ticks(
         &self,
-        active_chunks: &Arc<FxHashSet<Vector2<i32>>>,
+        active_chunks: &Arc<ActiveChunks>,
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> TickData {
@@ -1040,10 +1040,9 @@ impl Level {
     /// Callers still look up the current chunk before applying an update.
     /// Loads and unloads can happen while a worker waits for its region.
     #[must_use]
-    pub fn loaded_active_chunks(
-        &self,
-        active: &Arc<FxHashSet<Vector2<i32>>>,
-    ) -> Arc<[Vector2<i32>]> {
+    pub fn loaded_active_chunks(&self, active: &Arc<ActiveChunks>) -> Arc<[Vector2<i32>]> {
+        const SPARSE_RATIO: usize = 4;
+
         let revision = self.loaded_chunk_changes.revision.load(Ordering::Acquire);
         if let Some(saved) = self.loaded_active_chunks.load().as_ref()
             && saved.revision == revision
@@ -1052,10 +1051,20 @@ impl Level {
             return saved.positions.clone();
         }
 
-        // During exploration most of the simulation area can still be loading.
-        // Read the smaller chunk map once in that case. Filtering in active
-        // order keeps the random sequence for each chunk unchanged.
-        let positions: Arc<[_]> = if active.len() > self.loaded_chunk_count() {
+        // Sorting pays off when most of the simulation area is still
+        // loading. Otherwise keep the active order and filter in one pass.
+        let count = self.loaded_chunk_count();
+        let positions: Arc<[_]> = if let Some(order) = active.tick_order()
+            && count < active.len() / SPARSE_RATIO
+        {
+            let mut loaded = Vec::with_capacity(count);
+            loaded.extend(self.loaded_chunks.iter().filter_map(|entry| {
+                let pos = *entry.key();
+                order.get(&pos).map(|&index| (index, pos))
+            }));
+            loaded.sort_unstable_by_key(|&(index, _)| index);
+            loaded.into_iter().map(|(_, pos)| pos).collect()
+        } else if count < active.len() {
             let loaded: FxHashSet<_> = self
                 .loaded_chunks
                 .iter()
@@ -1737,11 +1746,11 @@ mod tests {
             Dimension::OVERWORLD,
         )?;
         let mut active = Arc::new(
-            (0..16)
+            (0..64)
                 .map(|x| Vector2::new(x, 0))
-                .collect::<FxHashSet<_>>(),
+                .collect::<ActiveChunks>(),
         );
-        let expected: Vec<_> = active.iter().copied().step_by(3).collect();
+        let expected: Vec<_> = active.iter().copied().step_by(7).collect();
         for pos in expected.iter().rev() {
             level
                 .loaded_chunks
@@ -1752,7 +1761,10 @@ mod tests {
         assert!(Arc::ptr_eq(&all, &level.loaded_active_chunks(&active)));
 
         // A delayed turn gets its own selection, even if the number of loaded chunks is unchanged.
-        Arc::make_mut(&mut active).retain(|pos| *pos == expected[0]);
+        for pos in &expected[1..] {
+            Arc::make_mut(&mut active).remove(pos);
+        }
+        Arc::make_mut(&mut active).index_tick_order();
         assert_eq!(&*level.loaded_active_chunks(&active), &expected[..1]);
         assert_eq!(&*all, expected.as_slice());
         level.shutdown().await;

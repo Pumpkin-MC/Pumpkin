@@ -1257,6 +1257,64 @@ mod tests {
         assert_eq!(before.bytes, after.bytes);
     }
 
+    #[tokio::test]
+    async fn sparse_selection_preserves_seeded_samples_across_loads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::level::{Level, LoadedChunkChange};
+        use crate::tick::ActiveChunks;
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )?;
+        let (loaded, _, _) = fixture();
+        let mut active = ActiveChunks::default();
+        let mut original = FxHashSet::default();
+        for pos in loaded
+            .iter()
+            .map(|entry| *entry.key())
+            .chain((1..256).map(|x| Vector2::new(x, -1)))
+        {
+            active.insert(pos);
+            original.insert(pos);
+        }
+        active.index_tick_order();
+        let active = Arc::new(active);
+        let scheduler = RegionTickScheduler::new();
+        let scheduled = DashSet::new();
+        let deferred = DeferredRegions::default();
+        // Publish one more chunk between passes. The new chunk must draw
+        // its seed at its place in the active set, even if it loaded last.
+        for entry in loaded.iter() {
+            let pos = *entry.key();
+            level.loaded_chunks.insert(pos, entry.value().clone());
+            level
+                .loaded_chunk_changes
+                .push(LoadedChunkChange::Loaded(pos));
+            let positions = level.loaded_active_chunks(&active);
+            let reference =
+                scheduler.tick_sync(&level.loaded_chunks, &scheduled, &original, 7, 123)?;
+            let actual = scheduler.tick_sync_except(
+                &level.loaded_chunks,
+                &scheduled,
+                positions.iter(),
+                7,
+                123,
+                &deferred,
+            )?;
+            assert_eq!(actual.random_ticks, reference.random_ticks);
+            assert_eq!(actual.random_ticks.len(), 14 * positions.len());
+        }
+        scheduler.shutdown().await;
+        level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn replay_preserves_random_order_and_due_ticks_across_worker_counts() {
         for speed in [7, 2048] {

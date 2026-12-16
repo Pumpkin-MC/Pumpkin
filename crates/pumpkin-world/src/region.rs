@@ -51,6 +51,20 @@ static NEXT_REGION: AtomicU64 = AtomicU64::new(1);
 type ChunkPos = Vector2<i32>;
 type CellPos = Vector2<i32>;
 
+/// The regions responsible for each occupied cell when a tick was planned.
+///
+/// A chunk can load before the block entities in its cell tick. After a
+/// split or merge, its original region still determines which turn includes
+/// it. The caller must acquire the current region before applying the turn.
+pub struct RegionChunkRoutes(FxHashMap<CellPos, RegionRoute>);
+
+impl RegionChunkRoutes {
+    #[must_use]
+    pub fn region_at(&self, chunk: ChunkPos) -> Option<RegionRoute> {
+        self.0.get(&cell_at(chunk)).copied()
+    }
+}
+
 /// Work for one published region, in the order it was collected.
 pub type RegionBatch<T> = (RegionRoute, Vec<T>);
 
@@ -64,7 +78,9 @@ pub(crate) fn next_region_route() -> Result<RegionRoute, SchedulerError> {
     })
 }
 
-pub(crate) const fn cell_at(chunk: ChunkPos) -> CellPos {
+/// Returns the cell that contains this chunk, including at negative coordinates.
+#[must_use]
+pub const fn cell_at(chunk: ChunkPos) -> CellPos {
     Vector2::new(
         chunk.x.div_euclid(REGION_CHUNKS),
         chunk.y.div_euclid(REGION_CHUNKS),
@@ -829,6 +845,22 @@ impl RegionDirectory {
             changes.moving.remove(member, cell);
             changes.dirty_members.insert(member);
         }
+    }
+
+    /// Captures the published cell boundaries without copying the chunks or entities.
+    #[must_use]
+    pub fn chunk_routes(&self) -> RegionChunkRoutes {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        RegionChunkRoutes(
+            directory
+                .cells
+                .keys()
+                .filter_map(|&cell| directory.route_at(cell).map(|route| (cell, route)))
+                .collect(),
+        )
     }
 
     /// Returns the published owner of the containing cell, including its unloaded positions.

@@ -743,6 +743,9 @@ impl TickPlan {
         }
         let regions = &self.regions;
         links.extend(self.entity_dependencies(world, regions)?);
+        // Build the shared list before workers start. Each worker checks
+        // for chunks that finished loading during the entity turns.
+        regions.block_entity_chunks(world, &self.entities);
         if players.is_empty()
             && links.is_empty()
             && deferred.is_empty()
@@ -773,8 +776,9 @@ impl TickPlan {
         if !world.block_entities.is_empty() {
             for entry in &world.block_entities {
                 let pos = *entry.key();
-                if self.entities.active_chunks.contains(&pos) {
-                    jobs.entry(world.regions().region_at(pos)?).or_default();
+                if self.entities.active_chunks.contains(pos) {
+                    jobs.entry(regions.chunk_routes.region_at(pos)?)
+                        .or_default();
                 }
             }
         }
@@ -903,8 +907,13 @@ impl LocalEntityTicks {
             self.pending = Some(Box::default());
             return Ok(false);
         }
-        if let Some(chunks) = plan.regions.chunks.get(&context.route()) {
-            world.tick_block_entities_in(chunks);
+        let chunks = plan.regions.block_entity_chunks(world, &plan.entities);
+        if let Some(positions) = chunks.by_route.get(&context.route()) {
+            world.tick_block_entities_in(
+                positions
+                    .iter()
+                    .filter(|&&pos| plan.entities.active_chunks.includes(pos)),
+            );
         }
         Ok(true)
     }
@@ -980,19 +989,19 @@ impl EntityTickBatch {
         if world.block_entities.is_empty() {
             return Ok(());
         }
+        let grouped = plan.regions.block_entity_chunks(&world, &plan.entities);
         let chunks = routes
             .iter()
-            .filter_map(|route| plan.regions.chunks.get(route))
+            .filter_map(|route| grouped.by_route.get(route))
             .flatten()
             .copied()
+            .filter(|&pos| plan.entities.active_chunks.includes(pos))
             .collect();
         world
-            .run_chunk_updates(
+            .run_block_entity_batches(
+                plan.entities.active_chunks.clone(),
+                grouped.loaded.clone(),
                 chunks,
-                |chunk| *chunk,
-                |world, chunks| {
-                    world.tick_block_entities_in(&chunks);
-                },
             )
             .await?;
         Ok(())
@@ -1133,7 +1142,7 @@ impl World {
     ) -> Result<ChunkWork, SchedulerError> {
         let speed = self.level_info.load().game_rules.random_tick_speed;
         let active = self.ticking_chunks(skipped);
-        let data = self.level.collect_chunk_ticks(&active, speed, skipped);
+        let data = self.level.collect_chunk_ticks(&active.area, speed, skipped);
         if data.block_ticks.is_empty()
             && data.fluid_ticks.is_empty()
             && data.random_ticks.is_empty()
@@ -1303,7 +1312,7 @@ impl World {
             let speed = if let NextPhase::Weather(speed) = phase {
                 speed
             } else {
-                let chunks = active.clone();
+                let chunks = active.area.clone();
                 let skipped = deferred.clone();
                 let (ticks, speed) = self
                     .run_simulation(move |world| {
@@ -1397,7 +1406,9 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{block::entities::BlockEntity, entity::ai::test_support};
+    use crate::{
+        block::entities::BlockEntity, entity::ai::test_support, world::tests::set_test_ticket,
+    };
     use pumpkin_data::dimension::Dimension;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
@@ -1516,8 +1527,7 @@ mod tests {
         players: &[Arc<Player>],
     ) -> Result<(Arc<TickPlan>, RegionRoute, LocalEntityTicks), Box<dyn std::error::Error>> {
         world.level.maintain_regions_for(chunks).await?;
-        let entities =
-            world.prepare_entity_ticks(server, players, Arc::new(chunks.into_iter().collect()));
+        let entities = world.prepare_entity_ticks(server, players, chunks.into_iter().collect());
         let plan = Arc::new(TickPlan {
             regions: super::super::EntityRegions::get(world, &entities)
                 .ok_or("Missing entity groups")?,
@@ -1670,6 +1680,99 @@ mod tests {
             assert_eq!(new.calls.load(Ordering::Relaxed), 1);
             server.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_entities_in_a_chunk_loaded_after_planning_tick_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, passive::cow::CowEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let [near, _] = load_distant_chunks(&world);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4., 64., 8.),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow));
+        for x in 1..=3 {
+            let arriving = Vector2::new(x, 0);
+            let (plan, route, mut turn) =
+                local_entity_turn(&world, &server, [near, arriving], &[]).await?;
+            let snapshot = plan.regions.block_entity_chunks(&world, &plan.entities);
+            assert_eq!(snapshot.by_route[&route], [near]);
+
+            set_test_ticket(&world, arriving, true);
+            world.level.get_or_fetch_chunk(arriving, |_| ()).await;
+            let pos = BlockPos::new(x * 16, 64, 0);
+            let counter = Arc::new(Counter::from_nbt(&NbtCompound::new(), pos));
+            world.add_block_entity(counter.clone());
+            match x {
+                1 => assert!(turn.try_run(&world, &plan, route)?),
+                2 => {
+                    turn.into_pending_batch(&plan)
+                        .finish(world.clone(), plan, &[route])
+                        .await?;
+                }
+                _ => {
+                    // A worker already queued the original list before the load.
+                    world
+                        .run_block_entity_batches(
+                            plan.entities.active_chunks.clone(),
+                            snapshot.loaded.clone(),
+                            snapshot.by_route[&route].clone(),
+                        )
+                        .await?;
+                }
+            }
+            assert_eq!(counter.calls.load(Ordering::Acquire), 1);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_turns_share_the_area_and_filter_new_loads_by_cell()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let [near, far] = load_distant_chunks(&world);
+        world.level.maintain_regions_for([near, far]).await?;
+        let arriving = Vector2::new(1, 0);
+        let area = Arc::new((0..128).map(|x| Vector2::new(x, 0)).chain([far]).collect());
+        *world.active_chunks.write().unwrap() = Arc::clone(&area);
+        let slow = world
+            .regions()
+            .region_at(near)
+            .ok_or("Missing near region")?;
+        let mut skipped = DeferredRegions::default();
+        let only_slow = world
+            .regions()
+            .defer_regions(&mut skipped, &std::iter::once(slow).collect());
+        let ready = world.ticking_chunks(&skipped);
+        let late = world.ticking_chunks(&only_slow);
+        assert!(Arc::ptr_eq(&ready.area, &late.area));
+        assert_eq!(&*ready.loaded(&world.level), &[far]);
+        assert_eq!(&*late.loaded(&world.level), &[near]);
+        assert!(late.contains(arriving));
+        assert!(!ready.contains(arriving));
+
+        set_test_ticket(&world, arriving, true);
+        world.level.get_or_fetch_chunk(arriving, |_| ()).await;
+        let expected: Vec<_> = area
+            .iter()
+            .copied()
+            .filter(|&pos| pos == near || pos == arriving)
+            .collect();
+        assert_eq!(&*late.loaded(&world.level), expected.as_slice());
+        assert_eq!(&*ready.loaded(&world.level), &[far]);
+        server.shutdown().await;
         Ok(())
     }
 

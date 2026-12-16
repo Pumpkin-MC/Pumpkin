@@ -37,8 +37,8 @@ pub(super) use entity::EntityRegions;
 pub(super) use regional::RegionalTicks;
 
 use super::{
-    World, dragon_fight, entity_islands, order, pickup_body, tick_entity, tick_passengers,
-    touch_entities,
+    TickingChunks, World, dragon_fight, entity_islands, order, pickup_body, tick_entity,
+    tick_passengers, touch_entities,
 };
 use crate::{
     block::{OnScheduledTickArgs, RandomTickArgs, entities::BlockEntity},
@@ -226,7 +226,7 @@ struct EntityTicks {
     entities: Arc<Vec<Arc<dyn EntityBase>>>,
     tickable: Vec<(usize, Vector2<i32>)>,
     entity_count: usize,
-    active_chunks: Arc<FxHashSet<Vector2<i32>>>,
+    active_chunks: TickingChunks,
     islands: Option<entity_islands::Islands>,
     ordered_callbacks: bool,
     allow_islands: bool,
@@ -474,19 +474,15 @@ impl World {
         players
     }
 
-    pub(super) fn ticking_chunks(
-        &self,
-        deferred: &DeferredRegions,
-    ) -> Arc<FxHashSet<Vector2<i32>>> {
-        let mut active = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if !deferred.is_empty() {
-            Arc::make_mut(&mut active).retain(|pos| !deferred.contains_chunk(*pos));
+    pub(super) fn ticking_chunks(&self, deferred: &DeferredRegions) -> TickingChunks {
+        TickingChunks {
+            area: self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            deferred: (!deferred.is_empty()).then(|| Arc::new(deferred.clone())),
         }
-        active
     }
 
     // ASYNC: The final network flush also needs region access to read block entity data.
@@ -989,7 +985,7 @@ impl World {
         server: &Arc<Server>,
         players: &[Arc<crate::entity::player::Player>],
         deferred: &DeferredRegions,
-    ) -> Result<(usize, Arc<FxHashSet<Vector2<i32>>>), super::region::RegionAccessError> {
+    ) -> Result<(usize, TickingChunks), super::region::RegionAccessError> {
         self.maintain_regions().await?;
         let planning_server = server.clone();
         let planning_players = players.to_vec();
@@ -1134,7 +1130,7 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
         players: &[Arc<crate::entity::player::Player>],
-        active_chunks: Arc<FxHashSet<Vector2<i32>>>,
+        active_chunks: TickingChunks,
     ) -> EntityTicks {
         let entities_to_tick = self.entities.load_full();
         let entity_count = entities_to_tick.len();
@@ -1319,17 +1315,17 @@ impl World {
     /// Call this with the regions for `chunks` held. Collecting the instances
     /// here keeps a block entity replaced during the entity phase from getting
     /// one last tick.
-    fn tick_block_entities_in(self: &Arc<Self>, chunks: &[Vector2<i32>]) -> usize {
-        // A player's simulation distance can cover hundreds of empty chunks.
-        // For a small batch, looking up the chunks is cheaper than checking
-        // every shard of the block entity map.
-        const MIN_CHUNKS_FOR_EMPTY_CHECK: usize = 64;
-        if chunks.len() >= MIN_CHUNKS_FOR_EMPTY_CHECK && self.block_entities.is_empty() {
-            return 0;
-        }
+    fn tick_block_entities_in<'a>(
+        self: &Arc<Self>,
+        chunks: impl IntoIterator<Item = &'a Vector2<i32>>,
+    ) -> usize {
         let mut live = Vec::new();
         for chunk in chunks {
-            if let Some(entries) = self.block_entities.get(chunk) {
+            // A queued turn can outlive the chunk while its block entities
+            // are still being saved.
+            if self.level.is_chunk_loaded(chunk)
+                && let Some(entries) = self.block_entities.get(chunk)
+            {
                 live.extend(entries.values().cloned());
             }
         }
@@ -1339,21 +1335,53 @@ impl World {
         live.len()
     }
 
+    // ASYNC: Wait for the regions that cover the selected chunks.
+    async fn run_block_entity_batches(
+        self: &Arc<Self>,
+        active: TickingChunks,
+        loaded: Arc<[Vector2<i32>]>,
+        chunks: Vec<Vector2<i32>>,
+    ) -> Result<usize, super::region::RegionAccessError> {
+        use pumpkin_world::region::cell_at;
+
+        self.run_counted_chunk_updates(
+            chunks,
+            |pos| *pos,
+            move |world, batch| {
+                let current = world.level.loaded_active_chunks(&active.area);
+                if Arc::ptr_eq(&loaded, &current) {
+                    return world.tick_block_entities_in(&batch);
+                }
+                // A neighbour can load while this batch waits. Include it
+                // only if its cell belongs to this batch, even after a split.
+                let cells: FxHashSet<_> = batch.into_iter().map(cell_at).collect();
+                world.tick_block_entities_in(
+                    current
+                        .iter()
+                        .filter(|&&pos| active.includes(pos) && cells.contains(&cell_at(pos))),
+                )
+            },
+        )
+        .await
+    }
+
     async fn tick_block_entities(
         self: &Arc<Self>,
         server: &Server,
-        active_chunks: Arc<FxHashSet<Vector2<i32>>>,
+        active_chunks: TickingChunks,
     ) -> Result<usize, super::region::RegionAccessError> {
         if self.block_entities.is_empty() && self.level.chunk_save_hook.load().is_some() {
             return Ok(0);
         }
         if server.advanced_config.world.region_tick_scheduler {
+            let loaded = self.level.loaded_active_chunks(&active_chunks.area);
+            let chunks = loaded
+                .iter()
+                .copied()
+                .filter(|&pos| active_chunks.includes(pos))
+                .collect();
             let count = self
-                .run_counted_chunk_updates(
-                    active_chunks.iter().copied().collect(),
-                    |pos| *pos,
-                    |world, chunks| world.tick_block_entities_in(&chunks),
-                )
+                .run_block_entity_batches(active_chunks, loaded, chunks)
                 .await?;
             if self.level.chunk_save_hook.load().is_none() {
                 self.attach_level_hooks();
@@ -1365,14 +1393,18 @@ impl World {
             .simulation_executor
             .run_single_threaded(move || {
                 let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-                if world.block_entities.len() < active_chunks.len() {
+                if world.block_entities.len() < active_chunks.area.len() {
                     for chunk_block_entities in &world.block_entities {
-                        if active_chunks.contains(chunk_block_entities.key()) {
+                        if active_chunks.contains(*chunk_block_entities.key()) {
                             block_entities.extend(chunk_block_entities.values().cloned());
                         }
                     }
                 } else {
-                    for chunk_pos in active_chunks.iter() {
+                    for chunk_pos in active_chunks
+                        .area
+                        .iter()
+                        .filter(|&&pos| active_chunks.includes(pos))
+                    {
                         if let Some(chunk_block_entities) = world.block_entities.get(chunk_pos) {
                             block_entities.extend(chunk_block_entities.values().cloned());
                         }
@@ -1665,11 +1697,7 @@ mod tests {
         // Simulation distance can include chunks that haven't loaded yet.
         let missing = Vector2::new(512, 0);
         assert!(world.regions().region_at(missing).is_none());
-        let active = Arc::new(
-            [near, missing]
-                .into_iter()
-                .collect::<rustc_hash::FxHashSet<_>>(),
-        );
+        let active: super::TickingChunks = [near, missing].into_iter().collect();
         // Finish initial chunk activation and let the special spawners start their timers.
         world
             .tick_world_environment(&super::DeferredRegions::default())
@@ -1757,7 +1785,7 @@ mod tests {
         world
             .spawn_state
             .store(Arc::new(SpawnState::new(1024, &world.entities, &world)));
-        let active = Arc::new([near, loading, far].into_iter().collect());
+        let active = [near, loading, far].into_iter().collect();
         let mut ticks = world.plan_weather_and_spawning(active, 0, false);
         let route = world.regions().region_at(near).unwrap();
         assert_eq!(ticks.spawning_chunks, [near]);
@@ -1797,7 +1825,7 @@ mod tests {
         let owner = world.regions().owner(route)?;
         let held = owner.begin(route).await?;
         let callback = owner.enter(&held.context())?;
-        let active = Arc::new(chunks.into_iter().collect());
+        let active = chunks.into_iter().collect();
         let mut ticks = world.plan_weather_and_spawning(active, 0, false);
         ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0)]);
         let pending = world.try_apply_weather_and_spawning(ticks)?;
@@ -1861,7 +1889,7 @@ mod tests {
         let busy = owner(chunks[0])?;
         let ready = owner(chunks[1])?;
         let held = busy.begin(busy.route()).await?;
-        let active = Arc::new(chunks.into_iter().collect());
+        let active = chunks.into_iter().collect();
         let mut ticks = world.plan_weather_and_spawning(active, 0, false);
         ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0), BlockPos::new(4096, 0, 0)]);
         let pending = world.try_apply_weather_and_spawning(ticks)?;
@@ -2106,7 +2134,7 @@ mod tests {
         timeout(Duration::from_secs(5), async {
             while ready.get_entity().tick_count.load(Ordering::Relaxed) == 0 {
                 tokio::select! {
-                    result = &mut ticks => panic!("Entity phase finished before the move: {result:?}"),
+                    result = &mut ticks => panic!("Entity phase finished before the move: {:?}", result.map(|(count, _)| count)),
                     () = tokio::task::yield_now() => {}
                 }
             }

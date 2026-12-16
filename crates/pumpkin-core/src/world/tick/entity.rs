@@ -40,9 +40,11 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use arc_swap::ArcSwapOption;
 use pumpkin_data::entity::EntityType;
 use pumpkin_scheduler::{RegionContext, RegionRoute, RegionScheduler, SchedulerError};
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::{chunk_system::ChunkPos, region::RegionChunkRoutes};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -102,27 +104,54 @@ pub(super) struct RegionTurns {
     pub(super) indices: Vec<usize>,
 }
 
-/// Groups active entities and chunks by their current region.
+/// Chunks to check for block entities after tracking, in tick order.
+/// Keep positions here because a callback can replace a block entity.
+pub(super) struct BlockEntityChunks {
+    pub(super) loaded: Arc<[ChunkPos]>,
+    pub(super) by_route: FxHashMap<RegionRoute, Vec<ChunkPos>>,
+}
+
+/// Groups active entities by their current region.
 ///
-/// [`Self::get`] can reuse the grouping while the region map, entity list,
-/// active entries, and active chunks stay the same. A target or a vehicle
-/// can change without changing any of those lists, so callers still check
-/// what each entity can reach before running its turn.
-///
-/// The chunk list lets a worker look up block entities after the other
-/// entities have ticked. Keeping the block entities themselves here would
-/// also keep entries that were replaced during a callback.
+/// A target or a vehicle can change without changing the entity list,
+/// so callers still check what each entity can reach before its turn.
+/// Chunk loads can change independently of the entities and their regions.
 pub(in crate::world) struct EntityRegions {
     pub(super) revision: u64,
     entities: Weak<Vec<Arc<dyn EntityBase>>>,
     active: Vec<usize>,
-    active_chunks: Weak<FxHashSet<Vector2<i32>>>,
-    pub(super) chunks: FxHashMap<RegionRoute, Vec<Vector2<i32>>>,
+    pub(super) chunk_routes: RegionChunkRoutes,
+    chunks: ArcSwapOption<BlockEntityChunks>,
     pub(super) groups: Vec<RegionTurns>,
     pub(super) by_route: FxHashMap<RegionRoute, usize>,
 }
 
 impl EntityRegions {
+    /// Each worker asks for the loaded chunks after its entity callbacks.
+    /// A load invalidates the grouping even if the region boundaries stayed
+    /// the same. Workers with the same list can reuse the result.
+    pub(super) fn block_entity_chunks(
+        &self,
+        world: &World,
+        plan: &EntityTicks,
+    ) -> Arc<BlockEntityChunks> {
+        let loaded = world.level.loaded_active_chunks(&plan.active_chunks.area);
+        if let Some(saved) = self.chunks.load().as_ref()
+            && Arc::ptr_eq(&saved.loaded, &loaded)
+        {
+            return saved.clone();
+        }
+        let mut by_route = FxHashMap::default();
+        for &chunk in loaded.iter() {
+            if let Some(route) = self.chunk_routes.region_at(chunk) {
+                by_route.entry(route).or_insert_with(Vec::new).push(chunk);
+            }
+        }
+        let chunks = Arc::new(BlockEntityChunks { loaded, by_route });
+        self.chunks.store(Some(chunks.clone()));
+        chunks
+    }
+
     /// Finds or builds the grouping for `plan`.
     ///
     /// Returns `None` if a required region is unavailable or the map changes
@@ -139,10 +168,6 @@ impl EntityRegions {
         if let Some(saved) = &*cache
             && saved.revision == revision
             && std::ptr::eq(saved.entities.as_ptr(), Arc::as_ptr(&plan.entities))
-            && std::ptr::eq(
-                saved.active_chunks.as_ptr(),
-                Arc::as_ptr(&plan.active_chunks),
-            )
             && active.clone().eq(saved.active.iter().copied())
         {
             return Some(saved.clone());
@@ -164,24 +189,13 @@ impl EntityRegions {
                 })
             })
             .collect::<Option<_>>()?;
-        // Block entities may be created or replaced by an entity earlier in the tick.
-        // Cache only chunk membership and read the live entries after tracking.
-        let mut chunks = FxHashMap::default();
-        for &chunk in plan.active_chunks.iter() {
-            let Some(route) = directory.region_at(chunk) else {
-                if world.level.is_chunk_loaded(&chunk) {
-                    return None;
-                }
-                continue;
-            };
-            chunks.entry(route).or_insert_with(Vec::new).push(chunk);
-        }
+        let chunk_routes = directory.chunk_routes();
         if directory.revision() != revision {
             return None;
         }
         let saved = Arc::new(Self {
-            active_chunks: Arc::downgrade(&plan.active_chunks),
-            chunks,
+            chunk_routes,
+            chunks: ArcSwapOption::empty(),
             revision,
             entities: Arc::downgrade(&plan.entities),
             active: active.collect(),
@@ -768,7 +782,7 @@ mod tests {
                 .loaded_chunks
                 .insert(*pos, ChunkData::empty_sync(pos.x, pos.y));
         }
-        let active = Arc::new(chunks.iter().copied().collect());
+        let active = chunks.iter().copied().collect();
         let started = Arc::new((Mutex::new(0), Condvar::new()));
         let counters = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
         // The first entity belongs to another region, so island indices differ
