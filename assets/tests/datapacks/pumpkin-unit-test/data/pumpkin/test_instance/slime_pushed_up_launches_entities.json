@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:block_based",
+  "environment": "minecraft:default",
+  "structure": "pumpkin:slime_pushed_up_launches_entities",
+  "max_ticks": 40
+}

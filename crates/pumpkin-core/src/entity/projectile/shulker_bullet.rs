@@ -243,9 +243,7 @@ impl ShulkerBulletEntity {
         entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDamage.name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
     }
 
@@ -464,7 +462,7 @@ impl EntityBase for ShulkerBulletEntity {
             ClipBlock::Collider,
         );
         entity.set_pos(entity.pos.load() + vel);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
         let entered_portal = entity
             .portal_manager
             .lock()

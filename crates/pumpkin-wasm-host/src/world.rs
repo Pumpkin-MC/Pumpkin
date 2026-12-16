@@ -1,5 +1,6 @@
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
+use crate::RequireServer;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
@@ -78,6 +79,7 @@ use pumpkin_core::block::entities::test_instance_block::TestInstanceBlockBlockEn
 use pumpkin_core::block::entities::trapped_chest::TrappedChestBlockEntity as InternalTrappedChestBlockEntity;
 use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as InternalTrialSpawnerBlockEntity;
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
+use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
@@ -272,13 +274,13 @@ pub(crate) fn to_wit_block_state(
         block_name: block.name.to_string(),
         luminance: state.luminance,
         opacity: state.opacity,
-        hardness: state.hardness,
+        hardness: block.hardness,
         is_air: state.is_air(),
         is_liquid: state.is_liquid(),
         is_solid: state.is_solid(),
         is_full_cube: state.is_full_cube(),
         has_random_ticks: state.has_random_ticks(),
-        piston_behavior: match state.piston_behavior {
+        piston_behavior: match block.piston_behavior {
             PistonBehavior::Normal => WitPistonBehavior::Normal,
             PistonBehavior::Destroy => WitPistonBehavior::Destroy,
             PistonBehavior::Block => WitPistonBehavior::Block,
@@ -290,8 +292,8 @@ pub(crate) fn to_wit_block_state(
         sided_transparency: state.sided_transparency(),
         replaceable: state.replaceable(),
         is_solid_block: state.is_solid_block(),
-        block_entity_type: state.block_entity_type,
-        instrument: to_wit_noteblock_instrument(state.instrument),
+        block_entity_type: block.block_entity_type,
+        instrument: to_wit_noteblock_instrument(block.instrument),
         collision_shapes: state
             .get_block_collision_shapes_at(internal_pos)
             .map(to_wit_bounding_box)
@@ -1190,6 +1192,17 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    fn get_biome_raw_id(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<u8>> {
+        Ok(self
+            .get(&world)?
+            .level
+            .get_rough_biome_id(&BlockPos::new(pos.x, pos.y, pos.z)))
+    }
+
     fn get_biome(
         &mut self,
         world: Resource<World>,
@@ -1715,6 +1728,19 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     }
 }
 
+/// Cubes only get their size and matching stats when their spawn is finalized.
+fn size_cube_mob(
+    entity: &Arc<dyn pumpkin_core::entity::EntityBase>,
+    world: &Arc<pumpkin_core::world::World>,
+) {
+    if entity
+        .get_mob()
+        .is_some_and(|mob| mob.as_cube_mob().is_some())
+    {
+        finalize_spawn(entity, world, EntitySpawnReason::Command, None);
+    }
+}
+
 async fn spawn_entity_with_rotation(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     world: Arc<pumpkin_core::world::World>,
@@ -1732,6 +1758,166 @@ async fn spawn_entity_with_rotation(
 }
 
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn set_worldgen_worker(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        wasm_bytes: Vec<u8>,
+        config: Vec<u8>,
+        phases: pumpkin::plugin::world::GeneratorPhases,
+    ) -> wasmtime::Result<Result<(), String>> {
+        use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
+
+        let (world, cache_dir) = accessor.with(|mut host| {
+            let state = host.get();
+            world_from_state(state, &world).map(|world| (world, state.cache_dir.clone()))
+        })?;
+        run_blocking(accessor, move || {
+            let phases = convert_generator_phases(phases);
+            let (vanilla, worker) = build_worker_base(
+                &wasm_bytes,
+                world.dimension.clone(),
+                world.level.seed.0,
+                config,
+                cache_dir.as_deref(),
+                phases,
+                world.level.world_gen().vanilla().cloned(),
+            )?;
+            world.level.world_gen.rcu(|current| {
+                let next = match &**current {
+                    WorldGenerator::Hybrid(hybrid) => {
+                        hybrid.with_base(vanilla.clone(), Some(worker.clone()), phases)
+                    }
+                    _ => HybridChunkGenerator::new(vanilla.clone(), Some(worker.clone()), phases),
+                };
+                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
+            });
+            Ok(())
+        })
+        .await
+    }
+
+    async fn add_worldgen_worker(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        priority: i32,
+        wasm_bytes: Vec<u8>,
+        config: Vec<u8>,
+        phases: pumpkin::plugin::world::OverlayPhases,
+    ) -> wasmtime::Result<Result<u32, String>> {
+        use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
+
+        let (world, owner, context, cache_dir) = accessor.with(|mut host| {
+            let state = host.get();
+            let server = state.require_server()?.clone();
+            let context = state
+                .name
+                .as_deref()
+                .and_then(|name| server.plugin_manager.active_plugin_context(name));
+            world_from_state(state, &world).map(|world| {
+                (
+                    world,
+                    state.name.as_deref().map(Arc::<str>::from),
+                    context,
+                    state.cache_dir.clone(),
+                )
+            })
+        })?;
+        let Some(context) = context else {
+            return Ok(Err("the plugin is unloading".to_string()));
+        };
+        run_blocking(accessor, move || {
+            let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
+                Arc::new(
+                    crate::worldgen_worker::SyncWasmWorldgen::new(
+                        &wasm_bytes,
+                        world.dimension.clone(),
+                        world.level.seed.0,
+                        config,
+                        cache_dir.as_deref(),
+                    )
+                    .map_err(|err| err.to_string())?,
+                );
+            let phases = convert_overlay_phases(phases);
+            let mut id = Err("flat worlds can't take worldgen overlays".to_string());
+            world.level.world_gen.rcu(|current| {
+                // Checked per attempt on this plugin instance's context, so an overlay can't land
+                // after the unload's last sweep even if the same plugin name reloads meanwhile.
+                if context.is_sealed() {
+                    id = Err("the plugin is unloading".to_string());
+                    return Arc::clone(current);
+                }
+                let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
+                    id = Err("flat worlds can't take worldgen overlays".to_string());
+                    return Arc::clone(current);
+                };
+                let (next, overlay_id) =
+                    hybrid.with_overlay(priority, owner.clone(), worker.clone(), phases);
+                id = Ok(overlay_id);
+                Arc::new(WorldGenerator::Hybrid(Box::new(next)))
+            });
+            // The unload sweep can run between the check above and the publish, so take the
+            // overlay back out if the plugin got sealed meanwhile.
+            if let Ok(overlay_id) = id
+                && context.is_sealed()
+            {
+                world.level.world_gen.rcu(|current| match &**current {
+                    WorldGenerator::Hybrid(hybrid) => hybrid
+                        .without_overlays(|overlay| {
+                            overlay.id == overlay_id && Arc::ptr_eq(&overlay.generator, &worker)
+                        })
+                        .map_or_else(
+                            || Arc::clone(current),
+                            |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                        ),
+                    _ => Arc::clone(current),
+                });
+                return Err("the plugin is unloading".to_string());
+            }
+            id
+        })
+        .await
+    }
+
+    async fn remove_worldgen_worker(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        id: u32,
+    ) -> wasmtime::Result<Result<(), String>> {
+        use pumpkin_world::generation::generator::WorldGenerator;
+
+        let (world, owner) = accessor.with(|mut host| {
+            let state = host.get();
+            world_from_state(state, &world).map(|world| (world, state.name.clone()))
+        })?;
+        let Some(owner) = owner else {
+            return Ok(Err(format!(
+                "this plugin has no worldgen overlay {id} on this world"
+            )));
+        };
+        let mut removed = false;
+        world.level.world_gen.rcu(|current| {
+            // A plugin can only remove its own overlays.
+            let next = match &**current {
+                WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
+                    overlay.id == id && overlay.owner.as_deref() == Some(owner.as_str())
+                }),
+                _ => None,
+            };
+            removed = next.is_some();
+            next.map_or_else(
+                || Arc::clone(current),
+                |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+            )
+        });
+        Ok(if removed {
+            Ok(())
+        } else {
+            Err(format!(
+                "this plugin has no worldgen overlay {id} on this world"
+            ))
+        })
+    }
+
     async fn set_raining(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -1786,6 +1972,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             &world,
             uuid::Uuid::new_v4(),
         );
+        size_cube_mob(&entity, &world);
         let spawned_entity = Arc::clone(&entity);
         run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
         accessor.add_res(entity)
@@ -1888,7 +2075,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         if !generate && !world.level.is_chunk_generated(pos).await {
             return Ok(None);
         }
-        let chunk = world.level.get_or_fetch_chunk(pos, Arc::clone).await;
+        let Some(chunk) = world.level.try_get_or_fetch_chunk(pos, Arc::clone).await else {
+            return Ok(None);
+        };
         let res = accessor.add_res((world, Arc::downgrade(&chunk)))?;
         Ok(Some(res))
     }
@@ -1901,7 +2090,11 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Resource<WitChunk>> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
-        let chunk = world.level.get_or_fetch_chunk(pos, Arc::clone).await;
+        let chunk = world
+            .level
+            .try_get_or_fetch_chunk(pos, Arc::clone)
+            .await
+            .ok_or_else(|| wasmtime::Error::msg("chunk could not be loaded"))?;
         accessor.add_res((world, Arc::downgrade(&chunk)))
     }
 
@@ -2137,6 +2330,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
         let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
         let entity = pumpkin_core::entity::r#type::from_type(internal_type, pos, &world, uuid);
+        size_cube_mob(&entity, &world);
         spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
     }
 
@@ -2390,6 +2584,19 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         Ok(())
     }
 
+    fn get_biome_raw_id(
+        &mut self,
+        chunk: Resource<WitChunk>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<u8>> {
+        let (_, data) = self.get(&chunk)?;
+        Ok(data.upgrade().and_then(|chunk| {
+            chunk
+                .section
+                .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
+        }))
+    }
+
     fn get_biome(
         &mut self,
         chunk: Resource<WitChunk>,
@@ -2400,8 +2607,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             .section
             .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
             .unwrap_or(0);
-        let biome = pumpkin_data::biome::Biome::from_id(id)
-            .unwrap_or(&pumpkin_data::biome::Biome::THE_VOID);
+        let biome =
+            pumpkin_data::biome::Biome::from_id(id).unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
 
         Self::get_wit_biome(biome)
     }
@@ -3153,6 +3360,106 @@ pub const fn from_wit_sound_category(
         pumpkin::plugin::sounds::SoundCategory::Voice => pumpkin_data::sound::SoundCategory::Voice,
         pumpkin::plugin::sounds::SoundCategory::Ui => pumpkin_data::sound::SoundCategory::Ui,
     }
+}
+
+fn convert_generator_phases(
+    phases: pumpkin::plugin::world::GeneratorPhases,
+) -> pumpkin_world::generation::generator::GeneratorPhases {
+    use pumpkin::plugin::world::PhaseMode as WitPhaseMode;
+    use pumpkin_world::generation::generator::{GeneratorPhases, PhaseMode};
+
+    let convert_mode = |mode: WitPhaseMode| match mode {
+        WitPhaseMode::Vanilla => PhaseMode::Vanilla,
+        WitPhaseMode::Custom => PhaseMode::Custom,
+        WitPhaseMode::Skip => PhaseMode::Skip,
+    };
+    GeneratorPhases {
+        biomes: convert_mode(phases.biomes),
+        noise: convert_mode(phases.noise),
+        surface: convert_mode(phases.surface),
+        carvers: convert_mode(phases.carvers),
+        features: convert_mode(phases.features),
+        vanilla_structures: phases.vanilla_structures,
+    }
+}
+
+fn convert_overlay_phases(
+    phases: pumpkin::plugin::world::OverlayPhases,
+) -> pumpkin_world::generation::generator::OverlayPhases {
+    use pumpkin::plugin::world::OverlayPhases;
+    pumpkin_world::generation::generator::OverlayPhases {
+        biomes: phases.contains(OverlayPhases::BIOMES),
+        noise: phases.contains(OverlayPhases::NOISE),
+        surface: phases.contains(OverlayPhases::SURFACE),
+        carvers: phases.contains(OverlayPhases::CARVERS),
+        features: phases.contains(OverlayPhases::FEATURES),
+    }
+}
+
+/// The vanilla generator a base worker needs, if any, and the worker.
+type WorkerBase = (
+    Option<Arc<pumpkin_world::generation::generator::VanillaGenerator>>,
+    Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator>,
+);
+
+/// Compiles a base worldgen worker and picks the vanilla generator its phases need, reusing
+/// `existing_vanilla` so the world keeps its noise settings and structure cache.
+fn build_worker_base(
+    wasm_bytes: &[u8],
+    dimension: pumpkin_data::dimension::Dimension,
+    seed: u64,
+    config: Vec<u8>,
+    cache_dir: Option<&std::path::Path>,
+    phases: pumpkin_world::generation::generator::GeneratorPhases,
+    existing_vanilla: Option<Arc<pumpkin_world::generation::generator::VanillaGenerator>>,
+) -> Result<WorkerBase, String> {
+    let worker = crate::worldgen_worker::SyncWasmWorldgen::new(
+        wasm_bytes,
+        dimension.clone(),
+        seed,
+        config,
+        cache_dir,
+    )
+    .map_err(|err| err.to_string())?;
+    // An existing world keeps its vanilla generator even when no phase uses it now, so a later
+    // worker that does use it gets the world's own noise settings back.
+    let vanilla = existing_vanilla.or_else(|| {
+        phases.uses_vanilla().then(|| {
+            Arc::new(
+                pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
+                    pumpkin_util::world_seed::Seed(seed),
+                    dimension,
+                    None,
+                ),
+            )
+        })
+    });
+    Ok((vanilla, Arc::new(worker)))
+}
+
+/// Compiles a worldgen worker and wraps it in a hybrid generator for a new world.
+pub(crate) fn build_hybrid_generator(
+    wasm_bytes: &[u8],
+    config: Vec<u8>,
+    cache_dir: Option<&std::path::Path>,
+    phases: pumpkin::plugin::world::GeneratorPhases,
+    existing: &pumpkin_world::generation::generator::WorldGenerator,
+) -> Result<Arc<pumpkin_world::generation::generator::WorldGenerator>, String> {
+    use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
+
+    let phases = convert_generator_phases(phases);
+    let (vanilla, worker) = build_worker_base(
+        wasm_bytes,
+        existing.dimension().clone(),
+        existing.seed(),
+        config,
+        cache_dir,
+        phases,
+        existing.vanilla().cloned(),
+    )?;
+    Ok(Arc::new(WorldGenerator::Hybrid(Box::new(
+        HybridChunkGenerator::new(vanilla, Some(worker), phases),
+    ))))
 }
 
 pub(crate) fn to_wit_biome(

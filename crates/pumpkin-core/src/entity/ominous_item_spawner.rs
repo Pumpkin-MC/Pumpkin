@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI64, Ordering},
@@ -125,9 +126,7 @@ impl OminousItemSpawnerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             pos,
-            &GameEventContext {
-                source_entity: Some(spawned_entity.as_ref()),
-            },
+            &GameEventContext::new(Some(spawned_entity.as_ref()), None),
         );
         self.set_item(ItemStack::EMPTY.clone());
     }
@@ -293,8 +292,8 @@ impl OminousItemSpawnerEntity {
 }
 
 impl EntityBase for OminousItemSpawnerEntity {
-    fn ignores_piston_push(&self) -> bool {
-        true
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
     }
 
     fn init_data_tracker(&self) {
@@ -362,7 +361,11 @@ impl EntityBase for OminousItemSpawnerEntity {
         false
     }
 
-    fn is_immune_to_explosion(&self) -> bool {
+    fn ignore_explosion(
+        &self,
+        _explosion: &crate::world::Explosion<'_>,
+        _world: &crate::world::World,
+    ) -> bool {
         true
     }
 

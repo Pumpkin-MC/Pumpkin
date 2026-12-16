@@ -1,17 +1,11 @@
-use semver::Version;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let game_events: Vec<crate::game_event::GameEvent> =
         serde_json::from_str(&fs::read_to_string("../../assets/game_event.json").unwrap())
             .expect("Failed to parse game_event.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("game-events");
 
     let mut game_event_enum = Enum::empty();
@@ -28,7 +22,5 @@ pub fn build() -> String {
         "game-event",
         TypeDefKind::Enum(game_event_enum),
     ));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

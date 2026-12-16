@@ -14,7 +14,7 @@ use super::behavior::{
     EPSILON, RIDEABLE_THRESHOLD, Rail, can_be_picked_up, exits, normalize, pushable_by,
 };
 use super::{AbstractMinecart, MinecartType, is_minecart};
-use crate::entity::EntityBase;
+use crate::entity::{EntityBase, MoverType};
 use crate::world::World;
 
 /// Vanilla `ON_RAIL_Y_OFFSET`: a cart rides this far above the rail block floor.
@@ -320,9 +320,9 @@ impl AbstractMinecart {
             if step_length > EPSILON || iteration.first_iteration {
                 // Vanilla applies the block effects twice per step.
                 // TODO: vanilla `applyEffectsFromBlocks` also runs `stepOn` and the fire checks,
-                // `tick_block_collisions` only the inside-block effects.
-                entity.tick_block_collisions(caller);
-                entity.tick_block_collisions(caller);
+                // `apply_effects_from_blocks` only the inside-block effects.
+                entity.apply_effects_from_blocks(caller);
+                entity.apply_effects_from_blocks(caller);
             }
             iteration.first_iteration = false;
         }
@@ -527,12 +527,12 @@ impl AbstractMinecart {
 
     /// Vanilla `AbstractMinecart.move` (experimental): pushes and pickups happen in the move,
     /// a cart that only picked something up keeps going.
-    pub(super) fn move_new(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+    pub(super) fn move_new(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
         let entity = &self.vehicle.entity;
         let target = entity.pos.load().add(&motion);
-        entity.move_entity(caller, motion);
+        entity.move_by(caller, mover, motion);
         if self.push_and_pickup_entities_new(caller) {
-            entity.move_entity(caller, target.sub(&entity.pos.load()));
+            entity.move_by(caller, mover, target.sub(&entity.pos.load()));
         }
     }
 

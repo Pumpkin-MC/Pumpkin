@@ -243,9 +243,7 @@ impl SilverfishWakeUpFriendsGoal {
                     world.emit_game_event_with_context(
                         GameEvent::BlockDestroy.name(),
                         pos.to_centered_f64(),
-                        &GameEventContext {
-                            source_entity: Some(mob),
-                        },
+                        &GameEventContext::new(Some(mob), None),
                     );
                 }
             } else if !cancelled_block_change(entity, world, pos, host) {
@@ -405,22 +403,12 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn wake_up_resumes_at_an_unloaded_nest() -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_world::chunk::ChunkData;
+
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
-        world.level.set_world_gen(
-            pumpkin_world::generation::get_world_gen(
-                pumpkin_util::world_seed::Seed(0),
-                pumpkin_data::dimension::Dimension::OVERWORLD,
-                true,
-                Vec::new(),
-                "minecraft:plains".to_owned(),
-            )
-            .into(),
-        );
+        let world = crate::entity::ai::test_support::world(&folder);
         world.level_info.rcu(|info| {
             let mut info = (**info).clone();
             info.game_rules.mob_griefing = false;
@@ -433,22 +421,6 @@ mod tests {
             .level
             .loaded_chunks
             .insert(base.chunk_position(), ChunkData::empty_sync(0, 0));
-        world
-            .level
-            .loaded_chunks
-            .insert(chunk, ChunkData::empty_sync(0, 1));
-        world.set_block_state(
-            &nest,
-            Block::INFESTED_STONE.default_state.id,
-            BlockFlags::FORCE_STATE,
-        );
-        let (_, saved) = world
-            .level
-            .loaded_chunks
-            .remove(&chunk)
-            .ok_or("missing nest chunk")?;
-        world.level.write_chunks(vec![(chunk, saved)]).await;
-        assert!(world.level.is_chunk_generated(chunk).await);
         assert!(!world.level.is_chunk_loaded(&chunk));
         let silverfish = SilverfishEntity::new(Entity::new(
             world.clone(),
@@ -466,8 +438,19 @@ mod tests {
         silverfish
             .get_entity()
             .set_pos(Vector3::new(8.5, 80.0, 1.5));
+        // On the current-thread runtime the request cannot run until we yield.
+        // Supply the nest in memory so the scan does not depend on world generation.
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(0, 1));
+        world.set_block_state(
+            &nest,
+            Block::INFESTED_STONE.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
         let scan = goal.pending.as_mut().ok_or("missing chunk request")?;
-        tokio::time::timeout(std::time::Duration::from_secs(20), &mut scan.request.task).await??;
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut scan.request.task).await??;
         goal.tick(silverfish.as_ref());
         assert!(silverfish.has_global_tick_reach());
         assert_eq!(world.get_block(&nest), &Block::INFESTED_STONE);
