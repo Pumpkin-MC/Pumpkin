@@ -5,6 +5,7 @@ use uuid::Uuid;
 use pumpkin_data::Enchantment;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::entity::EntityPose;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
@@ -29,6 +30,7 @@ use pumpkin_util::text::TextComponent;
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::PackedMemories;
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::mob::conversion::{ConversionParams, convert_to};
 use crate::entity::mob::spawn::EntitySpawnReason;
 use crate::entity::player::Player;
@@ -1558,6 +1560,13 @@ impl Mob for VillagerEntity {
         };
 
         nbt.put_bool("VillagerDataFinalized", self.get_villager_data_finalized());
+        if let Some(bed) = *self
+            .sleeping_pos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            nbt.put("sleeping_pos", block_pos_to_tag(bed));
+        }
         nbt.put_int("FoodLevel", self.food_level.load(Ordering::Relaxed));
         nbt.put_int("Xp", self.xp.load(Ordering::Relaxed));
         nbt.put_long(
@@ -1664,6 +1673,15 @@ impl Mob for VillagerEntity {
             *data = VillagerData::read_nbt(villager_data_nbt, *data);
         }
 
+        if let Some(bed) = nbt.get("sleeping_pos").and_then(block_pos_from_tag) {
+            *self
+                .sleeping_pos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bed);
+            self.get_entity().set_pose(EntityPose::Sleeping);
+            self.get_entity()
+                .set_synced_data(tracked_data::villager::SLEEPING_POS_ID, Some(bed));
+        }
         if let Some(food) = nbt.get_int("FoodLevel") {
             self.food_level.store(food, Ordering::Relaxed);
         }
