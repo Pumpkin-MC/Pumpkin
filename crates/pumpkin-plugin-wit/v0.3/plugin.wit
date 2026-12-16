@@ -17,6 +17,9 @@ world plugin {
 
     /// Provides logging capabilities to the plugin.
     import logging;
+    /// Resolves registry keys to the ids the running server assigns.
+    @since(version = 0.3.0)
+    import registry;
     /// Provides GUI creation and management.
     import gui;
     /// Provides scoreboard management.
@@ -84,23 +87,13 @@ world plugin {
 
     // --- Plugin-provided exports ---
 
-    /// Called by the host once to initialize the plugin.
-    /// Internal use only; plugins should use the `register_plugin!` macro.
-    /// This callback is synchronous and only wires up the plugin
-    /// Perform setup that needs to await host calls in `on-load`
-    export init-plugin: func();
+    /// The plugin the component is loaded as, and any its loaders load.
+    @since(version = 0.3.0)
+    export plugin-instance;
 
-    /// Called when the plugin is being loaded.
-    /// Use this to register commands, events, and perform initial setup.
-    export on-load: async func(context: context) -> result<_, string>;
-
-    /// Called when the plugin is being unloaded.
-    /// Use this to save data and clean up resources.
-    export on-unload: async func(context: context) -> result<_, string>;
-
-    /// Provides plugin metadata (name, version, etc.) to the host.
-    /// This is a pure snapshot callback and must never call host imports.
-    export metadata;
+    /// The plugin loaders the component registers with `context.register-plugin-loader`.
+    @since(version = 0.3.0)
+    export plugin-loader;
 
     /// Dispatches an event to the plugin.
     ///
@@ -124,9 +117,6 @@ world plugin {
 
     /// Dispatches a scheduled task execution to the plugin.
     export handle-task: async func(handler-id: u32, server: server-instance);
-
-    /// Processes an incoming message from another plugin if possible, and returns (a possibly empty) response.
-    export handle-ipc-message: async func(sender: plugin-id, message: ipc-message) -> result<ipc-message, string>;
 
     /// Checks whether an AI goal can start.
     export handle-ai-goal-can-start: async func(goal-id: u32, server: server-instance, entity: entity) -> bool;

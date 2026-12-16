@@ -1,0 +1,63 @@
+/// The plugins a component runs: the one it is loaded as, and any its plugin loaders load.
+@since(version = 0.3.0)
+interface plugin-instance {
+    use metadata.{plugin-metadata};
+    use context.{context};
+    use ipc.{plugin-id, ipc-message};
+
+    /// One plugin. What it registers during calls on it belongs to it, and goes away once its
+    /// `on-unload` returns.
+    resource plugin {
+        /// Creates the plugin the component is loaded as. The host calls it once, before anything
+        /// else. It only wires the plugin up and must not call host imports; setup that awaits
+        /// host calls belongs in `on-load`.
+        constructor();
+
+        /// Returns the plugin's metadata. A pure snapshot that must never call host imports.
+        metadata: func() -> plugin-metadata;
+
+        /// Called when the plugin is being loaded. Register commands and events here.
+        on-load: async func(context: context) -> result<_, string>;
+
+        /// Called when the plugin is being unloaded. Save data and clean up here.
+        on-unload: async func(context: context) -> result<_, string>;
+
+        /// Handles a message from another plugin and returns a (possibly empty) response.
+        on-ipc-message: async func(sender: plugin-id, message: ipc-message) -> result<ipc-message, string>;
+    }
+}
+
+/// Loads plugins from files the server finds, for a component that registered a loader with
+/// `context.register-plugin-loader`.
+@since(version = 0.3.0)
+interface plugin-loader {
+    use plugin-instance.{plugin};
+
+    /// The id the component chose when it registered the loader.
+    type loader-id = u32;
+
+    /// Why a loader could not load or unload a plugin.
+    variant loader-error {
+        /// The file is not one this loader loads.
+        unsupported-file,
+        /// The file could not be read.
+        io(string),
+        /// The file was read but is not a valid plugin.
+        invalid-plugin(string),
+        /// Any other failure.
+        other(string),
+    }
+
+    /// Returns whether the loader handles the file at `path`. Decide from the path alone: this
+    /// must not read the file or do other I/O.
+    can-load: func(loader: loader-id, path: string) -> bool;
+
+    /// Loads the plugin at `path`. The host then calls `metadata` and `on-load` on it.
+    load: async func(loader: loader-id, path: string) -> result<plugin, loader-error>;
+
+    /// Returns whether plugins this loader loaded can be unloaded while the server runs.
+    can-unload: func(loader: loader-id) -> bool;
+
+    /// Releases what the loader holds for `plugin`, after the host called its `on-unload`.
+    unload: async func(loader: loader-id, plugin: borrow<plugin>) -> result<_, loader-error>;
+}
