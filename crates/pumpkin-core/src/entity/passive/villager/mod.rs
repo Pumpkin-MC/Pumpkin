@@ -1673,14 +1673,25 @@ impl Mob for VillagerEntity {
             *data = VillagerData::read_nbt(villager_data_nbt, *data);
         }
 
-        if let Some(bed) = nbt.get("sleeping_pos").and_then(block_pos_from_tag) {
-            *self
-                .sleeping_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bed);
-            self.get_entity().set_pose(EntityPose::Sleeping);
-            self.get_entity()
-                .set_synced_data(tracked_data::villager::SLEEPING_POS_ID, Some(bed));
+        // `/data merge` and `/data remove` also land here on a live villager.
+        let bed = nbt.get("sleeping_pos").and_then(block_pos_from_tag);
+        let current = *self
+            .sleeping_pos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current != bed {
+            if current.is_some() {
+                self.stop_sleeping();
+            }
+            if let Some(bed) = bed {
+                *self
+                    .sleeping_pos
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bed);
+                self.get_entity().set_pose(EntityPose::Sleeping);
+                self.get_entity()
+                    .set_synced_data(tracked_data::villager::SLEEPING_POS_ID, Some(bed));
+            }
         }
         if let Some(food) = nbt.get_int("FoodLevel") {
             self.food_level.store(food, Ordering::Relaxed);
