@@ -601,6 +601,8 @@ impl DispenserBlock {
         );
         let arrow =
             ArrowEntity::new_with_item(arrow_entity, None, &projectile, ArrowPickup::Allowed);
+        // `ArrowItem.asProjectile` allows survival pickup even when spawned from an intangible stack.
+        arrow.pickup.store(ArrowPickup::Allowed);
         arrow.apply_on_projectile_spawned(&projectile);
 
         arrow.set_velocity(

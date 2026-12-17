@@ -1,3 +1,4 @@
+mod disk;
 pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;
@@ -16,15 +17,14 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
-use serde::ser::SerializeMap;
+use pumpkin_util::translation::Locale;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::to_string_pretty;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::{error, warn};
+use tracing::error;
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -241,6 +241,8 @@ pub struct PlayerAdvancement {
     pub progress_changed: HashSet<&'static Advancement>,
     pub manager: Arc<AdvancementManager>,
     pub path: PathBuf,
+    load_failed: bool,
+    unloaded_progress: BTreeMap<Identifier, disk::Progress>,
     pub last_selected_tab: Option<&'static Advancement>,
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
@@ -280,6 +282,8 @@ pub enum AdvancementDataError {
     Io(std::io::Error),
     #[error("JSON error: {0}")]
     Json(serde_json::Error),
+    #[error("Unsupported advancement data version: {0}")]
+    Version(i32),
 }
 
 impl PlayerAdvancement {
@@ -289,6 +293,8 @@ impl PlayerAdvancement {
         let mut pa = Self {
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
+            load_failed: false,
+            unloaded_progress: BTreeMap::new(),
             manager,
             player: Weak::new(),
             is_first_packet: true,
@@ -419,12 +425,31 @@ impl PlayerAdvancement {
         self.load()
     }
 
+    pub(crate) fn serialize_for_save(&self) -> Result<Option<String>, AdvancementDataError> {
+        if !self.is_save_enabled() || self.load_failed {
+            return Ok(None);
+        }
+        let mut records = self.unloaded_progress.clone();
+        for (&advancement, progress) in &self.progress.map {
+            if !progress.has_progress() && !records.contains_key(&advancement.id) {
+                continue;
+            }
+            let entry = records.entry(advancement.id.clone()).or_default();
+            entry
+                .criteria
+                .extend(progress.criteria.iter().filter_map(|(name, criterion)| {
+                    criterion.0.map(|date| (name.clone(), disk::Date(date)))
+                }));
+            entry.done = progress.is_done();
+        }
+        disk::encode(records).map(Some)
+    }
+
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        if !self.is_save_enabled() {
+        let Some(json) = self.serialize_for_save()? else {
             return Ok(());
-        }
-        let json = to_string_pretty(self).map_err(AdvancementDataError::Json)?;
+        };
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
@@ -440,27 +465,49 @@ impl PlayerAdvancement {
 
     /// Loads the player's advancement progress from disk.
     pub fn load(&mut self) -> Result<(), AdvancementDataError> {
-        if !self.path.exists() || !self.is_save_enabled() {
+        if !self.is_save_enabled() {
             self.register_all_listeners();
             return Ok(());
         }
 
-        let json = read(&self.path).map_err(AdvancementDataError::Io)?;
+        // Don't replace data we couldn't read or understand.
+        self.load_failed = true;
+        let json = match read(&self.path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.load_failed = false;
+                self.unloaded_progress.clear();
+                self.register_all_listeners();
+                return Ok(());
+            }
+            Err(error) => return Err(AdvancementDataError::Io(error)),
+        };
 
-        let loaded_data: HashMap<String, AdvancementProgress> =
-            serde_json::from_slice(&json).map_err(AdvancementDataError::Json)?;
+        let loaded_data = disk::decode(&json)?;
+        self.load_failed = false;
 
         self.progress.clear();
-        for (advancement_id, mut progress) in loaded_data {
-            if let Some(advancement_ref) = Advancement::from_minecraft_name(&advancement_id) {
-                progress.update(AdvancementRequirement::from_const(
-                    advancement_ref.requirements,
-                ));
-                self.progress.insert(advancement_ref, progress);
-                self.progress_changed.insert(advancement_ref);
-                self.mark_for_visibility_update(advancement_ref);
+        self.unloaded_progress.clear();
+        for (id, mut record) in loaded_data {
+            if let Some(advancement) = Advancement::from_minecraft_name(&id.to_string()) {
+                let mut progress = AdvancementProgress::default();
+                progress.update(AdvancementRequirement::from_const(advancement.requirements));
+                record.criteria.retain(|name, date| {
+                    if let Some(criterion) = progress.criteria.get_mut(name) {
+                        criterion.0 = Some(date.0);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !record.criteria.is_empty() {
+                    self.unloaded_progress.insert(id, record);
+                }
+                self.progress.insert(advancement, progress);
+                self.progress_changed.insert(advancement);
+                self.mark_for_visibility_update(advancement);
             } else {
-                warn!("The Advancement name {} is invalid", advancement_id);
+                self.unloaded_progress.insert(id, record);
             }
         }
         self.register_all_listeners();
@@ -639,7 +686,7 @@ impl PlayerAdvancement {
                 translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
                 vec![
                     player_name.0.to_bedrock_string(),
-                    display.get_title().0.to_bedrock_string(),
+                    format!("{}§r", advancement.name().0.to_bedrock_legacy(Locale::EnUs)),
                 ],
             );
 
@@ -687,27 +734,6 @@ impl PlayerAdvancement {
             let tab_id = self.last_selected_tab.map(|adv| adv.id.clone());
             player.try_send_client_packet(&CSelectAdvancementsTab::new(tab_id));
         }
-    }
-}
-
-impl Serialize for PlayerAdvancement {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let filtered_map: HashMap<&'static Advancement, &AdvancementProgress> = self
-            .progress
-            .map
-            .iter()
-            .filter(|(_key, value)| value.has_progress())
-            .map(|(&key, val)| (key, val))
-            .collect();
-        let mut map = serializer.serialize_map(Some(filtered_map.len()))?;
-
-        for (advancement, progress) in &filtered_map {
-            map.serialize_entry(&advancement.id, &progress.criteria)?;
-        }
-        map.end()
     }
 }
 
@@ -828,11 +854,119 @@ mod tests {
         // File should exist
         assert!(pa.path.exists(), "Saved file should exist");
 
-        // Content should be valid JSON
-        let content = std::fs::read_to_string(&pa.path).unwrap();
-        assert!(!content.is_empty(), "Saved file should not be empty");
-        let _: HashMap<String, AdvancementProgress> =
-            serde_json::from_str(&content).expect("Saved content should be valid JSON");
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        assert_eq!(
+            file["DataVersion"],
+            pumpkin_data::game_version::WORLD_VERSION
+        );
+        let progress = &file["minecraft:story/root"];
+        assert_eq!(progress["done"], true);
+        assert!(progress["criteria"]["crafting_table"].is_string());
+    }
+
+    #[tokio::test]
+    async fn failed_load_preserves_advancement_file() {
+        let temp_dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let unreadable = br#"{
+  "minecraft:adventure/adventuring_time": {
+    "criteria": {"minecraft:taiga": "not a timestamp"},
+    "done": false
+  },
+  "DataVersion": 5136
+}"#;
+        std::fs::write(&pa.path, unreadable).unwrap();
+
+        assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
+        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        pa.save().await.unwrap();
+
+        assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable);
+
+        std::fs::write(&pa.path, b"{}").unwrap();
+        pa.reload().unwrap();
+        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        pa.save().await.unwrap();
+
+        pa.reload().unwrap();
+        assert!(
+            pa.progress
+                .map
+                .get(Advancement::STORY_ROOT)
+                .is_some_and(AdvancementProgress::is_done)
+        );
+    }
+
+    #[tokio::test]
+    async fn vanilla_advancements_round_trip_with_unloaded_progress() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        std::fs::write(&pa.path, br#"{
+          "minecraft:adventure/adventuring_time": {
+            "criteria": {"minecraft:taiga": "2026-12-16 02:05:20 +0100", "pack:extra": "2026-12-16 01:05:20 +0000"},
+            "done": true
+          },
+          "pack:custom": {"criteria": {"criterion": "2026-12-16 03:05:20 +0200"}, "done": true},
+          "DataVersion": 5136
+        }"#).unwrap();
+
+        let adv = Advancement::ADVENTURE_ADVENTURING_TIME;
+        pa.load().unwrap();
+        let progress = &pa.progress.map[adv];
+        assert!(progress.is_criterion_done("minecraft:taiga"));
+        assert!(!progress.is_done());
+        pa.revoke(adv, "minecraft:taiga");
+        assert!(
+            pa.award(Advancement::STORY_ROOT, "crafting_table")
+                .awarded()
+        );
+        pa.save().await.unwrap();
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        let partial = &json["minecraft:adventure/adventuring_time"];
+        assert_eq!(
+            partial["criteria"],
+            serde_json::json!({"pack:extra": "2026-12-16 01:05:20 +0000"})
+        );
+        assert_eq!(partial["done"], false);
+        assert_eq!(
+            json["pack:custom"]["criteria"]["criterion"],
+            "2026-12-16 01:05:20 +0000"
+        );
+        assert_eq!(json["pack:custom"]["done"], true);
+        pa.reload().unwrap();
+        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
+        assert!(!pa.progress.map[adv].is_criterion_done("minecraft:taiga"));
+    }
+
+    #[tokio::test]
+    async fn legacy_advancement_file_is_migrated_to_vanilla_format() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        std::fs::write(&pa.path, br#"{
+          "minecraft:story/root": {"crafting_table": {"secs_since_epoch": 4, "nanos_since_epoch": 500000000}}
+        }"#).unwrap();
+        pa.load().unwrap();
+        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
+        pa.save().await.unwrap();
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "DataVersion": pumpkin_data::game_version::WORLD_VERSION,
+                "minecraft:story/root": {
+                    "criteria": {"crafting_table": "1970-01-01 00:00:04 +0000"},
+                    "done": true
+                }
+            })
+        );
     }
 
     #[tokio::test]
@@ -993,8 +1127,7 @@ mod tests {
 
         // Verify both were saved
         let content = std::fs::read_to_string(&pa.path).unwrap();
-        let saved_data: HashMap<String, AdvancementProgress> =
-            serde_json::from_str(&content).unwrap();
+        let saved_data = disk::decode(content.as_bytes()).unwrap();
         assert_eq!(saved_data.len(), 2, "Should have saved both advancements");
     }
 

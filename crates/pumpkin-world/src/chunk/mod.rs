@@ -196,6 +196,21 @@ pub struct ChunkEntityData {
     pub dirty: AtomicBool,
 }
 
+impl ChunkEntityData {
+    /// Activation publishes entities under the data lock before setting the live flag.
+    #[must_use]
+    pub fn is_live_for_save(&self) -> bool {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        let _data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.live.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// Represents pure block data for a chunk.
 /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
 /// There are currently 24 subchunks per chunk.

@@ -63,6 +63,10 @@ impl JavaClient {
         player.update_last_action_time();
         match client_status.action_id.0 {
             SClientCommand::PERFORM_RESPAWN => {
+                // Vanilla `wonGame`: the credits ended, so the player leaves the End.
+                if player.finish_end_credits() {
+                    return;
+                }
                 // Perform respawn
                 let mut state = player
                     .respawn_state

@@ -83,7 +83,7 @@ pub struct WitherEntity {
 
 impl WitherEntity {
     pub fn new(mut entity: Entity) -> Arc<Self> {
-        entity.behavior = Some(Arc::new(super::BossBehavior));
+        entity.behavior = Some(Arc::new(super::BossBehavior::Wither));
         let mut mob_entity = MobEntity::new(entity);
         *mob_entity
             .move_control

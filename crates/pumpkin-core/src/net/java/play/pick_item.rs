@@ -67,36 +67,16 @@ impl JavaClient {
         player: &Arc<Player>,
         pick_item: &SPickItemFromEntity,
     ) {
-        use pumpkin_data::entity::{entity_from_egg, spawn_egg_ids};
-
         let world = player.world();
-        let Some(target) = world.get_entity_by_id(pick_item.id.0) else {
+        let Some(target) = world.get_entity_or_part(pick_item.id.0) else {
             return;
         };
 
-        let p_eye = player.get_entity().get_eye_pos();
-        let t_eye = target.get_eye_pos();
-        let dx = p_eye.x - t_eye.x;
-        let dy = p_eye.y - t_eye.y;
-        let dz = p_eye.z - t_eye.z;
-        if dx * dx + dy * dy + dz * dz > 64.0 {
+        if !player.can_interact_with_entity(target.as_ref(), 3.0) {
             return;
         }
 
-        let target_type_id = target.get_entity().entity_type.id;
-        let mut found_egg: Option<u16> = None;
-        for &egg_id in &spawn_egg_ids() {
-            if let Some(et) = entity_from_egg(egg_id)
-                && et.id == target_type_id
-            {
-                found_egg = Some(egg_id);
-                break;
-            }
-        }
-
-        if let Some(item) = found_egg.and_then(Item::from_id) {
-            let stack = ItemStack::new(1, item);
-
+        if let Some(stack) = target.get_pick_result() {
             let slot_with_stack = player.inventory().get_slot_with_stack(&stack);
 
             if slot_with_stack != -1 {
