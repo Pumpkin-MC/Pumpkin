@@ -427,7 +427,14 @@ impl Behavior for Slide {
         let route = if center.squared_distance_to_vec_xz(target_pos) < inner_radius * inner_radius
             && (target_pos.y - center.y).abs() < JUMP_CIRCLE_DISTANCE_Y
         {
-            default_random_pos::get_pos_away(tick.mob, 5, 5, target_pos).filter(|&away| {
+            default_random_pos::get_pos_away_with_brain(
+                tick.mob,
+                5,
+                5,
+                target_pos,
+                Some(&*tick.state),
+            )
+            .filter(|&away| {
                 has_line_of_sight(tick, away)
                     && target_pos.squared_distance_to_vec(&away)
                         > target_pos.squared_distance_to_vec(&pos)

@@ -1,19 +1,13 @@
 use crate::data_component::DataComponentValue;
-use semver::Version;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, TypeDef, TypeDefKind};
 
 pub fn build() -> String {
     let data_components: BTreeMap<String, DataComponentValue> =
         serde_json::from_str(&fs::read_to_string("../../assets/data_component.json").unwrap())
             .expect("Failed to parse data_component.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("data-components");
 
     let mut component_enum = Enum::empty();
@@ -32,7 +26,5 @@ pub fn build() -> String {
         "data-component",
         TypeDefKind::Enum(component_enum),
     ));
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

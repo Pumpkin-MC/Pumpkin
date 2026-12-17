@@ -79,13 +79,11 @@ impl ItemBehaviour for MinecartItem {
             return BlockActionResult::Fail;
         }
         world.spawn_entity(minecart);
-        // TODO: vanilla's context also carries the block state below the rail.
+        let support = world.get_block_state(&location.down());
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             location.to_centered_f64(),
-            &GameEventContext {
-                source_entity: Some(player),
-            },
+            &GameEventContext::new(Some(player), Some(support)),
         );
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

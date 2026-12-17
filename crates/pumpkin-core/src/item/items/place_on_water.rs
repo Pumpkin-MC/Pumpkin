@@ -90,13 +90,26 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             (&Block::FROGSPAWN, Sound::BlockFrogspawnPlace)
         };
 
-        world.set_block_state(
-            &above_pos,
-            placed_block.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
+        if world
+            .set_block_state_if(
+                &above_pos,
+                placed_block.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+                |current| current == above_state.id,
+            )
+            .is_none()
+        {
+            return;
+        }
         world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());
-        world.emit_game_event(GameEvent::BlockPlace.name(), above_pos.to_f64());
+        world.emit_game_event_with_context(
+            GameEvent::BlockPlace.name(),
+            above_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player),
+                Some(world.get_block_state(&above_pos)),
+            ),
+        );
 
         let mut stack = player.inventory.get_stack_in_hand(hand);
         if !stack.is_empty() && stack.item.id == item.id {

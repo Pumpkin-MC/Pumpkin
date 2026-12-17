@@ -96,7 +96,8 @@ impl Context {
         *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
     }
 
-    fn is_sealed(&self) -> bool {
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -329,6 +330,26 @@ impl Context {
     pub(crate) fn unregister_permissions(&self) {
         self.permission_manager
             .unregister_namespace(&self.metadata.name);
+    }
+
+    /// Removes the worldgen overlays this plugin added to any world.
+    pub(crate) fn unregister_worldgen_overlays(&self) {
+        use pumpkin_world::generation::generator::WorldGenerator;
+
+        let owner = self.metadata.name.as_str();
+        for world in self.server.worlds.load().iter() {
+            world.level.world_gen.rcu(|current| {
+                let WorldGenerator::Hybrid(hybrid) = &**current else {
+                    return Arc::clone(current);
+                };
+                hybrid
+                    .without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
+                    .map_or_else(
+                        || Arc::clone(current),
+                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                    )
+            });
+        }
     }
 
     /// Reloads (resends) all commands for all currently online players.

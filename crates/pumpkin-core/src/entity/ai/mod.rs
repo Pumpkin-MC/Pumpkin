@@ -165,7 +165,8 @@ pub(crate) mod test_support {
                 folder.path().to_path_buf(),
                 0,
                 dimension.clone(),
-            ),
+            )
+            .expect("open test level"),
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
             dimension,
             default_registry(),

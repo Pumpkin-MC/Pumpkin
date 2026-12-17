@@ -9,8 +9,12 @@ use pumpkin_util::{
 };
 use wasmtime::component::Resource;
 
-use crate::pumpkin::{self, plugin::event::Event as WasmEvent};
+use crate::pumpkin::{
+    self,
+    plugin::event::{Event as WasmEvent, TeleportDetails},
+};
 use crate::{plugin::WasmPlugin, state::PluginHostState};
+use pumpkin_core::plugin::events::player::PlayerTeleportEvent;
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
@@ -180,6 +184,42 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_player_teleport,
         set_player_teleport
     );
+    fn teleport_details(
+        &mut self,
+        event: Resource<WasmEvent>,
+    ) -> wasmtime::Result<Result<TeleportDetails, ()>> {
+        let Some(value) = self
+            .get(&event)?
+            .as_ref()
+            .and_then(|handle| handle.read::<PlayerTeleportEvent>())
+        else {
+            return Ok(Err(()));
+        };
+        Ok(Ok(TeleportDetails {
+            yaw: value.yaw,
+            pitch: value.pitch,
+            cause: player::to_wasm_teleport_cause(value.cause),
+        }))
+    }
+
+    fn set_teleport_details(
+        &mut self,
+        event: Resource<WasmEvent>,
+        data: TeleportDetails,
+    ) -> wasmtime::Result<Result<(), ()>> {
+        let Some(value) = self
+            .get_mut(&event)?
+            .as_mut()
+            .and_then(|handle| handle.write::<PlayerTeleportEvent>())
+        else {
+            return Ok(Err(()));
+        };
+        value.yaw = data.yaw;
+        value.pitch = data.pitch;
+        value.cause = player::from_wasm_teleport_cause(data.cause);
+        Ok(Ok(()))
+    }
+
     impl_event_getter_setter!(
         pumpkin_core::plugin::events::player::PlayerChangeWorldEvent,
         get_player_change_world,
