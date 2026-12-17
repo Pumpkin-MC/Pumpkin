@@ -5309,23 +5309,9 @@ impl World {
 
         // The player is now in the server-wide list, so later rule changes reach
         // them. Catch up on any change that happened while they were joining.
-        let mut sent = immediate_respawn;
-        loop {
-            let current = matches!(
-                self.get_game_rule(&GameRule::ImmediateRespawn),
-                GameRuleValue::Bool(true)
-            );
-            if sent == current {
-                break;
-            }
-            player
-                .send_client_packet(&CGameEvent::new(
-                    GameEvent::EnabledRespawnScreen,
-                    if current { 1.0 } else { 0.0 },
-                ))
-                .await;
-            sent = current;
-        }
+        server
+            .sync_immediate_respawn(&self.level_info, player, Some(immediate_respawn))
+            .await;
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
@@ -5834,6 +5820,14 @@ impl World {
                 data_kept,
             ))
             .await;
+
+        if !Arc::ptr_eq(&target_world.level_info, &self.level_info)
+            && let Some(server) = server.as_ref()
+        {
+            server
+                .sync_immediate_respawn(&target_world.level_info, player, None)
+                .await;
+        }
 
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).

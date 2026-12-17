@@ -5718,6 +5718,10 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                server
+                    .sync_immediate_respawn(&new_world.level_info, &player, None)
+                    .await;
+
                 self.send_permission_lvl_update();
 
                 player.get_entity().set_pos(position);

@@ -1584,6 +1584,27 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(crate) async fn sync_immediate_respawn(
+        &self,
+        storage: &Arc<ArcSwap<LevelData>>,
+        player: &Player,
+        mut sent: Option<bool>,
+    ) {
+        loop {
+            let current = storage.load().game_rules.immediate_respawn;
+            if sent == Some(current) {
+                break;
+            }
+            player
+                .send_client_packet(&CGameEvent::new(
+                    GameEvent::EnabledRespawnScreen,
+                    if current { 1.0 } else { 0.0 },
+                ))
+                .await;
+            sent = Some(current);
+        }
+    }
+
     /// Notifies clients in `storage` about game rule changes that they mirror locally.
     /// Callers must hold [`Self::lock_game_rules`] across the store and this call.
     pub fn on_game_rule_changed(
