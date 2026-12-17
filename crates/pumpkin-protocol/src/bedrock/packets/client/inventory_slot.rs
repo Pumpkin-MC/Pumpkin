@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{
     bedrock::network_item::{FullContainerName, NetworkItemStackDescriptor},
@@ -8,11 +8,13 @@ use crate::{
 use pumpkin_macros::packet;
 
 /// Sent by the server to update a single item slot within an open inventory container.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/inventory-slot-packet/
 #[derive(PacketWrite)]
 #[packet(50)]
 pub struct CInventorySlot {
     /// Window ID of the container being updated.
-    pub container_id: VarUInt,
+    pub container_id: u8,
     /// Slot index within the container.
     pub slot: VarUInt,
     /// Optional full container descriptor.
