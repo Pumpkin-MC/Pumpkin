@@ -8830,7 +8830,12 @@ async fn boat_air_use_cannot_place_in_a_world_selected_by_the_interact_callback(
             event: &'a mut PlayerInteractEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                event.player.get_entity().world.store(self.0.clone());
+                // Complete the transfer before returning so the destination already
+                // owns the session when the original interaction resumes.
+                let player = &event.player;
+                assert!(player.world().remove_player(player, false).await.is_some());
+                player.get_entity().set_world(self.0.clone());
+                assert!(self.0.add_player(player).is_ok());
             })
         }
     }
@@ -8892,6 +8897,8 @@ async fn boat_air_use_cannot_place_in_a_world_selected_by_the_interact_callback(
         assert_eq!(uses(), 1);
         assert!(player.inventory().held_item().is_empty());
         destination.remove_entity(boats.first().ok_or("Placed boat")?.as_ref());
+        // Keep the first rider out of the next edition's placement ray.
+        assert!(destination.remove_player(player, false).await.is_some());
     }
     if let Some(client) = bedrock.client.bedrock() {
         client.clear_player();
