@@ -126,9 +126,7 @@ impl OminousItemSpawnerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             pos,
-            &GameEventContext {
-                source_entity: Some(spawned_entity.as_ref()),
-            },
+            &GameEventContext::new(Some(spawned_entity.as_ref()), None),
         );
         self.set_item(ItemStack::EMPTY.clone());
     }

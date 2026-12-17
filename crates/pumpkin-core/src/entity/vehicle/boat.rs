@@ -21,6 +21,9 @@ use pumpkin_data::tag;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::bedrock::client::set_actor_data::{
+    MetadataValue, SyncedActorDataList, entity_data_flag, entity_data_key,
+};
 use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -43,6 +46,9 @@ const IN_AIR_FRICTION: f32 = 0.9;
 const DEFAULT_FRICTION: f32 = 0.05;
 const UNDER_WATER_BUOYANCY: f32 = 0.01;
 const UNDER_FLOWING_WATER_FALL: f64 = -7.0e-4;
+const BEDROCK_BOAT_Y_OFFSET: f64 = 0.375;
+/// Bedrock buoyancy JSON required when `IS_BUOYANT` is set so boats float without client waves.
+const BEDROCK_BUOYANCY_DATA: &str = r#"{"apply_gravity":true,"base_buoyancy":1.0,"big_wave_probability":0.02999999932944775,"big_wave_speed":10.0,"drag_down_on_buoyancy_removed":0.0,"liquid_blocks":["minecraft:water","minecraft:flowing_water"],"simulate_waves":false}"#;
 
 /// Vanilla `AbstractBoat.Status`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,6 +115,34 @@ impl BoatEntity {
         if self.inventory.is_some() { 1 } else { 2 }
     }
 
+    const fn bedrock_variant(entity_type: &EntityType) -> i32 {
+        match entity_type.id {
+            id if id == EntityType::SPRUCE_BOAT.id || id == EntityType::SPRUCE_CHEST_BOAT.id => 1,
+            id if id == EntityType::BIRCH_BOAT.id || id == EntityType::BIRCH_CHEST_BOAT.id => 2,
+            id if id == EntityType::JUNGLE_BOAT.id || id == EntityType::JUNGLE_CHEST_BOAT.id => 3,
+            id if id == EntityType::ACACIA_BOAT.id || id == EntityType::ACACIA_CHEST_BOAT.id => 4,
+            id if id == EntityType::DARK_OAK_BOAT.id
+                || id == EntityType::DARK_OAK_CHEST_BOAT.id =>
+            {
+                5
+            }
+            id if id == EntityType::MANGROVE_BOAT.id
+                || id == EntityType::MANGROVE_CHEST_BOAT.id =>
+            {
+                6
+            }
+            id if id == EntityType::BAMBOO_RAFT.id || id == EntityType::BAMBOO_CHEST_RAFT.id => 7,
+            id if id == EntityType::CHERRY_BOAT.id || id == EntityType::CHERRY_CHEST_BOAT.id => 8,
+            id if id == EntityType::PALE_OAK_BOAT.id
+                || id == EntityType::PALE_OAK_CHEST_BOAT.id =>
+            {
+                9
+            }
+            id if id == EntityType::POPLAR_BOAT.id || id == EntityType::POPLAR_CHEST_BOAT.id => 10,
+            _ => 0,
+        }
+    }
+
     pub fn open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
         let Some(inventory) = &self.inventory else {
             return false;
@@ -130,9 +164,7 @@ impl BoatEntity {
             world.emit_game_event_with_context(
                 GameEvent::ContainerOpen.name(),
                 self.vehicle.entity.pos.load(),
-                &GameEventContext {
-                    source_entity: Some(player.as_ref()),
-                },
+                &GameEventContext::new(Some(player.as_ref()), None),
             );
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
@@ -676,6 +708,25 @@ impl EntityBase for BoatEntity {
     fn set_paddle_state(&self, left: bool, right: bool) {
         self.set_paddles(left, right);
     }
+    fn entity_bedrock_spawn_metadata(&self) -> Option<SyncedActorDataList> {
+        let mut meta = SyncedActorDataList::new();
+        meta.set(
+            entity_data_key::VARIANT,
+            MetadataValue::Int(Self::bedrock_variant(self.vehicle.entity.entity_type)),
+        );
+        meta.set(entity_data_key::IS_BUOYANT, MetadataValue::Byte(1));
+        meta.set(
+            entity_data_key::BUOYANCY_DATA,
+            MetadataValue::String(BEDROCK_BUOYANCY_DATA.to_string()),
+        );
+        meta.set_actor_flag(entity_data_flag::COLLIDABLE, true);
+        Some(meta)
+    }
+
+    fn bedrock_y_offset(&self) -> f64 {
+        BEDROCK_BOAT_Y_OFFSET
+    }
+
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }

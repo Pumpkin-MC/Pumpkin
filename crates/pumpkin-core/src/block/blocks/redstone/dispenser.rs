@@ -13,7 +13,7 @@ use crate::block::blocks::carved_pumpkin::can_spawn_golem;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
-use crate::block::blocks::wither_skull::find_wither_pattern;
+use crate::block::blocks::wither_skull;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
@@ -1339,7 +1339,8 @@ impl DispenserBlock {
 
         let summons_mob = ctx.world.get_block_state(&target).is_air()
             && if block == &Block::WITHER_SKELETON_SKULL {
-                find_wither_pattern(ctx.world, &target).is_some()
+                item.item.id == Item::WITHER_SKELETON_SKULL.id
+                    && wither_skull::can_spawn_wither(ctx.world, &target)
             } else {
                 can_spawn_golem(ctx.world, &target)
             };
@@ -1355,9 +1356,14 @@ impl DispenserBlock {
             block.default_state.id
         };
 
-        let _ = item.split(1);
         ctx.world
             .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
+        if block == &Block::WITHER_SKELETON_SKULL {
+            ctx.world
+                .emit_game_event(GameEvent::BlockPlace.name(), target.to_centered_f64());
+            wither_skull::check_spawn(ctx.world, &target);
+        }
+        let _ = item.split(1);
         true
     }
 
