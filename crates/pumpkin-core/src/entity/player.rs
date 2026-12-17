@@ -8893,6 +8893,10 @@ impl Player {
         self.has_permission_at_level(server, node, self.permission_lvl.load())
     }
 
+    pub fn has_permission_without_event(self: &Arc<Self>, server: &Server, node: &str) -> bool {
+        self.has_permission_at_level_without_event(server, node, self.permission_lvl.load())
+    }
+
     /// Like [`Self::has_permission`], but node defaults compare against `level`
     /// instead of the player's own permission level.
     pub fn has_permission_at_level(
@@ -8901,9 +8905,7 @@ impl Player {
         node: &str,
         level: PermissionLvl,
     ) -> bool {
-        let result = server
-            .permission_manager
-            .has_permission(&self.gameprofile.id, node, level);
+        let result = self.has_permission_at_level_without_event(server, node, level);
 
         let mut event = PlayerPermissionCheckEvent::new(self.clone(), node.to_string(), result);
         let server_arc = self.world().server.upgrade();
@@ -8911,6 +8913,17 @@ impl Player {
             event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
         }
         event.result
+    }
+
+    pub fn has_permission_at_level_without_event(
+        self: &Arc<Self>,
+        server: &Server,
+        node: &str,
+        level: PermissionLvl,
+    ) -> bool {
+        server
+            .permission_manager
+            .has_permission(&self.gameprofile.id, node, level)
     }
 
     pub fn is_creative(&self) -> bool {

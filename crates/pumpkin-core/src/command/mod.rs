@@ -211,9 +211,19 @@ impl CommandSender {
 
     /// Check if the sender has a specific permission
     pub fn has_permission(&self, server: &Server, node: &str) -> bool {
+        self.has_permission_inner(server, node, true)
+    }
+
+    /// Check a permission without firing `PlayerPermissionCheckEvent` for players.
+    pub fn has_permission_without_event(&self, server: &Server, node: &str) -> bool {
+        self.has_permission_inner(server, node, false)
+    }
+
+    fn has_permission_inner(&self, server: &Server, node: &str, fire_event: bool) -> bool {
         match self {
             Self::Console => true, // Console always has all permissions
-            Self::Player(p) => p.has_permission(server, node),
+            Self::Player(p) if fire_event => p.has_permission(server, node),
+            Self::Player(p) => p.has_permission_without_event(server, node),
             Self::CommandBlock(..) | Self::Dummy => {
                 let Some(p) = server.permission_manager.get_permission(node) else {
                     return false;

@@ -3545,7 +3545,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             ))
         })?;
 
-        run_blocking(accessor, move || player.has_permission(&server, &node)).await
+        run_blocking(accessor, move || {
+            player.has_permission_without_event(&server, &node)
+        })
+        .await
     }
 
     async fn add_effect(
