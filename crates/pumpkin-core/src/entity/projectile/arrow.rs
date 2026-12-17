@@ -287,7 +287,7 @@ impl ArrowEntity {
             .set_synced_data(pumpkin_data::tracked_data::arrow::ID_EFFECT_COLOR, color);
     }
 
-    pub fn set_pickup_item_stack(&self, item_stack: ItemStack) {
+    pub fn set_pickup_item_stack(&self, item_stack: &ItemStack) {
         let updated = if item_stack.is_empty() {
             ItemStack::new(1, Self::default_item(self.entity.entity_type))
         } else {
@@ -329,7 +329,7 @@ impl ArrowEntity {
         if total == 0 {
             Self::BASE_POTION_COLOR
         } else {
-            (0xFF_i32 << 24) | ((r / total) << 16) | ((g / total) << 8) | (b / total)
+            (0xFFi32 << 24) | ((r / total) << 16) | ((g / total) << 8) | (b / total)
         }
     }
 
@@ -439,30 +439,29 @@ impl ArrowEntity {
 
     /// Vanilla `Arrow.addEffect`: adds a custom effect to the arrow's potion contents.
     pub fn add_effect(&self, effect: &'static StatusEffect, duration: i32) {
-        {
-            let mut item_stack = self
-                .item_stack
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut contents = item_stack
-                .get_data_component::<PotionContentsImpl>()
-                .cloned()
-                .unwrap_or(PotionContentsImpl {
-                    potion_id: None,
-                    custom_color: None,
-                    custom_effects: Vec::new(),
-                    custom_name: None,
-                });
-            contents.custom_effects.push(StatusEffectInstance {
-                effect_id: Cow::Borrowed(effect.minecraft_name),
-                amplifier: 0,
-                duration,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
+        let mut item_stack = self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut contents = item_stack
+            .get_data_component::<PotionContentsImpl>()
+            .cloned()
+            .unwrap_or(PotionContentsImpl {
+                potion_id: None,
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
             });
-            item_stack.set_data_component(contents);
-        }
+        contents.custom_effects.push(StatusEffectInstance {
+            effect_id: Cow::Borrowed(effect.minecraft_name),
+            amplifier: 0,
+            duration,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        });
+        item_stack.set_data_component(contents);
+        drop(item_stack);
         self.update_color();
     }
 
@@ -557,7 +556,7 @@ impl EntityBase for ArrowEntity {
 
         let item_stack = Self::read_item_stack_nbt(nbt)
             .unwrap_or_else(|| ItemStack::new(1, Self::default_item(self.entity.entity_type)));
-        self.set_pickup_item_stack(item_stack);
+        self.set_pickup_item_stack(&item_stack);
 
         let weapon = nbt
             .get_compound("weapon")
@@ -687,7 +686,7 @@ impl EntityBase for ArrowEntity {
                     &self.entity,
                     &CEntityStatus::new(self.entity.entity_id, Self::EVENT_POTION_PUFF),
                 );
-                self.set_pickup_item_stack(ItemStack::new(1, &Item::ARROW));
+                self.set_pickup_item_stack(&ItemStack::new(1, &Item::ARROW));
             }
         }
     }
@@ -832,6 +831,79 @@ impl ArrowEntity {
         self.set_sound_event(Sound::EntityArrowHit);
     }
 
+    fn try_record_pierce(&self, pierce: u8, target_id: i32) -> bool {
+        if pierce == 0 {
+            return true;
+        }
+        let mut pierced = self
+            .flight
+            .pierced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pierced.len() > usize::from(pierce) {
+            return false;
+        }
+        pierced.push(target_id);
+        true
+    }
+
+    fn record_killed_by_arrow(
+        &self,
+        shooter: Option<Arc<Player>>,
+        pierce: u8,
+        dead_victim: Option<KilledArrowVictim>,
+        weapon: Option<ItemStack>,
+    ) {
+        let victims = if pierce > 0 {
+            let mut killed = self
+                .flight
+                .pierced_and_killed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(victim) = dead_victim {
+                killed.push(victim);
+            }
+            Some(killed.clone())
+        } else {
+            dead_victim.map(|victim| vec![victim])
+        };
+        if let (Some(victims), Some(shooter)) = (victims, shooter) {
+            shooter.trigger_advancement(AdvancementTrigger::KilledByArrow {
+                victims,
+                fired_from_weapon: weapon,
+            });
+        }
+    }
+
+    fn handle_deflected_entity(&self, target: &dyn EntityBase, fire_ticks: i32) {
+        let entity = self.get_entity();
+        target
+            .get_entity()
+            .fire_ticks
+            .store(fire_ticks, Ordering::Relaxed);
+        deflect(
+            self,
+            ProjectileDeflection::Reverse,
+            Some(target),
+            self.owner.uuid(),
+            false,
+            Vector3::new(0.2, 0.2, 0.2),
+        );
+        if entity.velocity.load().length_squared() < 1.0e-7 {
+            if self.pickup.load() == ArrowPickup::Allowed {
+                let item_stack = self
+                    .item_stack
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                entity.spawn_at_location_with_offset(
+                    Self::pickup_item_stack(&item_stack),
+                    Vector3::new(0.0, f64::from(0.1f32), 0.0),
+                );
+            }
+            entity.remove();
+        }
+    }
+
     fn on_hit_entity(&self, target: &Arc<dyn EntityBase>, hit_pos: Vector3<f64>) {
         let entity = self.get_entity();
         let world = entity.world.load();
@@ -845,18 +917,10 @@ impl ArrowEntity {
         let mut damage = (pow * arrow_damage).clamp(0.0, f64::from(i32::MAX)).ceil() as i32;
 
         let pierce = self.pierce_level.load(Ordering::Relaxed);
-        if pierce > 0 {
-            let mut pierced = self
-                .flight
-                .pierced
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if pierced.len() > usize::from(pierce) {
-                drop(pierced);
-                entity.remove();
-                return;
-            }
-            pierced.push(target.get_entity().entity_id);
+        let target_entity = target.get_entity();
+        if !self.try_record_pierce(pierce, target_entity.entity_id) {
+            entity.remove();
+            return;
         }
 
         if self.is_critical.load(Ordering::Relaxed) {
@@ -869,11 +933,17 @@ impl ArrowEntity {
             living_owner.set_last_hurt_mob(target.as_ref());
         }
 
-        let target_entity = target.get_entity();
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
             target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
         }
+
+        let shooter = self.owner.get_player(&world);
+        // Capture equipment/mount/ground state before damage_with_context can drop loot on death.
+        let pre_hit_victim = target
+            .get_living_entity()
+            .filter(|_| shooter.is_some())
+            .map(|living| KilledArrowVictim::capture(shooter.as_deref(), target.as_ref(), living));
 
         let hurt = target.damage_with_context(
             target.as_ref(),
@@ -899,7 +969,6 @@ impl ArrowEntity {
                     DamageType::ARROW,
                 );
                 self.do_post_hurt_effects(living);
-                let shooter = self.owner.get_player(&world);
                 if let Some(hit_player) = target.get_player()
                     && let Some(shooter) = shooter.as_ref()
                     && !entity.silent.load(Ordering::Relaxed)
@@ -908,46 +977,8 @@ impl ArrowEntity {
                     shooter
                         .try_send_client_packet(&CGameEvent::new(GameEvent::ArrowHitPlayer, 0.0));
                 }
-
-                let dead_victim = (!living.is_alive()).then(|| {
-                    let (horizontal_distance, absolute_distance) =
-                        shooter.as_ref().map_or((0.0, 0.0), |player| {
-                            let distance = player.position() - target_entity.pos.load();
-                            (distance.horizontal_length(), distance.length())
-                        });
-                    KilledArrowVictim {
-                        entity_type: target_entity.entity_type,
-                        horizontal_distance,
-                        absolute_distance,
-                        is_baby: Some(living.is_baby()),
-                    }
-                });
-                if pierce > 0 {
-                    let killed_snapshot = {
-                        let mut killed = self
-                            .flight
-                            .pierced_and_killed
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(victim) = dead_victim {
-                            killed.push(victim);
-                        }
-                        killed.clone()
-                    };
-                    if let Some(shooter) = shooter {
-                        shooter.trigger_advancement(AdvancementTrigger::KilledByArrow {
-                            victims: killed_snapshot,
-                            fired_from_weapon: weapon.clone(),
-                        });
-                    }
-                } else if let Some(victim) = dead_victim
-                    && let Some(shooter) = shooter
-                {
-                    shooter.trigger_advancement(AdvancementTrigger::KilledByArrow {
-                        victims: vec![victim],
-                        fired_from_weapon: weapon.clone(),
-                    });
-                }
+                let dead_victim = pre_hit_victim.filter(|_| !living.is_alive());
+                self.record_killed_by_arrow(shooter, pierce, dead_victim, weapon);
             }
             self.play_entity_sound(
                 self.get_sound_event(),
@@ -958,30 +989,7 @@ impl ArrowEntity {
                 entity.remove();
             }
         } else if target.projectile_receives_side_effects_on_hit(false) {
-            target_entity
-                .fire_ticks
-                .store(fire_ticks, Ordering::Relaxed);
-            deflect(
-                self,
-                ProjectileDeflection::Reverse,
-                Some(target.as_ref()),
-                self.owner.uuid(),
-                false,
-                Vector3::new(0.2, 0.2, 0.2),
-            );
-            if entity.velocity.load().length_squared() < 1.0e-7 {
-                if self.pickup.load() == ArrowPickup::Allowed {
-                    let item_stack = self
-                        .item_stack
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    entity.spawn_at_location_with_offset(
-                        Self::pickup_item_stack(&item_stack),
-                        Vector3::new(0.0, f64::from(0.1f32), 0.0),
-                    );
-                }
-                entity.remove();
-            }
+            self.handle_deflected_entity(target.as_ref(), fire_ticks);
         }
     }
 
@@ -1188,7 +1196,7 @@ mod tests {
         });
         assert_eq!(
             ArrowEntity::get_effect_color(&visible),
-            (0xFF_i32 << 24) | StatusEffect::SPEED.color
+            (0xFFi32 << 24) | StatusEffect::SPEED.color
         );
 
         let mut hidden = ItemStack::new(1, &Item::TIPPED_ARROW);
@@ -1341,21 +1349,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn weapon_enchantments_apply_on_hit_and_spectral_uses_duration_only()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn weapon_enchantments_apply_on_hit() -> Result<(), Box<dyn std::error::Error>> {
         use super::{ArrowPickup, Entity, EntityBase, Ordering, ProjectileHit};
-        use crate::entity::ai::test_support::world;
+        use crate::entity::ai::test_support::server;
+        use crate::entity::mob::Mob;
         use crate::entity::passive::cow::CowEntity;
         use pumpkin_data::Enchantment;
-        use pumpkin_data::data_component_impl::{EnchantmentsImpl, StatusEffectInstance};
-        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_data::data_component_impl::EnchantmentsImpl;
+        use pumpkin_data::dimension::Dimension;
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_util::math::vector3::Vector3;
         use pumpkin_world::chunk::ChunkData;
         use std::borrow::Cow;
 
         let folder = tempfile::tempdir()?;
-        let world = world(&folder);
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
             .loaded_chunks
@@ -1389,11 +1398,40 @@ mod tests {
         assert_eq!(arrow.pierce_level.load(Ordering::Relaxed), 1);
         arrow.entity.velocity.store(Vector3::new(1.0, 0.0, 0.0));
 
+        let plain_arrow = ArrowEntity::new_shot_with_weapon(
+            Entity::new(
+                world.clone(),
+                Vector3::new(1.5, 64.5, 0.5),
+                &EntityType::ARROW,
+            ),
+            shooter.get_entity(),
+            &ItemStack::new(1, &Item::ARROW),
+            &ItemStack::new(1, &Item::BOW),
+            ArrowPickup::Allowed,
+        );
+        plain_arrow
+            .entity
+            .velocity
+            .store(Vector3::new(1.0, 0.0, 0.0));
+        let plain_victim = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(2.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        world.add_entity_silent(plain_victim.clone());
+        plain_arrow.on_hit(ProjectileHit::Entity {
+            entity: plain_victim.clone(),
+            hit_pos: plain_victim.get_entity().pos.load(),
+            normal: Vector3::new(-1.0, 0.0, 0.0),
+        });
+        let plain_vx = plain_victim.get_entity().velocity.load().x;
+
         let victim = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(2.5, 64.0, 0.5),
             &EntityType::COW,
         ));
+        world.add_entity_silent(victim.clone());
         let before_health = victim.get_mob_entity().living_entity.health.load();
         arrow.on_hit(ProjectileHit::Entity {
             entity: victim.clone(),
@@ -1405,7 +1443,34 @@ mod tests {
             victim.get_mob_entity().living_entity.health.load(),
             before_health - 4.0
         );
-        assert!(victim.get_entity().velocity.load().x > 0.0);
+        assert!(victim.get_entity().velocity.load().x > plain_vx);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spectral_arrow_uses_duration_and_ignores_potion_contents()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ArrowPickup, Entity, EntityBase, Ordering, ProjectileHit};
+        use crate::entity::ai::test_support::server;
+        use crate::entity::mob::Mob;
+        use crate::entity::passive::cow::CowEntity;
+        use pumpkin_data::data_component_impl::StatusEffectInstance;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::chunk::ChunkData;
+        use std::borrow::Cow;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
 
         let mut spectral_stack = ItemStack::new(1, &Item::SPECTRAL_ARROW);
         spectral_stack.set_data_component(PotionContentsImpl {
@@ -1439,6 +1504,7 @@ mod tests {
             Vector3::new(2.5, 64.0, 2.5),
             &EntityType::COW,
         ));
+        world.add_entity_silent(spectral_victim.clone());
         spectral.on_hit(ProjectileHit::Entity {
             entity: spectral_victim.clone(),
             hit_pos: spectral_victim.get_entity().pos.load(),
@@ -1453,7 +1519,7 @@ mod tests {
         );
         assert!(!living.has_effect(&StatusEffect::SPEED));
 
-        world.level.shutdown().await;
+        server.shutdown().await;
         Ok(())
     }
 

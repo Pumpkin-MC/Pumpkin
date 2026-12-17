@@ -230,8 +230,8 @@ pub fn tick<A: AbstractArrow + ?Sized>(arrow: &A, caller: &dyn EntityBase, serve
             start_falling(arrow);
         } else {
             arrow.tick_despawn();
+            flight.in_ground_time.fetch_add(1, Ordering::Relaxed);
         }
-        flight.in_ground_time.fetch_add(1, Ordering::Relaxed);
         if entity.is_alive() {
             entity.apply_effects_from_blocks(caller);
         }
@@ -377,6 +377,7 @@ fn start_falling<A: AbstractArrow + ?Sized>(arrow: &A) {
         velocity.z * f64::from(rand::random::<f32>() * 0.2),
     ));
     arrow.flight().life.store(0, Ordering::Relaxed);
+    arrow.flight().in_ground_time.store(0, Ordering::Relaxed);
 }
 
 /// Vanilla `AbstractArrow.move`: external movers (pistons, shulkers) dislodge an in-ground arrow
