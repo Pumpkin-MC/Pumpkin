@@ -4045,6 +4045,17 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
+                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
+                let pos = BlockPos::floored_v(self.position());
+                let bed = world.get_block(&pos);
+                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                    && !world
+                        .environment_attributes()
+                        .get_value_bed_rule(&pos)
+                        .can_sleep(world.is_dark_outside())
+                {
+                    self.stop_sleep_in_bed(false, true);
+                }
             } else if sleeping_since > 0
                 && sleeping_since.saturating_add(1) < Self::SLEEP_TIMER_RESET_TICKS
             {

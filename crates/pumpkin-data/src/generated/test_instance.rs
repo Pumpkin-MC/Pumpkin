@@ -726,6 +726,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
         )),
+        "pumpkin:sleeper_wakes_at_daytime" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_at_daytime.json"
+        )),
         "pumpkin:sleeper_wakes_when_bed_is_removed" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_bed_is_removed.json"
         )),
@@ -1171,6 +1174,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:simulated_player_slot_change_stops_item_use",
         "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:sleeper_wakes_at_daytime",
         "pumpkin:sleeper_wakes_when_bed_is_removed",
         "pumpkin:sleeper_wakes_when_hurt",
         "pumpkin:sleeping_spectator_wakes_up",

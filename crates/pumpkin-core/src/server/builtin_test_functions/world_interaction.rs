@@ -206,6 +206,43 @@ pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     })
 }
 
+pub(super) async fn test_sleeper_wakes_at_daytime(test: GameTestContext) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player(
+            "DaySleeper",
+            Vector3::new(1.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| test.fail("Simulated player is missing"))?;
+    player.sleep(head);
+
+    test.start_sequence()
+        .then_execute_after(1, {
+            let player = player.clone();
+            move |test| {
+                let (player, world) = (player.clone(), world.clone());
+                async move {
+                    test.assert_true(player.is_sleeping(), "Player woke before daytime")?;
+                    world.set_time_of_day(6000);
+                    Ok(())
+                }
+            }
+        })
+        .then_wait_until(move |test| {
+            let player = player.clone();
+            async move {
+                test.assert_false(player.is_sleeping(), "Player is still sleeping in daylight")
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
 /// Builds a floor with a red bed whose head is at (2, 1, 2), facing along the rotated layout,
 /// and returns the absolute head and foot positions.
 async fn place_test_bed(test: &GameTestContext) -> GameTestResult<(BlockPos, BlockPos)> {
