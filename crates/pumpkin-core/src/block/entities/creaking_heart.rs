@@ -94,12 +94,9 @@ pub struct CreakingHeartBlockEntity {
 
 /// Older pale oak decorators wrote the block without its ticking entity.
 /// Check palettes on activation, before pending entities are promoted.
-/// Returns saved tick registration and uprooted hearts with no pending support check.
-pub(crate) fn recover_generated_hearts(
-    chunk: &pumpkin_world::chunk::ChunkData,
-) -> (bool, Vec<BlockPos>) {
+/// Returns uprooted hearts with no pending support check.
+pub(crate) fn recover_generated_hearts(chunk: &pumpkin_world::chunk::ChunkData) -> Vec<BlockPos> {
     let mut unchecked = Vec::new();
-    let mut scheduled = false;
     chunk.section.with_blocks(|sections| {
         for (section, palette) in sections.iter().enumerate() {
             if !palette.contains_matching(|id| id.to_block() == &Block::CREAKING_HEART) {
@@ -118,10 +115,9 @@ pub(crate) fn recover_generated_hearts(
                     chunk.section.min_y + (section * 16 + (index >> 8)) as i32,
                     chunk.z * 16 + ((index >> 4) & 15) as i32,
                 );
-                if chunk.block_ticks.is_scheduled(pos, &Block::CREAKING_HEART) {
-                    scheduled = true;
-                } else if CreakingHeartLikeProperties::from_state_id(id).creaking_heart_state
+                if CreakingHeartLikeProperties::from_state_id(id).creaking_heart_state
                     == CreakingHeartState::Uprooted
+                    && !chunk.block_ticks.is_scheduled(pos, &Block::CREAKING_HEART)
                 {
                     unchecked.push(pos);
                 }
@@ -134,7 +130,7 @@ pub(crate) fn recover_generated_hearts(
             }
         }
     });
-    (scheduled, unchecked)
+    unchecked
 }
 
 impl BlockEntity for CreakingHeartBlockEntity {

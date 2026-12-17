@@ -998,9 +998,12 @@ impl World {
         }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
-                let (heart_scheduled, unchecked) =
+                let unchecked =
                     crate::block::entities::creaking_heart::recover_generated_hearts(chunk);
-                (heart_scheduled || chunk.fluid_ticks.has_ticks(), unchecked)
+                (
+                    chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks(),
+                    unchecked,
+                )
             }) else {
                 continue;
             };
@@ -11860,6 +11863,44 @@ mod tests {
         assert!(world.level.is_chunk_retained(&home.chunk_position()));
         protector.release_chunk_tickets();
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn activation_restores_an_ordinary_block_tick_without_fluid_ticks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{
+            chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
+            tick::TickPriority,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let home = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(home, chunk.clone());
+        chunk.set_block_absolute_y(8, 64, 8, Block::SAND.default_state.id);
+        world.schedule_block_tick(&Block::SAND, pos, 1, TickPriority::Normal);
+        let saved = chunk.to_pump_bytes()?;
+        world.level.loaded_chunks.remove(&home);
+        world
+            .level
+            .get_tick_data(&rustc_hash::FxHashSet::default(), 0);
+        let restored = std::sync::Arc::new(ChunkData::from_bytes(&saved, home)?);
+        world.level.loaded_chunks.insert(home, restored);
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(home);
+        world.update_active_chunks();
+        let active = rustc_hash::FxHashSet::from_iter([home]);
+        let ticks = world.level.get_tick_data(&active, 0);
+        world.level.shutdown().await;
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert_eq!(ticks.block_ticks[0].position, pos);
+        assert_eq!(ticks.block_ticks[0].value.id, Block::SAND.id);
         Ok(())
     }
 
