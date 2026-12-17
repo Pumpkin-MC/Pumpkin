@@ -956,7 +956,7 @@ impl GenerationSchedule {
     }
 
     fn process_unload_queue(&mut self, level: &Level) {
-        if self.unload_chunks.is_empty() {
+        if self.unload_chunks.is_empty() || level.initial_spawn_pending.load(Relaxed) {
             return;
         }
 
@@ -1057,6 +1057,9 @@ impl GenerationSchedule {
     }
 
     fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
+        if level.initial_spawn_pending.load(Relaxed) {
+            return;
+        }
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
         let hook = level.chunk_save_hook();
 

@@ -113,6 +113,8 @@ pub struct Level {
     pub cancel_token: CancellationToken,
 
     pub shut_down_chunk_system: AtomicBool,
+    /// Keep generated terrain in memory until the first level.dat commits its seed.
+    pub initial_spawn_pending: AtomicBool,
     pub should_save: AtomicBool,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
@@ -409,6 +411,7 @@ impl Level {
             chunk_system_tasks: TaskTracker::new(),
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
+            initial_spawn_pending: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
@@ -1127,7 +1130,7 @@ impl Level {
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if chunks_to_write.is_empty() {
+        if chunks_to_write.is_empty() || self.initial_spawn_pending.load(Ordering::Relaxed) {
             return;
         }
 
