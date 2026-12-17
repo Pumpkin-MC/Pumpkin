@@ -4447,6 +4447,17 @@ async fn bedrock_vehicle_exit_tracks_the_observed_position(replace: bool) -> Tes
 fn bedrock_teleport_input(
     position: Vector3<f32>,
 ) -> pumpkin_protocol::bedrock::server::player_auth_input::SPlayerAuthInput {
+    use pumpkin_protocol::bedrock::server::player_auth_input::InputData;
+    let mut packet = bedrock_input_at(position);
+    packet
+        .input_data
+        .set(InputData::HandledTeleport as usize, true);
+    packet
+}
+
+fn bedrock_input_at(
+    position: Vector3<f32>,
+) -> pumpkin_protocol::bedrock::server::player_auth_input::SPlayerAuthInput {
     use pumpkin_protocol::{
         bedrock::server::player_auth_input::SPlayerAuthInput,
         codec::{bitset::Bitset, var_ulong::VarULong},
@@ -4877,6 +4888,8 @@ async fn bedrock_vehicle_dismount_acknowledges_the_transmitted_float_position() 
         bedrock_teleport_input(Vector3::new(position.x + 1.0, position.y, position.z)),
         &server,
     );
+    assert!(pending().is_some());
+    client.handle_player_auth_input(&rider, bedrock_input_at(position), &server);
     assert!(pending().is_some());
     client.handle_player_auth_input(&rider, bedrock_teleport_input(position), &server);
     assert!(pending().is_none());
@@ -7387,7 +7400,7 @@ fn animal_input(
         bedrock::server::player_auth_input::InputData, codec::var_long::VarLong,
     };
 
-    let mut packet = bedrock_teleport_input(CENTER.to_f32_lossy());
+    let mut packet = bedrock_input_at(CENTER.to_f32_lossy());
     packet.tick.0 = tick;
     packet.yaw = yaw;
     packet.head_yaw = yaw;

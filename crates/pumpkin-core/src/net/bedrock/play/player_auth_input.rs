@@ -18,11 +18,13 @@ impl BedrockClient {
     ) {
         if player.living_entity.dead.load(Ordering::Relaxed)
             || player.living_entity.health.load() <= 0.0
+            // Like Java moves while the credits roll (`wonGame`).
+            || player.is_out_of_level()
         {
             return;
         }
         let entity = player.get_entity();
-        if self.await_teleport(player, packet.position) {
+        if self.await_teleport(player, &packet) {
             // Stale poses before a respawn teleport must not count as client motion.
             entity.movement.store(Vector3::default());
             return;
@@ -295,10 +297,10 @@ impl BedrockClient {
         );
     }
 
-    /// Inputs are ignored until the client reaches a pending teleport, so stale
+    /// Inputs are ignored until the client handled a pending teleport, so stale
     /// positions (e.g. the death spot before a respawn) never count as movement or a fall.
     /// Returns true while still waiting.
-    fn await_teleport(&self, player: &Arc<Player>, position: Vector3<f32>) -> bool {
+    fn await_teleport(&self, player: &Arc<Player>, packet: &SPlayerAuthInput) -> bool {
         const TELEPORT_ERROR: f32 = 0.1;
         const RESEND_INPUTS: u32 = 20;
 
@@ -316,14 +318,19 @@ impl BedrockClient {
         };
         let current = player.get_entity().riding_revision();
         let ride_changed = current != revision && player.get_entity().has_vehicle();
-        // The f32 position actually sent, a f64 target can sit between two f32 values.
+        // HandledTeleport has no id. Match the f32 position actually queued,
+        // including any replacement made by a packet observer.
+        let position = packet.position;
         let target = self.teleport_sent_pos.load();
-        let arrived = (position.x - target.x).abs() < TELEPORT_ERROR
+        let arrived = packet.input_data.get(InputData::HandledTeleport as usize)
+            && (position.x - target.x).abs() < TELEPORT_ERROR
             && (position.y - target.y).abs() < TELEPORT_ERROR
             && (position.z - target.z).abs() < TELEPORT_ERROR;
         if ride_changed || arrived {
             *awaiting = None;
             self.sent_teleport.store(None);
+            // Under the lock, so a transfer that takes it next keeps its own protection.
+            player.is_changing_dimension.store(false, Ordering::Relaxed);
             drop(awaiting);
             // Bedrock sends no PlayerLoaded after respawn. A new seat can
             // supersede the destination before the client reaches it.

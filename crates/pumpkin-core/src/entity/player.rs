@@ -1,3 +1,4 @@
+use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
@@ -326,6 +327,7 @@ use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
+use pumpkin_protocol::PositionFlag;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
 use pumpkin_protocol::bedrock::client::update_block::CUpdateBlock;
@@ -380,7 +382,7 @@ use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
-use crate::plugin::player::player_teleport::PlayerTeleportEvent;
+use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
@@ -885,6 +887,11 @@ pub struct Player {
     bedrock_mount_input: AtomicCell<Option<MountInput>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// The `tick_counter` value when the last teleport was issued.
+    pub teleport_issued_tick: AtomicI32,
+    /// Set while a dimension change awaits its teleport confirmation.
+    // TODO: vanilla also skips the portal cooldown countdown while this is set.
+    pub is_changing_dimension: AtomicBool,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// Java 26.3 riding teleport whose acknowledgement also carries the rider's look.
@@ -971,6 +978,9 @@ pub struct Player {
     pub fishing_bobber: AtomicI32,
     pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
     pub seen_credits: AtomicBool,
+    /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
+    /// takes the player out of the End.
+    pub won_game: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1234,6 +1244,8 @@ impl Player {
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
+            teleport_issued_tick: AtomicI32::new(0),
+            is_changing_dimension: AtomicBool::new(false),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -1331,6 +1343,7 @@ impl Player {
             fishing_bobber: AtomicI32::new(-1),
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
+            won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -3287,7 +3300,9 @@ impl Player {
     /// # Note
     /// This function does NOT send any packets. The caller is responsible for
     /// sending `NoRespawnBlockAvailable` if this returns `None`.
-    pub async fn calculate_respawn_point(&self) -> Option<CalculatedRespawnPoint> {
+    /// A respawn anchor loses a charge only with `consume` (vanilla
+    /// `findRespawnAndUseSpawnBlock`'s `consumeSpawnBlock`).
+    pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
@@ -3384,14 +3399,15 @@ impl Player {
             // Try positions around the anchor
             if let Some(spawn_pos) = Self::find_anchor_spawn_position(&world, pos) {
                 // Decrement charges after successful respawn position found
-                let new_charges = charges - 1;
-                let mut new_props = anchor_props;
-                new_props.charges = new_charges;
-                world.set_block_state(
-                    pos,
-                    new_props.to_state_id(block),
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
+                if consume {
+                    let mut new_props = anchor_props;
+                    new_props.charges = charges - 1;
+                    world.set_block_state(
+                        pos,
+                        new_props.to_state_id(block),
+                        pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+                    );
+                }
 
                 return Some(CalculatedRespawnPoint {
                     position: spawn_pos,
@@ -4323,7 +4339,7 @@ impl Player {
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
         }
-        let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+        let Some(player_arc) = self.world().get_online_player_by_uuid(self.gameprofile.id) else {
             return;
         };
         let Some(server_arc) = self.world().server.upgrade() else {
@@ -6280,9 +6296,13 @@ impl Player {
             // receive the same body and head rotation as on current versions.
             let position = entity.pos.load();
             let world = self.world();
-            let Some(id) =
-                self.commit_requested_teleport(position, yaw, pitch, TeleportKind::LegacyRotation)
-            else {
+            let Some((id, position)) = self.commit_requested_teleport(
+                position,
+                Some(yaw),
+                Some(pitch),
+                TeleportKind::LegacyRotation,
+                Some(TeleportCause::Unknown),
+            ) else {
                 return;
             };
             if self.teleport_id_count.load(Ordering::Acquire) != id
@@ -6305,9 +6325,11 @@ impl Player {
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
+        pitch: Option<f32>,
         world: &Arc<World>,
-    ) {
-        self.teleport_in_world(position, yaw, None, world, TeleportKind::Passenger);
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        self.teleport_in_world(position, yaw, pitch, world, TeleportKind::Passenger, cause)
     }
 
     fn teleport_in_world(
@@ -6317,19 +6339,18 @@ impl Player {
         pitch: Option<f32>,
         world: &Arc<World>,
         kind: TeleportKind,
-    ) {
-        let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-        let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-        let Some(teleport_id) = self.commit_requested_teleport(position, yaw, pitch, kind) else {
-            return;
-        };
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let (teleport_id, position) =
+            self.commit_requested_teleport(position, yaw, pitch, kind, Some(cause))?;
         let entity = self.get_entity();
         if self.teleport_id_count.load(Ordering::Acquire) != teleport_id
             || entity.pos.load() != position
             || !Arc::ptr_eq(world, &entity.world.load())
         {
-            return;
+            return None;
         }
+        let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
         let chunk_pos = entity.chunk_pos.load();
         entity.world.load().broadcast_to_chunk_except(
             chunk_pos,
@@ -6344,9 +6365,11 @@ impl Player {
                 entity.on_ground.load(Ordering::SeqCst),
             ),
         );
+        Some(entity.pos.load())
     }
 
-    /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
+    /// Moves the player to another world with an unknown teleport cause. A `None`
+    /// rotation axis takes the new world's spawn angle.
     pub async fn teleport_world(
         self: &Arc<Self>,
         new_world: Arc<World>,
@@ -6354,16 +6377,47 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) {
-        self.teleport_world_with_vehicle(new_world, position, yaw, pitch, None)
-            .await;
+        let level_info = new_world.level_info.load();
+        let yaw = yaw.unwrap_or(level_info.spawn_yaw);
+        let pitch = pitch.unwrap_or(level_info.spawn_pitch);
+        drop(level_info);
+        self.teleport_world_with_cause(
+            new_world,
+            position,
+            Some(yaw),
+            Some(pitch),
+            TeleportCause::Unknown,
+        )
+        .await;
     }
 
+    /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
+    /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
+    /// Returns whether the player moved; false when a plugin cancelled it.
+    pub async fn teleport_world_with_cause(
+        self: &Arc<Self>,
+        new_world: Arc<World>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> bool {
+        self.teleport_world_with_vehicle(
+            TeleportTransition::absolute(new_world, position, yaw, pitch),
+            cause,
+            None,
+        )
+        .await
+    }
+
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn transfer_with_vehicle(
         &self,
         new_world: Arc<World>,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
+        cause: TeleportCause,
         vehicle_id: Option<i32>,
         mut origin: VehicleTransfer,
     ) -> Option<impl Future<Output = ()> + Send + use<>> {
@@ -6374,52 +6428,207 @@ impl Player {
             .filter(|registered| std::ptr::eq(registered.as_ref(), self))?;
         Some(async move {
             player
-                .teleport_world_with_vehicle(new_world, position, yaw, pitch, Some(origin))
+                .teleport_world_with_vehicle(
+                    TeleportTransition::absolute(new_world, position, yaw, pitch),
+                    cause,
+                    Some(origin),
+                )
                 .await;
         })
     }
 
+    /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the first
+    /// time a player steps into the End's exit portal (`seenCredits`), the credits roll
+    /// instead of the teleport, and the player leaves the level until the client says
+    /// they ended ([`Self::finish_end_credits`]). Returns whether the credits started.
+    pub fn start_end_credits(self: &Arc<Self>) -> bool {
+        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+            return false;
+        }
+        let world = self.world();
+        if world.dimension != Dimension::THE_END || self.seen_credits.swap(true, Ordering::Relaxed)
+        {
+            return false;
+        }
+        // `unRide`
+        self.leave_vehicle_and_passengers_for_world_change();
+        if self.won_game.swap(true, Ordering::Relaxed) {
+            return true;
+        }
+        let queued = self.client.try_enqueue_editioned_tracked(
+            &CGameEvent::new(GameEvent::WinGame, 0.0),
+            &pumpkin_protocol::bedrock::client::CShowCredits {
+                player_runtime_id: (self.entity_id() as u64).into(),
+                credits_state: pumpkin_protocol::bedrock::client::CShowCredits::START.into(),
+            },
+        );
+        // Dropped (a plugin, a full buffer): no client would ever end the credits, so
+        // the player stays and leaves through the portal as usual.
+        if matches!(queued, Enqueued::Dropped) {
+            self.won_game.store(false, Ordering::Relaxed);
+            self.seen_credits.store(false, Ordering::Relaxed);
+            return false;
+        }
+        // `removePlayerImmediately`
+        world.take_player_out_for_credits(self);
+        // Java hooks run on the writer and may still cancel the credits packet.
+        if let Enqueued::Tracked(completion) = queued {
+            let player = self.clone();
+            self.spawn_task(async move {
+                if !completion.await.unwrap_or(false) {
+                    // Resume the exit instead of retrying the cancelled packet every tick.
+                    player.leave_end_credits(false);
+                }
+            });
+        }
+        true
+    }
+
+    /// Out of every level for the end credits, until the transfer that ends them, which
+    /// may run after `won_game` was cleared.
+    pub fn is_out_of_level(&self) -> bool {
+        self.world()
+            .players_in_credits
+            .load()
+            .iter()
+            .any(|player| player.gameprofile.id == self.gameprofile.id)
+    }
+
+    /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
+    /// over and the player goes where the End's exit portal leads
+    /// (`respawn(player, true, CHANGED_DIMENSION)`), or back where it stood if a plugin
+    /// stops that. Returns false if the credits were not rolling.
+    pub fn finish_end_credits(self: &Arc<Self>) -> bool {
+        self.leave_end_credits(true)
+    }
+
+    fn leave_end_credits(self: &Arc<Self>, shown: bool) -> bool {
+        if !self.won_game.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+        if !shown {
+            self.seen_credits.store(false, Ordering::Relaxed);
+        }
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return true;
+        };
+        let dest_world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let player = self.clone();
+        server.spawn_task(async move {
+            let entry_pos = player.get_entity().block_pos.load();
+            let transition = crate::world::portal::PortalType::End
+                .get_portal_destination(&world, dest_world, player.as_ref(), entry_pos, None)
+                .await;
+            if let Some(transition) = transition {
+                if Arc::ptr_eq(&transition.new_world, &world) {
+                    player.request_teleport_to(
+                        transition.position,
+                        transition.yaw,
+                        transition.pitch,
+                        TeleportCause::EndPortal,
+                    );
+                } else {
+                    player
+                        .teleport_world_with_vehicle(transition, TeleportCause::EndPortal, None)
+                        .await;
+                }
+            }
+            // Still out of the level: the player stays in this world.
+            world.bring_back_from_credits(&player);
+        });
+        true
+    }
+
+    /// Vanilla `ServerPlayer.teleport` to another dimension: the player leaves its
+    /// vehicle (`removeVehicle`; a vehicle that changed world already let go of it),
+    /// and its passengers stay in the old world (`setRemoved` makes them stop riding).
+    fn leave_vehicle_and_passengers_for_world_change(&self) {
+        let entity = &self.living_entity.entity;
+        if let Some(vehicle) = entity.get_vehicle() {
+            let vehicle = vehicle.get_entity();
+            if !vehicle.remove_passenger_before_teleport(entity.entity_id) {
+                vehicle.remove_passenger_on_disconnect(entity.entity_id);
+            }
+        }
+        self.leave_passengers_for_world_change();
+    }
+
+    fn leave_passengers_for_world_change(&self) {
+        let entity = &self.living_entity.entity;
+        let passengers = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            let passenger_id = passenger.get_entity().entity_id;
+            entity.remove_passenger(passenger_id);
+            // A plugin may cancel the dismount, but no link may span two worlds.
+            if passenger
+                .get_entity()
+                .get_vehicle()
+                .is_some_and(|vehicle| vehicle.get_entity().entity_id == entity.entity_id)
+            {
+                entity.remove_passenger_on_disconnect(passenger_id);
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
-    async fn teleport_world_with_vehicle(
+    pub(crate) async fn teleport_world_with_vehicle(
         self: &Arc<Self>,
-        new_world: Arc<World>,
-        position: Vector3<f64>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        transition: TeleportTransition,
+        cause: TeleportCause,
         mount: Option<VehicleTransfer>,
-    ) {
+    ) -> bool {
+        let TeleportTransition {
+            new_world,
+            position,
+            yaw,
+            pitch,
+            missing_respawn_block,
+            ..
+        } = transition;
         let current_world = self.living_entity.entity.world.load_full();
-        let yaw = yaw.unwrap_or(new_world.level_info.load().spawn_yaw);
-        let pitch = pitch.unwrap_or(new_world.level_info.load().spawn_pitch);
+        // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
+        // rotation and stays relative unless a plugin changes it.
+        let entity = &self.living_entity.entity;
+        let (current_yaw, current_pitch) = (entity.yaw.load(), entity.pitch.load());
+        let (requested_yaw, requested_pitch) = (yaw, pitch);
+        let yaw = yaw.unwrap_or(current_yaw);
+        let pitch = pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
-            return;
+            return false;
         };
 
         // A veto must leave pairing free to restore a saved source-world ride.
         // Reserve the world-change event separately from the actual detach.
+        let source_generation = self.teleport_id_count.load(Ordering::Acquire);
         let current = || {
-            !self.disconnecting.load(Ordering::Acquire)
+            self.teleport_id_count.load(Ordering::Acquire) == source_generation
+                && !self.disconnecting.load(Ordering::Acquire)
                 && Arc::ptr_eq(&self.world(), &current_world)
                 && mount.as_ref().is_none_or(|origin| {
                     Arc::ptr_eq(&origin.source, &current_world) && origin.current(self)
                 })
                 && current_world
-                    .get_player_by_uuid(self.gameprofile.id)
+                    .get_online_player_by_uuid(self.gameprofile.id)
                     .is_some_and(|registered| Arc::ptr_eq(&registered, self))
         };
         if !current() || self.changing_world.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         let change = super::RidingGuard(&self.changing_world);
         // A concurrent login must not take the UUID while a listener decides
         // the transfer. Keep it reserved until the destination lists this session.
         let Some(registration) = server.player_data_storage.begin_login(self.gameprofile.id) else {
             tracing::debug!("Skipped dimension change during concurrent player registration");
-            return;
+            return false;
         };
         if !current() {
-            return;
+            return false;
         }
 
         send_cancellable! {{
@@ -6437,17 +6646,29 @@ impl Player {
             'after: {
                 // TODO: this is duplicate code from world
                 let position = event.position;
-                let yaw = event.yaw;
-                let pitch = event.pitch;
+                let yaw = (requested_yaw.is_some() || event.yaw != current_yaw).then_some(event.yaw);
+                let pitch = (requested_pitch.is_some() || event.pitch != current_pitch)
+                    .then_some(event.pitch);
                 let new_world = event.new_world;
+
+                // Fired before anything moves, so a cancel leaves the player where they are.
+                let Some((position, yaw, pitch)) =
+                    self.fire_teleport_event(position, yaw, pitch, cause)
+                else {
+                    return false;
+                };
                 if !new_world.can_enter_chunk(self, position).await {
-                    return;
+                    return false;
                 }
+                // An axis a plugin cleared stays relative for the client.
+                let (event_yaw, event_pitch) = (yaw, pitch);
+                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
                 self.transferring_world.store(true, Ordering::Release);
                 let transfer = super::RidingGuard(&self.transferring_world);
                 if !current() {
-                    return;
+                    return false;
                 }
                 let rider = self.get_entity();
                 if let Some(vehicle) = rider.get_vehicle() {
@@ -6457,21 +6678,45 @@ impl Player {
                         || !vehicle.get_entity().remove_passenger_before_teleport(rider.entity_id)
                         || rider.has_vehicle()
                     {
-                        return;
+                        return false;
                     }
                 }
                 if !current() {
-                    return;
+                    return false;
+                }
+                self.leave_passengers_for_world_change();
+                if !current() {
+                    return false;
                 }
                 let Some(player) = current_world.remove_player(self, false).await else {
-                    return;
+                    return false;
                 };
+                if missing_respawn_block {
+                    self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
+                }
+                // A late confirmation of a teleport sent before the transfer must not end it.
+                // Both under the lock, so a racing confirm sees a stale id, not a kick.
+                let arrival_generation = {
+                    let mut awaiting = self
+                        .awaiting_teleport
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *awaiting = None;
+                    self.next_teleport_id()
+                };
+                // Clients without teleport confirmation would never clear it.
+                if self.confirms_teleports() {
+                    self.is_changing_dimension.store(true, Ordering::Relaxed);
+                }
+                self.last_sent_health.store(-1, Ordering::Relaxed);
+                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+                self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.cancel_vehicle_restore();
                 self.reset_mining();
                 self.set_client_loaded(false);
                 self.unload_watched_chunks(&current_world).await;
                 if self.disconnecting.load(Ordering::Acquire) {
-                    return;
+                    return false;
                 }
                 self.change_world_chunks(&current_world.level, &new_world);
                 // A Bedrock observer may request a new position during dimension
@@ -6487,15 +6732,13 @@ impl Player {
                     }
                     new_list
                 });
-                let arrival_generation = self.teleport_id_count.load(Ordering::Acquire);
-                let arrival_revision = rider.riding_revision();
+                let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
                 let owns_arrival = || self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
-                    && rider.riding_revision() == arrival_revision
-                    && mount.as_ref().is_none_or(|origin| origin.current(self));
+                    && rider.riding_revision() == arrival_revision;
                 drop(transfer);
                 drop(registration);
                 if self.disconnecting.load(Ordering::Acquire) {
-                    return;
+                    return false;
                 }
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
@@ -6571,10 +6814,10 @@ impl Player {
                 // Register the player at the winner's position, even on supersession.
                 let at_destination = || !self.leaving_world()
                     && Arc::ptr_eq(&self.world(), &new_world)
-                    && new_world.get_player_by_uuid(self.gameprofile.id)
+                    && new_world.get_online_player_by_uuid(self.gameprofile.id)
                         .is_some_and(|registered| Arc::ptr_eq(&registered, self));
                 if !at_destination() {
-                    return;
+                    return false;
                 }
                 if owns_arrival() {
                     rider.set_pos(position);
@@ -6593,16 +6836,16 @@ impl Player {
 
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
-                self.send_health();
-
                 new_world.send_world_info(&player);
                 if !new_world.send_center_chunk(&player).await {
-                    return;
+                    return false;
                 }
 
                 if at_destination() && owns_arrival() {
-                    let teleport = player.commit_requested_teleport(position, yaw, pitch, TeleportKind::Correction);
-                    if let (Some(origin), Some(id)) = (mount.as_ref(), teleport)
+                    let teleport = player.commit_requested_teleport(
+                        position, event_yaw, event_pitch, TeleportKind::Correction, None,
+                    );
+                    if let (Some(origin), Some((id, _))) = (mount.as_ref(), teleport)
                         && let Some(vehicle_id) = origin.destination_vehicle
                     {
                         new_world.queue_pending_mount(vehicle_id, &player, id, origin.revision);
@@ -6616,50 +6859,246 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                return true;
             }
         }}
+        false
+    }
+
+    /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
+    pub fn next_teleport_id(&self) -> i32 {
+        self.teleport_issued_tick
+            .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
+        let next = |id: i32| if id + 1 == i32::MAX { 0 } else { id + 1 };
+        match self
+            .teleport_id_count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| Some(next(id)))
+        {
+            Ok(previous) | Err(previous) => next(previous),
+        }
+    }
+
+    /// Allocates the next teleport id and records `position` as the teleport the client
+    /// has to confirm before its moves count again. Both happen under one lock, so the
+    /// pending teleport always belongs to the newest id, as in vanilla `teleport`.
+    /// Java clients before 1.9 have no teleport confirmation and get only the id.
+    pub fn start_teleport(&self, position: Vector3<f64>) -> i32 {
+        self.reserve_teleport(position, self.confirms_teleports())
+    }
+
+    /// The riding writer needs the pending target during translation, even on legacy Java.
+    pub(super) fn start_riding_teleport(&self, position: Vector3<f64>) -> i32 {
+        self.reserve_teleport(position, true)
+    }
+
+    fn confirms_teleports(&self) -> bool {
+        match self.client.as_ref() {
+            ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
+            ClientPlatform::Bedrock(_) => true,
+            ClientPlatform::SimulatedPlayer(_) => false,
+        }
+    }
+
+    fn reserve_teleport(&self, position: Vector3<f64>, reserve: bool) -> i32 {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let teleport_id = self.next_teleport_id();
+        *awaiting = reserve.then_some((teleport_id.into(), position));
+        teleport_id
+    }
+
+    /// Queues the position packet of a teleport from [`Self::start_teleport`]. A teleport
+    /// started after it sends its own packet, so this one is dropped. One started while
+    /// this one was being queued may have gone out first, which would leave the client
+    /// at this older position, so the newest pending teleport is sent again.
+    pub fn send_teleport_packet(&self, packet: &CPlayerPosition) {
+        if self.enqueue_teleport_packet(packet)
+            && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
+        {
+            self.resend_pending_teleport();
+        }
+    }
+
+    /// Skip stale positions both before enqueue and after packet handlers, which
+    /// can start a newer teleport on the writer.
+    fn enqueue_teleport_packet(&self, packet: &CPlayerPosition) -> bool {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return false;
+        };
+        let Ok(data) = client.serialize_packet(packet) else {
+            return false;
+        };
+        let teleport_id = packet.teleport_id.0;
+        if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id {
+            return false;
+        }
+        let player = client.player.load_full();
+        client.try_enqueue_packet_data_if(data, move || {
+            player.as_ref().as_ref().is_none_or(|player| {
+                player.teleport_id_count.load(Ordering::Relaxed) == teleport_id
+            })
+        })
+    }
+
+    /// Sends the pending teleport again with a new id, after every position packet
+    /// already queued.
+    fn resend_pending_teleport(&self) {
+        if !matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+            return;
+        }
+        loop {
+            let (id, position) = {
+                let mut awaiting = self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some((previous, position)) = *awaiting else {
+                    return;
+                };
+                let id = self.next_teleport_id();
+                if self.riding_look_confirmation.load() == Some(previous) {
+                    self.riding_look_confirmation.store(Some(id.into()));
+                }
+                *awaiting = Some((id.into(), position));
+                (id, position)
+            };
+            // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
+            // and lock `awaiting_teleport` again; then this resend is dropped.
+            let entity = self.get_entity();
+            let queued = self.enqueue_teleport_packet(&CPlayerPosition::new(
+                id.into(),
+                position,
+                Vector3::new(0.0, 0.0, 0.0),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                Vec::new(),
+            ));
+            // A teleport started right after the check may have gone out before this
+            // resend, so the client would end at the stale position. Resend the newest
+            // one after it.
+            if !queued || self.teleport_id_count.load(Ordering::Relaxed) == id {
+                return;
+            }
+        }
+    }
+
+    /// Whether a teleport is still unconfirmed. Resends it with a new id once
+    /// it has been pending for more than 20 ticks.
+    pub fn is_awaiting_teleport(&self) -> bool {
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            && self.tick_counter.load(Ordering::Relaxed)
+                - self.teleport_issued_tick.load(Ordering::Relaxed)
+                > 20
+        {
+            self.resend_pending_teleport();
+        }
+        self.awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// `yaw` and `pitch` are in degrees.
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        let _ = self.commit_requested_teleport(position, yaw, pitch, TeleportKind::Correction);
+        self.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Unknown);
     }
 
-    pub(crate) fn send_initial_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        // The login position is sent before the saved vehicle is paired.
-        let _ = self.commit_requested_teleport(position, yaw, pitch, TeleportKind::Login);
-    }
-
-    fn commit_requested_teleport(
+    /// Fires `PlayerTeleportEvent` and returns the accepted target, or `None`
+    /// when a plugin cancelled the teleport.
+    fn fire_teleport_event(
         &self,
         position: Vector3<f64>,
-        yaw: f32,
-        pitch: f32,
-        kind: TeleportKind,
-    ) -> Option<i32> {
-        let entity = self.get_entity();
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
         let world = self.world();
-        let generation = self.teleport_id_count.load(Ordering::Acquire);
-        let revision = entity.riding_revision();
-        let server = world.server.upgrade()?;
-        if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) {
-            if !std::ptr::eq(player_arc.as_ref(), self) {
-                return None;
-            }
+        if let Some(server) = world.server.upgrade()
+            && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
+            && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
+        {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
                 from: self.living_entity.entity.pos.load(),
                 to: position,
+                yaw,
+                pitch,
+                cause,
                 cancelled: false,
             };
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return None;
             }
+            if !event.to.is_finite() {
+                warn!(
+                    "Plugin teleported {} to a non-finite position",
+                    self.gameprofile.name
+                );
+                return None;
+            }
+            // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
+            return Some((
+                event.to,
+                event.yaw.filter(|yaw| yaw.is_finite()),
+                event.pitch.filter(|pitch| pitch.is_finite()),
+            ));
         }
+        Some((position, yaw, pitch))
+    }
 
+    /// Teleports to `position`. A `None` rotation axis is sent as relative, so
+    /// the client keeps looking where it currently looks.
+    /// Returns false if a plugin cancelled it.
+    pub fn request_teleport_to(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> bool {
+        self.commit_requested_teleport(position, yaw, pitch, TeleportKind::Correction, Some(cause))
+            .is_some()
+    }
+
+    pub(crate) fn send_initial_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        // The login position is sent before the saved vehicle is paired.
+        let _ = self.commit_requested_teleport(
+            position,
+            Some(yaw),
+            Some(pitch),
+            TeleportKind::Login,
+            Some(TeleportCause::Unknown),
+        );
+    }
+
+    // A dimension transfer already fired the teleport event before leaving the source.
+    fn commit_requested_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        kind: TeleportKind,
+        cause: Option<TeleportCause>,
+    ) -> Option<(i32, Vector3<f64>)> {
+        let entity = self.get_entity();
+        let world = self.world();
+        let generation = self.teleport_id_count.load(Ordering::Acquire);
+        let revision = entity.riding_revision();
+        if world
+            .get_online_player_by_uuid(self.gameprofile.id)
+            .is_some_and(|registered| !std::ptr::eq(registered.as_ref(), self))
+        {
+            return None;
+        }
+        let (position, yaw, pitch) = match cause {
+            Some(cause) => self.fire_teleport_event(position, yaw, pitch, cause)?,
+            None => (position, yaw, pitch),
+        };
         if entity.riding_revision() != revision
             || !Arc::ptr_eq(&world, &self.world())
             || self.teleport_id_count.load(Ordering::Acquire) != generation
@@ -6683,39 +7122,28 @@ impl Player {
             return None;
         }
 
-        let i = self
-            .teleport_id_count
-            .compare_exchange(
-                generation,
-                generation.wrapping_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .ok()?;
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.teleport_id_count.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let teleport_id = self.next_teleport_id();
         if !matches!(kind, TeleportKind::Login | TeleportKind::LegacyRotation) {
             self.cancel_vehicle_restore();
         }
         if kind != TeleportKind::LegacyRotation {
             self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         }
-        let teleport_id = i.wrapping_add(1);
-        self.living_entity.entity.set_pos(position);
-        let entity = &self.living_entity.entity;
-        entity.set_rotation(yaw, pitch);
+        entity.set_pos(position);
+        entity.set_rotation(
+            yaw.unwrap_or_else(|| entity.yaw.load()),
+            pitch.unwrap_or_else(|| entity.pitch.load()),
+        );
         // A legacy rotation uses the seat writer, which also reserves the ID
         // during translation for pre-1.9 clients and retires it on delivery.
-        let reserve = kind == TeleportKind::LegacyRotation
-            || !matches!(
-                self.client.as_ref(),
-                ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
-            );
-        let mut awaiting = self
-            .awaiting_teleport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.teleport_id_count.load(Ordering::Acquire) != teleport_id {
-            return None;
-        }
+        let reserve = kind == TeleportKind::LegacyRotation || self.confirms_teleports();
         *awaiting = reserve.then_some((teleport_id.into(), position));
         drop(awaiting);
         match self.client.as_ref() {
@@ -6732,7 +7160,7 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
-        Some(teleport_id)
+        Some((teleport_id, position))
     }
 
     fn send_requested_java_teleport(
@@ -6740,8 +7168,8 @@ impl Player {
         client: &crate::net::java::JavaClient,
         teleport_id: i32,
         position: Vector3<f64>,
-        yaw: f32,
-        pitch: f32,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
         kind: TeleportKind,
     ) {
         client.reset_flying_ticks();
@@ -6749,10 +7177,15 @@ impl Player {
             teleport_id.into(),
             position,
             Vector3::new(0.0, 0.0, 0.0),
-            yaw,
-            pitch,
-            // TODO
-            Vec::new(),
+            yaw.unwrap_or(0.0),
+            pitch.unwrap_or(0.0),
+            [
+                yaw.is_none().then_some(PositionFlag::YRot),
+                pitch.is_none().then_some(PositionFlag::XRot),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         );
         if kind == TeleportKind::LegacyRotation {
             let mut pending = super::PendingTeleport {
@@ -6766,8 +7199,8 @@ impl Player {
                 position,
                 crate::net::java::RidingPosition::Seat,
             );
-        } else if let Ok(data) = client.serialize_packet(&packet) {
-            client.try_enqueue_packet(data);
+        } else {
+            self.send_teleport_packet(&packet);
         }
     }
 
@@ -7282,10 +7715,6 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
-        if !self.has_client_loaded() {
-            return false;
-        }
         if self
             .abilities
             .lock()
@@ -7294,6 +7723,20 @@ impl Player {
             && !damage_type
                 .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
         {
+            return false;
+        }
+        // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still
+        // loading in. Vanilla keeps the client loaded across a dimension change,
+        // so only the flag counts there.
+        // Vanilla takes a player out of the level while the credits roll.
+        let invulnerable = if self.won_game.load(Ordering::Relaxed) {
+            true
+        } else if self.is_changing_dimension.load(Ordering::Relaxed) {
+            damage_type != pumpkin_data::damage::DamageType::ENDER_PEARL
+        } else {
+            !self.has_client_loaded()
+        };
+        if invulnerable {
             return false;
         }
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
@@ -10415,21 +10858,35 @@ impl EntityBase for Player {
         }
     }
 
-    fn teleport(
+    /// Teleports the player, firing `PlayerTeleportEvent`. See `EntityBase::teleport_with_cause`.
+    fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-    ) {
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
-            self.teleport_in_world(position, yaw, pitch, &world, TeleportKind::Independent);
+            self.teleport_in_world(
+                position,
+                yaw,
+                pitch,
+                &world,
+                TeleportKind::Independent,
+                cause,
+            )
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
             && std::ptr::eq(player_arc.as_ref(), self)
         {
             self.spawn_task(async move {
-                player_arc.teleport_world(world, position, yaw, pitch).await;
-            });
+                player_arc
+                    .teleport_world_with_cause(world, position, yaw, pitch, cause)
+                    .await;
+            })
+            .map(|_| position)
+        } else {
+            None
         }
     }
 

@@ -16,14 +16,14 @@ use pumpkin_world::chunk::ChunkData;
 
 use crate::{
     entity::{
-        Entity, EntityBase,
+        Entity, EntityBase, Teleported,
         passive::pig::PigEntity,
         vehicle::boat::{BEDROCK_BOAT_YAW_OFFSET, BoatEntity},
     },
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::{
-            player::player_interact_event::PlayerInteractEvent,
+            player::{player_interact_event::PlayerInteractEvent, player_teleport::TeleportCause},
             vehicle::{vehicle_exit::VehicleExitEvent, vehicle_move::VehicleMoveEvent},
             world::generic_game::GenericGameEvent,
         },
@@ -740,6 +740,9 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
 
     let mut arrival = input(23, None);
     arrival.position = driver.bedrock_pos().to_f32_lossy();
+    arrival
+        .input_data
+        .set(InputData::HandledTeleport as usize, true);
     client.handle_player_auth_input(&driver, arrival, &server);
     assert!(
         driver
@@ -3820,9 +3823,11 @@ async fn transfer_with_cart(bedrock: bool, superseded: bool) -> TestResult {
     let advancement = pumpkin_data::advancement::Advancement::HUSBANDRY_RIDE_A_BOAT_WITH_A_GOAT;
     listen_for_saved_riding_criterion(&player, advancement);
     let arrival = observe_cart_arrival(&server);
-    let transferred = carrier
-        .teleport_and_return(destination, None, None, &nether)
-        .ok_or("Missing destination cart")?;
+    let Some(Teleported::ToWorld(transferred)) =
+        carrier.teleport_and_return(destination, None, None, &nether, TeleportCause::Unknown)
+    else {
+        return Err("Missing destination cart".into());
+    };
     wait_for_cart_arrival(&arrival, java_peer.as_mut(), &player).await?;
     assert_eq!(nether.pending_mounts.len(), 1, "arrival lost its mount");
     let replacement = destination.add_raw(8.0, 0.0, 0.0);
@@ -9348,6 +9353,7 @@ async fn delayed_vehicle_transfer_yields_to_a_source_world_teleport() -> TestRes
             destination,
             None,
             None,
+            TeleportCause::Unknown,
             Some(cart.get_entity().entity_id),
             crate::entity::player::VehicleTransfer::capture(
                 &player,
@@ -9508,6 +9514,7 @@ async fn vehicle_transfer_cannot_remove_a_replacement_session() -> TestResult {
             target,
             None,
             None,
+            TeleportCause::Unknown,
             None,
             crate::entity::player::VehicleTransfer::capture(
                 &player,
@@ -9585,6 +9592,7 @@ async fn bedrock_vehicle_arrival_respects_a_dimension_listener_teleport() -> Tes
             CENTER,
             None,
             None,
+            TeleportCause::Unknown,
             Some(123),
             crate::entity::player::VehicleTransfer::capture(
                 &player,

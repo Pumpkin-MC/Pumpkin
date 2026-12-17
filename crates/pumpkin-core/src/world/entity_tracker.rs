@@ -264,6 +264,8 @@ struct TrackingUpdate<'a> {
     entity: &'a Entity,
     world: &'a World,
     position: Vector3<f64>,
+    // Java tracks hanging entities by their attachment block, not their physical center.
+    tracking_position: Vector3<f64>,
     teleport_epoch: u64,
     riding_revision: u64,
 }
@@ -472,7 +474,7 @@ impl TrackedEntity {
     ) -> Self {
         let base = entity.get_entity();
         let entity_id = base.entity_id;
-        let pos = base.pos.load();
+        let pos = entity.tracking_position();
         let on_ground = base.on_ground.load(Relaxed);
         let bedrock_pos = entity.bedrock_pos();
         let rot = [
@@ -578,6 +580,7 @@ impl TrackedEntity {
             teleport_epoch: entity.vehicle_motion_epoch(),
             riding_revision: entity.riding_revision(),
             position: entity.pos.load(),
+            tracking_position: self.entity.tracking_position(),
         };
         self.send_bedrock_move(&update);
         if update.lock_if_current().is_none() {
@@ -643,7 +646,7 @@ impl TrackedEntity {
                 if !sent {
                     self.retry_java_move(repair);
                 }
-                entity.last_sent_pos.store(update.position);
+                entity.last_sent_pos.store(update.tracking_position);
                 entity.last_sent_yaw.store(yaw, Relaxed);
                 entity.last_sent_pitch.store(pitch, Relaxed);
                 self.was_riding.store(false, Relaxed);
@@ -715,7 +718,7 @@ impl TrackedEntity {
             entity.last_sent_yaw.store(yaw, Relaxed);
             entity.last_sent_pitch.store(pitch, Relaxed);
         }
-        entity.last_sent_pos.store(update.position);
+        entity.last_sent_pos.store(update.tracking_position);
         self.was_riding.store(true, Relaxed);
         true
     }
@@ -767,7 +770,7 @@ impl TrackedEntity {
         }
         if let Some(sync) = sync {
             if sync.sends_position() {
-                entity.last_sent_pos.store(update.position);
+                entity.last_sent_pos.store(update.tracking_position);
             }
             if sync.sends_rotation() {
                 entity.last_sent_yaw.store(yaw, Relaxed);
@@ -809,7 +812,7 @@ impl TrackedEntity {
         on_ground: bool,
         teleport_delay: u32,
     ) -> Option<MoveSync> {
-        let pos = update.position;
+        let pos = update.tracking_position;
         let base = update.entity.last_sent_pos.load();
         let send_pos = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32)
             || tick.is_multiple_of(60);
@@ -991,6 +994,7 @@ impl TrackedEntity {
             entity,
             world,
             position: entity.pos.load(),
+            tracking_position: self.entity.tracking_position(),
             teleport_epoch: motion_epoch,
             riding_revision: entity.riding_revision(),
         };
@@ -1166,7 +1170,7 @@ impl TrackedEntity {
                 let sent = self.send_java_update(
                     &CEntityPositionSync::new(
                         id,
-                        update.position,
+                        update.tracking_position,
                         entity.velocity.load(),
                         entity.yaw.load(),
                         entity.pitch.load(),

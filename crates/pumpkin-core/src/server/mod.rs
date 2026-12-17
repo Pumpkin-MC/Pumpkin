@@ -576,6 +576,15 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
+    /// Finds the loaded dimension without falling back to the default world.
+    pub fn get_loaded_world(&self, dimension: &Dimension) -> Option<Arc<World>> {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| world.dimension.minecraft_name == dimension.minecraft_name)
+            .cloned()
+    }
+
     pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
         self.world_for_dimension_name(dimension.minecraft_name)
     }
@@ -899,7 +908,8 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let player_count = world_to_unload.players.load().len();
+        let player_count =
+            world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
         if player_count > 0 {
             return Err(format!(
                 "Cannot unload world '{name}': {player_count} players are still in this world"
@@ -1465,7 +1475,14 @@ impl Server {
     /// * `packet`: A reference to the packet to be broadcast. The packet must implement the `ClientPacket` trait.
     pub fn broadcast_packet_all<P: ClientPacket>(&self, packet: &P) {
         for world in self.worlds.load().iter() {
-            world.broadcast_packet_all(packet);
+            World::broadcast_java_players(
+                packet,
+                world
+                    .players
+                    .load()
+                    .iter()
+                    .chain(world.players_in_credits.load().iter()),
+            );
         }
     }
 
@@ -1477,19 +1494,17 @@ impl Server {
 
     pub fn broadcast_tab_list_header_footer(&self, header: &TextComponent, footer: &TextComponent) {
         let packet = CTabList::new(header, footer);
-        for world in self.worlds.load().iter() {
-            for player in world.players.load().iter() {
-                *player
-                    .tab_list_header
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = header.clone();
-                *player
-                    .tab_list_footer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = footer.clone();
-            }
-            world.broadcast_packet_all(&packet);
-        }
+        self.for_each_player(|player| {
+            *player
+                .tab_list_header
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = header.clone();
+            *player
+                .tab_list_footer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = footer.clone();
+        });
+        self.broadcast_packet_all(&packet);
     }
 
     /// Broadcasts a message to all worlds.
@@ -1620,7 +1635,8 @@ impl Server {
                 return Some(player);
             }
         }
-        None
+        self.players_in_credits()
+            .find(|player| player.gameprofile.name.eq_ignore_ascii_case(name))
     }
 
     pub fn get_players_by_ip(&self, ip: IpAddr) -> Vec<Arc<Player>> {
@@ -1633,19 +1649,34 @@ impl Server {
                 }
             }
         }
+        players.extend(
+            self.players_in_credits()
+                .filter(|player| player.client.remote_ip() == Some(ip)),
+        );
 
         players
     }
 
-    /// Returns all players from all worlds.
+    /// Returns all players from all worlds, also those watching the end credits.
     pub fn get_all_players(&self) -> Vec<Arc<Player>> {
         let mut players = Vec::<Arc<Player>>::new();
 
         for world in self.worlds.load().iter() {
             players.extend(world.players.load().iter().cloned());
         }
+        players.extend(self.players_in_credits());
 
         players
+    }
+
+    /// Players out of every level while they watch the end credits, but still online
+    /// (vanilla `PlayerList`).
+    fn players_in_credits(&self) -> impl Iterator<Item = Arc<Player>> {
+        let mut players = Vec::new();
+        for world in self.worlds.load().iter() {
+            players.extend(world.players_in_credits.load().iter().cloned());
+        }
+        players.into_iter()
     }
 
     pub fn for_each_player<F>(&self, mut f: F)
@@ -1659,6 +1690,9 @@ impl Server {
             for player in players.iter() {
                 f(player);
             }
+        }
+        for player in self.players_in_credits() {
+            f(&player);
         }
     }
 
@@ -1682,7 +1716,7 @@ impl Server {
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
         for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_player_by_uuid(id) {
+            if let Some(player) = world.get_online_player_by_uuid(id) {
                 return Some(player);
             }
         }
@@ -1708,7 +1742,7 @@ impl Server {
                 })
                 .count();
         }
-        count
+        count + self.players_in_credits().count()
     }
 
     /// Similar to [`Server::get_player_count`] >= n, but may be more efficient since it stops its iteration through all worlds as soon as n players were found.
@@ -1727,7 +1761,7 @@ impl Server {
                 return true;
             }
         }
-        false
+        count + self.players_in_credits().count() >= n
     }
 
     /// Returns the maximum number of players allowed on the server.
@@ -1875,6 +1909,9 @@ impl Server {
             let players = world.players.load();
             let vehicle_rides = world.capture_vehicle_rides(&players);
             World::process_player_packets(&players);
+            for player in world.players_in_credits.load().iter() {
+                player.process_inbound_packets();
+            }
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });

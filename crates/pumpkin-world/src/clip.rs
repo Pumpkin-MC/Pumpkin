@@ -659,6 +659,61 @@ mod tests {
     }
 
     #[test]
+    fn ray_fluid_source_skips_flowing_water() {
+        use pumpkin_data::block_properties::WaterLikeProperties;
+
+        let mut world = TestWorld::new();
+        let flowing = WaterLikeProperties { level: 1 }.to_state_id(&Block::WATER);
+        world.blocks.insert(BlockPos::new(2, 0, 0), flowing);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        let to = Vector3::new(5.5, 0.5, 0.5);
+
+        // SOURCE_ONLY ignores flowing water, so a bucket pick reaches the source behind it
+        let source_only = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(source_only.is_hit());
+        assert_eq!(source_only.block_pos, BlockPos::new(3, 0, 0));
+
+        let any = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::Any,
+        ));
+        assert!(any.is_hit());
+        assert_eq!(any.block_pos, BlockPos::new(2, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_hits_bubble_column() {
+        use pumpkin_data::fluid::Fluid;
+
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(2, 0, 0), &Block::BUBBLE_COLUMN);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(hit.is_hit());
+        assert_eq!(hit.block_pos, BlockPos::new(2, 0, 0));
+        // The glass bottle consumer accepts this hit via its water fluid type (#5025).
+        assert!(
+            Fluid::of_block_state(Block::BUBBLE_COLUMN.default_state.id)
+                .matches_type(&Fluid::WATER)
+        );
+    }
+
+    #[test]
     fn ray_inside_block() {
         let mut world = TestWorld::new();
         world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);

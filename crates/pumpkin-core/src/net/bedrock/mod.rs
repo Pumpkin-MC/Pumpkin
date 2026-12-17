@@ -53,7 +53,7 @@ use pumpkin_protocol::{
             resource_pack_chunk_request::SResourcePackChunkRequest,
             resource_pack_client_response::SResourcePackClientResponse, respawn::SRespawn,
             set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            set_player_inventory_options::SSetPlayerInventoryOptions,
+            set_player_inventory_options::SSetPlayerInventoryOptions, show_credits::SShowCredits,
             stonecutter_set_recipe::SStonecutterSetRecipe, sub_client_login::SSubClientLogin,
             text::SText,
         },
@@ -80,7 +80,7 @@ pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
 use crate::{
-    entity::player::Player,
+    entity::{EntityBase, player::Player},
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
         PacketRateLimiter,
@@ -313,7 +313,7 @@ pub struct BedrockClient {
     pending_latencies: std::sync::Mutex<VecDeque<(u64, Instant)>>,
     next_latency_id: AtomicU64,
     last_latency_send: AtomicCell<Instant>,
-    /// Inputs since the last teleport without reaching it. Resent past a threshold.
+    /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
     /// Waiter and riding revision that own the transmitted position. Access under `awaiting_teleport`.
     sent_teleport: AtomicCell<Option<(VarInt, u64)>>,
@@ -1343,11 +1343,22 @@ impl BedrockClient {
         if self.is_closed() || player.living_entity.entity.riding_revision() != revision {
             return false;
         }
-        let packet = player.bedrock_move_packet(
+        let pending = *player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((_, target)) = pending.filter(|(pending_id, _)| *pending_id == id) else {
+            return false;
+        };
+        let mut packet = player.bedrock_move_packet(
             CMovePlayer::MODE_TELEPORT,
             false,
             self.input_tick.load(Ordering::Relaxed),
         );
+        // A retry still targets the pending destination even if the player moved.
+        packet.position = target
+            .add_raw(0.0, player.bedrock_y_offset(), 0.0)
+            .to_f32_lossy();
         let Ok(data) = self.serialize_packet(&packet) else {
             return false;
         };
@@ -1356,8 +1367,7 @@ impl BedrockClient {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owns_teleport =
-            awaiting.as_ref().is_some_and(|(pending, _)| *pending == id) && still_current();
+        let owns_teleport = *awaiting == pending && still_current();
         let mut sent = false;
         let packets = primary
             .into_iter()
@@ -2152,6 +2162,9 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
+            }
+            SShowCredits::PACKET_ID => {
+                self.handle_show_credits(player, &SShowCredits::read(reader)?);
             }
             SSetPlayerInventoryOptions::PACKET_ID => {
                 let _ = SSetPlayerInventoryOptions::read(reader)?;

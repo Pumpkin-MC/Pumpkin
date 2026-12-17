@@ -1,5 +1,5 @@
 use pumpkin_protocol::java::client::play::{
-    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CPlayerPosition, CTransfer,
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CPlayerPosition,
 };
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
@@ -779,13 +779,6 @@ impl JavaClient {
             .await
     }
 
-    pub(super) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
-        let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
-            return Enqueued::Dropped;
-        };
-        self.try_enqueue_packet_data_tracked(data, None)
-    }
-
     pub(crate) fn try_enqueue_inventory_update<P: ClientPacket>(
         &self,
         packet: &P,
@@ -1023,6 +1016,19 @@ impl JavaClient {
             OutgoingPacket::normal(data).with_transform(transform),
             length,
         )
+    }
+
+    /// Recheck the packet after listeners that may have made it stale.
+    pub fn try_enqueue_packet_data_if(
+        &self,
+        packet_data: Bytes,
+        still_current: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        self.try_enqueue_projected(packet_data, move |frames| {
+            if !still_current() {
+                frames.packet = None;
+            }
+        })
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
