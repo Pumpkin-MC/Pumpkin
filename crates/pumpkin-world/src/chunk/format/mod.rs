@@ -1,4 +1,5 @@
 use std::{
+    hash::Hash,
     path::PathBuf,
     str::FromStr,
     sync::{
@@ -274,7 +275,7 @@ fn extract_u8_array(
 }
 
 /// Vanilla `SavedTick.filterTickListForChunk`: a saved tick outside its chunk is dropped.
-fn chunk_ticks<T: std::hash::Hash + Eq + 'static>(
+fn chunk_ticks<T: Hash + Eq + 'static>(
     ticks: Vec<ScheduledTick<&T>>,
     chunk: Vector2<i32>,
 ) -> ChunkTickScheduler<&T> {
@@ -2646,12 +2647,12 @@ mod tests {
         );
     }
 
-    fn observer_tick(x: i32, y: i32) -> crate::tick::ScheduledTick<&'static pumpkin_data::Block> {
-        crate::tick::ScheduledTick {
+    fn observer_tick(x: i32, y: i32) -> ScheduledTick<&'static Block> {
+        ScheduledTick {
             delay: 2,
-            priority: crate::tick::TickPriority::Normal,
+            priority: TickPriority::Normal,
             position: BlockPos::new(x, y, 1),
-            value: &pumpkin_data::Block::OBSERVER,
+            value: &Block::OBSERVER,
         }
     }
 
@@ -2703,7 +2704,6 @@ mod tests {
 
     #[test]
     fn pump_format_keeps_overdue_and_long_tick_delays() {
-        use crate::tick::{ScheduledTick, TickPriority};
         let chunk = ChunkData::empty_sync(0, 0);
         for (x, delay) in [(1, 2), (2, 300)] {
             chunk.block_ticks.schedule_tick(
@@ -2711,7 +2711,7 @@ mod tests {
                     delay,
                     priority: TickPriority::Normal,
                     position: BlockPos::new(x, 64, 1),
-                    value: &pumpkin_data::Block::OBSERVER,
+                    value: &Block::OBSERVER,
                 },
                 0,
                 i64::from(x),

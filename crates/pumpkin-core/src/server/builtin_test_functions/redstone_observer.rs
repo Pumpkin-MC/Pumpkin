@@ -376,9 +376,8 @@ pub(super) async fn test_redstone_observer_ignores_other_sides(
 
 /// Vanilla `startSignal` skips a change while a tick is pending, which covers the whole pulse
 /// (the off tick is pending while powered): three changes within it give one pulse. The
-/// sequence changes blocks before
-/// the level tick, so like a player action between ticks the 2 tick delay counts from the
-/// last finished tick: the pulse is recorded one tick after the change.
+/// sequence changes blocks before the level tick, like a player action, so the pulse is
+/// recorded one tick after the change.
 pub(super) async fn test_redstone_observer_rapid_changes(
     test: GameTestContext,
 ) -> GameTestResult<()> {

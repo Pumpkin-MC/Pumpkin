@@ -29,7 +29,8 @@ use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, flui
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashSet};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use std::{
     path::PathBuf,
@@ -857,7 +858,7 @@ impl Level {
     /// ticks once it is in block ticking range (`startTickingChunk`), and runs due ticks only
     /// while its entities are live too (`tickCheck`); otherwise they wait and run overdue
     /// later. `merge` orders ticks across chunks like `drainContainers`.
-    fn collect_due<T: std::hash::Hash + Eq + 'static>(
+    fn collect_due<T: Hash + Eq + 'static>(
         &self,
         now: i64,
         active_chunks: &FxHashSet<Vector2<i32>>,
@@ -899,7 +900,7 @@ impl Level {
             .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
     }
 
-    fn lock_scheduled_chunks(&self) -> std::sync::MutexGuard<'_, FxHashSet<Vector2<i32>>> {
+    fn lock_scheduled_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
         self.scheduled_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

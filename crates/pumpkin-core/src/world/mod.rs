@@ -11,13 +11,15 @@ use pumpkin_data::poi_type::PoiType;
 use pumpkin_protocol::bedrock::client::item_registry::{CItemRegistry, ItemData};
 use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
 use pumpkin_protocol::bedrock::client::{
-    CBiomeDefinitionList, CJigsawStructureData, CVoxelShapes, block_actor_data::CBlockActorData,
+    CBiomeDefinitionList, CJigsawStructureData, CUpdateBlock, CVoxelShapes,
+    block_actor_data::CBlockActorData,
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
+use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
@@ -99,7 +101,7 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
     world::{RAW, WorldEvent},
 };
-use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt, translation};
+use pumpkin_data::{BlockDirection, BlockId, BlockState, HorizontalFacingExt, translation};
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
@@ -283,7 +285,7 @@ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &
     }
 }
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 impl PumpkinError for GetBlockError {
     fn is_kick(&self) -> bool {
@@ -335,14 +337,14 @@ fn read_custom_data(level: &Level) -> NbtCompound {
 /// Vanilla `LevelTicks.toRunThisTick` with its lazy `toRunThisTickSet`.
 #[derive(Default)]
 struct BlockTicksThisTick {
-    ticks: Vec<pumpkin_world::tick::OrderedTick<&'static Block>>,
+    ticks: Vec<OrderedTick<&'static Block>>,
     next: usize,
     /// Ticks not run yet, built on the first query.
-    set: FxHashSet<(BlockPos, pumpkin_data::BlockId)>,
+    set: FxHashSet<(BlockPos, BlockId)>,
 }
 
 impl BlockTicksThisTick {
-    const fn start(&mut self, ticks: &mut Vec<pumpkin_world::tick::OrderedTick<&'static Block>>) {
+    const fn start(&mut self, ticks: &mut Vec<OrderedTick<&'static Block>>) {
         std::mem::swap(&mut self.ticks, ticks);
         self.next = 0;
     }
@@ -357,14 +359,13 @@ impl BlockTicksThisTick {
         Some(entry)
     }
 
-    /// Hands the buffer back for reuse.
-    fn finish(&mut self, ticks: &mut Vec<pumpkin_world::tick::OrderedTick<&'static Block>>) {
+    fn finish(&mut self, ticks: &mut Vec<OrderedTick<&'static Block>>) {
         std::mem::swap(&mut self.ticks, ticks);
         self.next = 0;
         self.set.clear();
     }
 
-    fn contains(&mut self, pos: BlockPos, block: pumpkin_data::BlockId) -> bool {
+    fn contains(&mut self, pos: BlockPos, block: BlockId) -> bool {
         if self.set.is_empty() && self.next < self.ticks.len() {
             let remaining = &self.ticks[self.next..];
             self.set
@@ -416,9 +417,7 @@ pub struct World {
     block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
-    /// Reused by `tick_chunks`.
     spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
-    /// Reused by `flush_block_updates`.
     block_change_buffer: std::sync::Mutex<Vec<(BlockPos, BlockStateId)>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
@@ -458,7 +457,7 @@ pub struct World {
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
-        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, rustc_hash::FxBuildHasher>,
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
@@ -466,7 +465,7 @@ pub struct World {
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
-    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, rustc_hash::FxBuildHasher>,
+    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
@@ -3025,7 +3024,6 @@ impl World {
 
     /// Sends the queued block changes, one packet per chunk section.
     pub fn flush_block_updates(&self) {
-        // The buffer keeps its capacity between flushes.
         let mut changes = std::mem::take(
             &mut *self
                 .block_change_buffer
@@ -3079,10 +3077,7 @@ impl World {
                 self.broadcast_to_chunk_editioned(
                     chunk_pos,
                     &CBlockUpdate::new(*block_pos, i32::from(block_state_id.as_u16()).into()),
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        BlockState::to_be_network_id(*block_state_id),
-                    ),
+                    &CUpdateBlock::new(*block_pos, BlockState::to_be_network_id(*block_state_id)),
                 );
             } else {
                 Self::broadcast_java_players(
@@ -3093,7 +3088,7 @@ impl World {
                     for player in players.iter().filter(in_range) {
                         if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
                             for (block_pos, block_state_id) in updates {
-                                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                                let packet = CUpdateBlock::new(
                                     *block_pos,
                                     BlockState::to_be_network_id(*block_state_id),
                                 );
@@ -3139,14 +3134,11 @@ impl World {
                 for player in players.iter().filter(in_range) {
                     if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
                         for (block_pos, block_state_id) in updates {
-                            let packet =
-                                pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
-                                    *block_pos,
-                                    BlockState::to_be_network_id(bedrock_water_state(
-                                        *block_state_id,
-                                    )),
-                                    1,
-                                );
+                            let packet = CUpdateBlock::with_layer(
+                                *block_pos,
+                                BlockState::to_be_network_id(bedrock_water_state(*block_state_id)),
+                                1,
+                            );
                             if let Ok(data) = client.serialize_packet(&packet) {
                                 client.try_enqueue_packet(data);
                             }
@@ -3354,7 +3346,6 @@ impl World {
                     }
                 }
             });
-        // Keep the buffers for the next tick.
         *self
             .tick_data
             .lock()
@@ -3379,7 +3370,6 @@ impl World {
         }
 
         // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.
-        // The list keeps its capacity between ticks.
         let mut spawning_chunks = std::mem::take(
             &mut *self
                 .spawning_chunks
@@ -11968,6 +11958,7 @@ mod tests {
     #[tokio::test]
     async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::load_entities;
         use pumpkin_data::block_properties::{
             Axis, CreakingHeartLikeProperties, CreakingHeartState, PaleOakWoodLikeProperties,
         };
@@ -11991,7 +11982,7 @@ mod tests {
             chunk.set_block_absolute_y(14, 64, 8, log);
             chunk.set_block_absolute_y(15, 64, 8, heart.to_state_id(&Block::CREAKING_HEART));
             world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
-            crate::entity::ai::test_support::load_entities(&world, chunk_pos);
+            load_entities(&world, chunk_pos);
             chunk.mark_dirty(false);
             world.level.schedule_persistent_block_tick(
                 &Block::CREAKING_HEART,
@@ -12055,7 +12046,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(chunk_pos);
             world.update_active_chunks();
-            crate::entity::ai::test_support::load_entities(&world, chunk_pos);
+            load_entities(&world, chunk_pos);
             let neighbor = ChunkData::empty_sync(1, 0);
             neighbor.set_block_absolute_y(0, 64, 8, log);
             world

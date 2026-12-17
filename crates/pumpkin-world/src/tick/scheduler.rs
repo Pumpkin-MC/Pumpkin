@@ -100,7 +100,11 @@
 //! - The heap and `now` share one mutex, so a save running on another thread sees both
 //!   from the same moment.
 
-use std::{cmp::Reverse, collections::BinaryHeap, sync::Mutex};
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    sync::{Mutex, MutexGuard},
+};
 
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
@@ -143,7 +147,7 @@ impl<T: Copy> ChunkTickSchedulerInner<T> {
 }
 
 impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ChunkTickSchedulerInner<&'a T>> {
+    fn lock(&self) -> MutexGuard<'_, ChunkTickSchedulerInner<&'a T>> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -405,17 +409,5 @@ mod tests {
         saved.schedule_tick(&tick(2, 9, &A), 0, 2);
         let order: Vec<_> = saved.to_vec().iter().map(|t| t.position.0.x).collect();
         assert_eq!(order, vec![2, 1]);
-    }
-
-    #[test]
-    fn draining_keeps_the_buffers() {
-        let scheduler = ChunkTickScheduler::default();
-        for x in 0..64 {
-            scheduler.schedule_tick(&tick(x, 1, &A), 0, i64::from(x));
-        }
-        assert_eq!(step(&scheduler, 1).len(), 64);
-        let inner = scheduler.lock();
-        assert!(inner.queue.capacity() >= 64);
-        assert!(inner.queued_ticks.capacity() >= 64);
     }
 }

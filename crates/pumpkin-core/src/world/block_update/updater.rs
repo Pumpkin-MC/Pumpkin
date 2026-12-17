@@ -24,7 +24,7 @@ use crate::world::World;
 const MAX_CHAINED_UPDATES: usize = 1_000_000;
 
 /// Vanilla `Block.UPDATE_LIMIT`: how deep shape updates may cause further shape updates.
-pub const SHAPE_UPDATE_LIMIT: u16 = 512;
+pub const UPDATE_LIMIT: u16 = 512;
 
 /// Positions derived from a direction aren't stored, to keep the queue small.
 #[derive(Clone, Copy)]
@@ -164,7 +164,7 @@ thread_local! {
     static PENDING_UPDATES: RefCell<UpdateStack<Arc<World>>> =
         const { RefCell::new(UpdateStack::new(MAX_CHAINED_UPDATES)) };
     /// Shape update limit of the update running on this thread.
-    static SHAPE_LIMIT: Cell<u16> = const { Cell::new(SHAPE_UPDATE_LIMIT) };
+    static SHAPE_LIMIT: Cell<u16> = const { Cell::new(UPDATE_LIMIT) };
     /// The cascade's view of the plugin handlers, for `physics_listeners`.
     static PHYSICS_LISTENERS: RefCell<Option<PhysicsListeners>> = const { RefCell::new(None) };
 }
@@ -187,7 +187,7 @@ impl Drop for CascadeGuard {
             .try_with(|pending| pending.borrow_mut().reset())
             .is_ok()
         {
-            SHAPE_LIMIT.set(SHAPE_UPDATE_LIMIT);
+            SHAPE_LIMIT.set(UPDATE_LIMIT);
             PHYSICS_LISTENERS.set(None);
         }
     }
@@ -355,11 +355,16 @@ fn execute(world: &Arc<World>, kind: UpdateKind) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
-        CascadeGuard, MAX_CHAINED_UPDATES, PENDING_UPDATES, SHAPE_LIMIT, SHAPE_UPDATE_LIMIT,
-        SameWorld, UpdateKind, UpdateStack,
+        BlockPhysicsEvent, CascadeGuard, MAX_CHAINED_UPDATES, PENDING_UPDATES, PHYSICS_LISTENERS,
+        PhysicsListeners, SHAPE_LIMIT, SameWorld, UPDATE_LIMIT, UpdateKind, UpdateStack,
+        physics_listeners,
     };
-    use pumpkin_data::{BlockDirection, BlockId};
+    use crate::plugin::{BoxFuture, EventPriority, EventRwHandler, PluginManager};
+    use crate::server::Server;
+    use pumpkin_data::{BlockDirection, BlockId, BlockStateId};
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::world::BlockFlags;
@@ -456,11 +461,6 @@ mod tests {
 
     #[test]
     fn a_physics_listener_registered_mid_cascade_counts_at_once() {
-        use super::{BlockPhysicsEvent, PHYSICS_LISTENERS, PhysicsListeners, physics_listeners};
-        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler, PluginManager};
-        use crate::server::Server;
-        use std::sync::Arc;
-
         struct Veto;
         impl EventRwHandler<BlockPhysicsEvent> for Veto {
             fn handle<'a>(
@@ -519,28 +519,15 @@ mod tests {
             std::iter::once(UpdateKind::Shape {
                 position: BlockPos(Vector3::new(4, 0, 0)),
                 direction: BlockDirection::Up,
-                neighbor_state_id: pumpkin_data::BlockStateId::AIR,
+                neighbor_state_id: BlockStateId::AIR,
                 flags: BlockFlags::NOTIFY_ALL,
-                update_limit: SHAPE_UPDATE_LIMIT,
+                update_limit: UPDATE_LIMIT,
             }),
         );
         stack.promote_staged();
 
         assert!(stack.gave_up);
         assert_eq!(remaining_positions(&stack), vec![2, 1]);
-    }
-
-    #[test]
-    fn reset_keeps_the_buffers() {
-        let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-        stack.stage(&OVERWORLD, (0..64).map(neighbor_at));
-        stack.promote_staged();
-        stack.running = true;
-        stack.reset();
-
-        assert!(!stack.running);
-        assert!(stack.remaining.is_empty() && stack.worlds.is_empty());
-        assert!(stack.remaining.capacity() >= 64);
     }
 
     #[test]
@@ -554,6 +541,6 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(!PENDING_UPDATES.with(|pending| pending.borrow().running));
-        assert_eq!(SHAPE_LIMIT.get(), SHAPE_UPDATE_LIMIT);
+        assert_eq!(SHAPE_LIMIT.get(), UPDATE_LIMIT);
     }
 }

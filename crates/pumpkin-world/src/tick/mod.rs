@@ -34,9 +34,7 @@ impl TickPriority {
             Self::ExtremelyLow,
         ]
     }
-}
 
-impl TickPriority {
     /// Vanilla `TickPriority.byValue`: out of range values clamp to the ends.
     #[must_use]
     pub fn by_value(value: i32) -> Self {
@@ -223,7 +221,7 @@ impl<T: Clone> ChunkTickMerge<T> {
 }
 
 #[cfg(test)]
-mod merge_tests {
+mod tests {
     use super::*;
 
     fn tick(trigger_tick: i64, priority: TickPriority, sub_tick_order: i64) -> OrderedTick<i64> {
