@@ -1041,13 +1041,42 @@ impl DragonFight {
                 let _update = ArenaUpdate::begin(mutex, &mut fight);
                 Self::abort_respawn_sequence(fight, world);
             }
-        } else if !fight.dragon_killed && active && dragons.next().is_none() {
-            fight.dragon_killed = true;
-            fight.previously_killed = true;
-            if let Some(&index) = fight.gateways.last()
-                && world.get_block(&Self::gateway_position(index)) == &Block::END_GATEWAY
-            {
+        } else if !fight.dragon_killed && active {
+            let gateway_placed = fight.gateways.last().is_some_and(|&index| {
+                world.get_block(&Self::gateway_position(index)) == &Block::END_GATEWAY
+            });
+            // A terrain flush can precede removal of the dying dragon from entity storage.
+            // Only the UUID from the old checkpoint can be discarded as stale.
+            let mut stale = None;
+            let mut successor = None;
+            for dragon in dragons {
+                let uuid = dragon.get_entity().entity_uuid;
+                if Some(uuid) == fight.dragon_uuid {
+                    stale = Some(dragon);
+                } else if dragon
+                    .cast_any()
+                    .downcast_ref::<EnderDragonEntity>()
+                    .is_some_and(|boss| boss.summoning_crystal.load().is_some())
+                {
+                    if successor.is_some() {
+                        return;
+                    }
+                    successor = Some(uuid);
+                }
+            }
+            if !gateway_placed && (stale.is_some() || successor.is_some()) {
+                return;
+            }
+            if gateway_placed {
                 fight.gateways.pop();
+            }
+            fight.previously_killed = true;
+            fight.dragon_killed = successor.is_none();
+            fight.dragon_uuid = successor;
+            if let Some(dragon) = stale {
+                let _update = ArenaUpdate::begin(mutex, &mut fight);
+                drop(fight);
+                dragon.get_entity().remove();
             }
         } else if fight.dragon_killed
             && !active

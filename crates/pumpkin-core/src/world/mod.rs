@@ -10083,33 +10083,58 @@ impl World {
         }
     }
 
-    async fn snapshot_entities(&self, save_all_entities: bool, arena: &[Vector2<i32>]) {
-        // Only chunks already active before the entity snapshot may be saved as empty.
+    async fn snapshot_entities(
+        &self,
+        save_all_entities: bool,
+        arena: &[Vector2<i32>],
+    ) -> Result<(), String> {
+        if !save_all_entities && arena.is_empty() {
+            return Ok(());
+        }
+        let positions: FxHashSet<_> = arena.iter().copied().collect();
+        let live_chunks = || -> FxHashSet<_> {
+            if save_all_entities {
+                self.level
+                    .live_entity_chunk_positions()
+                    .into_iter()
+                    .collect()
+            } else {
+                positions
+                    .iter()
+                    .copied()
+                    .filter(|pos| {
+                        self.level
+                            .get_entity_chunk_sync(pos)
+                            .is_some_and(|chunk| chunk.is_live_for_save())
+                    })
+                    .collect()
+            }
+        };
+        // Validate the live set around the registry read, before writing any records.
+        // An entity can move across chunks, so retry the entire scope together.
+        let mut live = live_chunks();
+        let mut entities = self.entities.load_full();
+        let current = live_chunks();
+        if !current.is_subset(&live) {
+            live = current;
+            entities = self.entities.load_full();
+            if !live_chunks().is_subset(&live) {
+                return Err("Entity chunks activated during both save attempts".into());
+            }
+        }
+
         if save_all_entities {
-            let live = self.level.live_entity_chunk_positions();
-            let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, live, false).await;
-        } else if !arena.is_empty() {
-            let positions: FxHashSet<_> = arena.iter().copied().collect();
-            // Include newly placed entities even when their chunk still holds dormant NBT.
-            let live: Vec<_> = positions
-                .iter()
-                .copied()
-                .filter(|pos| {
-                    self.level
-                        .get_entity_chunk_sync(pos)
-                        .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
-                })
-                .collect();
-            let entities: Vec<_> = self
-                .entities
-                .load()
+        } else {
+            let arena_entities: Vec<_> = entities
                 .iter()
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&entities, live, false).await;
+            self.save_entities_by_chunk(&arena_entities, live, false)
+                .await;
         }
+        Ok(())
     }
 
     async fn snapshot_dragon_fight(
@@ -10117,7 +10142,7 @@ impl World {
         save_all_entities: bool,
     ) -> Result<Option<NbtCompound>, String> {
         let Some(mutex) = &self.dragon_fight else {
-            self.snapshot_entities(save_all_entities, &[]).await;
+            self.snapshot_entities(save_all_entities, &[]).await?;
             if self.dimension.minecraft_name == Dimension::THE_END.minecraft_name {
                 return Err("Dragon fight disabled because its save could not be loaded".into());
             }
@@ -10143,7 +10168,7 @@ impl World {
                 };
                 (fight.arena_revision, fight.save(), arena)
             };
-            self.snapshot_entities(save_all_entities, &arena).await;
+            self.snapshot_entities(save_all_entities, &arena).await?;
             if !arena.is_empty() {
                 self.level
                     .save_chunk_snapshot(&arena)
@@ -10231,13 +10256,14 @@ impl World {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.level.level_channel.notify();
 
+        result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, save_event).await;
         }
-        result
+        Ok(())
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {

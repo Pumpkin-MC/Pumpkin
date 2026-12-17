@@ -1336,11 +1336,22 @@ impl Level {
 
     #[must_use]
     pub fn live_entity_chunk_positions(&self) -> Vec<Vector2<i32>> {
-        self.loaded_entity_chunks
-            .iter()
-            .filter(|entry| entry.value().live.load(Ordering::Acquire))
-            .map(|entry| *entry.key())
-            .collect()
+        let mut live = Vec::new();
+        let mut dormant = Vec::new();
+        for entry in self.loaded_entity_chunks.iter() {
+            if entry.live.load(Ordering::Acquire) {
+                live.push(*entry.key());
+            } else {
+                dormant.push((*entry.key(), entry.value().clone()));
+            }
+        }
+        // Never wait on activation while holding a map shard.
+        for (pos, chunk) in dormant {
+            if chunk.is_live_for_save() {
+                live.push(pos);
+            }
+        }
+        live
     }
 
     pub async fn get_or_fetch_entity_chunk<R, F: Fn(&SyncEntityChunk) -> R>(
