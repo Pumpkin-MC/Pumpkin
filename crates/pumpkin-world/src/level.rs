@@ -129,7 +129,7 @@ pub struct Level {
 }
 
 pub struct TickData {
-    fluid_sources: Vec<SyncChunk>,
+    scheduled_sources: Vec<SyncChunk>,
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
@@ -138,11 +138,12 @@ pub struct TickData {
 impl TickData {
     /// Acknowledge only the chunk that supplied the ticks. If unload won the
     /// race, its pending save must still contain the checks for reactivation.
-    pub fn finish_fluid_ticks(&mut self, level: &Level) {
-        for chunk in self.fluid_sources.drain(..) {
+    pub fn finish_scheduled_ticks(&mut self, level: &Level) {
+        for chunk in self.scheduled_sources.drain(..) {
             let pos = Vector2::new(chunk.x, chunk.z);
             level.read_chunk_sync(&pos, |loaded| {
                 if Arc::ptr_eq(loaded, &chunk) {
+                    chunk.block_ticks.finish_dispatch();
                     chunk.fluid_ticks.finish_dispatch();
                     // A callback can finish without changing any blocks.
                     chunk.mark_dirty(true);
@@ -725,7 +726,7 @@ impl Level {
         let samples_per_section = random_tick_speed.max(0);
 
         let mut ticks = TickData {
-            fluid_sources: Vec::new(),
+            scheduled_sources: Vec::new(),
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             random_ticks: Vec::with_capacity(active_chunks.len() * 3),
@@ -793,10 +794,11 @@ impl Level {
                     continue;
                 }
                 let chunk = chunk.value();
-                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
+                let due_blocks = chunk.block_ticks.collect_due(true);
                 let due_fluids = chunk.fluid_ticks.collect_due(true);
-                if !due_fluids.is_empty() {
-                    ticks.fluid_sources.push(chunk.clone());
+                if !due_blocks.is_empty() || !due_fluids.is_empty() {
+                    ticks.scheduled_sources.push(chunk.clone());
+                    ticks.block_ticks.extend(due_blocks);
                     ticks.fluid_ticks.extend(due_fluids);
                 }
 
@@ -1373,7 +1375,7 @@ impl Level {
     ) {
         // SAFETY: Existing callers pass blocks from the static registry.
         let block = unsafe { &*std::ptr::from_ref::<Block>(block) };
-        self.schedule_block_tick_inner(block, block_pos, delay, priority, false);
+        self.schedule_persistent_block_tick(block, block_pos, delay, priority);
     }
 
     /// Save this tick even when the change that triggered it dirtied only a neighboring chunk.
@@ -1383,17 +1385,6 @@ impl Level {
         block_pos: BlockPos,
         delay: u8,
         priority: TickPriority,
-    ) {
-        self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
-    }
-
-    fn schedule_block_tick_inner(
-        &self,
-        block: &'static Block,
-        block_pos: BlockPos,
-        delay: u8,
-        priority: TickPriority,
-        persist: bool,
     ) {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
@@ -1408,9 +1399,7 @@ impl Level {
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
-                if persist {
-                    chunk.mark_dirty(true);
-                }
+                chunk.mark_dirty(true);
             })
             .is_some()
         {
@@ -1506,7 +1495,8 @@ mod tests {
             .loaded_chunks
             .insert(pos, replacement.clone())
             .unwrap();
-        ticks.finish_fluid_ticks(&level);
+        ticks.finish_scheduled_ticks(&level);
+        assert_eq!(old.block_ticks.to_vec().len(), 1);
         assert_eq!(old.fluid_ticks.to_vec().len(), 1);
         assert!(!replacement.is_dirty());
 
@@ -1517,7 +1507,7 @@ mod tests {
         let snapshot = replacement.fluid_ticks.to_vec();
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].delay, 5);
-        next.finish_fluid_ticks(&level);
+        next.finish_scheduled_ticks(&level);
         assert_eq!(replacement.fluid_ticks.to_vec()[0].delay, 5);
         level.shutdown().await;
     }

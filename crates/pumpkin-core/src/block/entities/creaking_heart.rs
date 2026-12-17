@@ -1036,7 +1036,8 @@ mod tests {
         assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
         assert!(home.is_dirty());
 
-        // Linked hearts still receive neighbor ticks, but their own ticker checks support.
+        // Linked hearts use ordinary ticks. A save between enqueue and dispatch
+        // must record both the queued check and its eventual removal.
         for (creaking_heart_state, support) in [
             (CreakingHeartState::Dormant, log),
             (CreakingHeartState::Awake, Block::AIR.default_state.id),
@@ -1050,11 +1051,13 @@ mod tests {
             home.mark_dirty(false);
             world.set_block_state(&pos.east(), support, BlockFlags::empty());
             assert!(world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
-            assert!(!home.is_dirty(), "queued {creaking_heart_state:?} check");
+            assert!(home.is_dirty(), "queued {creaking_heart_state:?} check");
+            home.mark_dirty(false);
             world.tick_chunks();
             world.tick_chunks();
             assert!(!world.is_block_tick_scheduled(&pos, &Block::CREAKING_HEART));
-            assert!(!home.is_dirty(), "consumed {creaking_heart_state:?} check");
+            assert!(home.is_dirty(), "consumed {creaking_heart_state:?} check");
+            assert_eq!(world.get_block_state_id(&pos), linked);
         }
         world.level.shutdown().await;
         Ok(())
