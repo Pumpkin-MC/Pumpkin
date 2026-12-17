@@ -490,7 +490,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_observer_receives_attack_event_for_the_warden() -> TestResult {
     use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::ENTITY_EVENT};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
@@ -591,7 +591,7 @@ async fn breaking_a_painting_angers_the_warden_at_the_actual_attacker() -> TestR
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change() -> TestResult {
     use crate::world::game_event::{GameEventContext, GameEventListener};
     use pumpkin_data::{
