@@ -553,8 +553,9 @@ impl Server {
             }
             .await;
             if let Err(error) = initialized {
-                // Break the strong portal references before dropping the unpublished worlds.
+                // Stop the chunk workers and break the portal cycles of unpublished worlds.
                 for world in &worlds_vec {
+                    world.level.shutdown().await;
                     world.level.world_portal.store(Arc::new(None));
                 }
                 return Err(error);
