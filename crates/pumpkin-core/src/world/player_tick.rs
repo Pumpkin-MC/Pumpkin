@@ -219,6 +219,25 @@ impl World {
         PlayerTurn::new(0, player.clone()).regions(self)
     }
 
+    /// Recheck a lone player's mining target, vehicle and other links after
+    /// acquiring the region. A packet may have changed any of them.
+    pub(super) fn try_tick_player(
+        self: &Arc<Self>,
+        server: &Server,
+        player: &Arc<Player>,
+        route: RegionRoute,
+    ) -> bool {
+        let turn = PlayerTurn::new(0, player.clone());
+        if !turn.active(self)
+            || turn.current_route(self) != Some(route)
+            || turn.regions(self).iter().any(|&other| other != route)
+        {
+            return false;
+        }
+        player.tick(server);
+        true
+    }
+
     /// Runs a callback for each player still in this world when their turn starts.
     // ASYNC: A player can move while another operation holds their region.
     pub(crate) async fn run_player_batches<F>(

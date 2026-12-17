@@ -58,6 +58,24 @@ fn chunk_batches_preserve_order_across_cells_and_require_every_route() {
 }
 
 #[test]
+fn chunks_loaded_during_maintenance_still_need_publication() {
+    let directory = RegionDirectory::default();
+    let first = Vector2::new(0, 0);
+    let second = Vector2::new(160, 0);
+    directory.chunk_changed(first);
+    futures::executor::block_on(directory.maintain(|_| {
+        directory.chunk_changed(second);
+        true
+    }))
+    .unwrap();
+    assert!(directory.needs_maintenance());
+    assert!(directory.region_at(second).is_none());
+    futures::executor::block_on(directory.maintain(|_| true)).unwrap();
+    assert!(!directory.needs_maintenance());
+    assert!(directory.region_at(second).is_some());
+}
+
+#[test]
 fn regions_persist_when_chunks_change_inside_an_occupied_cell() {
     let mut world = WorldRegions::default();
     world.load(0, 0);
@@ -559,9 +577,11 @@ async fn cancelled_merge_resumes_before_publishing_replacement_owners() {
     let pending = futures::poll!(&mut update).is_pending();
     let unpublished = world.directory.region_at(Vector2::new(0, 0)).is_none();
     drop(update);
+    assert!(world.directory.needs_maintenance());
     release.send(()).unwrap();
     job.join().unwrap();
     world.maintain();
+    assert!(!world.directory.needs_maintenance());
     assert!(pending);
     assert!(unpublished);
     assert_ne!(world.route(0, 0), original);
@@ -687,8 +707,10 @@ async fn cancelled_membership_publication_retries_after_both_owners_finish() {
         Some(source)
     );
     drop(publish);
+    assert!(world.directory.needs_maintenance());
     drop(destination_session);
     world.maintain();
+    assert!(!world.directory.needs_maintenance());
     assert_eq!(
         world.directory.published_region_for_member(member),
         Some(destination)

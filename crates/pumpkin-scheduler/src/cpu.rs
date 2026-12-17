@@ -18,7 +18,7 @@
 use std::{
     collections::VecDeque,
     num::NonZeroUsize,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use futures::channel::oneshot;
@@ -73,55 +73,60 @@ struct WorkerPools {
 }
 
 impl WorkerPools {
-    fn dispatch(self: &Arc<Self>) {
-        loop {
-            let next = {
-                let mut queues = self
-                    .queues
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let simulation_ready = !queues.jobs[0].is_empty()
-                    && queues.running[0] < self.simulation.current_num_threads();
-                // A simulation job can use the whole pool through nested Rayon work.
-                let background_limit = if queues.running[0] == queues.single_threaded_simulations
-                    && queues.jobs[0].is_empty()
-                {
-                    self.background.current_num_threads() - queues.single_threaded_simulations
-                } else {
-                    self.background_reserve
-                };
-                let background_running = queues.running[1..].iter().sum::<usize>();
-                // Leave room for the first compute job when generation fills the pool.
-                let compute_slot = usize::from(queues.running[1] == 0);
-                let background_ready = background_running < background_limit - compute_slot;
-                let compute_ready = background_running < self.background.current_num_threads()
-                    && (background_running < background_limit || queues.running[1] == 0);
-                let generation_ready = background_ready && !queues.jobs[2].is_empty();
-                let class = if simulation_ready {
-                    0
-                } else if generation_ready && queues.foreground_dispatches >= 8 {
-                    2
-                } else if compute_ready && !queues.jobs[1].is_empty() {
-                    1
-                } else if generation_ready {
-                    2
-                } else {
-                    return;
-                };
-                let Some(job) = queues.jobs[class].pop_front() else {
-                    return;
-                };
-                queues.running[class] += 1;
-                queues.single_threaded_simulations += usize::from(job.single_threaded);
-                if class == 2 {
-                    queues.foreground_dispatches = 0;
-                } else {
-                    queues.foreground_dispatches = queues.foreground_dispatches.saturating_add(1);
-                }
-                (class, job)
-            };
+    fn next_job(&self, queues: &mut WorkQueues) -> Option<(usize, Job)> {
+        let simulation_ready =
+            !queues.jobs[0].is_empty() && queues.running[0] < self.simulation.current_num_threads();
+        // A simulation job can use the whole pool through nested Rayon work.
+        let background_limit = if queues.running[0] == queues.single_threaded_simulations
+            && queues.jobs[0].is_empty()
+        {
+            self.background.current_num_threads() - queues.single_threaded_simulations
+        } else {
+            self.background_reserve
+        };
+        let background_running = queues.running[1..].iter().sum::<usize>();
+        // Leave room for the first compute job when generation fills the pool.
+        let compute_slot = usize::from(queues.running[1] == 0);
+        let background_ready = background_running < background_limit - compute_slot;
+        let compute_ready = background_running < self.background.current_num_threads()
+            && (background_running < background_limit || queues.running[1] == 0);
+        let generation_ready = background_ready && !queues.jobs[2].is_empty();
+        let class = if simulation_ready {
+            0
+        } else if generation_ready && queues.foreground_dispatches >= 8 {
+            2
+        } else if compute_ready && !queues.jobs[1].is_empty() {
+            1
+        } else if generation_ready {
+            2
+        } else {
+            return None;
+        };
+        let job = queues.jobs[class].pop_front()?;
+        queues.running[class] += 1;
+        queues.single_threaded_simulations += usize::from(job.single_threaded);
+        if class == 2 {
+            queues.foreground_dispatches = 0;
+        } else {
+            queues.foreground_dispatches = queues.foreground_dispatches.saturating_add(1);
+        }
+        Some((class, job))
+    }
+
+    fn dispatch(self: &Arc<Self>, mut queues: MutexGuard<'_, WorkQueues>) {
+        let Some(first) = self.next_job(&mut queues) else {
+            return;
+        };
+        // A simulation finishing can free several workers for generation.
+        // Reserve their slots together, then release the lock before waking Rayon.
+        let mut additional = Vec::new();
+        while let Some(job) = self.next_job(&mut queues) {
+            additional.push(job);
+        }
+        drop(queues);
+        for (class, job) in std::iter::once(first).chain(additional) {
             let pools = self.clone();
-            let workers = if next.0 == 0 {
+            let workers = if class == 0 {
                 &self.simulation
             } else {
                 &self.background
@@ -129,10 +134,10 @@ impl WorkerPools {
             workers.spawn_fifo(move || {
                 let _finished = RunningJobGuard {
                     pools,
-                    class: next.0,
-                    single_threaded: next.1.single_threaded,
+                    class,
+                    single_threaded: job.single_threaded,
                 };
-                (next.1.work)();
+                (job.work)();
             });
         }
     }
@@ -153,8 +158,7 @@ impl Drop for RunningJobGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         queues.running[self.class] -= 1;
         queues.single_threaded_simulations -= usize::from(self.single_threaded);
-        drop(queues);
-        self.pools.dispatch();
+        self.pools.dispatch(queues);
     }
 }
 
@@ -230,16 +234,17 @@ impl CpuExecutor {
 
     fn enqueue(&self, job: impl FnOnce() + Send + 'static, single_threaded: bool) {
         let region = RegionContext::current();
-        self.pools
-            .queues
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .jobs[self.class.index()]
-        .push_back(Job {
+        let job = Job {
             work: Box::new(move || RegionContext::with_optional(region, job)),
             single_threaded,
-        });
-        self.pools.dispatch();
+        };
+        let mut queues = self
+            .pools
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queues.jobs[self.class.index()].push_back(job);
+        self.pools.dispatch(queues);
     }
 
     /// Runs worker-local maintenance once on every thread in this executor's pool.

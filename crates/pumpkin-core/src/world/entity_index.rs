@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use super::player_search::{MIN_PLAYERS_TO_SORT, PlayerPositions};
 use pumpkin_data::entity::EntityType;
-use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 use pumpkin_world::region::{RegionDirectory, RegionMember};
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
@@ -15,7 +16,7 @@ type Registry = Vec<Arc<dyn EntityBase>>;
 type PlayerRegistry = Vec<Arc<Player>>;
 type Cell = [i32; 3];
 
-const CELL_SIZE: f64 = 4.0;
+pub(super) const CELL_SIZE: f64 = 4.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
 
@@ -205,6 +206,7 @@ impl Index {
 
 #[derive(Default)]
 struct PlayerIndex {
+    positions: Option<PlayerPositions>,
     registry: Weak<PlayerRegistry>,
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
@@ -236,6 +238,9 @@ impl PlayerIndex {
             self.ranges.push(range);
             self.insert(slot, range);
         }
+        self.positions = (registry.len() >= MIN_PLAYERS_TO_SORT).then(|| {
+            PlayerPositions::new(registry.iter().map(|player| player.get_entity().pos.load()))
+        });
         self.registry = Arc::downgrade(registry);
     }
 
@@ -249,10 +254,24 @@ impl PlayerIndex {
         }
     }
 
+    fn update_position_in_cell(&self, slot: usize) -> bool {
+        let Some(positions) = &self.positions else {
+            return true;
+        };
+        self.registry.upgrade().is_none_or(|players| {
+            positions.update_in_cell(slot, players[slot].get_entity().pos.load())
+        })
+    }
+
     fn update(&mut self, entity_id: i32, area: &BoundingBox) {
         let Some(&slot) = self.slots.get(&entity_id) else {
             return;
         };
+        if let Some(positions) = &mut self.positions
+            && let Some(players) = self.registry.upgrade()
+        {
+            positions.update(slot, players[slot].get_entity().pos.load());
+        }
         self.bounds[slot].store(*area);
         let next = Index::entity_range(area);
         let previous = self.ranges[slot];
@@ -448,6 +467,106 @@ impl EntityIndex {
         slots.into_iter().map(move |slot| registry[slot].clone())
     }
 
+    fn with_positions<T>(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        query: impl FnOnce(Option<&PlayerPositions>) -> T,
+    ) -> T {
+        if registry.len() < MIN_PLAYERS_TO_SORT {
+            return query(None);
+        }
+        self.with_players(registry, |index| query(index.positions.as_ref()))
+    }
+
+    pub(super) fn nearby_players(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        pos: Vector3<f64>,
+        radius: f64,
+    ) -> Vec<Arc<Player>> {
+        if registry.len() < MIN_PLAYERS_TO_SORT {
+            return registry
+                .iter()
+                .filter(|player| {
+                    player.get_entity().pos.load().squared_distance_to_vec(&pos) <= radius * radius
+                })
+                .cloned()
+                .collect();
+        }
+        let mut slots: Vec<_> = self.with_players(registry, |index| {
+            index
+                .positions
+                .iter()
+                .flat_map(|positions| positions.nearby(pos, radius))
+                .map(|(slot, _)| slot)
+                .collect()
+        });
+        // Predicates and equal-distance ties follow the world's player list.
+        slots.sort_unstable();
+        slots
+            .into_iter()
+            .map(|slot| registry[slot].clone())
+            .collect()
+    }
+
+    pub(super) fn nearby_player_slot(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        pos: Vector3<f64>,
+        radius: f64,
+    ) -> Option<usize> {
+        self.with_positions(registry, |positions| {
+            if let Some(positions) = positions {
+                return positions.nearby(pos, radius).next().map(|(slot, _)| slot);
+            }
+            registry.iter().position(|player| {
+                player.get_entity().pos.load().squared_distance_to_vec(&pos) <= radius * radius
+            })
+        })
+    }
+
+    pub(super) fn has_nearby_alive_player(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        pos: Vector3<f64>,
+        range: f64,
+    ) -> bool {
+        let alive = |player: &Arc<Player>| !player.is_spectator() && player.get_entity().is_alive();
+        if range < 0.0 {
+            return registry.iter().any(alive);
+        }
+        self.with_positions(registry, |positions| {
+            if let Some(positions) = positions {
+                return positions
+                    .nearby(pos, range)
+                    .any(|(slot, distance)| distance < range * range && alive(&registry[slot]));
+            }
+            registry.iter().any(|player| {
+                alive(player)
+                    && player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range
+            })
+        })
+    }
+
+    pub(super) fn nearest_player_distance_sq(
+        &self,
+        registry: &Arc<PlayerRegistry>,
+        pos: Vector3<f64>,
+    ) -> Option<f64> {
+        self.with_positions(registry, |positions| {
+            if let Some(positions) = positions {
+                return positions.nearest(pos, |slot| !registry[slot].is_spectator());
+            }
+            let mut best = f64::MAX;
+            for player in registry.iter() {
+                if !player.is_spectator() {
+                    best = best.min(player.get_entity().pos.load().squared_distance_to_vec(&pos));
+                }
+            }
+            (best < f64::MAX).then_some(best)
+        })
+    }
+
     pub fn query_players<'a>(
         &self,
         registry: &'a Arc<PlayerRegistry>,
@@ -554,7 +673,7 @@ impl EntityIndex {
                 bounds.store(area);
                 return;
             }
-            Some(&slot) if index.ranges[slot] == next => {
+            Some(&slot) if index.ranges[slot] == next && index.update_position_in_cell(slot) => {
                 index.bounds[slot].store(area);
                 bounds.store(area);
                 return;
@@ -578,7 +697,6 @@ mod tests {
         Entity, ai::test_support::world, interaction::InteractionEntity, passive::cow::CowEntity,
     };
     use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
 
     fn ids(world: &super::super::World, area: &BoundingBox) -> Vec<i32> {
         world
@@ -586,6 +704,49 @@ mod tests {
             .iter()
             .map(|entity| entity.get_entity().entity_id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn player_distance_queries_follow_moves_across_cell_boundaries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for i in 0..MIN_PLAYERS_TO_SORT {
+            let (player, peer) =
+                test_support::java_sound_recipient(&server, &world, &format!("P{i}"))?;
+            player
+                .get_entity()
+                .set_pos(Vector3::new(0.0, 64.0, 32.0 + i as f64));
+            players.push((player, peer));
+        }
+        let first = &players[0].0;
+        let second = &players[1].0;
+        let center = Vector3::new(0.0, 64.0, -4.0);
+        assert!(!world.has_nearby_player(center, 1.0));
+
+        // The player's feet cross the cell boundary while its body still spans both cells.
+        first.get_entity().set_pos(Vector3::new(0.0, 64.0, -4.125));
+        assert_eq!(world.nearest_player_distance_sq(center), Some(0.015625));
+        first.get_entity().set_pos(Vector3::new(0.0, 64.0, -3.875));
+        second.get_entity().set_pos(Vector3::new(0.0, 64.0, -4.125));
+        assert!(world.has_nearby_player(first.position(), 0.0));
+        assert!(!world.has_nearby_alive_player(center, 0.125));
+        let nearby = world.get_nearby_players(center, 0.125);
+        assert_eq!(nearby.len(), 2);
+        assert!(Arc::ptr_eq(&nearby[0], first));
+        assert!(Arc::ptr_eq(&nearby[1], second));
+
+        second.get_entity().set_pos(Vector3::new(0.0, 64.0, -4.5));
+        first.gamemode.store(GameMode::Spectator);
+        assert_eq!(world.nearest_player_distance_sq(center), Some(0.25));
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

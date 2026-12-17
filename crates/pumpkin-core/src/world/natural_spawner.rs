@@ -2,7 +2,7 @@ use crate::block::PathComputationType;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
-use crate::world::World;
+use crate::world::{World, player_search};
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
@@ -96,24 +96,9 @@ struct SpawnPlayers {
 }
 
 impl SpawnPlayers {
-    const MIN_PLAYERS_TO_SORT: usize = 32;
-
     fn new(mut players: Vec<ActiveSpawnPlayer>) -> Self {
-        let sorted_by = (players.len() >= Self::MIN_PLAYERS_TO_SORT).then(|| {
-            let [width, depth] = Axis::horizontal().map(|axis| {
-                let mut min = f64::MAX;
-                let mut max = f64::MIN;
-                for player in &players {
-                    let value = player.pos.get_axis(axis);
-                    min = min.min(value);
-                    max = max.max(value);
-                }
-                max - min
-            });
-            let axis = if width >= depth { Axis::X } else { Axis::Z };
-            players.sort_unstable_by(|a, b| a.pos.get_axis(axis).total_cmp(&b.pos.get_axis(axis)));
-            axis
-        });
+        let sorted_by = (players.len() >= player_search::MIN_PLAYERS_TO_SORT)
+            .then(|| player_search::sort_by_position(&mut players, |p| p.pos));
         Self {
             players: players.into(),
             sorted_by,
@@ -121,38 +106,18 @@ impl SpawnPlayers {
     }
 
     fn nearest_distance_sq(&self, pos: &Vector3<f64>) -> Option<f64> {
-        // Search outwards on both sides of the spawn position. Once the
-        // distance along this axis alone rules out a player, it also rules
-        // out everyone farther along that side.
-        fn scan<'a>(
-            players: impl Iterator<Item = &'a ActiveSpawnPlayer>,
-            pos: &Vector3<f64>,
-            axis: Axis,
-            mut best: f64,
-        ) -> f64 {
-            for player in players {
-                let delta = pos.get_axis(axis) - player.pos.get_axis(axis);
-                if delta * delta >= best {
-                    break;
-                }
-                best = best.min(pos.squared_distance_to_vec(&player.pos));
-            }
-            best
-        }
-
-        let mut best = f64::MAX;
         if let Some(axis) = self.sorted_by {
-            let center = pos.get_axis(axis);
-            let split = self
-                .players
-                .partition_point(|p| p.pos.get_axis(axis) < center);
-            let (left, right) = self.players.split_at(split);
-            best = scan(right.iter(), pos, axis, best);
-            best = scan(left.iter().rev(), pos, axis, best);
-        } else {
-            for player in self.players.iter() {
-                best = best.min(pos.squared_distance_to_vec(&player.pos));
-            }
+            return player_search::nearest_distance_sq(
+                &self.players,
+                pos.get_axis(axis),
+                0.0,
+                |p| p.pos.get_axis(axis),
+                |p| Some(pos.squared_distance_to_vec(&p.pos)),
+            );
+        }
+        let mut best = f64::MAX;
+        for player in self.players.iter() {
+            best = best.min(pos.squared_distance_to_vec(&player.pos));
         }
         (best < f64::MAX).then_some(best)
     }
@@ -256,13 +221,7 @@ impl LocalMobCapCalculator {
         if let Some(players) = &self.active_players {
             return players.nearest_distance_sq(&pos);
         }
-        let mut best = f64::MAX;
-        for player in world.players.load().iter() {
-            if player.gamemode.load() != GameMode::Spectator {
-                best = best.min(pos.squared_distance_to_vec(&player.position()));
-            }
-        }
-        (best < f64::MAX).then_some(best)
+        world.nearest_player_distance_sq(pos)
     }
 
     fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> Arc<[i32]> {

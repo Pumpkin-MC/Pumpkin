@@ -35,7 +35,7 @@
 
 use std::sync::{
     Arc, Mutex, RwLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -401,6 +401,9 @@ struct TopologyUpdate {
 pub struct RegionDirectory {
     revision: AtomicU64,
     moved_members: AtomicU64,
+    // Set and cleared under the changes lock. Keep it set while a merge
+    // waits for callbacks, even after maintain has drained the changes.
+    needs_maintenance: AtomicBool,
     changes: Mutex<Changes>,
     maintenance: Arc<futures::lock::Mutex<Option<TopologyUpdate>>>,
     directory: RwLock<Directory>,
@@ -840,6 +843,7 @@ impl RegionDirectory {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !changes.closed {
             changes.chunks.insert(position);
+            self.needs_maintenance.store(true, Ordering::Release);
         }
     }
 
@@ -864,6 +868,7 @@ impl RegionDirectory {
             changes.moving.unbounded.insert(member);
             self.moved_members.fetch_or(member.bit(), Ordering::Release);
             changes.dirty_members.insert(member);
+            self.needs_maintenance.store(true, Ordering::Release);
         }
     }
 
@@ -893,6 +898,7 @@ impl RegionDirectory {
         if cell != previous {
             changes.members.insert(member, cell);
             changes.dirty_members.insert(member);
+            self.needs_maintenance.store(true, Ordering::Release);
             changes.moving.remove(member, previous);
             if bounds.is_some_and(|bounds| Transfers::near(cell, &bounds)) {
                 changes
@@ -934,6 +940,7 @@ impl RegionDirectory {
         if let Some(cell) = changes.members.remove(&member) {
             changes.moving.remove(member, cell);
             changes.dirty_members.insert(member);
+            self.needs_maintenance.store(true, Ordering::Release);
         }
     }
 
@@ -1344,6 +1351,25 @@ impl RegionDirectory {
         snapshots
     }
 
+    /// Returns whether a tick must wait for region maintenance before
+    /// using the published map. A closed directory also needs the normal
+    /// maintenance path so the caller receives the shutdown error.
+    #[must_use]
+    pub fn needs_maintenance(&self) -> bool {
+        self.needs_maintenance.load(Ordering::Acquire)
+    }
+
+    fn finish_maintenance(&self, changes: &mut Changes) {
+        if changes.dirty_members.is_empty() {
+            changes.moving.clear();
+            self.moved_members.store(0, Ordering::Release);
+            // Chunks can load while the previous update waits for a region.
+            if changes.chunks.is_empty() && !changes.closed {
+                self.needs_maintenance.store(false, Ordering::Release);
+            }
+        }
+    }
+
     /// Publishes queued changes after affected owners have finished their current work.
     /// Callers must release this directory's owners first to avoid waiting on themselves.
     // ASYNC: Waits for running region operations before changing the region map.
@@ -1369,8 +1395,7 @@ impl RegionDirectory {
                 return Err(SchedulerError::Stopped);
             }
             if changes.chunks.is_empty() && changes.dirty_members.is_empty() {
-                changes.moving.clear();
-                self.moved_members.store(0, Ordering::Release);
+                self.finish_maintenance(&mut changes);
                 return Ok(());
             }
             let chunks: Vec<_> = changes.chunks.drain().collect();
@@ -1404,10 +1429,7 @@ impl RegionDirectory {
                 .changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if changes.dirty_members.is_empty() {
-                changes.moving.clear();
-                self.moved_members.store(0, Ordering::Release);
-            }
+            self.finish_maintenance(&mut changes);
             return Ok(());
         }
         // Keep the plan in the directory when an awaiting caller is cancelled.
@@ -1547,10 +1569,7 @@ impl RegionDirectory {
             }
             directory.regions.insert(id, region);
         }
-        if changes.dirty_members.is_empty() {
-            changes.moving.clear();
-            self.moved_members.store(0, Ordering::Release);
-        }
+        self.finish_maintenance(&mut changes);
         Ok(())
     }
 
@@ -1574,6 +1593,7 @@ impl RegionDirectory {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         changes.closed = true;
+        self.needs_maintenance.store(true, Ordering::Release);
         changes.chunks.clear();
         changes.members.clear();
         changes.dirty_members.clear();

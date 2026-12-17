@@ -938,28 +938,8 @@ impl World {
                     players.sort_unstable_by_key(|(index, _, _)| *index);
                     let mut retry = Vec::new();
                     for (index, player, mut push) in players {
-                        while Arc::ptr_eq(&player.world(), world)
-                            && !player.get_entity().is_removed()
-                        {
-                            let route = world
-                                .published_member_route(player.get_entity().region_member())?;
-                            if !context.contains_route(route)
-                                || world
-                                    .player_pickup_regions(&player, Some(route))
-                                    .iter()
-                                    .any(|&other| !context.contains_route(other))
-                            {
-                                retry.push((index, player, push));
-                                break;
-                            }
-                            if !push {
-                                context.with_region(route, || work(world, &player))?;
-                                break;
-                            }
-                            context.with_region(route, || player.push_entities())?;
-                            // Entity cramming can trigger a damage callback. Check
-                            // the pickup area again without repeating the push.
-                            push = false;
+                        if !world.try_player_interactions(context, &player, &mut push, &*work)? {
+                            retry.push((index, player, push));
                         }
                     }
                     Ok(retry)
@@ -967,6 +947,35 @@ impl World {
                 .await?;
         }
         Ok(())
+    }
+
+    fn try_player_interactions(
+        self: &Arc<Self>,
+        context: &pumpkin_scheduler::RegionContext,
+        player: &Arc<crate::entity::player::Player>,
+        push: &mut bool,
+        work: &impl Fn(&Self, &Arc<crate::entity::player::Player>),
+    ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
+        while Arc::ptr_eq(&player.world(), self) && !player.get_entity().is_removed() {
+            let route = self.published_member_route(player.get_entity().region_member())?;
+            if !context.contains_route(route)
+                || self
+                    .player_pickup_regions(player, Some(route))
+                    .iter()
+                    .any(|&other| !context.contains_route(other))
+            {
+                return Ok(false);
+            }
+            if !*push {
+                context.with_region(route, || work(self, player))?;
+                break;
+            }
+            context.with_region(route, || player.push_entities())?;
+            // Entity cramming can trigger a damage callback. Check the pickup
+            // area again without repeating the push.
+            *push = false;
+        }
+        Ok(true)
     }
 
     pub(super) fn published_member_route(

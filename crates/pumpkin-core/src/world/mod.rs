@@ -218,6 +218,7 @@ pub mod environment;
 #[cfg(test)]
 mod late_peaceful_tests;
 pub mod natural_spawner;
+mod player_search;
 mod player_tick;
 pub(crate) use player_tick::PacketRegions;
 mod player_touch;
@@ -4030,12 +4031,8 @@ impl World {
 
     /// A living, non-spectator player is within `range` of `pos`; a negative range matches any.
     pub fn has_nearby_alive_player(&self, pos: Vector3<f64>, range: f64) -> bool {
-        self.players.load().iter().any(|player| {
-            !player.is_spectator()
-                && player.get_entity().is_alive()
-                && (range < 0.0
-                    || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
-        })
+        self.entity_index
+            .has_nearby_alive_player(&self.players.load(), pos, range)
     }
 
     pub(crate) fn loaded_and_entity_can_stand_on_face(
@@ -6606,19 +6603,26 @@ impl World {
     /// * `pos`: The center of the sphere.
     /// * `radius`: The radius of the sphere. The higher the radius, the more area will be checked (in every direction).
     pub fn get_nearby_players(&self, pos: Vector3<f64>, radius: f64) -> Vec<Arc<Player>> {
-        let radius_squared = radius.powi(2);
+        let players = self.players.load();
+        let nearby = self.entity_index.nearby_players(&players, pos, radius);
+        for player in &nearby {
+            entity_islands::check_reached(player.entity_id());
+        }
+        nearby
+    }
 
-        self.players
-            .load()
-            .iter()
-            .filter_map(|player| {
-                let player_pos = player.get_entity().pos.load();
-                (player_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
-                    entity_islands::check_reached(player.entity_id());
-                    player.clone()
-                })
-            })
-            .collect()
+    pub(crate) fn has_nearby_player(&self, pos: Vector3<f64>, radius: f64) -> bool {
+        let players = self.players.load();
+        let Some(slot) = self.entity_index.nearby_player_slot(&players, pos, radius) else {
+            return false;
+        };
+        entity_islands::check_reached(players[slot].entity_id());
+        true
+    }
+
+    pub(crate) fn nearest_player_distance_sq(&self, pos: Vector3<f64>) -> Option<f64> {
+        self.entity_index
+            .nearest_player_distance_sq(&self.players.load(), pos)
     }
 
     pub fn get_nearby_entities(

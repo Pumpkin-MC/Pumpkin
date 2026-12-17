@@ -410,6 +410,7 @@ impl EntityReach {
             return Self::Audited(reach);
         }
         let base = entity.get_entity();
+        let mob = entity.get_mob();
         let minecart = entity.cast_any().downcast_ref::<AbstractMinecart>();
         // A cart clamps its own track and horizontal speed, so pushes before its turn can't
         // carry it sideways past this.
@@ -418,9 +419,7 @@ impl EntityReach {
             .load()
             .length()
             .max(minecart.map_or(0.0, AbstractMinecart::max_tick_travel))
-            + entity
-                .get_mob()
-                .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
+            + mob.map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
         // A TNT cart set off by a push or a hit still keeps its blast inside the island.
         let margin = config.unaudited_reach.max(
             minecart
@@ -434,29 +433,21 @@ impl EntityReach {
                     .get_attribute_value(&Attributes::FOLLOW_RANGE)
                     .max(0.0)
             });
-        let mut reach =
-            TickReach::conservative(&base.bounding_box.load(), radius, links_of(entity));
-        if let Some(mob) = entity.get_mob() {
+        let bounding_box = base.bounding_box.load();
+        let mut reach = TickReach::conservative(&bounding_box, radius, links_of(entity));
+        if let Some(mob) = mob {
             let player_radius = radius.max(mob.player_tick_range() + movement);
-            reach.players =
-                base.bounding_box
-                    .load()
-                    .expand(player_radius, player_radius, player_radius);
+            reach.players = bounding_box.expand(player_radius, player_radius, player_radius);
             let block_radius = mob.conservative_block_read_radius() + movement;
             if block_radius > radius + BLOCK_UPDATE_REACH {
-                reach.block_reads =
-                    base.bounding_box
-                        .load()
-                        .expand(block_radius, block_radius, block_radius);
+                reach.block_reads = bounding_box.expand(block_radius, block_radius, block_radius);
             }
         }
         // Wind charges can hit after gateway contact, and their impacts can trigger remote
         // damage effects such as death protection teleports. TNT can exceed the configured
         // margins through its blast power and chained block updates.
         reach.global = entity.cast_any().is::<WindChargeEntity>()
-            || entity
-                .get_mob()
-                .is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
+            || mob.is_some_and(crate::entity::mob::Mob::has_global_tick_reach)
             || entity
                 .cast_any()
                 .downcast_ref::<TNTEntity>()

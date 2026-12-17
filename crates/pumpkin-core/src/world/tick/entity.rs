@@ -229,6 +229,7 @@ impl EntityTicks {
         server: &Arc<Server>,
         indices: &[usize],
         island_schedule: Option<&IslandSchedule>,
+        first_turn_revision: Option<u64>,
     ) -> Result<Vec<usize>, SchedulerError> {
         let directory = world.regions();
         let revision = directory.revision();
@@ -261,7 +262,11 @@ impl EntityTicks {
         {
             return Ok(indices.to_vec());
         }
-        let single = islands.is_some() && directory.is_only_region(context.route());
+        let first_turn_local = if islands.is_some() {
+            directory.is_only_region(context.route())
+        } else {
+            first_turn_revision == Some(revision) && !directory.needs_maintenance()
+        };
         let run = |turns: &[usize]| {
             let _scope = EntityTickScope;
             // An island indexes the region's list. A serial turn already has world indices.
@@ -274,7 +279,7 @@ impl EntityTicks {
                 }
                 // An earlier turn can change a target, passenger or velocity.
                 // Leave the rest of this island for the regions it now needs.
-                let planned = single
+                let planned = first_turn_local
                     && offset == 0
                     && directory.revision() == revision
                     && Arc::ptr_eq(&world.entities.load(), &self.entities)
@@ -387,6 +392,7 @@ impl EntityGroup {
                                 &self.server,
                                 &batch.indices,
                                 batch.island_schedule.as_ref(),
+                                None,
                             )
                         }) {
                             Ok(Some(result)) => result,
@@ -828,6 +834,7 @@ mod tests {
                         &server,
                         &batch.indices,
                         batch.island_schedule.as_ref(),
+                        None,
                     )
                 })
             })
