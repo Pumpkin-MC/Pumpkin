@@ -389,6 +389,44 @@ fn write_entity_data(entity: &(impl EntityBase + ?Sized), nbt: &mut NbtCompound)
     entity.write_custom_nbt(nbt);
 }
 
+pub(crate) fn chested_mount(
+    entity: &dyn EntityBase,
+) -> Option<&dyn passive::abstract_horse::AbstractHorse> {
+    entity
+        .get_mob()?
+        .as_abstract_horse()
+        .filter(|horse| horse.can_carry_chest())
+}
+
+/// Include unoccupied slots too. Equipment can be added after serialization.
+pub(crate) fn carries_mount_equipment(entity: &dyn EntityBase) -> bool {
+    let kind = entity.get_entity().entity_type;
+    kind.has_tag(&tag::EntityType::MINECRAFT_CAN_EQUIP_SADDLE)
+        || kind.has_tag(&tag::EntityType::MINECRAFT_CAN_EQUIP_HARNESS)
+        || chested_mount(entity).is_some()
+}
+
+pub(crate) enum CargoHandoff<'a> {
+    Equipment(std::sync::MutexGuard<'a, pumpkin_inventory::entity_equipment::EntityEquipment>),
+    Vehicle(vehicle::minecart::container::CargoHandoff<'a>),
+    Mount(std::sync::MutexGuard<'a, Arc<pumpkin_inventory::inventory::SimpleInventory>>),
+}
+
+impl CargoHandoff<'_> {
+    pub(crate) fn retire(self) {
+        match self {
+            Self::Vehicle(cargo) => cargo.retire(),
+            Self::Equipment(mut equipment) => {
+                equipment.equipment.remove(&EquipmentSlot::SADDLE);
+                equipment.equipment.remove(&EquipmentSlot::BODY);
+            }
+            Self::Mount(mut inventory) => {
+                *inventory = Arc::new(pumpkin_inventory::inventory::SimpleInventory::new(0));
+            }
+        }
+    }
+}
+
 /// Capture membership while riding commits are excluded. Entity-specific
 /// serializers may acquire unrelated locks, so invoke them only afterwards.
 pub(crate) struct PassengerTree {
@@ -434,6 +472,10 @@ impl PassengerTree {
             && (!self.entity.has_container_inventory()
                 || nbt.get_list("Items").is_some()
                 || nbt.get_string("LootTable").is_some())
+            && chested_mount(self.entity.as_ref()).is_none_or(|horse| {
+                nbt.get_bool("ChestedHorse") == Some(horse.has_chest())
+                    && (!horse.has_chest() || nbt.get_list("Items").is_some())
+            })
             && children.len() == self.children.len()
             && self.children.iter().zip(children).all(|(child, tag)| {
                 tag.extract_compound()
@@ -450,13 +492,20 @@ impl PassengerTree {
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if passengers.len() != self.children.len()
-            || !self
-                .children
-                .iter()
-                .zip(passengers.iter())
-                .all(|(child, rider)| Arc::ptr_eq(&child.entity, rider))
-        {
+        // A removed rider may still be awaiting unlink. A live player, however,
+        // must keep the graph in the world even though players have separate saves.
+        let mut attached = passengers
+            .iter()
+            .filter(|rider| !rider.get_entity().is_removed());
+        for child in &self.children {
+            if !attached
+                .next()
+                .is_some_and(|rider| Arc::ptr_eq(&child.entity, rider))
+            {
+                return false;
+            }
+        }
+        if attached.next().is_some() {
             return false;
         }
         drop(passengers);
@@ -469,8 +518,28 @@ impl PassengerTree {
     pub(crate) fn lock_cargo<'a>(
         &'a self,
         saved: &NbtCompound,
-        locked: &mut Vec<vehicle::minecart::container::CargoHandoff<'a>>,
+        locked: &mut Vec<CargoHandoff<'a>>,
     ) -> Option<()> {
+        if carries_mount_equipment(self.entity.as_ref()) {
+            let living = self.entity.get_living_entity()?;
+            let equipment = living.entity_equipment.try_lock().ok()?;
+            // A mount screen may be between reading an item and writing its remainder.
+            if Arc::strong_count(&living.entity_equipment) != 1 {
+                return None;
+            }
+            let saved_slots = saved.get_compound("equipment");
+            for slot in [EquipmentSlot::SADDLE, EquipmentSlot::BODY] {
+                let current = match equipment.equipment.get(&slot) {
+                    Some(stack) if !stack.is_empty() => Some(stack.to_nbt()?),
+                    _ => None,
+                };
+                let recorded = saved_slots.and_then(|slots| slots.get_compound(slot.to_name()));
+                if current.as_ref() != recorded {
+                    return None;
+                }
+            }
+            locked.push(CargoHandoff::Equipment(equipment));
+        }
         if self.entity.has_container_inventory() {
             let entity = self.entity.cast_any();
             let inventory = if let Some(boat) = entity.downcast_ref::<vehicle::boat::BoatEntity>() {
@@ -480,7 +549,11 @@ impl PassengerTree {
                     .downcast_ref::<vehicle::minecart::AbstractMinecart>()?
                     .container()?
             };
-            locked.push(inventory.lock_saved_cargo(saved)?);
+            locked.push(CargoHandoff::Vehicle(inventory.lock_saved_cargo(saved)?));
+        } else if let Some(horse) = chested_mount(self.entity.as_ref()) {
+            locked.push(CargoHandoff::Mount(
+                horse.horse_data().lock_saved_cargo(saved)?,
+            ));
         }
         let children = saved.get_list("Passengers").unwrap_or_default();
         for (child, data) in self.children.iter().zip(children) {
@@ -1442,7 +1515,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().has_vehicle()
     }
 
-    fn can_ride(&self, vehicle: &dyn EntityBase) -> bool {
+    fn can_ride(&self, _vehicle: &dyn EntityBase) -> bool {
         let entity = self.get_entity();
         !entity.is_sneaking()
             && entity
@@ -1450,7 +1523,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 .as_ref()
                 .is_none_or(|behavior| behavior.can_ride())
             && entity.riding_cooldown.load(Ordering::Relaxed) <= 0
-            && self.get_mob().is_none_or(|mob| mob.mob_can_ride(vehicle))
     }
 
     fn is_vehicle(&self) -> bool {
@@ -2372,6 +2444,7 @@ pub(crate) trait EntityBehavior: Send + Sync {
         true
     }
 
+    /// Called under the scoreboard and riding locks. Do not reacquire them or fire events.
     fn can_ride(&self) -> bool {
         true
     }

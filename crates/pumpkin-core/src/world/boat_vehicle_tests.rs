@@ -1923,6 +1923,33 @@ async fn assert_surface_column_packets(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boat_ejects_after_sixty_consecutive_submerged_ticks() -> TestResult {
+    struct DrainOnExit(Arc<World>);
+
+    impl EventRwHandler<VehicleExitEvent> for DrainOnExit {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut VehicleExitEvent,
+        ) -> BoxFuture<'a, ()> {
+            use pumpkin_util::math::position::BlockPos;
+            use pumpkin_world::world::BlockFlags;
+
+            Box::pin(async move {
+                for x in 7..=9 {
+                    for z in 7..=9 {
+                        for y in 64..=65 {
+                            self.0.set_block_state(
+                                &BlockPos::new(x, y, z),
+                                Block::AIR.default_state.id,
+                                BlockFlags::NOTIFY_LISTENERS,
+                            );
+                        }
+                    }
+                }
+            })
+        }
+    }
+
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let chunk = ChunkData::empty_sync(0, 0);
@@ -1961,9 +1988,23 @@ async fn boat_ejects_after_sixty_consecutive_submerged_ticks() -> TestResult {
     assert!(rider.get_entity().has_vehicle());
     dive();
     assert!(entity.touching_water.load(Ordering::Relaxed));
+
+    server
+        .plugin_manager
+        .register_blocking::<VehicleExitEvent, _>(
+            Arc::new(DrainOnExit(world.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    entity.set_pos(start);
+    entity.velocity.store(Vector3::new(0.1, 0.0, 0.0));
     boat.tick(boat.as_ref(), &server);
     assert!(!rider.get_entity().has_vehicle());
     assert!(!entity.has_passengers());
+    // Ejection drains the water, but this tick still uses underwater friction.
+    assert!((entity.velocity.load().x - 0.1 * f64::from(0.45f32)).abs() < 1e-8);
+    boat.tick(boat.as_ref(), &server);
+    assert!(!entity.touching_water.load(Ordering::Relaxed));
     world.level.shutdown().await;
     Ok(())
 }
@@ -10371,6 +10412,231 @@ async fn saved_vehicle_busy_chest_and_retired_inventory_handle() -> TestResult {
     Ok(())
 }
 
+struct SaveWitness {
+    entity: Entity,
+    serialized: AtomicBool,
+}
+
+impl EntityBase for SaveWitness {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+        None
+    }
+
+    fn cast_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn write_custom_nbt(&self, _: &mut pumpkin_nbt::compound::NbtCompound) {
+        self.serialized.store(true, Ordering::Release);
+    }
+}
+
+impl SaveWitness {
+    fn outside_origin(world: &Arc<World>) -> Arc<Self> {
+        let witness = Arc::new(Self {
+            entity: Entity::new(
+                world.clone(),
+                CENTER.add_raw(32.0, 0.0, 0.0),
+                &EntityType::OAK_BOAT,
+            ),
+            serialized: AtomicBool::new(false),
+        });
+        world.spawn_entity_non_save(witness.clone());
+        witness
+    }
+
+    async fn wait_for_capture(&self, mut save: std::pin::Pin<&mut impl Future>) {
+        // Serialization distinguishes the first capture from earlier awaits
+        // such as writing forced-chunk tickets.
+        std::future::poll_fn(|cx| {
+            assert!(save.as_mut().poll(cx).is_pending());
+            if self.serialized.load(Ordering::Acquire) {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn full_save_retries_a_completed_hopper_transfer() -> TestResult {
+    use crate::entity::{
+        ai::test_support::world as test_world,
+        vehicle::minecart::{AbstractMinecart, MinecartType},
+    };
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let hopper = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Hopper,
+    ));
+    let chunk = world
+        .level
+        .get_entity_chunk(hopper.get_entity().chunk_pos.load())
+        .await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(hopper.clone());
+    let witness = SaveWitness::outside_origin(&world);
+    let cargo = hopper.container().ok_or("missing hopper")?;
+    let transfer = cargo.begin_transfer().ok_or("retired hopper")?;
+    transfer.claim(&world, CENTER);
+    let mut save = std::pin::pin!(world.save_for_shutdown());
+    witness.wait_for_capture(save.as_mut()).await;
+    cargo.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    drop(transfer);
+    save.await?;
+    let records = chunk
+        .data
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(records.len(), 1);
+    let restored = AbstractMinecart::new(world.clone(), CENTER, MinecartType::Hopper);
+    let contents = restored.container().ok_or("missing restored inventory")?;
+    contents.read_nbt(&records[0]);
+    assert_eq!(contents.get_stack(0).item, &Item::DIAMOND);
+    assert_eq!(contents.get_stack(0).item_count, 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_retries_busy_vehicle_chunk_before_closing() -> TestResult {
+    use crate::entity::ai::test_support::world as test_world;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use std::{future::poll_fn, task::Poll};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    let pos = boat.get_entity().chunk_pos.load();
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(boat.clone());
+    let witness = Arc::new(SaveWitness {
+        entity: Entity::new(world.clone(), CENTER, &EntityType::OAK_BOAT),
+        serialized: AtomicBool::new(false),
+    });
+    world.spawn_entity_non_save(witness.clone());
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    cargo.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+
+    // Hold the slot during the first snapshot, never across an await. The
+    // second boat proves that the chunk was visited before we release it.
+    let mut shutdown = std::pin::pin!(world.shutdown());
+    poll_fn(|cx| {
+        if witness.serialized.load(Ordering::Acquire) {
+            return shutdown.as_mut().poll(cx);
+        }
+        let mut result = Poll::Pending;
+        assert!(cargo.update_stack(0, &mut |_| {
+            result = shutdown.as_mut().poll(cx);
+            true
+        }));
+        result
+    })
+    .await?;
+    assert!(witness.serialized.load(Ordering::Acquire));
+
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    assert_eq!(loaded.len(), 2);
+    assert!(
+        loaded
+            .iter()
+            .any(|entity| entity.get_entity().entity_uuid == witness.entity.entity_uuid)
+    );
+    let chest = loaded
+        .iter()
+        .find(|entity| entity.get_entity().entity_uuid == boat.get_entity().entity_uuid)
+        .and_then(|entity| entity.get_container_inventory())
+        .ok_or("missing restored cargo")?;
+    assert_eq!(chest.get_stack(0).item, &Item::DIAMOND);
+    assert_eq!(chest.get_stack(0).item_count, 3);
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_vehicle_chunk_retries_without_losing_cargo() -> TestResult {
+    use crate::entity::ai::test_support::world as test_world;
+    use futures::FutureExt;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    let hull = boat.get_entity();
+    let pos = hull.chunk_pos.load();
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(boat.clone());
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    cargo.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+    assert!(cargo.update_stack(0, &mut |_| {
+        // With the chunk cached, an unload need not touch disk or wait for our slot.
+        assert!(
+            world
+                .remove_entities_in_chunks([pos])
+                .now_or_never()
+                .is_some()
+        );
+        assert!(!hull.is_removed());
+        assert!(world.get_entity_by_id(hull.entity_id).is_some());
+        assert!(chunk.live.load(Ordering::Acquire));
+        true
+    }));
+    // A transfer can retain a handle between the debit and credit.
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(!hull.is_removed());
+    drop(cargo);
+    let retry = world.entity_chunks_to_clean();
+    assert!(retry.contains(&pos));
+    world.remove_entities_in_chunks(retry).await;
+    assert!(hull.is_removed());
+    assert!(boat.get_container_inventory().is_none());
+    world.level.clean_entity_chunks([pos]);
+    world.level.shutdown().await;
+
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    let [restored] = loaded.as_slice() else {
+        return Err("expected exactly one chest boat".into());
+    };
+    assert_eq!(restored.get_entity().entity_uuid, hull.entity_uuid);
+    let chest = restored
+        .get_container_inventory()
+        .ok_or("missing restored cargo")?;
+    assert_eq!(chest.get_stack(0).item, &Item::DIAMOND);
+    assert_eq!(chest.get_stack(0).item_count, 3);
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_vehicle_handoff_keeps_new_riders_and_chest_changes_in_the_world() -> TestResult {
     use crate::data::player_server::ServerPlayerData;
@@ -11233,4 +11499,564 @@ async fn vehicle_vibration_reload_retries_particle_for_late_java_viewer() -> Tes
     assert_eq!(delays, [4]);
     world.level.shutdown().await;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cargo_screens_follow_vehicle_range_and_removal() -> TestResult {
+    use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+    use pumpkin_data::item_stack::ItemStack;
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (java, _peer) = java_rider(&server, &world, "JavaCargo")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "BedrockCargo").await?;
+    for player in [&java, &bedrock] {
+        player.get_entity().set_pos(CENTER);
+        player.get_entity().set_sneaking(true);
+        let vehicles: [Arc<dyn EntityBase>; 3] = [
+            Arc::new(BoatEntity::new(Entity::new(
+                world.clone(),
+                CENTER,
+                &EntityType::OAK_CHEST_BOAT,
+            ))),
+            Arc::new(AbstractMinecart::new(
+                world.clone(),
+                CENTER,
+                MinecartType::Chest,
+            )),
+            Arc::new(AbstractMinecart::new(
+                world.clone(),
+                CENTER,
+                MinecartType::Hopper,
+            )),
+        ];
+        for vehicle in vehicles {
+            assert!(world.spawn_entity(vehicle.clone()));
+            assert!(vehicle.interact(player, &mut ItemStack::EMPTY.clone()));
+            let screen = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let valid = || {
+                let handler = screen.lock().unwrap_or_else(PoisonError::into_inner);
+                assert_ne!(handler.sync_id(), 0);
+                handler.can_use(player.as_ref())
+            };
+            assert!(valid());
+            vehicle.get_entity().set_pos(CENTER.add_raw(12.0, 0.0, 0.0));
+            assert!(!valid());
+            vehicle.get_entity().set_pos(CENTER.add_raw(6.0, 0.0, 0.0));
+            assert!(valid());
+            world.remove_entity(vehicle.as_ref());
+            assert!(vehicle.get_entity().is_removed());
+            assert!(!valid());
+        }
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hopper_cart_quick_move_starts_player_slots_after_five_cargo_slots() -> TestResult {
+    use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    activate_origin_chunk(&world);
+    let (player, _peer) = java_rider(&server, &world, "HopperCargo")?;
+    player.get_entity().set_pos(CENTER);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Hopper,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    player
+        .inventory()
+        .set_stack(9, ItemStack::new(1, &Item::DIAMOND));
+    assert!(cart.interact(&player, &mut ItemStack::EMPTY.clone()));
+    let cargo = cart.get_container_inventory().ok_or("missing hopper")?;
+    let moved = {
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut handler = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_ne!(handler.sync_id(), 0);
+        handler.quick_move(player.as_ref(), 5)
+    };
+    assert_eq!(moved.item, &Item::DIAMOND);
+    assert!(player.inventory().get_stack(9).is_empty());
+    assert_eq!(cargo.get_stack(0).item, &Item::DIAMOND);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_boat_reports_incomplete_save_without_losing_dragon_fight() -> TestResult {
+    use crate::entity::ai::test_support::world_in_dimension;
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_world::world_info::data_files::read_saved_data;
+    use std::{future::poll_fn, task::Poll};
+    let folder = tempfile::tempdir()?;
+    let world = world_in_dimension(&folder, Dimension::THE_END);
+    world
+        .dragon_fight
+        .as_ref()
+        .ok_or("missing fight")?
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .previously_killed = true;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    world.spawn_entity_non_save(boat.clone());
+    let cargo = boat.get_container_inventory().ok_or("missing cargo")?;
+    cargo.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let mut save = std::pin::pin!(world.save_for_shutdown());
+    let result = poll_fn(|cx| {
+        let mut result = Poll::Pending;
+        assert!(cargo.update_stack(0, &mut |_| {
+            result = save.as_mut().poll(cx);
+            true
+        }));
+        result
+    })
+    .await;
+    assert!(result.is_err());
+    let saved = read_saved_data(
+        &world.level.level_folder.dim_folder,
+        super::dragon_fight::SAVE_FILE,
+    )?
+    .ok_or("missing fight save")?;
+    assert_eq!(saved.get_bool("previously_killed"), Some(true));
+    world.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_arena_boat_keeps_the_periodic_save_pending_until_retry() -> TestResult {
+    use crate::entity::ai::test_support::world_in_dimension;
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use std::{future::poll_fn, task::Poll};
+    let folder = tempfile::tempdir()?;
+    let world = world_in_dimension(&folder, Dimension::THE_END);
+    let fight = world.dragon_fight.as_ref().ok_or("missing fight")?;
+    fight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .arena_revision = 1;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    let pos = boat.get_entity().chunk_pos.load();
+    assert!(
+        fight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arena_chunks()
+            .any(|chunk| chunk == pos)
+    );
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(boat.clone());
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    cargo.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let mut save = std::pin::pin!(world.save_dimension_data(false));
+    let result = poll_fn(|cx| {
+        let mut result = Poll::Pending;
+        assert!(cargo.update_stack(0, &mut |_| {
+            result = save.as_mut().poll(cx);
+            true
+        }));
+        result
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        fight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arena_revision,
+        1
+    );
+    world.save_dimension_data(false).await?;
+    assert_eq!(
+        fight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arena_revision,
+        0
+    );
+    assert_eq!(
+        chunk
+            .data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        1
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn final_save_rejects_pending_boat_drops_until_cargo_is_persisted() -> TestResult {
+    verify_pending_boat_drops(DropSave::Shutdown).await
+}
+
+#[tokio::test]
+async fn pending_boat_drops_before_chunk_activation_survive_shutdown() -> TestResult {
+    verify_pending_boat_drops(DropSave::BeforeActivation).await
+}
+
+#[tokio::test]
+async fn deferred_boat_drops_survive_the_next_unload_sweep() -> TestResult {
+    verify_pending_boat_drops(DropSave::Unload).await
+}
+
+enum DropSave {
+    Shutdown,
+    BeforeActivation,
+    Unload,
+}
+
+async fn verify_pending_boat_drops(save: DropSave) -> TestResult {
+    use crate::entity::{RemovalReason, ai::test_support::world as test_world};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    let pos = boat.get_entity().chunk_pos.load();
+    if !matches!(save, DropSave::BeforeActivation) {
+        let chunk = world.level.get_entity_chunk(pos).await;
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+    }
+    world.spawn_entity_non_save(boat.clone());
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    let (entered, paused) = tokio::sync::oneshot::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let owner = world.clone();
+    let edit = tokio::task::spawn_blocking(move || {
+        let mut entered = Some(entered);
+        cargo.update_stack(0, &mut |slot| {
+            *slot = ItemStack::new(3, &Item::DIAMOND);
+            assert!(owner.remove_entity_with_reason(boat.as_ref(), RemovalReason::Killed));
+            if let Some(sender) = entered.take() {
+                let _ = sender.send(());
+            }
+            wait.recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok()
+        })
+    });
+    paused.await?;
+    if matches!(save, DropSave::Unload) {
+        world.remove_entities_in_chunks([pos]).await;
+        world.level.clean_entity_chunks([pos]);
+        assert!(
+            world
+                .level
+                .get_entity_chunk_sync(&pos)
+                .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+        );
+        resume.send(())?;
+        assert!(edit.await?);
+        world.flush_vehicle_drops();
+        let retry = world.entity_chunks_to_clean();
+        assert!(retry.contains(&pos));
+        world.remove_entities_in_chunks(&retry).await;
+        world.level.clean_entity_chunks(&retry);
+        world.level.shutdown().await;
+    } else {
+        let witness = SaveWitness::outside_origin(&world);
+        let mut shutdown = std::pin::pin!(world.shutdown());
+        witness.wait_for_capture(shutdown.as_mut()).await;
+        resume.send(())?;
+        assert!(edit.await?);
+        shutdown.await?;
+    }
+
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    assert_eq!(loaded.len(), 1);
+    let stack = loaded[0]
+        .get_item_entity()
+        .ok_or("missing cargo")?
+        .get_item_stack()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(stack.item, &Item::DIAMOND);
+    assert_eq!(stack.item_count, 3);
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_placement_rejects_disconnect_during_spawn() -> TestResult {
+    verify_vehicle_departure(DeparturePath::Boat, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_placement_rejects_disconnect_during_spawn() -> TestResult {
+    verify_vehicle_departure(DeparturePath::Cart, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_placement_bedrock_rejects_departure() -> TestResult {
+    verify_vehicle_departure(DeparturePath::Bedrock, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_placement_registry_rejects_departure() -> TestResult {
+    verify_vehicle_departure(DeparturePath::Registry, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_placement_saves_remainder_on_departure() -> TestResult {
+    for case in [(1, false), (2, false), (2, true)] {
+        verify_vehicle_departure(DeparturePath::Boat, Some(case)).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_placement_saves_remainder_on_departure() -> TestResult {
+    for case in [(1, false), (2, false), (2, true)] {
+        verify_vehicle_departure(DeparturePath::Cart, Some(case)).await?;
+    }
+    Ok(())
+}
+
+enum DeparturePath {
+    Boat,
+    Cart,
+    Bedrock,
+    Registry,
+}
+
+async fn verify_vehicle_departure(
+    path: DeparturePath,
+    after_debit: Option<(u8, bool)>,
+) -> TestResult {
+    use super::minecart_placement_tests::placed_minecarts;
+    use pumpkin_data::{
+        data_component_impl::{MaxStackSizeImpl, UseRemainderImpl},
+        item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+
+    let boat = matches!(path, DeparturePath::Boat);
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _java, _bedrock) = if matches!(path, DeparturePath::Bedrock) {
+        let (player, peer) = bedrock_rider(&server, &world, "Notch").await?;
+        (player, None, Some(peer))
+    } else {
+        let (player, peer) = java_rider(&server, &world, "Notch")?;
+        (player, Some(peer), None)
+    };
+    let (count, full) = after_debit.unwrap_or((1, false));
+    let mut stack = ItemStack::new(
+        count,
+        if boat {
+            &Item::OAK_BOAT
+        } else {
+            &Item::MINECART
+        },
+    );
+    let stick = ItemStack::new(1, &Item::STICK);
+    if after_debit.is_some() {
+        stack.set_data_component(MaxStackSizeImpl { size: 2 });
+        stack.set_data_component(UseRemainderImpl {
+            remainder: Some(stick.clone()),
+        });
+    }
+    register_placement_departure(&server, &player, after_debit.is_some());
+    player.inventory().set_held_item(stack.clone());
+    if full {
+        for slot in 1..PlayerInventory::MAIN_SIZE {
+            player
+                .inventory()
+                .set_slot(slot, ItemStack::new(64, &Item::DIRT));
+        }
+    }
+    path.place(&server, &world, &player, &stack)?;
+    let id = player.gameprofile.id;
+    assert!(player.is_disconnecting());
+    assert!(world.get_player_by_uuid(id).is_none());
+    let saved = server
+        .player_data_storage
+        .load_data(&id)?
+        .ok_or("missing departure snapshot")?;
+    let inventory = saved.get_list("Inventory").ok_or("missing inventory")?;
+    let mut expected = Vec::new();
+    let mut save_slot = |slot: usize, item: &ItemStack| -> TestResult {
+        let mut data = item.to_nbt().ok_or("missing item")?;
+        data.put_byte("Slot", slot as i8);
+        expected.push(pumpkin_nbt::tag::NbtTag::Compound(data));
+        Ok(())
+    };
+    if after_debit.is_some() {
+        if count == 1 {
+            save_slot(0, &stick)?;
+        } else {
+            stack.set_count(1);
+            save_slot(0, &stack)?;
+            if full {
+                for slot in 1..PlayerInventory::MAIN_SIZE {
+                    save_slot(slot, &ItemStack::new(64, &Item::DIRT))?;
+                }
+            } else {
+                save_slot(1, &stick)?;
+            }
+        }
+        assert_eq!(dropped_boat_remainders(&world), usize::from(full));
+        assert_eq!(boat_placement_actors(&world).len(), usize::from(boat));
+        assert_eq!(placed_minecarts(&world), usize::from(!boat));
+    } else {
+        save_slot(0, &stack)?;
+        assert!(boat_placement_actors(&world).is_empty());
+        assert_eq!(placed_minecarts(&world), 0);
+        assert_eq!(player.inventory().held_item().uid, stack.uid);
+    }
+    assert_eq!(inventory, expected.as_slice());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn register_placement_departure(
+    server: &Server,
+    player: &Arc<crate::entity::player::Player>,
+    after_debit: bool,
+) {
+    use crate::{
+        entity::player::Player,
+        plugin::api::events::{
+            entity::entity_spawn::EntitySpawnEvent,
+            player::player_statistic_increment::PlayerStatisticIncrementEvent,
+        },
+    };
+    struct LeaveAfterDebit;
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for LeaveAfterDebit {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.statistic_id.starts_with("Used:") && !event.player.is_disconnecting() {
+                    event.player.disconnect_and_save(server).await;
+                }
+            })
+        }
+    }
+
+    struct LeaveOnSpawn(Arc<Player>);
+    impl EventRwHandler<EntitySpawnEvent> for LeaveOnSpawn {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type == EntityType::OAK_BOAT.id.to_string()
+                    || event.entity_type == EntityType::MINECART.id.to_string()
+                {
+                    self.0.disconnect_and_save(server).await;
+                }
+            })
+        }
+    }
+
+    if after_debit {
+        server
+            .plugin_manager
+            .register_blocking::<PlayerStatisticIncrementEvent, _>(
+                Arc::new(LeaveAfterDebit),
+                EventPriority::Normal,
+                None,
+            );
+    } else {
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(LeaveOnSpawn(player.clone())),
+                EventPriority::Normal,
+                None,
+            );
+    }
+}
+
+impl DeparturePath {
+    fn place(
+        &self,
+        server: &Arc<Server>,
+        world: &World,
+        player: &Arc<crate::entity::player::Player>,
+        stack: &pumpkin_data::item_stack::ItemStack,
+    ) -> TestResult {
+        use super::minecart_placement_tests::cart_rail_click;
+        use pumpkin_protocol::bedrock::server::inventory_transaction::TransactionData;
+        use pumpkin_util::{Hand, math::position::BlockPos};
+        if matches!(self, Self::Boat) {
+            boat_placement_platform(world);
+            player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+            server
+                .item_registry
+                .on_use_with_rotation(stack, player, 0.0, 45.0, Hand::Right);
+        } else {
+            player.get_entity().set_pos(Vector3::new(8.5, 65.0, 6.5));
+            let chunk = ChunkData::empty_sync(0, 0);
+            chunk.set_block_absolute_y(8, 64, 8, Block::STONE.default_state.id);
+            chunk.set_block_absolute_y(8, 65, 8, Block::RAIL.default_state.id);
+            world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+            let rail = BlockPos::new(8, 65, 8);
+            if let Some(client) = player.client.bedrock() {
+                let mut packet = bedrock_use_item_transaction(0, stack, 0);
+                let TransactionData::UseItem(data) = &mut packet.transaction_data else {
+                    return Err("missing transaction".into());
+                };
+                data.block_position = rail;
+                data.item_in_hand_network_id = Some(stack.uid);
+                client.handle_inventory_action(player, packet);
+            } else if matches!(self, Self::Registry) {
+                let mut supplied = stack.clone();
+                server.item_registry.use_on_block(
+                    &mut supplied,
+                    player,
+                    rail,
+                    pumpkin_data::BlockDirection::Up,
+                    Vector3::new(0.5, 0.5, 0.5),
+                    &Block::RAIL,
+                    server,
+                );
+                assert_eq!(supplied.item_count, 1);
+            } else {
+                player
+                    .client
+                    .java()
+                    .ok_or("missing client")?
+                    .handle_use_item_on(player, &cart_rail_click(rail, 1), server)?;
+            }
+        }
+        Ok(())
+    }
 }

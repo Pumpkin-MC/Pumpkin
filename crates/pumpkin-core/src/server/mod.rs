@@ -1108,12 +1108,26 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
+        client: &ClientPlatform,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
         if self.worlds.load().is_empty() {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        // An unreadable recovery marker leaves vehicle ownership undecided.
+        let Some(data) = self
+            .player_data_storage
+            .load_data(id)
+            .map_err(|_| {
+                client.try_kick(
+                    DisconnectReason::Kicked,
+                    &pumpkin_util::text::TextComponent::text(
+                        "Could not load your saved player data. Please try again later.",
+                    ),
+                );
+            })
+            .ok()?
+        else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -1144,7 +1158,7 @@ impl Server {
         {
             return None;
         }
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let (world, nbt) = self.load_player_world(&profile.id, &client)?;
 
         let mut player = Player::new(
             client,
@@ -1327,7 +1341,11 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server
+                        .player_data_storage
+                        .load_data(&id)
+                        .map_err(|error| error.to_string())?
+                    {
                         player.read_nbt(&mut data);
                         player.record_loaded_vehicle();
                     }
@@ -1339,10 +1357,10 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, String>(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));

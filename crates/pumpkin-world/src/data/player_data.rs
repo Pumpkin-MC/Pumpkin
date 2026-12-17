@@ -1,10 +1,11 @@
 use pumpkin_nbt::compound::NbtCompound;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{File, create_dir_all};
+use std::fs::create_dir_all;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use tracing::{debug, error};
+use tracing::error;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -122,49 +123,64 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
-    /// Loads player data from NBT file or cache.
-    ///
-    /// This function first checks if player data exists in the cache.
-    /// If not, it attempts to load the data from a .dat file on disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The UUID of the player to load data for.
-    ///
-    /// # Returns
-    ///
-    /// A Result containing either the player's NBT data or an error.
+    /// Try the primary record and then an existing Java backup. Only a
+    /// missing or malformed record permits fallback. A disk error must not
+    /// start a default session that can replace an unreadable save.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
-        // If player data saving is disabled, return empty data
-        if !self.is_save_enabled() {
-            return Ok((false, NbtCompound::new()));
-        }
-
-        // If not in cache, load from disk
-        let path = self.get_player_data_path(uuid);
-        if !path.exists() {
-            debug!("No player data file found for {uuid}");
-            return Ok((false, NbtCompound::new()));
-        }
-
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                error!("Failed to open player data file for {uuid}: {e}");
-                return Err(PlayerDataError::Io(e));
-            }
-        };
-
-        match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file) {
-            Ok(nbt) => {
-                debug!("Loaded player data for {uuid} from disk");
-                Ok((true, nbt))
-            }
-            Err(e) => {
-                error!("Failed to read player data for {uuid}: {e}");
-                Err(PlayerDataError::Nbt(e.to_string()))
+        if self.is_save_enabled() {
+            let path = self.get_player_data_path(uuid);
+            for record in [&path, &path.with_extension("dat_old")] {
+                let bytes = match std::fs::read(record) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(io::Cursor::new(&bytes)) {
+                    Ok(data) => return Ok((true, data)),
+                    Err(error) => error!("Failed to decode {}: {error}", record.display()),
+                }
+                if record == &path {
+                    self.preserve_corrupt_record(uuid, &bytes)?;
+                }
             }
         }
+        Ok((false, NbtCompound::new()))
+    }
+
+    /// Login can read the same damaged record several times. Preserve each
+    /// distinct payload once, without overwriting an earlier archive.
+    fn preserve_corrupt_record(&self, uuid: &Uuid, bytes: &[u8]) -> io::Result<()> {
+        // The atomic writer uses a fixed sibling temp path. Only damaged
+        // records need serialization, including across storage instances.
+        static ARCHIVE_WRITES: Mutex<()> = Mutex::new(());
+        let digest =
+            Sha256::digest(bytes)
+                .iter()
+                .fold(String::with_capacity(64), |mut text, byte| {
+                    use std::fmt::Write;
+                    let _ = write!(text, "{byte:02x}");
+                    text
+                });
+        let archive = self
+            .data_path
+            .join(format!("{uuid}_corrupted_{digest}.dat"));
+        let _guard = ARCHIVE_WRITES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match std::fs::read(&archive) {
+            Ok(existing) if existing == bytes => return Ok(()),
+            // Earlier direct writes could leave only a prefix after a crash.
+            Ok(existing) if bytes.starts_with(&existing) => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unexpected contents in player data archive",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        crate::chunk::io::write_file_atomically(&archive, bytes, true)
     }
 
     /// Reserve before reading live state, including for synchronous disconnect saves.

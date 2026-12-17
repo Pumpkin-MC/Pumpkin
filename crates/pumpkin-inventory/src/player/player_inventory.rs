@@ -320,7 +320,7 @@ impl PlayerInventory {
         Self::insert_into_stack(&mut main[slot], stack).then_some(slot)
     }
 
-    fn insert_into_stack(current: &mut ItemStack, stack: &mut ItemStack) -> bool {
+    pub(crate) fn insert_into_stack(current: &mut ItemStack, stack: &mut ItemStack) -> bool {
         let room = if current.is_empty() {
             stack.get_max_stack_size()
         } else if current.are_items_and_components_equal(stack) {
@@ -659,6 +659,21 @@ impl PlayerInventory {
         })
     }
 
+    pub(crate) fn try_replace_button(
+        &self,
+        index: usize,
+        expected: &ItemStack,
+        replacement: ItemStack,
+    ) -> bool {
+        self.with_physical_slot(index, true, |current| {
+            if !crate::mount_screen_handler::same_stack(current, expected) {
+                return false;
+            }
+            *current = replacement;
+            true
+        })
+    }
+
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
@@ -700,20 +715,41 @@ impl PlayerInventory {
         expected: &ItemStack,
         update: impl FnOnce(&mut ItemStack) -> bool,
     ) -> bool {
-        let update_matching = |current: &mut ItemStack| {
+        self.with_physical_slot(slot, false, |current| {
             current.uid == expected.uid && current.are_equal(expected) && update(current)
-        };
+        })
+    }
+
+    /// Vehicle menu exchanges already own the other endpoint and cannot wait.
+    fn with_physical_slot(
+        &self,
+        slot: usize,
+        nonblocking: bool,
+        update_matching: impl FnOnce(&mut ItemStack) -> bool,
+    ) -> bool {
         if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut inv = if nonblocking {
+                let Ok(guard) = self.main_inventory.try_write() else {
+                    return false;
+                };
+                guard
+            } else {
+                self.main_inventory
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
             update_matching(&mut inv[slot])
         } else if let Some(slot) = self.equipment_slots.get(&slot) {
-            let mut equipment = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut equipment = if nonblocking {
+                let Ok(guard) = self.entity_equipment.try_lock() else {
+                    return false;
+                };
+                guard
+            } else {
+                self.entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
             if let Some(current) = equipment.equipment.get_mut(slot) {
                 return update_matching(current);
             }

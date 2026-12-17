@@ -123,6 +123,9 @@ impl HopperMinecart {
         let Some(inventory) = self.inventory.share() else {
             return false;
         };
+        let Some(transfer) = inventory.begin_transfer() else {
+            return false;
+        };
         let epoch = entity.vehicle_motion_epoch();
         let current = || {
             entity.is_alive()
@@ -138,6 +141,7 @@ impl HopperMinecart {
             if !current() {
                 return false;
             }
+            transfer.claim(&world, pos);
             if inventory.has_loot_table() {
                 return inventory.unpack_loot(&crate::world::loot::LootContextParameters {
                     world: Some(&world),

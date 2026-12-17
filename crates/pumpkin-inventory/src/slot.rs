@@ -353,8 +353,40 @@ impl Slot for ArmorSlot {
         }
     }
 
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
+    fn insert_stack_count(&self, mut stack: ItemStack, count: u8) -> ItemStack {
+        if count > 0
+            && !stack.is_empty()
+            && self.can_insert(&stack)
+            && self.inventory.update_stack(self.index, &mut |current| {
+                if !current.is_empty() {
+                    return false;
+                }
+                *current = stack.split(1);
+                true
+            })
+        {
+            self.mark_dirty();
+        }
+        if stack.is_empty() {
+            ItemStack::EMPTY.clone()
+        } else {
+            stack
+        }
+    }
+
+    fn set_stack_prev(&self, stack: ItemStack, previous: ItemStack) {
+        // A take has already removed the item. Never clear a replacement
+        // inserted between the take and this empty-slot notification.
+        if matches!(
+            self.equipment_slot,
+            EquipmentSlot::Saddle(_) | EquipmentSlot::Body(_)
+        ) && stack.is_empty()
+            && !previous.is_empty()
+        {
+            self.mark_dirty();
+        } else {
+            self.set_stack_no_callbacks(stack);
+        }
     }
 
     fn mark_dirty(&self) {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pumpkin_data::{data_component_impl::UseRemainderImpl, item_stack::ItemStack};
 use pumpkin_protocol::{
@@ -126,7 +127,15 @@ pub(super) fn commit_placement_item(
         consumed.decrement_unless_creative(gamemode, 1);
         player
             .inventory
-            .replace_slot_if_same(slot_index, stack, consumed.clone())
+            .update_slot_if_same(slot_index, stack, |current| {
+                // Departure marks the player before reading these same slots.
+                // A later snapshot must see this debit or the placement fails.
+                if !placement_session_active(player) {
+                    return false;
+                }
+                *current = consumed.clone();
+                true
+            })
             .then_some(consumed)
     })
 }
@@ -181,21 +190,127 @@ fn record_item_use<T>(
     Some((committed, cooldown))
 }
 
-pub(super) fn finish_placement_inventory(
+pub(super) fn placement_session_active(player: &Player) -> bool {
+    !player.is_disconnecting()
+        && player
+            .world()
+            .players
+            .load()
+            .iter()
+            .any(|session| std::ptr::eq(session.as_ref(), player))
+}
+
+#[derive(Default)]
+pub struct PlacementRemainders(Mutex<Vec<Arc<PlacementRemainder>>>);
+
+pub(super) struct PlacementRemainder {
+    slot: usize,
+    consumed: ItemStack,
+    remaining: ItemStack,
+    extra: Option<ItemStack>,
+}
+
+pub(super) enum PlacementDebit {
+    Plain(ItemStack),
+    Pending(Arc<PlacementRemainder>),
+}
+
+pub(super) fn commit_vehicle_placement(
     player: &Player,
-    slot_index: usize,
+    slot: usize,
     stack: &ItemStack,
-    consumed: &ItemStack,
-    gamemode: GameMode,
-) {
-    finish_spent_inventory(
-        player,
-        slot_index,
-        stack,
+    mode: GameMode,
+    group: &str,
+    duration: Option<i32>,
+    apply_remainder: bool,
+) -> Option<(PlacementDebit, Option<ItemCooldown>)> {
+    // Departure must either reject the debit or see the earned remainder.
+    // Ordinary vehicles need no queue entry or additional lock.
+    let pending = (apply_remainder
+        && mode != GameMode::Creative
+        && stack.get_data_component::<UseRemainderImpl>().is_some())
+    .then(|| {
+        player
+            .placement_remainders
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
+    let (consumed, cooldown) = commit_placement_item(player, slot, stack, mode, group, duration)?;
+    let Some(mut pending) = pending else {
+        return Some((PlacementDebit::Plain(consumed), cooldown));
+    };
+    let (remaining, extra) = use_remainder(stack, consumed.clone(), mode);
+    let entry = Arc::new(PlacementRemainder {
+        slot,
         consumed,
-        gamemode,
-        stack.get_base_use_time() <= 0,
-    );
+        remaining,
+        extra,
+    });
+    pending.push(entry.clone());
+    Some((PlacementDebit::Pending(entry), cooldown))
+}
+
+impl PlacementDebit {
+    pub(super) fn finish(self, player: &Player, slot: usize) {
+        match self {
+            Self::Plain(consumed) => {
+                if player
+                    .inventory
+                    .replace_slot_if_same(slot, &consumed, consumed.clone())
+                {
+                    player.sync_hand_slot(slot, consumed);
+                }
+            }
+            Self::Pending(entry) => player.placement_remainders.settle(player, Some(&entry)),
+        }
+    }
+}
+
+impl PlacementRemainders {
+    pub(crate) fn settle_on_departure(&self, player: &Player) {
+        self.settle(player, None);
+    }
+
+    // Normally the statistic callback sees the consumed stack first. Departure
+    // inside that callback settles all outstanding uses before saving the player.
+    fn settle(&self, player: &Player, target: Option<&Arc<PlacementRemainder>>) {
+        loop {
+            let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(index) = pending
+                .iter()
+                .position(|entry| target.is_none_or(|t| Arc::ptr_eq(t, entry)))
+            else {
+                return;
+            };
+            let entry = pending.remove(index);
+            let updated = player.inventory.replace_slot_if_same(
+                entry.slot,
+                &entry.consumed,
+                entry.remaining.clone(),
+            );
+            let mut extra = if !updated && entry.consumed.is_empty() && !entry.remaining.is_empty()
+            {
+                Some(entry.remaining.clone())
+            } else {
+                entry.extra.clone()
+            };
+            if let Some(stack) = &mut extra {
+                player.inventory.insert_stack_anywhere(stack);
+            }
+            drop(pending);
+            // Both packet publication and overflow drops can reenter plugins.
+            if updated && target.is_some() {
+                player.sync_hand_slot(entry.slot, entry.remaining.clone());
+            }
+            if let Some(stack) = extra.filter(|stack| !stack.is_empty()) {
+                player.drop_item(stack);
+            }
+            if target.is_some() {
+                return;
+            }
+        }
+    }
 }
 
 pub(super) fn finish_consumed_inventory(
@@ -205,7 +320,20 @@ pub(super) fn finish_consumed_inventory(
     consumed: &ItemStack,
     gamemode: GameMode,
 ) -> bool {
-    finish_spent_inventory(player, slot_index, stack, consumed, gamemode, true)
+    let (remaining, mut extra) = use_remainder(stack, consumed.clone(), gamemode);
+    let updated = player
+        .inventory
+        .replace_slot_if_same(slot_index, consumed, remaining.clone());
+    if updated {
+        player.sync_hand_slot(slot_index, remaining);
+    } else if consumed.is_empty() && !remaining.is_empty() {
+        // The placement earned this remainder before a callback refilled the hand.
+        extra = Some(remaining);
+    }
+    if let Some(extra) = extra {
+        player.inventory().offer(extra, false, player);
+    }
+    updated
 }
 
 pub(super) fn use_remainder(
@@ -224,34 +352,6 @@ pub(super) fn use_remainder(
         |stack| extra = Some(stack),
     );
     (remaining, extra)
-}
-
-fn finish_spent_inventory(
-    player: &Player,
-    slot_index: usize,
-    stack: &ItemStack,
-    consumed: &ItemStack,
-    gamemode: GameMode,
-    apply_remainder: bool,
-) -> bool {
-    let (remaining, mut extra) = if apply_remainder {
-        use_remainder(stack, consumed.clone(), gamemode)
-    } else {
-        (consumed.clone(), None)
-    };
-    let updated = player
-        .inventory
-        .replace_slot_if_same(slot_index, consumed, remaining.clone());
-    if updated {
-        player.sync_hand_slot(slot_index, remaining);
-    } else if consumed.is_empty() && !remaining.is_empty() {
-        // The placement earned this remainder before a callback refilled the hand.
-        extra = Some(remaining);
-    }
-    if let Some(extra) = extra {
-        player.inventory().offer(extra, false, player);
-    }
-    updated
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use tracing::{debug, error};
 pub struct ServerPlayerData {
     departing: dashmap::DashSet<uuid::Uuid>,
     admitting: dashmap::DashSet<uuid::Uuid>,
-    stale_vehicle: Arc<dashmap::DashSet<uuid::Uuid>>,
+    stale_vehicle: Arc<dashmap::DashMap<uuid::Uuid, PathBuf>>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
@@ -34,6 +34,16 @@ impl Drop for SessionClaim<'_> {
     fn drop(&mut self) {
         self.0.remove(&self.1);
     }
+}
+
+// A file sync does not persist directory entries on Unix. Sync both creation
+// and deletion so a restart sees the same ownership decision as the server.
+#[cfg(unix)]
+fn sync_marker_directory(marker: &std::path::Path) -> std::io::Result<()> {
+    if let Some(directory) = marker.parent() {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    Ok(())
 }
 
 impl ServerPlayerData {
@@ -90,9 +100,29 @@ impl ServerPlayerData {
             Err(error) => {
                 // The world retains the live vehicle. An earlier player save
                 // can still contain a copy, even if the player dismounted.
-                self.stale_vehicle.insert(player.gameprofile.id);
+                self.suppress_vehicle(player.gameprofile.id);
                 Err(error)
             }
+        }
+    }
+
+    fn vehicle_marker(&self, id: &uuid::Uuid) -> PathBuf {
+        self.storage
+            .get_player_data_path(id)
+            .with_extension("stale-vehicle")
+    }
+
+    /// Keep a failed handoff invalid across restarts, including when a delayed
+    /// autosave replaces the player file after disconnect. If the directory is
+    /// unwritable too, retain the in-process guard and report the durability gap.
+    fn suppress_vehicle(&self, id: uuid::Uuid) {
+        let marker = self.vehicle_marker(&id);
+        self.stale_vehicle.insert(id, marker.clone());
+        let result = std::fs::File::create(&marker).and_then(|file| file.sync_all());
+        #[cfg(unix)]
+        let result = result.and_then(|()| sync_marker_directory(&marker));
+        if let Err(error) = result {
+            error!("Could not persist vehicle recovery for {id} across restarts: {error}");
         }
     }
 
@@ -101,7 +131,7 @@ impl ServerPlayerData {
             // Another rider or inventory transaction won during the write.
             // Leave the entire live tree in world storage and retire our copy
             // before allowing another login for this UUID.
-            self.stale_vehicle.insert(player.gameprofile.id);
+            self.suppress_vehicle(player.gameprofile.id);
             self.save_player_snapshot(player, true)?;
         }
         Ok(())
@@ -200,27 +230,24 @@ impl ServerPlayerData {
         let result = self.storage.load_player_data(uuid);
 
         match result {
-            Ok((should_load, data)) => {
-                if !should_load {
-                    // No data to load, continue with default data
-                    return Ok(None);
-                }
-                let mut data = data;
-                if self.stale_vehicle.contains(uuid) {
+            Ok((should_load, mut data)) => {
+                // A failed first save can leave a marker without a player file.
+                // Remember it too, so the first successful save can clear it.
+                let marker = self.vehicle_marker(uuid);
+                if self.storage.is_save_enabled()
+                    && (self.stale_vehicle.contains_key(uuid)
+                        || marker.try_exists().inspect_err(|error| {
+                            error!("Cannot verify vehicle ownership for {uuid}: {error}");
+                        })?)
+                {
+                    self.stale_vehicle.insert(*uuid, marker);
                     data.child_tags.remove("RootVehicle");
                 }
-                Ok(Some(data))
+                Ok(should_load.then_some(data))
             }
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(None)
+            Err(error) => {
+                error!("Error loading player data for {uuid}: {error}");
+                Err(error)
             }
         }
     }
@@ -265,7 +292,7 @@ impl ServerPlayerData {
         player: &Player,
         save: pumpkin_world::data::player_data::PlayerSave,
         nbt: NbtCompound,
-        stale: &dashmap::DashSet<uuid::Uuid>,
+        stale: &dashmap::DashMap<uuid::Uuid, PathBuf>,
         leaving: bool,
     ) -> Result<bool, PlayerDataError> {
         let tree = nbt
@@ -275,15 +302,43 @@ impl ServerPlayerData {
             .map(Arc::new);
         let mut committed = false;
         save.write_and_commit(nbt, || {
-            // A failed disconnect does not advance the disk generation. An
-            // older in-flight autosave can still commit, but cannot restore
-            // ownership after the departing session left the tree in-world.
-            stale.remove_if(&player.gameprofile.id, |_| {
-                leaving || !player.is_disconnecting()
-            });
             player.record_saved_tree(tree);
             committed = true;
         })?;
+        if committed {
+            // A superseded autosave must never validate an earlier session's
+            // attachment. Unlink only after replacing the file, outside the
+            // save callback, before the world may relinquish the live graph.
+            let mut cleanup = Ok(());
+            let removed = stale.remove_if(&player.gameprofile.id, |_, marker| {
+                if !leaving && player.is_disconnecting() {
+                    return false;
+                }
+                if let Err(error) = std::fs::remove_file(marker)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    cleanup = Err(error);
+                    return false;
+                }
+                true
+            });
+            // The player file is already committed. A failed cleanup still
+            // prevents the ownership transfer: keep the live vehicle and the
+            // recovery marker together until a later save can retire both.
+            let marker_error = |error: std::io::Error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("player saved but vehicle recovery marker cleanup failed: {error}"),
+                )
+            };
+            cleanup.map_err(marker_error)?;
+            #[cfg(unix)]
+            if let Some((_, marker)) = removed {
+                sync_marker_directory(&marker).map_err(marker_error)?;
+            }
+            #[cfg(not(unix))]
+            drop(removed);
+        }
         Ok(committed)
     }
 }
@@ -317,6 +372,233 @@ mod test {
         let hull = boat.get_entity();
         assert!(hull.add_passenger_forced(boat.clone(), owner.clone()));
         boat
+    }
+
+    struct BoardingPassenger {
+        entity: Entity,
+        boat: std::sync::Weak<BoatEntity>,
+        rider: Arc<Player>,
+    }
+
+    impl EntityBase for BoardingPassenger {
+        fn get_entity(&self) -> &Entity {
+            &self.entity
+        }
+
+        fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+            None
+        }
+
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn write_custom_nbt(&self, _nbt: &mut NbtCompound) {
+            if let Some(boat) = self.boat.upgrade() {
+                if self.rider.get_entity().has_vehicle() {
+                    assert!(boat.get_entity().remove_passenger(self.rider.entity_id()));
+                }
+                assert!(
+                    boat.get_entity()
+                        .add_passenger_forced(boat.clone(), self.rider.clone())
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn autosave_remount_keeps_only_the_live_attachment() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let boat = mount_boat(&owner);
+        let passenger = Arc::new(BoardingPassenger {
+            entity: Entity::new(world.clone(), CENTER, &EntityType::PIG),
+            boat: Arc::downgrade(&boat),
+            rider: owner.clone(),
+        });
+        assert!(world.spawn_entity(passenger.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger_forced(boat.clone(), passenger)
+        );
+        let revision = owner.get_entity().riding_revision();
+        disk.extract_data_and_save_player(&owner)?;
+        assert_ne!(owner.get_entity().riding_revision(), revision);
+        assert!(boat.get_entity().has_passenger(owner.entity_id()));
+        let saved = disk
+            .load_data(&owner.gameprofile.id)?
+            .ok_or("missing player")?;
+        let root = saved
+            .get_compound("RootVehicle")
+            .ok_or("missing attachment")?;
+        assert_eq!(root.get_uuid("Attach"), Some(boat.get_entity().entity_uuid));
+        assert!(root.get_compound("Entity").is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn autosave_rechecks_sole_rider_after_serializing_passengers() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let (other, _watcher) = bedrock_rider(&server, &world, "Other").await?;
+        let boat = mount_boat(&owner);
+        let passenger = Arc::new(BoardingPassenger {
+            entity: Entity::new(world.clone(), CENTER, &EntityType::PIG),
+            boat: Arc::downgrade(&boat),
+            rider: other.clone(),
+        });
+        assert!(world.spawn_entity(passenger.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger_forced(boat.clone(), passenger)
+        );
+        assert!(!other.get_entity().has_vehicle());
+        disk.extract_data_and_save_player(&owner)?;
+        assert!(boat.get_entity().has_passenger(other.entity_id()));
+        disk.extract_data_and_save_player(&other)?;
+        for rider in [owner, other] {
+            let saved = disk
+                .load_data(&rider.gameprofile.id)?
+                .ok_or("missing player")?;
+            assert!(saved.get_compound("RootVehicle").is_none());
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_player_record_preserves_evidence_and_recovers_without_a_stale_mount() -> TestResult {
+        let folder = tempdir()?;
+        let disk = ServerPlayerData::new(folder.path(), Duration::ZERO, true);
+        let id = Uuid::new_v4();
+        let path = disk.storage.get_player_data_path(&id);
+        let corrupt = b"incomplete player data";
+        std::fs::write(&path, corrupt)?;
+        assert!(disk.load_data(&id)?.is_none());
+        let mut old = NbtCompound::new();
+        old.put_int("Score", 7);
+        let mut root = NbtCompound::new();
+        root.put_uuid("Attach", Uuid::new_v4());
+        old.put_compound("RootVehicle", root);
+        std::fs::write(
+            path.with_extension("dat_old"),
+            pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(old.clone())?,
+        )?;
+        assert_eq!(disk.load_data(&id)?, Some(old.clone()));
+        let mut archives = std::fs::read_dir(folder.path())?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("_corrupted_"));
+        let archive = archives.next().ok_or("missing archive")?.path();
+        assert_eq!(std::fs::read(&archive)?, corrupt);
+        assert!(archives.next().is_none());
+
+        std::fs::write(&archive, &corrupt[..4])?;
+        assert_eq!(disk.load_data(&id)?, Some(old.clone()));
+        assert_eq!(std::fs::read(&archive)?, corrupt);
+
+        std::fs::write(&archive, b"unrelated data")?;
+        assert!(matches!(disk.load_data(&id), Err(PlayerDataError::Io(_))));
+        assert_eq!(std::fs::read(&archive)?, b"unrelated data");
+
+        std::fs::remove_file(path)?;
+        assert_eq!(disk.load_data(&id)?, Some(old.clone()));
+        std::fs::write(disk.vehicle_marker(&id), [])?;
+        old.child_tags.remove("RootVehicle");
+        assert_eq!(disk.load_data(&id)?, Some(old));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unreadable_recovery_marker_blocks_real_and_simulated_login() -> TestResult {
+        use crate::net::{ClientPlatform, GameProfile};
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let name = "TestRider";
+        let id = Uuid::new_v3(
+            &Uuid::NAMESPACE_OID,
+            format!("pumpkin:simulated_player:{}", name.to_ascii_lowercase()).as_bytes(),
+        );
+        let marker = server.player_data_storage.vehicle_marker(&id);
+        std::os::unix::fs::symlink(&marker, &marker)?;
+        let profile = GameProfile {
+            id,
+            name: name.into(),
+            properties: arc_swap::ArcSwap::from_pointee(vec![]),
+            profile_actions: None,
+        };
+        let client = Arc::new(ClientPlatform::simulated_player(true));
+        assert!(server.add_player(client, profile, None).is_none());
+        let login = server
+            .spawn_simulated_player_with_persistence(
+                &world,
+                name,
+                CENTER,
+                pumpkin_util::GameMode::Survival,
+                true,
+            )
+            .await;
+        assert!(login.is_err());
+        assert!(server.get_player_by_uuid(id).is_none());
+        std::fs::remove_file(marker)?;
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unreadable_mounted_player_file_prevents_default_login() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let id = owner.gameprofile.id;
+        let _boat = mount_boat(&owner);
+
+        disk.extract_data_and_save_player(&owner)?;
+        let saved = disk.load_data(&id)?.ok_or("missing mounted save")?;
+        assert!(saved.get_compound("RootVehicle").is_some());
+        let path = disk.storage.get_player_data_path(&id);
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup)?;
+        std::os::unix::fs::symlink(&path, &path)?;
+        assert!(disk.load_data(&id).is_err());
+        std::fs::remove_file(&path)?;
+        std::fs::rename(backup, &path)?;
+        assert_eq!(disk.load_data(&id)?, Some(saved));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unreadable_vehicle_marker_preserves_the_saved_attachment() -> TestResult {
+        let folder = tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        activate_origin_chunk(&world);
+        let disk = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        let (owner, _peer) = java_rider(&server, &world, "Owner")?;
+        let id = owner.gameprofile.id;
+        let _boat = mount_boat(&owner);
+
+        disk.extract_data_and_save_player(&owner)?;
+        let saved = disk.load_data(&id)?.ok_or("missing mounted save")?;
+        assert!(saved.get_compound("RootVehicle").is_some());
+        let marker = disk.vehicle_marker(&id);
+        std::os::unix::fs::symlink(&marker, &marker)?;
+        assert!(disk.load_data(&id).is_err());
+        std::fs::remove_file(marker)?;
+        assert_eq!(disk.load_data(&id)?, Some(saved));
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -358,7 +640,9 @@ mod test {
         )?);
         let (_, mut latest) = disk.storage.load_player_data(&id)?;
         assert!(latest.child_tags.remove("RootVehicle").is_some());
-        assert_eq!(disk.load_data(&id)?, Some(latest));
+        assert_eq!(disk.load_data(&id)?, Some(latest.clone()));
+        let reopened = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        assert_eq!(reopened.load_data(&id)?, Some(latest));
 
         // A successful retry really retires the world copy.
         disk.handle_player_leave(&owner)?;
@@ -413,6 +697,9 @@ mod test {
         corrected_player.child_tags.remove("RootVehicle");
         assert_eq!(disk.load_data(&id)?, Some(corrected_player.clone()));
 
+        let reopened = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        assert_eq!(reopened.load_data(&id)?, Some(corrected_player.clone()));
+
         // A superseded autosave returns success without committing. It must
         // neither replace the file nor make its stale attachment eligible.
         assert!(!ServerPlayerData::write_snapshot(
@@ -437,7 +724,9 @@ mod test {
             &disk.stale_vehicle,
             true,
         )?);
-        assert_eq!(disk.load_data(&id)?, Some(replacement_player));
+        assert_eq!(disk.load_data(&id)?, Some(replacement_player.clone()));
+        let reopened = ServerPlayerData::new(folder.path().join("players"), Duration::ZERO, true);
+        assert_eq!(reopened.load_data(&id)?, Some(replacement_player));
         world.level.shutdown().await;
         Ok(())
     }

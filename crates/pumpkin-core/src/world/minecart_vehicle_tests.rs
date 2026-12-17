@@ -2473,3 +2473,470 @@ async fn vehicle_vibrations_select_frequency_then_attenuate_power() -> TestResul
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction() -> TestResult {
+    use crate::plugin::api::events::vehicle::{
+        vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
+    };
+    use pumpkin_data::damage::DamageType;
+
+    struct RemoveOnDamage(Arc<AbstractMinecart>);
+    impl EventRwHandler<VehicleDamageEvent> for RemoveOnDamage {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleDamageEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.vehicle_id == self.0.get_entity().entity_id {
+                    self.0.get_entity().remove();
+                }
+            })
+        }
+    }
+
+    struct DestroyOnce(Arc<AbstractMinecart>, AtomicBool);
+    impl EventRwHandler<VehicleDestroyEvent> for DestroyOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleDestroyEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.vehicle_id == self.0.get_entity().entity_id
+                    && !self.1.swap(true, Ordering::Relaxed)
+                {
+                    self.0.damage(self.0.as_ref(), 5.0, DamageType::GENERIC);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let spawn = || {
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::MINECART,
+        )));
+        world.spawn_entity(cart.clone());
+        cart
+    };
+    let drops = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+            .count()
+    };
+    let removed = spawn();
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDamageEvent, _>(
+            Arc::new(RemoveOnDamage(removed.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    removed.damage(removed.as_ref(), 5.0, DamageType::GENERIC);
+    assert!(removed.get_entity().is_removed());
+    assert_eq!(removed.vehicle.get_hurt_time(), 0);
+    assert_eq!(drops(), 0);
+
+    let destroyed = spawn();
+    let listener = Arc::new(DestroyOnce(destroyed.clone(), AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDestroyEvent, _>(listener.clone(), EventPriority::Normal, None);
+    destroyed.damage(destroyed.as_ref(), 5.0, DamageType::GENERIC);
+    assert!(listener.1.load(Ordering::Relaxed));
+    assert!(destroyed.get_entity().is_removed());
+    assert_eq!(drops(), 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_vehicle_and_boat_ignore_mob_blast_damage_and_impulse_without_griefing()
+-> TestResult {
+    use super::{BlockInteraction, Explosion};
+    use crate::entity::vehicle::boat::BoatEntity;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER.add_raw(-1.6, 0.0, 0.0),
+        &EntityType::MINECART,
+    )));
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(1.6, 0.0, 0.0),
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(cart.clone());
+    world.spawn_entity(boat.clone());
+    let owner = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let blast =
+        Explosion::new(1.0, CENTER, BlockInteraction::Keep).with_indirect_source(Some(owner));
+    let (player, _peer) = java_rider(&server, &world, "Shooter")?;
+    player.get_entity().set_pos(CENTER.add_raw(6.0, 0.0, 0.0));
+    let player_blast =
+        Explosion::new(1.0, CENTER, BlockInteraction::Keep).with_source(player.as_ref());
+    for enabled in [false, true] {
+        world.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.game_rules.mob_griefing = enabled;
+            info
+        });
+        assert!(!boat.ignore_explosion(&player_blast, &world));
+        assert!(!cart.ignore_explosion(&player_blast, &world));
+        blast.explode(&world);
+        for vehicle in [&cart.vehicle, &boat.vehicle] {
+            assert_eq!(vehicle.get_damage() > 0.0, enabled);
+            assert_eq!(
+                vehicle.entity.velocity.load() != Vector3::default(),
+                enabled
+            );
+        }
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn killing_a_chest_boat_emits_one_death_and_scatters_only_cargo() -> TestResult {
+    use crate::entity::{RemovalReason, item::ItemEntity, vehicle::boat::BoatEntity};
+    use pumpkin_data::item::Item;
+
+    struct Deaths(AtomicUsize);
+    impl EventRwHandler<GenericGameEvent> for Deaths {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == GameEvent::EntityDie.name() {
+                    assert_eq!(event.position, CENTER);
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let cargo = boat.get_container_inventory().ok_or("missing chest")?;
+    cargo.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let deaths = Arc::new(Deaths(AtomicUsize::new(0)));
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(deaths.clone(), EventPriority::Normal, None);
+    boat.kill(boat.as_ref());
+    boat.kill(boat.as_ref());
+    assert_eq!(deaths.0.load(Ordering::Relaxed), 1);
+    assert!(boat.get_entity().removal_reason.load() == Some(RemovalReason::Killed));
+    let drops: Vec<_> = world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+        .map(|item| {
+            item.get_item_stack()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_item()
+        })
+        .collect();
+    assert_eq!(drops, [&Item::DIAMOND]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn damaged_vehicles_drop_named_items_at_the_exact_vehicle_position() -> TestResult {
+    use crate::entity::{RemovalReason, item::ItemEntity, vehicle::boat::BoatEntity};
+    use pumpkin_data::{damage::DamageType, data_component_impl::CustomNameImpl, item::Item};
+    use pumpkin_util::text::TextComponent;
+
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let pos = Vector3::new(8.99, 64.125, 8.01);
+    let vehicles: [(Arc<dyn EntityBase>, &Item); 2] = [
+        (
+            Arc::new(BoatEntity::new(Entity::new(
+                world.clone(),
+                pos,
+                &EntityType::OAK_BOAT,
+            ))),
+            &Item::OAK_BOAT,
+        ),
+        (
+            Arc::new(AbstractMinecart::from_entity(Entity::new(
+                world.clone(),
+                pos,
+                &EntityType::MINECART,
+            ))),
+            &Item::MINECART,
+        ),
+    ];
+    for (vehicle, expected) in vehicles {
+        assert!(world.spawn_entity(vehicle.clone()));
+        vehicle
+            .get_entity()
+            .set_custom_name(TextComponent::text("Ferry"));
+        vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC);
+        let entities = world.entities.load();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .filter(|item| {
+                item.get_item_stack()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_item()
+                    == expected
+            });
+        let drop = drops.next().ok_or("missing vehicle drop")?;
+        assert!(drops.next().is_none());
+        assert_eq!(drop.get_entity().pos.load(), pos);
+        let stack = drop
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let name = stack
+            .get_data_component::<CustomNameImpl>()
+            .ok_or("missing vehicle name")?;
+        assert_eq!(name.name.clone().get_text(), "Ferry");
+        assert!(vehicle.get_entity().removal_reason.load() == Some(RemovalReason::Killed));
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn detached_hulls_cannot_drop_while_their_chunk_is_being_written() -> TestResult {
+    use crate::entity::{
+        RemovalReason, ai::test_support::world as test_world, vehicle::boat::BoatEntity,
+    };
+    use pumpkin_data::damage::DamageType;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let hulls: [Arc<dyn EntityBase>; 2] = [
+        Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        ))),
+        Arc::new(AbstractMinecart::from_entity(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::MINECART,
+        ))),
+    ];
+    for hull in &hulls {
+        world.spawn_entity_non_save(hull.clone());
+    }
+    let pos = hulls[0].get_entity().chunk_pos.load();
+    // Pause at the handoff itself, even when the chunk write can finish synchronously.
+    let selected = std::iter::once(pos).collect();
+    let (mut snapshots, busy) = world.capture_entity_chunks(
+        &world.entities.load_full(),
+        &selected,
+        Some(&selected),
+        true,
+    );
+    assert!(busy.is_empty());
+    let detached = world.detach_saved_entities(&mut snapshots);
+    assert_eq!(detached.len(), hulls.len());
+    assert!(world.entities.load().is_empty());
+    for hull in &hulls {
+        hull.damage(hull.as_ref(), 5.0, DamageType::GENERIC);
+        assert!(hull.get_entity().removal_reason.load() == Some(RemovalReason::UnloadedToChunk));
+        assert!(world.entities.load().is_empty());
+    }
+    world
+        .save_entities_by_chunk(snapshots, &selected, true)
+        .await;
+    let chunk = world.level.get_entity_chunk(pos).await;
+    let restored = world
+        .activate_entity_chunk(&chunk)
+        .ok_or("already active")?;
+    assert_eq!(restored.len(), hulls.len());
+    for hull in &hulls {
+        assert!(
+            restored
+                .iter()
+                .any(|entity| entity.get_entity().entity_uuid == hull.get_entity().entity_uuid)
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hopper_transfer_across_chunks_saves_both_carts_together() -> TestResult {
+    use crate::{
+        block::entities::hopper::HopperBlockEntity,
+        entity::{ai::test_support::world as test_world, vehicle::minecart::MinecartType},
+    };
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let pos = Vector3::new(15.9, CENTER.y, 8.0);
+    let hopper = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        pos,
+        MinecartType::Hopper,
+    ));
+    let chest = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        Vector3::new(16.1, CENTER.y + 1.5, 8.0),
+        MinecartType::Chest,
+    ));
+    let other = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        Vector3::new(48.5, CENTER.y, 8.0),
+        MinecartType::Rideable,
+    ));
+    let mut chunks = Vec::new();
+    for cart in [&hopper, &chest, &other] {
+        let chunk = world
+            .level
+            .get_entity_chunk(cart.get_entity().chunk_pos.load())
+            .await;
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        world.spawn_entity_non_save(cart.clone());
+        chunks.push(chunk);
+    }
+    let source = chest.container().ok_or("missing source")?;
+    let destination = hopper.container().ok_or("missing hopper")?;
+    let diamond = ItemStack::new(1, &Item::DIAMOND);
+    source.set_stack(0, diamond.clone());
+    let transfer = destination.begin_transfer().ok_or("retired hopper")?;
+    transfer.claim(&world, pos);
+    let item =
+        HopperBlockEntity::take_one(source.as_ref(), 0, &diamond).ok_or("missing diamond")?;
+    // The source is empty and the hopper has not yet accepted the item.
+    let result = world.save_for_shutdown().await;
+    assert_eq!(
+        chunks[2]
+            .data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        1
+    );
+    assert!(result.is_err());
+    for chunk in &chunks[..2] {
+        assert!(
+            chunk
+                .data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+    }
+    assert!(HopperBlockEntity::add_one_item(
+        source.as_ref(),
+        destination.as_ref(),
+        &item
+    ));
+    drop(transfer);
+    world.shutdown().await?;
+
+    let reopened = test_world(&folder);
+    for (cart, count) in [(&hopper, 1), (&chest, 0)] {
+        let saved = reopened
+            .level
+            .get_entity_chunk(cart.get_entity().chunk_pos.load())
+            .await;
+        let loaded = reopened
+            .activate_entity_chunk(&saved)
+            .ok_or("already active")?;
+        assert_eq!(loaded.len(), 1);
+        let inventory = loaded[0].get_container_inventory().ok_or("missing cargo")?;
+        let stack = inventory.get_stack(0);
+        assert_eq!(stack.item_count, count);
+        if count == 1 {
+            assert_eq!(stack.item, &Item::DIAMOND);
+        }
+    }
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cargo_capture_ignores_plain_carts() -> TestResult {
+    use crate::entity::{
+        RemovalReason, ai::test_support::world as test_world, vehicle::minecart::MinecartType,
+    };
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    world.spawn_entity_non_save(cart.clone());
+    world.begin_cargo_capture();
+    assert!(world.remove_entity_with_reason(cart.as_ref(), RemovalReason::Killed));
+    assert!(world.finish_cargo_capture().is_empty());
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cargo_capture_remembers_completed_transfers() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, vehicle::minecart::MinecartType};
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let hopper = AbstractMinecart::new(world.clone(), CENTER, MinecartType::Hopper);
+    let inventory = hopper.container().ok_or("missing hopper")?;
+    world.begin_cargo_capture();
+    let transfer = inventory.begin_transfer().ok_or("retired hopper")?;
+    transfer.claim(&world, CENTER);
+    drop(transfer);
+    assert!(
+        world
+            .finish_cargo_capture()
+            .contains(&super::CargoScope::Hopper(
+                hopper.get_entity().chunk_pos.load()
+            ))
+    );
+    world.begin_cargo_capture();
+    assert!(world.finish_cargo_capture().is_empty());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unloaded_hopper_neighbor_does_not_block_final_save() -> TestResult {
+    use crate::entity::ai::test_support::world as test_world;
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let pos = Vector2::new(0, 0);
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    let _neighbor = world.claim_hopper_transfer([Vector2::new(1, 0)]);
+    world.save_for_shutdown().await?;
+    world.level.shutdown().await;
+    Ok(())
+}

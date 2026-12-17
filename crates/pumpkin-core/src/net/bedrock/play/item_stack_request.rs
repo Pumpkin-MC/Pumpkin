@@ -52,7 +52,10 @@ impl BedrockClient {
             equipment_before,
             equipment_committed,
         ) = {
-            let Some((active, mut screen_handler)) = player.lock_screen_action(owner) else {
+            let Some((active, mut screen_handler)) = player
+                .lock_screen_action(owner)
+                .filter(|(_, handler)| !player.is_spectator() && handler.can_use(player.as_ref()))
+            else {
                 self.try_enqueue_client_packet(&CItemStackResponse {
                     responses: packet
                         .requests
@@ -104,6 +107,21 @@ impl BedrockClient {
                 }
 
                 for action in request.actions {
+                    if screen_handler.get_behaviour().vehicle_slot_count() != 0
+                        && let Some(committed) = handle_vehicle_action(
+                            &mut *screen_handler,
+                            player,
+                            &action,
+                            &mut updates,
+                        )
+                    {
+                        if !committed {
+                            result = 1;
+                            recover_partial_request = true;
+                            break;
+                        }
+                        continue;
+                    }
                     match action {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
@@ -1792,6 +1810,239 @@ fn is_crafting_grid(screen: &dyn ScreenHandler) -> bool {
     };
     screen.as_any().is::<CraftingTableScreenHandler>()
         || screen.as_any().is::<PlayerScreenHandler>()
+}
+
+/// Only the cursor has no physical slot. Reject aliases for other container types.
+fn vehicle_action_slot(
+    screen: &dyn ScreenHandler,
+    info: &ItemStackRequestSlotInfo,
+) -> Result<Option<usize>, ()> {
+    let name = info.container_name.container_name;
+    if name == ContainerName::Cursor {
+        return (info.slot_id == 0).then_some(None).ok_or(());
+    }
+    let index = map_bedrock_container_slot(screen, name, info.slot_id).ok_or(())?;
+    let vehicle = index < screen.get_behaviour().vehicle_slot_count();
+    let valid = match name {
+        ContainerName::HorseEquip => {
+            vehicle && info.slot_id == 0 && screen.as_any().is::<MountScreenHandler>()
+        }
+        ContainerName::LevelEntity => vehicle,
+        ContainerName::Inventory
+        | ContainerName::HotBar
+        | ContainerName::CombinedHotBarAndInventory => !vehicle,
+        _ => false,
+    };
+    (valid && index < screen.get_behaviour().slots.len())
+        .then_some(Some(index))
+        .ok_or(())
+}
+
+/// A vehicle action must either commit both physical slots or leave both unchanged.
+/// Player-only actions still use the ordinary inventory path.
+fn handle_vehicle_action(
+    screen: &mut dyn ScreenHandler,
+    player: &Player,
+    action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
+    updates: &mut Vec<SlotUpdate>,
+) -> Option<bool> {
+    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as Action;
+
+    let (source, destination, count) = match action {
+        Action::Take {
+            count,
+            source,
+            destination,
+        }
+        | Action::Place {
+            count,
+            source,
+            destination,
+        } => (source, Some(destination), Some(*count)),
+        Action::Swap { slot1, slot2 } => (slot1, Some(slot2), None),
+        Action::Drop { source, count, .. }
+        | Action::Destroy { source, count }
+        | Action::Consume { source, count } => (source, None, Some(*count)),
+        _ => return None,
+    };
+    // Route virtual results and player-only actions normally. Unknown names
+    // can alias a physical slot in the legacy mapper and still need validation.
+    let touches_vehicle = |info: &ItemStackRequestSlotInfo| {
+        let name = info.container_name.container_name;
+        matches!(name, ContainerName::HorseEquip | ContainerName::LevelEntity)
+            || map_bedrock_container_slot(screen, name, info.slot_id)
+                .is_some_and(|index| index < screen.get_behaviour().vehicle_slot_count())
+    };
+    if !touches_vehicle(source) && !destination.is_some_and(touches_vehicle) {
+        return None;
+    }
+    let Ok(from) = vehicle_action_slot(screen, source) else {
+        return Some(false);
+    };
+    let vehicle_slot = |index: Option<usize>| {
+        index.is_some_and(|i| i < screen.get_behaviour().vehicle_slot_count())
+    };
+    if let Some(destination) = destination {
+        let Ok(to) = vehicle_action_slot(screen, destination) else {
+            return Some(false);
+        };
+        if !vehicle_slot(from) && !vehicle_slot(to) {
+            return None;
+        }
+        if from == to {
+            return Some(false);
+        }
+        return Some(exchange_vehicle_stacks(
+            screen,
+            player,
+            [(source, from), (destination, to)],
+            count,
+            updates,
+        ));
+    }
+
+    let index = from.filter(|&index| index < screen.get_behaviour().vehicle_slot_count())?;
+    let slot = screen.get_behaviour().slots[index].clone();
+    let before = slot.get_cloned_stack();
+    let count = count?;
+    if before.is_empty()
+        || count == 0
+        || count > before.item_count
+        || !screen.get_behaviour().can_grab_from_slot(index)
+        || !slot.can_take_items(player)
+        || (source.stack_id > 0 && source.stack_id != before.uid.get())
+        || !screen.can_use(player)
+        || player.is_spectator()
+    {
+        return Some(false);
+    }
+    let mut after = before.clone();
+    let removed = after.split(count);
+    if after.is_empty() {
+        after.clear();
+    }
+    if !slot
+        .get_inventory()
+        .update_stack(slot.get_index(), &mut |current| {
+            if current.uid != before.uid || !current.are_equal(&before) {
+                return false;
+            }
+            *current = after.clone();
+            true
+        })
+    {
+        return Some(false);
+    }
+    slot.mark_dirty();
+    record_update(
+        updates,
+        source.container_name.clone(),
+        source.slot_id,
+        &after,
+    );
+    screen.set_received_stack(index, after);
+    if matches!(action, Action::Drop { .. }) {
+        screen.get_behaviour_mut().drop_item(player, removed, true);
+    }
+    Some(true)
+}
+
+fn exchange_vehicle_stacks(
+    screen: &mut dyn ScreenHandler,
+    player: &Player,
+    slots: [(&ItemStackRequestSlotInfo, Option<usize>); 2],
+    count: Option<u8>,
+    updates: &mut Vec<SlotUpdate>,
+) -> bool {
+    let before = slots.map(|(info, _)| get_slot_stack(screen, info, None));
+    let behaviour = screen.get_behaviour();
+    let may_take = |i: usize| {
+        slots[i].1.is_none_or(|index| {
+            behaviour.can_grab_from_slot(index) && behaviour.slots[index].can_take_items(player)
+        })
+    };
+    for (i, (info, _)) in slots.iter().enumerate() {
+        if info.stack_id > 0 && (before[i].is_empty() || before[i].uid.get() != info.stack_id) {
+            return false;
+        }
+    }
+    let after = if let Some(count) = count {
+        if count == 0 || before[0].is_empty() || count > before[0].item_count || !may_take(0) {
+            return false;
+        }
+        let mut source = before[0].clone();
+        let moved = source.split(count);
+        if source.is_empty() {
+            source.clear();
+        }
+        let destination = if before[1].is_empty() {
+            moved
+        } else {
+            if !before[1].are_items_and_components_equal(&moved) {
+                return false;
+            }
+            let Some(total) = before[1].item_count.checked_add(count) else {
+                return false;
+            };
+            let mut merged = before[1].clone();
+            merged.item_count = total;
+            merged
+        };
+        [source, destination]
+    } else {
+        if (!before[0].is_empty() && !may_take(0)) || (!before[1].is_empty() && !may_take(1)) {
+            return false;
+        }
+        [before[1].clone(), before[0].clone()]
+    };
+    for (i, stack) in after.iter().enumerate() {
+        if stack.is_empty() || (count.is_some() && i == 0) {
+            continue;
+        }
+        if let Some(index) = slots[i].1 {
+            let slot = &behaviour.slots[index];
+            if !behaviour.can_put_in_slot(index)
+                || !slot.can_insert(stack)
+                || stack.item_count > slot.get_max_item_count_for_stack(stack)
+            {
+                return false;
+            }
+        } else if stack.item_count > stack.get_max_stack_size() {
+            return false;
+        }
+    }
+    let vehicle = usize::from(
+        slots[0]
+            .1
+            .is_none_or(|index| index >= behaviour.vehicle_slot_count()),
+    );
+    let other = 1 - vehicle;
+    let Some(index) = slots[vehicle].1 else {
+        return false;
+    };
+    if player.is_spectator()
+        || !screen.can_use(player)
+        || !behaviour.commit_vehicle_exchange(
+            player.inventory(),
+            index,
+            &before[vehicle],
+            &after[vehicle],
+            slots[other].1,
+            &before[other],
+            &after[other],
+        )
+    {
+        return false;
+    }
+    for ((info, index), stack) in slots.into_iter().zip(after) {
+        record_update(updates, info.container_name.clone(), info.slot_id, &stack);
+        if let Some(index) = index {
+            screen.set_received_stack(index, stack);
+        } else {
+            screen.get_behaviour().invalidate_sync();
+        }
+    }
+    true
 }
 
 fn request_source_stack(

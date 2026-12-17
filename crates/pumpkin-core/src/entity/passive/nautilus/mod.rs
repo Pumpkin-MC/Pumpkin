@@ -258,6 +258,11 @@ pub(super) fn open_nautilus_inventory_screen(
     let Some(mount) = entity.world.load().get_entity_by_id(entity.entity_id) else {
         return false;
     };
+    if !std::ptr::eq(mount.get_entity(), entity)
+        || !super::can_use_mount_inventory(player, mount.as_ref())
+    {
+        return false;
+    }
     let mount = Arc::downgrade(&mount);
     let inventory = inventory.clone();
     player.open_mount_screen(
@@ -285,10 +290,9 @@ pub(super) fn open_nautilus_inventory_screen(
                 let Some(player) = player.as_any().downcast_ref::<Player>() else {
                     return false;
                 };
-                mount.upgrade().is_some_and(|mount| {
-                    mount.get_entity().is_alive()
-                        && player.can_interact_with_entity(mount.as_ref(), 4.0)
-                })
+                mount
+                    .upgrade()
+                    .is_some_and(|mount| super::can_use_mount_inventory(player, mount.as_ref()))
             }));
             Arc::new(Mutex::new(handler))
         },

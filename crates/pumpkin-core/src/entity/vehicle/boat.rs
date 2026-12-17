@@ -23,7 +23,6 @@ use crate::server::Server;
 use crate::world::game_event::GameEventContext;
 
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -1246,9 +1245,7 @@ impl EntityBase for BoatEntity {
             entity.velocity.store(Vector3::default());
             (paddles, prediction) = (None, None);
         } else {
-            // A callback can change water or support without moving the boat.
-            let status = self.get_status();
-            self.status.store(Some(status));
+            // AbstractBoat floats using the status sampled before passenger ejection.
             let driver = row_driver.filter(|driver| driver.bedrock && !driver.movement_locked);
             let previous_velocity = entity.velocity.load();
             let step = self.float_boat(status, old_status);
@@ -1381,6 +1378,18 @@ impl EntityBase for BoatEntity {
         hull.has_open_seat(passenger, self.max_passengers()) && !hull.is_submerged_in_water()
     }
 
+    fn kill(&self, _caller: &dyn EntityBase) {
+        self.vehicle.kill();
+    }
+
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        VehicleEntity::ignore_explosion(explosion, world)
+    }
+
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
@@ -1396,7 +1405,7 @@ impl EntityBase for BoatEntity {
         }
         let cause = cause.or(source);
         let world = entity.world.load_full();
-        let still_current = || entity.is_alive() && Arc::ptr_eq(&world, &entity.world.load());
+        let still_current = || self.vehicle.is_alive_in(&world);
         if entity.is_invulnerable_to(&damage_type, cause)
             || !self.vehicle.damage_event_allows(amount, source)
             || !still_current()
@@ -1415,19 +1424,9 @@ impl EntityBase for BoatEntity {
             return false;
         }
         if destroys {
-            let position = entity.block_pos.load();
-            self.vehicle.kill();
-            if world.level_info.load().game_rules.entity_drops
-                && let Some(item) =
-                    Item::from_registry_key(self.vehicle.entity.entity_type.resource_name)
-            {
-                let mut stack = ItemStack::new(1, item);
-                if let Some(custom_name) = self.vehicle.entity.custom_name.load().as_ref() {
-                    stack.set_data_component(CustomNameImpl {
-                        name: custom_name.clone(),
-                    });
-                }
-                world.drop_stack(&position, stack);
+            let item = Item::from_registry_key(entity.entity_type.resource_name);
+            if !self.vehicle.destroy_in(&world, item) {
+                return false;
             }
             if self.inventory.is_some()
                 && let Some(player) = source.and_then(EntityBase::get_player)

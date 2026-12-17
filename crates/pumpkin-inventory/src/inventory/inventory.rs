@@ -40,6 +40,17 @@ pub trait Inventory: Send + Sync + Clearable {
         changed
     }
 
+    /// Apply a transfer within a single inventory without re-entering its lock.
+    /// Unsupported inventories reject the transfer without calling the closure.
+    fn update_pair(
+        &self,
+        _first: usize,
+        _second: usize,
+        _update: &mut dyn FnMut(&mut ItemStack, &mut ItemStack) -> bool,
+    ) -> bool {
+        false
+    }
+
     fn on_open(&self) {}
     fn on_close(&self) {}
 

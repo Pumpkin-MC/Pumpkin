@@ -20,7 +20,7 @@ use pumpkin_data::{data_component_impl::CanPlaceOnImpl, statistic::StatisticCate
 use pumpkin_util::{GameMode, Hand};
 
 use super::vehicle_placement::{
-    block_use_cooldown, commit_item_use, commit_placement_item, finish_consumed_inventory,
+    block_use_cooldown, commit_item_use, commit_vehicle_placement, placement_session_active,
     publish_placement_cooldown, use_remainder,
 };
 
@@ -105,7 +105,7 @@ impl MinecartItem {
             return None;
         }
         let spawned: Arc<dyn EntityBase> = cart.clone();
-        let (consumed, mode, cooldown) = world
+        let (debit, cooldown) = world
             .spawn_placed_vehicle(&spawned, || {
                 if player
                     .inventory()
@@ -117,15 +117,13 @@ impl MinecartItem {
                     return None;
                 }
                 let mode = Self::placement_mode(player, stack, world, location, rail_state)?;
-                let (consumed, cooldown) =
-                    commit_placement_item(player, slot, stack, mode, group, duration)?;
-                Some((consumed, mode, cooldown))
+                commit_vehicle_placement(player, slot, stack, mode, group, duration, true)
             })
             .ok()?;
 
         Self::emit_placement(player, world, location);
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
-        finish_consumed_inventory(player, slot, stack, &consumed, mode);
+        debit.finish(player, slot);
         if let Some(cooldown) = cooldown {
             publish_placement_cooldown(player, group, cooldown);
         }
@@ -186,6 +184,9 @@ impl ItemBehaviour for MinecartItem {
             }
             let mode = Self::placement_mode(player, item, &world, location, rail_state)?;
             commit_item_use(player, group, duration, || {
+                if !placement_session_active(player) {
+                    return None;
+                }
                 item.decrement_unless_creative(mode, 1);
                 Some(mode)
             })

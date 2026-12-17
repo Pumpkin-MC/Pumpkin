@@ -810,6 +810,43 @@ impl LivingEntity {
         }
     }
 
+    /// Check the target and debit the source under the same lock as mount retirement.
+    /// The caller publishes the change after the guard is released.
+    pub(crate) fn try_equip_empty_slot(
+        &self,
+        slot: &EquipmentSlot,
+        guaranteed_drop: bool,
+        take_one: impl FnOnce() -> ItemStack,
+    ) -> Option<ItemStack> {
+        // Match drop_equipment's lock order. A death must not see the new
+        // equipment with the old drop chance.
+        let mut chances = self
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.is_alive()
+            || equipment
+                .equipment
+                .get(slot)
+                .is_some_and(|stack| !stack.is_empty())
+        {
+            return None;
+        }
+        let stack = take_one();
+        if guaranteed_drop {
+            chances.insert(
+                slot.clone(),
+                crate::entity::mob::MobEntity::GUARANTEED_DROP_CHANCE,
+            );
+        }
+        equipment.put(slot, stack.clone());
+        Some(stack)
+    }
+
     pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
         use crate::world::entity_tracker::EquippedStacks;
 

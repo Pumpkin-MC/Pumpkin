@@ -278,7 +278,7 @@ impl JavaClient {
                 remainder.decrement(1);
             }
             let changed = !remainder.are_equal(&before);
-            if Self::run_is_block_place(
+            if let Some(target) = Self::place_block(
                 player,
                 placed_block,
                 server,
@@ -295,6 +295,8 @@ impl JavaClient {
                             ))
                 },
             )? {
+                // Placement callbacks and neighbor updates can replace the placed state.
+                self.send_block_correction(player, &world, target);
                 if changed {
                     if Arc::ptr_eq(&player.world(), &world) {
                         let block = world.get_block(&position);
@@ -492,7 +494,7 @@ impl JavaClient {
         (BlockActionResult::Pass, false)
     }
 
-    fn run_is_block_place(
+    fn place_block(
         player: &Arc<Player>,
         block: &'static Block,
         server: &Arc<Server>,
@@ -500,7 +502,7 @@ impl JavaClient {
         face: BlockDirection,
         source_stack: &ItemStack,
         commit_item: impl Fn() -> bool,
-    ) -> Result<bool, BlockPlacingError> {
+    ) -> Result<Option<BlockPos>, BlockPlacingError> {
         match server.block_registry.place_block_with_commit(
             player,
             block,
@@ -511,14 +513,7 @@ impl JavaClient {
             Some(source_stack),
             commit_item,
         ) {
-            Ok(Some((final_block_pos, new_state))) => {
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    final_block_pos,
-                    VarInt(i32::from(new_state.as_u16())),
-                ));
-                Ok(true)
-            }
-            Ok(None) => Ok(false),
+            Ok(placement) => Ok(placement.map(|(position, _)| position)),
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
                 Err(BlockPlacingError::InvalidGamemode)
             }

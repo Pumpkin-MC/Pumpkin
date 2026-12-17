@@ -713,8 +713,8 @@ impl MobEntity {
     }
 
     pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
-        self.set_item_slot(slot, stack);
         self.set_guaranteed_drop(slot);
+        self.set_item_slot(slot, stack);
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
@@ -738,11 +738,15 @@ impl MobEntity {
     }
 
     pub fn read_legacy_saddle(&self, saddled: bool) {
-        if saddled && self.is_slot_empty(&EquipmentSlot::SADDLE) {
-            self.set_item_slot_and_drop_when_killed(
-                &EquipmentSlot::SADDLE,
-                ItemStack::new(1, &Item::SADDLE),
-            );
+        if saddled
+            && let Some(saddle) =
+                self.living_entity
+                    .try_equip_empty_slot(&EquipmentSlot::SADDLE, true, || {
+                        ItemStack::new(1, &Item::SADDLE)
+                    })
+        {
+            self.living_entity
+                .send_equipment_changes(&[(EquipmentSlot::SADDLE, saddle)]);
         }
     }
 
@@ -1911,13 +1915,6 @@ pub(crate) fn pitched_rider_direction(controller: &Player, flags: i8) -> Vector3
 }
 
 pub trait Mob: EntityBase + Send + Sync {
-    /// Species-specific restrictions in addition to the common riding checks.
-    /// Vehicle contact can recheck this under the scoreboard and riding locks.
-    /// Implementations must not acquire either lock or dispatch callbacks.
-    fn mob_can_ride(&self, _vehicle: &dyn EntityBase) -> bool {
-        true
-    }
-
     /// Client-created hitboxes that only participate in spatial queries and interactions.
     fn collect_sub_entities(&self, _parts: &mut Vec<Weak<dyn EntityBase>>) {}
 
@@ -2308,24 +2305,29 @@ pub trait Mob: EntityBase + Send + Sync {
         let mob = self.get_mob_entity();
         let living = &mob.living_entity;
         let equipped = stack.copy_with_count(1);
-        {
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if equipment
+        let mut chances = living
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !living.is_alive()
+            || equipment
                 .equipment
                 .get(&EquipmentSlot::BODY)
                 .is_some_and(|item| {
                     !item.is_empty() && self.is_equippable_in_slot(item, &EquipmentSlot::BODY)
                 })
-            {
-                return;
-            }
-            equipment.put(&EquipmentSlot::BODY, equipped.clone());
-        };
-        mob.set_guaranteed_drop(&EquipmentSlot::BODY);
+        {
+            return;
+        }
+        equipment.put(&EquipmentSlot::BODY, equipped.clone());
         stack.decrement_unless_creative(player.gamemode.load(), 1);
+        chances.insert(EquipmentSlot::BODY, MobEntity::GUARANTEED_DROP_CHANCE);
+        drop(equipment);
+        drop(chances);
         let equip_sound = equipped
             .get_data_component::<EquippableImpl>()
             .and_then(|equippable| equippable.equip_sound.clone());
@@ -2361,7 +2363,7 @@ pub trait Mob: EntityBase + Send + Sync {
         !self.get_entity().has_passengers()
     }
 
-    /// Returns `None` without shearable equipment and `Some(false)` when plugins cancel.
+    /// Returns `None` without shearable equipment and `Some(false)` for a cancelled or stale interaction.
     fn attempt_to_shear_equipment(
         &self,
         player: &Arc<Player>,
@@ -2415,8 +2417,33 @@ pub trait Mob: EntityBase + Send + Sync {
             }
         }
 
+        let stack = {
+            // A mount commit must not slip between the rider check and removal.
+            // Boarding and retirement also acquire the riding lock before equipment.
+            let _riding = world
+                .riding_link_commits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.can_shear_equipment(player) {
+                return Some(false);
+            }
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !living.is_alive()
+                || !Arc::ptr_eq(&world, &entity.world.load())
+                || !equipment
+                    .equipment
+                    .get(&slot)
+                    .is_some_and(|current| current.uid == stack.uid && current.are_equal(&stack))
+            {
+                return Some(false);
+            }
+            equipment.put(&slot, ItemStack::EMPTY.clone())
+        };
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
+        living.send_equipment_changes(&[(slot, ItemStack::EMPTY.clone())]);
         world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),

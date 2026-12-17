@@ -18,8 +18,7 @@ use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
 use super::vehicle_placement::{
-    commit_placement_item, finish_placement_inventory, placement_cooldown,
-    publish_placement_cooldown,
+    commit_vehicle_placement, placement_cooldown, publish_placement_cooldown,
 };
 
 pub struct BoatItem;
@@ -123,7 +122,7 @@ impl BoatItem {
             return false;
         }
 
-        let Ok((consumed, gamemode, cooldown)) = world.spawn_placed_vehicle(&boat_entity, || {
+        let Ok((debit, cooldown)) = world.spawn_placed_vehicle(&boat_entity, || {
             let gamemode = player.gamemode.load();
             if gamemode == GameMode::Spectator
                 || !Arc::ptr_eq(world, &player.world())
@@ -144,9 +143,15 @@ impl BoatItem {
             {
                 return None;
             }
-            let (consumed, cooldown) =
-                commit_placement_item(player, slot_index, &stack, gamemode, group, duration)?;
-            Some((consumed, gamemode, cooldown))
+            commit_vehicle_placement(
+                player,
+                slot_index,
+                &stack,
+                gamemode,
+                group,
+                duration,
+                stack.get_base_use_time() <= 0,
+            )
         }) else {
             return false;
         };
@@ -156,7 +161,7 @@ impl BoatItem {
             &crate::world::game_event::GameEventContext::new(Some(player), None),
         );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
-        finish_placement_inventory(player, slot_index, &stack, &consumed, gamemode);
+        debit.finish(player, slot_index);
         if let Some(cooldown) = cooldown {
             publish_placement_cooldown(player, group, cooldown);
         }

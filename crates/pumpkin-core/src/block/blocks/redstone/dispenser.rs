@@ -1602,27 +1602,21 @@ impl DispenserBlock {
                 continue;
             }
 
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !equipment.get(slot).is_empty() {
+            let Some(stack) =
+                living.try_equip_empty_slot(slot, entity.get_mob().is_some(), || item.split(1))
+            else {
                 continue;
+            };
+            if let Some(mob) = entity.get_mob() {
+                let mob_entity = mob.get_mob_entity();
+                mob_entity
+                    .persistence_required
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-
-            let stack = item.split(1);
-            equipment.put(slot, stack.clone());
-            drop(equipment);
-
             living.send_equipment_changes(&[(slot.clone(), stack)]);
             let pos = entity.get_entity().pos.load();
             ctx.world.emit_game_event(GameEvent::Equip.name(), pos);
             if let Some(mob) = entity.get_mob() {
-                let mob_entity = mob.get_mob_entity();
-                mob_entity.set_guaranteed_drop(slot);
-                mob_entity
-                    .persistence_required
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 match mob.get_equip_sound(slot) {
                     Some(sound) => ctx.world.play_sound(sound, SoundCategory::Neutral, &pos),
                     None => {
@@ -1926,6 +1920,125 @@ mod tests {
         assert!(!snow_golem.has_pumpkin());
         assert_eq!(shears.get_damage(), 4);
 
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dispensed_armor_does_not_assign_mob_drop_chances_to_stands() -> TestResult {
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let stand = Arc::new(ArmorStandEntity::new(Entity::new(
+            world.clone(),
+            BlockPos::new(0, 64, 1).to_centered_f64(),
+            &EntityType::ARMOR_STAND,
+        )));
+        world.spawn_entity_non_save(stand.clone());
+        let living = stand.get_living_entity().ok_or("missing living stand")?;
+        let head_chance = || {
+            living
+                .equipment_drop_chances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&EquipmentSlot::HEAD)
+                .copied()
+        };
+        let before = head_chance();
+        let remaining = fire_dispenser(
+            &world,
+            BlockPos::new(0, 64, 0),
+            Facing::South,
+            ItemStack::new(1, &Item::IRON_HELMET),
+        );
+        assert!(remaining.is_empty());
+        assert_eq!(
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&EquipmentSlot::HEAD)
+                .item,
+            &Item::IRON_HELMET
+        );
+        assert_eq!(head_chance(), before);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispensed_saddle_is_preserved_before_the_equip_event() -> TestResult {
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::world::generic_game::GenericGameEvent,
+        };
+        use crate::server::Server;
+        use pumpkin_data::{damage::DamageType, data_component_impl::EquipmentSlot};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct KillOnEquip(Arc<DonkeyEntity>, AtomicBool);
+        impl EventRwHandler<GenericGameEvent> for KillOnEquip {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.event_key == GameEvent::Equip.name()
+                        && !self.1.swap(true, Ordering::Relaxed)
+                    {
+                        let mob = &self.0.mob_entity;
+                        assert!(mob.drop_chance(&EquipmentSlot::SADDLE) > 1.0);
+                        assert!(mob.persistence_required.load(Ordering::Relaxed));
+                        mob.living_entity.set_health(0.0);
+                        mob.living_entity.on_death(DamageType::GENERIC, None, None);
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = crate::world::vehicle_tests::vehicle_world(&folder).await?;
+        let donkey = DonkeyEntity::new(Entity::new(
+            world.clone(),
+            BlockPos::new(0, 64, 1).to_centered_f64(),
+            &EntityType::DONKEY,
+        ));
+        donkey.set_tamed(true);
+        assert!(world.spawn_entity(donkey.clone()));
+        let listener = Arc::new(KillOnEquip(donkey, AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let source = fire_dispenser(
+            &world,
+            BlockPos::new(0, 64, 0),
+            Facing::South,
+            ItemStack::new(1, &Item::SADDLE),
+        );
+        assert!(source.is_empty());
+        assert!(listener.1.load(Ordering::Relaxed));
+        let saddles: u32 = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .map(|item| {
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if stack.get_item() != &Item::SADDLE {
+                    return 0;
+                }
+                assert_eq!(stack.get_damage(), 0);
+                u32::from(stack.item_count)
+            })
+            .sum();
+        assert_eq!(saddles, 1);
         world.level.shutdown().await;
         Ok(())
     }

@@ -949,7 +949,7 @@ pub(super) fn queue_vehicle_position(
     Ok(())
 }
 
-pub(super) fn mounted_java_boat(
+pub fn mounted_java_boat(
     world: &Arc<World>,
     rider: &Arc<crate::entity::player::Player>,
     position: Vector3<f64>,
@@ -996,7 +996,7 @@ async fn outbound_packets_before_marker(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn java_vehicle_floating_uses_gravity_and_resets_with_allow_flight() -> TestResult {
+async fn java_vehicle_floating_samples_flight_permission_on_accepted_moves() -> TestResult {
     use crate::entity::passive::horse::HorseEntity;
 
     let directory = tempfile::tempdir()?;
@@ -1025,16 +1025,22 @@ async fn java_vehicle_floating_uses_gravity_and_resets_with_allow_flight() -> Te
         assert_eq!(carrier.pos.load(), target);
 
         for _ in 0..80 {
-            client.tick_vehicle_floating(&rider, false);
+            rider.tick(&server);
         }
         assert!(!client.is_closed());
         if attempt == 0 {
             allow_flight.store(true, Ordering::Relaxed);
+            let permitted = target.add_raw(0.125, 0.0, 0.0);
+            queue_vehicle_position(&rider, permitted, 0.0)?;
+            World::process_player_packets(&world.players.load());
+            assert_eq!(carrier.pos.load(), permitted);
             rider.tick(&server);
             assert!(!client.is_closed());
             allow_flight.store(false, Ordering::Relaxed);
         }
     }
+    // Without another movement packet, tick 81 still uses the previous decision.
+    allow_flight.store(true, Ordering::Relaxed);
     rider.tick(&server);
     assert!(client.is_closed());
     world.level.shutdown().await;
@@ -4455,7 +4461,7 @@ fn bedrock_teleport_input(
     packet
 }
 
-fn bedrock_input_at(
+pub(super) fn bedrock_input_at(
     position: Vector3<f32>,
 ) -> pumpkin_protocol::bedrock::server::player_auth_input::SPlayerAuthInput {
     use pumpkin_protocol::{
@@ -5526,6 +5532,144 @@ async fn classic_minecart_air_pass_does_not_spend_the_following_rail_use() -> Te
     }
     bedrock_client.clear_player();
     bedrock_client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+async fn java_block_placement_fixture(
+    folder: &tempfile::TempDir,
+) -> TestResult<(
+    Arc<Server>,
+    Arc<World>,
+    Arc<crate::entity::player::Player>,
+    tokio::io::DuplexStream,
+    pumpkin_protocol::java::server::play::SUseItemOn,
+)> {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::{PermissionLvl, math::position::BlockPos};
+
+    let (server, world) = vehicle_world(folder).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, peer) = java_rider(&server, &world, "Notch")?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 6.5));
+    player.permission_lvl.store(PermissionLvl::Four);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(2, &Item::DIRT));
+    let packet = SUseItemOn {
+        hand: 0.into(),
+        position: BlockPos::new(8, 63, 8),
+        face: 1.into(),
+        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        inside_block: false,
+        is_against_world_border: false,
+        sequence: 1.into(),
+    };
+    Ok((server, world, player, peer, packet))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_block_placement_rechecks_obstruction() -> TestResult {
+    use crate::plugin::block::block_place::BlockPlaceEvent;
+    use pumpkin_util::math::position::BlockPos;
+
+    struct MoveBoat(Arc<BoatEntity>);
+    impl EventRwHandler<BlockPlaceEvent> for MoveBoat {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.get_entity().set_pos(CENTER);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world, player, _peer, packet) = java_block_placement_fixture(&folder).await?;
+    let boat = spawn_switch_boat(&world, 4.0);
+    let client = player.client.java().ok_or("Java player")?;
+    let target = BlockPos::new(8, 64, 8);
+    server
+        .plugin_manager
+        .register_blocking::<BlockPlaceEvent, _>(
+            Arc::new(MoveBoat(boat.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    client.handle_use_item_on(&player, &packet, &server)?;
+    assert_eq!(boat.get_entity().pos.load(), CENTER);
+    assert_eq!(world.get_block(&target), &Block::AIR);
+    assert_eq!(player.inventory().held_item().item_count, 2);
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_block_placement_confirms_the_final_state() -> TestResult {
+    use pumpkin_protocol::java::{
+        client::play::{CBlockUpdate, CKeepAlive},
+        packet_decoder::TCPNetworkDecoder,
+    };
+    use pumpkin_util::math::position::BlockPos;
+
+    struct RemovePlacedBlock(Arc<World>);
+    impl EventRwHandler<GenericGameEvent> for RemovePlacedBlock {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == GameEvent::BlockPlace.name() {
+                    self.0.set_block_state(
+                        &BlockPos::new(8, 64, 8),
+                        Block::AIR.default_state.id,
+                        pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world, player, peer, packet) = java_block_placement_fixture(&folder).await?;
+    let client = player.client.java().ok_or("Java player")?;
+    let target = BlockPos::new(8, 64, 8);
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(
+            Arc::new(RemovePlacedBlock(world.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    client.handle_use_item_on(&player, &packet, &server)?;
+    assert_eq!(player.inventory().held_item().item_count, 1);
+    assert_eq!(world.get_block(&target), &Block::AIR);
+    assert!(client.try_send_packet(&CKeepAlive::new(2)));
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let state = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut last = None;
+        loop {
+            let packet = decoder.get_raw_packet().await?;
+            let mut payload = packet.payload.as_ref();
+            if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                return Ok::<_, Box<dyn std::error::Error>>(last);
+            }
+            if packet.id == CBlockUpdate::to_id(CURRENT_MC_VERSION)
+                && payload.get_block_pos(&CURRENT_MC_VERSION)? == target
+            {
+                last = Some(payload.get_var_int()?.0);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(state, Some(i32::from(Block::AIR.default_state.id.as_u16())));
     world.level.shutdown().await;
     Ok(())
 }
@@ -7517,6 +7661,884 @@ async fn bedrock_animal_input_stops_after_callback_remount() -> TestResult {
     assert_eq!(rider.yaw.load(), yaw);
     client.clear_player();
     client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dying_donkey_retires_open_mount_cargo_before_removal() -> TestResult {
+    use crate::entity::{
+        item::ItemEntity,
+        passive::{abstract_horse::AbstractHorse, donkey::DonkeyEntity},
+    };
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let (java, _peer) = java_rider(&server, &world, "HorseJava")?;
+    let (bedrock, _packets) = bedrock_rider(&server, &world, "HorseBedrock").await?;
+    let donkey = DonkeyEntity::new(Entity::new(world.clone(), CENTER, &EntityType::DONKEY));
+    donkey.set_tamed(true);
+    donkey.set_chest(true);
+    donkey.create_inventory();
+    let cargo = donkey.inventory();
+    cargo.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    assert!(world.spawn_entity(donkey.clone()));
+    let valid = |player: &crate::entity::player::Player| {
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let handler = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_ne!(handler.sync_id(), 0);
+        handler.can_use(player)
+    };
+    for player in [&java, &bedrock] {
+        player.get_entity().set_pos(CENTER);
+        donkey.open_custom_inventory_screen(player);
+        assert!(valid(player));
+    }
+
+    let living = donkey.get_living_entity().ok_or("missing donkey")?;
+    living.set_health(0.0);
+    living.on_death(DamageType::GENERIC, None, None);
+    assert!(!donkey.get_entity().is_removed());
+    assert!(!donkey.has_chest());
+    let diamonds = world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+        .filter(|item| {
+            item.get_item_stack()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_item()
+                == &Item::DIAMOND
+        })
+        .count();
+    assert_eq!(diamonds, 1);
+    for player in [&java, &bedrock] {
+        assert!(!valid(player));
+    }
+    assert!(cargo.is_empty());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nautilus_mount_screen_rejects_another_world_and_zero_health() -> TestResult {
+    use crate::entity::{
+        mob::Mob,
+        passive::{nautilus::NautilusEntity, tamable::TamableAnimal},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let other_folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (_other_server, other_world) = vehicle_world(&other_folder).await?;
+    activate_origin_chunk(&world);
+    activate_origin_chunk(&other_world);
+    let (player, _peer) = java_rider(&server, &world, "NautilusViewer")?;
+    player.get_entity().set_pos(CENTER);
+    let mount = NautilusEntity::new(Entity::new(world.clone(), CENTER, &EntityType::NAUTILUS));
+    mount.set_tame(true);
+    assert!(world.spawn_entity(mount.clone()));
+    assert!(mount.mob_open_custom_inventory_screen(&player));
+    let screen = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let valid = || {
+        screen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .can_use(player.as_ref())
+    };
+    assert!(valid());
+    mount.get_entity().set_world(other_world.clone());
+    assert!(!valid());
+    mount.get_entity().set_world(world.clone());
+    assert!(valid());
+    mount
+        .get_living_entity()
+        .ok_or("missing nautilus")?
+        .set_health(0.0);
+    assert!(!mount.get_entity().is_removed());
+    assert!(!valid());
+    world.level.shutdown().await;
+    other_world.level.shutdown().await;
+    Ok(())
+}
+
+fn cargo_donkey(world: &Arc<World>) -> Arc<crate::entity::passive::donkey::DonkeyEntity> {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, donkey::DonkeyEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let donkey = DonkeyEntity::new(Entity::new(world.clone(), CENTER, &EntityType::DONKEY));
+    donkey.set_tamed(true);
+    donkey.set_chest(true);
+    donkey.create_inventory();
+    donkey
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    donkey
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_donkey_cargo_stays_in_world_on_player_disconnect() -> TestResult {
+    use crate::data::player_server::ServerPlayerData;
+    use crate::entity::passive::abstract_horse::AbstractHorse;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let disk = ServerPlayerData::new(
+        folder.path().join("players"),
+        std::time::Duration::ZERO,
+        true,
+    );
+    let (player, _peer) = java_rider(&server, &world, "DonkeyRider")?;
+    let donkey = cargo_donkey(&world);
+    assert!(world.spawn_entity(donkey.clone()));
+    assert!(
+        donkey
+            .get_entity()
+            .add_passenger_forced(donkey.clone(), player.clone())
+    );
+    let id = player.gameprofile.id;
+    let departure = disk.begin_departure(id).ok_or("already departing")?;
+    player.remove().await;
+    donkey
+        .inventory()
+        .set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+    disk.handle_player_leave(&player)?;
+    drop(departure);
+    assert!(!donkey.get_entity().is_removed());
+    assert_eq!(donkey.inventory().get_stack(0).item_count, 2);
+    assert!(
+        disk.load_data(&id)?
+            .ok_or("missing player")?
+            .get_compound("RootVehicle")
+            .is_none()
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_donkey_cargo_defers_chunk_retirement_until_stable() -> TestResult {
+    use crate::entity::{
+        ai::test_support::world as test_world, passive::abstract_horse::AbstractHorse,
+    };
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let donkey = cargo_donkey(&world);
+    let pos = donkey.get_entity().chunk_pos.load();
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(donkey.clone());
+    let selected = std::iter::once(pos).collect();
+    let (mut stale, _) = world.capture_entity_chunks(
+        &world.entities.load_full(),
+        &selected,
+        Some(&selected),
+        true,
+    );
+    assert_eq!(stale[&pos].len(), 1);
+    donkey
+        .inventory()
+        .set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+    assert!(world.detach_saved_entities(&mut stale).is_empty());
+    assert!(stale.is_empty());
+    let cargo = donkey.inventory();
+    assert!(cargo.update_stack(0, &mut |_| {
+        let (busy, deferred) = world.capture_entity_chunks(
+            &world.entities.load_full(),
+            &selected,
+            Some(&selected),
+            true,
+        );
+        assert!(busy.is_empty() && deferred.contains(&pos));
+        true
+    }));
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(!donkey.get_entity().is_removed());
+    drop(cargo);
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(donkey.get_entity().is_removed());
+    world.level.clean_entity_chunks([pos]);
+    world.level.shutdown().await;
+
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    let [restored] = loaded.as_slice() else {
+        return Err("expected one donkey".into());
+    };
+    let horse = restored
+        .get_mob()
+        .and_then(|mob| mob.as_abstract_horse())
+        .ok_or("not a mount")?;
+    let stack = horse.inventory().get_stack(0);
+    assert_eq!(stack.item, &Item::DIAMOND);
+    assert_eq!(stack.item_count, 2);
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn donkey_keeps_chest_flag_until_cargo_and_chest_spawn() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, donkey::DonkeyEntity};
+    use crate::plugin::api::events::entity::item_spawn::ItemSpawnEvent;
+    use pumpkin_data::item::Item;
+
+    struct ObserveDrops(Arc<DonkeyEntity>, Mutex<Vec<(String, bool)>>);
+    impl EventRwHandler<ItemSpawnEvent> for ObserveDrops {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut ItemSpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.1
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((event.item_name.clone(), self.0.has_chest()));
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let donkey = cargo_donkey(&world);
+    assert!(world.spawn_entity(donkey.clone()));
+    let listener = Arc::new(ObserveDrops(donkey.clone(), Mutex::default()));
+    server
+        .plugin_manager
+        .register_blocking::<ItemSpawnEvent, _>(listener.clone(), EventPriority::Normal, None);
+    donkey.drop_horse_inventory();
+    assert!(!donkey.has_chest());
+    assert_eq!(
+        *listener.1.lock().unwrap_or_else(PoisonError::into_inner),
+        [
+            (Item::DIAMOND.registry_key.to_string(), true),
+            (Item::CHEST.registry_key.to_string(), true)
+        ]
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_saddle_prevents_stale_mount_disconnect() -> TestResult {
+    use crate::{data::player_server::ServerPlayerData, entity::passive::horse::HorseEntity};
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let storage = || {
+        ServerPlayerData::new(
+            folder.path().join("players"),
+            std::time::Duration::ZERO,
+            true,
+        )
+    };
+    let disk = storage();
+    let (player, _peer) = java_rider(&server, &world, "HorseRider")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(horse.clone()));
+    assert!(
+        horse
+            .get_entity()
+            .add_passenger_forced(horse.clone(), player.clone())
+    );
+    let id = player.gameprofile.id;
+    let departure = disk.begin_departure(id).ok_or("already departing")?;
+    player.remove().await;
+    let saddle = horse
+        .mob_entity
+        .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone());
+    assert_eq!(saddle.item, &Item::SADDLE);
+    disk.handle_player_leave(&player)?;
+    drop(departure);
+    drop(disk);
+    assert!(!horse.get_entity().is_removed());
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    assert!(
+        storage()
+            .load_data(&id)?
+            .ok_or("missing player")?
+            .get_compound("RootVehicle")
+            .is_none()
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_horse_armor_defers_unload_until_the_next_snapshot() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, passive::horse::HorseEntity};
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    let pos = horse.get_entity().chunk_pos.load();
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    world.spawn_entity_non_save(horse.clone());
+    let selected = std::iter::once(pos).collect();
+    let (mut stale, _) = world.capture_entity_chunks(
+        &world.entities.load_full(),
+        &selected,
+        Some(&selected),
+        true,
+    );
+    assert_eq!(stale[&pos].len(), 1);
+    horse.mob_entity.set_item_slot(
+        &EquipmentSlot::BODY,
+        ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR),
+    );
+    assert!(world.detach_saved_entities(&mut stale).is_empty());
+    assert!(stale.is_empty());
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(horse.get_entity().is_removed());
+    world.level.clean_entity_chunks([pos]);
+    world.level.shutdown().await;
+
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    let [restored] = loaded.as_slice() else {
+        return Err("expected one horse".into());
+    };
+    let armor = restored
+        .get_mob()
+        .ok_or("missing horse")?
+        .get_mob_entity()
+        .set_item_slot(&EquipmentSlot::BODY, ItemStack::EMPTY.clone());
+    assert_eq!(armor.item, &Item::DIAMOND_HORSE_ARMOR);
+    assert_eq!(armor.item_count, 1);
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chest_installation_debits_only_the_first_live_transition() -> TestResult {
+    use crate::entity::passive::{abstract_horse::AbstractHorse, donkey::DonkeyEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "ChestOwner")?;
+    let mut stack = ItemStack::new(3, &Item::CHEST);
+    for removed in [true, false] {
+        let donkey = DonkeyEntity::new(Entity::new(world.clone(), CENTER, &EntityType::DONKEY));
+        donkey.set_tamed(true);
+        assert!(world.spawn_entity(donkey.clone()));
+        if removed {
+            assert!(world.discard_entity(donkey.as_ref()));
+        }
+        donkey.equip_chest(&player, &mut stack);
+        donkey.equip_chest(&player, &mut stack);
+        assert_eq!(donkey.has_chest(), !removed);
+        assert_eq!(stack.item_count, if removed { 3 } else { 2 });
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn detached_horse_cannot_drop_saved_saddle_before_chunk_write() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, passive::horse::HorseEntity};
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    world.spawn_entity_non_save(horse.clone());
+    let pos = horse.get_entity().chunk_pos.load();
+    let selected = std::iter::once(pos).collect();
+    let (mut snapshots, _) = world.capture_entity_chunks(
+        &world.entities.load_full(),
+        &selected,
+        Some(&selected),
+        true,
+    );
+    assert_eq!(world.detach_saved_entities(&mut snapshots).len(), 1);
+    assert!(horse.get_entity().is_removed());
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    world
+        .save_entities_by_chunk(snapshots, &selected, true)
+        .await;
+    let chunk = world.level.get_entity_chunk(pos).await;
+    let loaded = world
+        .activate_entity_chunk(&chunk)
+        .ok_or("already active")?;
+    let [restored] = loaded.as_slice() else {
+        return Err("expected one horse".into());
+    };
+    assert!(
+        !restored
+            .get_mob()
+            .ok_or("missing horse")?
+            .get_mob_entity()
+            .is_slot_empty(&EquipmentSlot::SADDLE)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retired_mount_rejects_body_armor_without_debit() -> TestResult {
+    use crate::entity::{mob::Mob, passive::horse::HorseEntity};
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "ArmorOwner")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    assert!(world.spawn_entity(horse.clone()));
+    assert!(world.discard_entity(horse.as_ref()));
+    let mut stack = ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR);
+    horse.equip_body_armor(&player, &mut stack);
+    assert_eq!(stack.item_count, 1);
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::BODY));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retained_mount_slot_defers_retirement_through_saddle_transfer() -> TestResult {
+    use crate::entity::{
+        ai::test_support::world as test_world, mob::equipment::EquipmentSlotContainer,
+        passive::horse::HorseEntity,
+    };
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item};
+    use pumpkin_inventory::Inventory;
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    let pos = horse.get_entity().chunk_pos.load();
+    let chunk = world.level.get_entity_chunk(pos).await;
+    assert!(world.activate_entity_chunk(&chunk).is_some());
+    let mount: Arc<dyn EntityBase> = horse.clone();
+    world.spawn_entity_non_save(mount.clone());
+    let slot = EquipmentSlotContainer::new(Arc::downgrade(&mount), EquipmentSlot::SADDLE);
+    assert_eq!(slot.get_stack(0).item, &Item::SADDLE);
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(!horse.get_entity().is_removed());
+    let saddle = slot.remove_stack_specific(0, 1);
+    assert_eq!(saddle.item, &Item::SADDLE);
+    assert_eq!(saddle.item_count, 1);
+    assert!(slot.remove_stack(0).is_empty());
+    drop(slot);
+    world.remove_entities_in_chunks([pos]).await;
+    assert!(horse.get_entity().is_removed());
+    world.level.clean_entity_chunks([pos]);
+    world.level.shutdown().await;
+    let reopened = test_world(&folder);
+    let saved = reopened.level.get_entity_chunk(pos).await;
+    let loaded = reopened
+        .activate_entity_chunk(&saved)
+        .ok_or("already active")?;
+    let [restored] = loaded.as_slice() else {
+        return Err("expected one horse".into());
+    };
+    assert!(
+        restored
+            .get_mob()
+            .ok_or("missing horse")?
+            .get_mob_entity()
+            .is_slot_empty(&EquipmentSlot::SADDLE)
+    );
+    reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_saddle_debit_rechecks_removal_at_equipment_commit() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, passive::horse::HorseEntity};
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    world.spawn_entity_non_save(horse.clone());
+    let living = &horse.mob_entity.living_entity;
+    assert!(living.is_alive());
+    let mut source = ItemStack::new(1, &Item::SADDLE);
+    world
+        .remove_entities_in_chunks([horse.get_entity().chunk_pos.load()])
+        .await;
+    assert!(horse.get_entity().is_removed());
+    assert!(
+        living
+            .try_equip_empty_slot(&EquipmentSlot::SADDLE, true, || source.split(1))
+            .is_none()
+    );
+    assert_eq!(source.item_count, 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shearing_cannot_drop_a_saddle_retired_in_the_event() -> TestResult {
+    use crate::entity::{mob::Mob, passive::horse::HorseEntity};
+    use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    struct Retire(Arc<World>);
+    impl EventRwHandler<PlayerShearEntityEvent> for Retire {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerShearEntityEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let mount = self
+                    .0
+                    .get_entity_by_id(event.entity_id)
+                    .expect("live mount");
+                let selected = std::iter::once(mount.get_entity().chunk_pos.load()).collect();
+                let (mut snapshots, _) = self.0.capture_entity_chunks(
+                    &self.0.entities.load_full(),
+                    &selected,
+                    Some(&selected),
+                    true,
+                );
+                assert!(!self.0.detach_saved_entities(&mut snapshots).is_empty());
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Shearer")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(horse.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerShearEntityEvent, _>(
+            Arc::new(Retire(world.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    let mut shears = ItemStack::new(1, &Item::SHEARS);
+    let result = horse.attempt_to_shear_equipment(&player, &mut shears, pumpkin_util::Hand::Right);
+    assert!(horse.get_entity().is_removed());
+    assert_eq!(result, Some(false));
+    assert_eq!(shears.get_damage(), 0);
+    assert!(
+        !world
+            .entities
+            .load()
+            .iter()
+            .any(|e| e.get_entity().entity_type == &EntityType::ITEM)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_player_and_dispenser_install_only_one_mount_chest() -> TestResult {
+    use crate::entity::passive::{
+        abstract_horse::{AbstractHorse, try_equip_dispenser_chest},
+        donkey::DonkeyEntity,
+    };
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "ChestRider")?;
+    let donkey = DonkeyEntity::new(Entity::new(world.clone(), CENTER, &EntityType::DONKEY));
+    donkey.set_tamed(true);
+    assert!(world.spawn_entity(donkey.clone()));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let target = donkey.clone();
+    let ready = start.clone();
+    let dispenser = tokio::task::spawn_blocking(move || {
+        ready.wait();
+        try_equip_dispenser_chest(target.as_ref()).is_some()
+    });
+    let target = donkey.clone();
+    let debit = tokio::task::spawn_blocking(move || {
+        let mut stack = ItemStack::new(1, &Item::CHEST);
+        start.wait();
+        target.interact_with_held_item(&player, &mut stack, false);
+        stack.is_empty()
+    });
+    assert_ne!(dispenser.await?, debit.await?);
+    assert!(donkey.has_chest());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shearing_rejects_an_identical_replacement_saddle() -> TestResult {
+    use crate::entity::{mob::Mob, passive::horse::HorseEntity};
+    use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    struct Replace(Arc<HorseEntity>, ItemStack);
+    impl EventRwHandler<PlayerShearEntityEvent> for Replace {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerShearEntityEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let old = self
+                    .0
+                    .mob_entity
+                    .set_item_slot(&EquipmentSlot::SADDLE, self.1.clone());
+                assert!(old.are_equal(&self.1));
+                assert_ne!(old.uid, self.1.uid);
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Shearer")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(horse.clone()));
+    let replacement = ItemStack::new(1, &Item::SADDLE);
+    server
+        .plugin_manager
+        .register_blocking::<PlayerShearEntityEvent, _>(
+            Arc::new(Replace(horse.clone(), replacement.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    let mut shears = ItemStack::new(1, &Item::SHEARS);
+    let result = horse.attempt_to_shear_equipment(&player, &mut shears, pumpkin_util::Hand::Right);
+    assert_eq!(result, Some(false));
+    assert_eq!(shears.get_damage(), 0);
+    assert_eq!(
+        horse
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone())
+            .uid,
+        replacement.uid
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mount_quick_move_competes_with_another_viewer_and_shears() -> TestResult {
+    use crate::entity::{
+        item::ItemEntity,
+        mob::Mob,
+        passive::{abstract_horse::AbstractHorse, horse::HorseEntity},
+        player::Player,
+    };
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    fn move_slot(player: &Arc<Player>, index: i32) -> ItemStack {
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut handler = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(handler.can_use(player.as_ref()));
+        handler.quick_move(player.as_ref(), index)
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (first, _peer) = java_rider(&server, &world, "First")?;
+    let (second, _wire) = java_rider(&server, &world, "Second")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.set_tamed(true);
+    assert!(world.spawn_entity(horse.clone()));
+    for viewer in [&first, &second] {
+        viewer.get_entity().set_pos(CENTER);
+        horse.open_custom_inventory_screen(viewer);
+        viewer
+            .inventory()
+            .set_stack(9, ItemStack::new(1, &Item::SADDLE));
+    }
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let equip = |viewer: Arc<Player>| {
+        let ready = start.clone();
+        tokio::task::spawn_blocking(move || {
+            ready.wait();
+            move_slot(&viewer, 2)
+        })
+    };
+    let a = equip(first.clone());
+    let b = equip(second.clone());
+    let _ = (a.await?, b.await?);
+    assert!(!horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    let carried = || {
+        [first.clone(), second.clone()]
+            .iter()
+            .map(|viewer| usize::from(viewer.inventory().count(&Item::SADDLE)))
+            .sum::<usize>()
+    };
+    assert_eq!(carried(), 1);
+    let take = first.clone();
+    let ready = start.clone();
+    let viewer = tokio::task::spawn_blocking(move || {
+        ready.wait();
+        move_slot(&take, 0)
+    });
+    let target = horse.clone();
+    let user = second.clone();
+    let shear = tokio::task::spawn_blocking(move || {
+        start.wait();
+        let mut shears = ItemStack::new(1, &Item::SHEARS);
+        target.attempt_to_shear_equipment(&user, &mut shears, pumpkin_util::Hand::Right)
+    });
+    let _ = (viewer.await?, shear.await?);
+    let dropped = world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+        .filter(|item| {
+            item.get_item_stack()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .item
+                == &Item::SADDLE
+        })
+        .count();
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    assert_eq!(carried() + dropped, 2);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shearing_rechecks_the_rider_added_by_a_listener() -> TestResult {
+    use crate::entity::{mob::Mob, passive::horse::HorseEntity};
+    use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    struct Mount(Arc<HorseEntity>);
+    impl EventRwHandler<PlayerShearEntityEvent> for Mount {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerShearEntityEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(
+                    self.0
+                        .get_entity()
+                        .add_passenger_forced(self.0.clone(), event.player.clone())
+                );
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Shearer")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(horse.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerShearEntityEvent, _>(
+            Arc::new(Mount(horse.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    let mut shears = ItemStack::new(1, &Item::SHEARS);
+    let result = horse.attempt_to_shear_equipment(&player, &mut shears, pumpkin_util::Hand::Right);
+    assert!(horse.get_entity().has_passengers());
+    assert_eq!(result, Some(false));
+    assert_eq!(shears.get_damage(), 0);
+    assert!(!horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retired_mount_rejects_legacy_saddle_and_drop_chance() -> TestResult {
+    use crate::entity::{ai::test_support::world as test_world, passive::horse::HorseEntity};
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    world.spawn_entity_non_save(horse.clone());
+    world.remove_entity(horse.as_ref());
+    assert!(horse.get_entity().is_removed());
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(horse.mob_entity.is_slot_empty(&EquipmentSlot::SADDLE));
+    assert!(
+        !horse
+            .mob_entity
+            .living_entity
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&EquipmentSlot::SADDLE)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saddle_removal_excludes_boarding_during_the_final_rider_check() -> TestResult {
+    use crate::entity::{
+        mob::{Mob, MobEntity},
+        player::Player,
+    };
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+    struct Mount(MobEntity, AtomicBool);
+    impl Mob for Mount {
+        fn get_mob_entity(&self) -> &MobEntity {
+            &self.0
+        }
+
+        fn can_shear_equipment(&self, _: &Player) -> bool {
+            let entity = self.get_entity();
+            let world = entity.world.load();
+            self.1.store(
+                matches!(
+                    world.riding_link_commits.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ),
+                Ordering::Relaxed,
+            );
+            !entity.has_passengers()
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Shearer")?;
+    let mount = Arc::new(Mount(
+        MobEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE)),
+        AtomicBool::new(false),
+    ));
+    mount.0.read_legacy_saddle(true);
+    assert!(world.spawn_entity(mount.clone()));
+    let mut shears = ItemStack::new(1, &Item::SHEARS);
+    assert_eq!(
+        mount.attempt_to_shear_equipment(&player, &mut shears, pumpkin_util::Hand::Right),
+        Some(true)
+    );
+    assert!(mount.0.is_slot_empty(&EquipmentSlot::SADDLE));
+    assert!(mount.1.load(Ordering::Relaxed));
     world.level.shutdown().await;
     Ok(())
 }

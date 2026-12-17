@@ -369,6 +369,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
+use crate::item::items::vehicle_placement::PlacementRemainders;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
@@ -929,6 +930,7 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    pub(crate) placement_remainders: PlacementRemainders,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -1298,6 +1300,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            placement_remainders: PlacementRemainders::default(),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1870,6 +1873,7 @@ impl Player {
         // Admission checks this under the same vehicle lock used by get_vehicle
         // below. An earlier attachment is captured, a later one cannot commit.
         self.disconnecting.store(true, Ordering::Release);
+        self.placement_remainders.settle_on_departure(self);
         if !self
             .current_screen_handler
             .lock()
@@ -2043,9 +2047,10 @@ impl Player {
         // Entity serializers may run arbitrary code. Never call them under
         // the riding lock. A busy inventory is not proof of an empty chest.
         let mut locked = Vec::new();
-        let unchanged = self.persisted_tree.load_full().is_some_and(|saved| {
-            tree.matches(&saved) && tree.lock_cargo(&saved, &mut locked).is_some()
-        });
+        let saved = self
+            .persisted_tree
+            .load_full()
+            .filter(|saved| tree.matches(saved));
         let root = tree.entity.get_entity();
         let world = self.world();
         let nodes = {
@@ -2054,9 +2059,14 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut nodes = Vec::new();
-            if !unchanged
-                || root.has_vehicle()
+            // Mount eligibility reads equipment under the riding lock. Follow that
+            // order here and only try-lock the cargo, as chunk unload does.
+            if root.has_vehicle()
                 || !tree.collect_attached_instances(&mut nodes)
+                || saved
+                    .as_ref()
+                    .and_then(|saved| tree.lock_cargo(saved, &mut locked))
+                    .is_none()
                 || !world.claim_vehicle_removal(&nodes)
             {
                 self.clear_pending_vehicle();
@@ -2084,10 +2094,30 @@ impl Player {
                 continue;
             }
             if let Some((id, tree)) = self.capture_vehicle() {
+                let revision = self.get_entity().riding_revision();
                 drop(guard);
                 let tag = tree.serialize();
-                // Keep the live UUID fallback when a container was busy.
-                break (id, tree.matches(&tag).then_some(tag));
+                // Serializers can change the passenger graph. Recheck the sole
+                // owner and each branch without invoking callbacks under lock.
+                let _guard = world
+                    .riding_link_commits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !Arc::ptr_eq(&world, &self.world()) {
+                    return;
+                }
+                let Some((current_id, current)) = self.capture_vehicle() else {
+                    return;
+                };
+                if current_id != id || !Arc::ptr_eq(&tree.entity, &current.entity) {
+                    return;
+                }
+                // A sole rider who remounted the same carrier can still use its
+                // live UUID. Never embed a stale graph or rerun plugin serializers.
+                let complete = revision == self.get_entity().riding_revision()
+                    && tree.matches(&tag)
+                    && current.matches(&tag);
+                break (id, complete.then_some(tag));
             }
             let Some(saved) = self.saved_vehicle.load() else {
                 return;
@@ -4479,7 +4509,7 @@ impl Player {
                 client.above_ground_tick_count.store(0, Ordering::Relaxed);
             }
 
-            client.tick_vehicle_floating(self, allow_flight);
+            client.tick_vehicle_floating(self);
             if client.is_closed() {
                 return;
             }
@@ -9765,6 +9795,13 @@ impl Player {
         self.increment_screen_handler_sync_id();
         let sync_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
         let screen_handler = create_handler(sync_id, &self.inventory);
+        if !screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .can_use(self)
+        {
+            return false;
+        }
         let Some(owner) = self.install_screen_handler(
             &previous,
             screen_handler,

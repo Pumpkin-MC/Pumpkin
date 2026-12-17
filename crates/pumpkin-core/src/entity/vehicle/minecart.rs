@@ -444,6 +444,7 @@ impl AbstractMinecart {
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
     fn destroy(
         &self,
+        world: &Arc<World>,
         damage_type: &DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
@@ -461,26 +462,17 @@ impl AbstractMinecart {
             return;
         }
 
-        // `destroy(level, dropItem)`
-        if !self.vehicle.destroy_event_allows(source) {
+        if !self.vehicle.destroy_event_allows(source)
+            || !self
+                .vehicle
+                .destroy_in(world, Some(self.minecart_type().drop_item()))
+        {
             return;
-        }
-        self.vehicle.kill();
-        let world = entity.world.load();
-        if world.level_info.load().game_rules.entity_drops {
-            let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
-            if let Some(custom_name) = entity.custom_name.load().as_ref() {
-                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                    name: custom_name.clone(),
-                });
-            }
-            // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
-            world.spawn_item_at(entity.pos.load(), stack);
         }
         if self.container().is_some()
             && let Some(player) = source.and_then(EntityBase::get_player)
         {
-            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(world, player, true);
         }
     }
 }
@@ -828,6 +820,14 @@ impl EntityBase for AbstractMinecart {
         !self.vehicle.entity.is_removed()
     }
 
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        VehicleEntity::ignore_explosion(explosion, world)
+    }
+
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
@@ -842,7 +842,8 @@ impl EntityBase for AbstractMinecart {
             return true;
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.
-        if !self.vehicle.damage_event_allows(amount, source) {
+        let world = entity.world.load_full();
+        if !self.vehicle.damage_event_allows(amount, source) || !self.vehicle.is_alive_in(&world) {
             return false;
         }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
@@ -853,7 +854,6 @@ impl EntityBase for AbstractMinecart {
                 is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
             })
         {
-            let world = entity.world.load();
             let credit =
                 cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
             minecart.explode(
@@ -861,7 +861,7 @@ impl EntityBase for AbstractMinecart {
                 arrow.get_entity().velocity.load().length_squared(),
                 credit,
             );
-            if entity.is_removed() {
+            if !self.vehicle.is_alive_in(&world) {
                 return true;
             }
         }
@@ -872,9 +872,16 @@ impl EntityBase for AbstractMinecart {
         // `MinecartTNT.shouldSourceDestroy`
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
-        if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source, cause);
-        } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
+        let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
+        if !self.vehicle.is_alive_in(&world) {
+            return false;
+        }
+        if destroys {
+            self.destroy(&world, &damage_type, source, cause);
+        } else if creative_attacker(cause)
+            && self.vehicle.destroy_event_allows(source)
+            && self.vehicle.is_alive_in(&world)
+        {
             // A creative player's projectile discards the cart too (MC-21098).
             self.discard();
         }
@@ -942,6 +949,88 @@ mod tests {
     use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn hopper_suction_preserves_debited_source_until_destination_accepts() -> TestResult {
+        use std::{sync::PoisonError, time::Duration};
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = Vector3::new(15.9, 64.0, 8.5);
+        let hopper = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            pos,
+            MinecartType::Hopper,
+        ));
+        let chest = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            pos.add_raw(0.2, 1.5, 0.0),
+            MinecartType::Chest,
+        ));
+        let source_chunk = world
+            .level
+            .get_entity_chunk(chest.get_entity().chunk_pos.load())
+            .await;
+        let dest_chunk = world
+            .level
+            .get_entity_chunk(hopper.get_entity().chunk_pos.load())
+            .await;
+        assert!(world.activate_entity_chunk(&source_chunk).is_some());
+        assert!(world.activate_entity_chunk(&dest_chunk).is_some());
+        world.spawn_entity_non_save(chest.clone());
+        world.spawn_entity_non_save(hopper.clone());
+        let source = chest.container().ok_or("missing source")?;
+        source.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+        world.save_for_shutdown().await?;
+        let saved_cargo = || {
+            let records = source_chunk
+                .data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            records.first()?.get_list("Items").map(<[_]>::to_vec)
+        };
+        let original = saved_cargo().ok_or("missing source items")?;
+        assert_eq!(original.len(), 1);
+
+        // Hold the destination while the real suction path debits the chest.
+        let destination = hopper.container().ok_or("missing hopper")?.clone();
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let mut entered = Some(entered);
+            destination.update_stack(0, &mut |_| {
+                if let Some(tx) = entered.take() {
+                    let _ = tx.send(());
+                }
+                wait.recv_timeout(Duration::from_secs(30)).is_ok()
+            })
+        });
+        paused.await?;
+        let cart = hopper.clone();
+        let pickup = tokio::task::spawn_blocking(move || cart.tick_subclass());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !source.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await?;
+        let save = world.save_for_shutdown().await;
+        release.send(())?;
+        assert!(blocker.await?);
+        pickup.await?;
+        assert!(save.is_err());
+        assert_eq!(saved_cargo().as_ref(), Some(&original));
+        assert_eq!(
+            hopper
+                .container()
+                .ok_or("missing hopper")?
+                .get_stack(0)
+                .item_count,
+            1
+        );
+        world.shutdown().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn hopper_minecart_leaves_loot_deferred_for_rejected_furnace_fuel() -> TestResult {

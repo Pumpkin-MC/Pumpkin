@@ -52,7 +52,7 @@ fn controls(player: &Player, root: &dyn EntityBase) -> bool {
         .is_some_and(|rider| rider.get_entity().entity_id == player.get_entity().entity_id)
 }
 
-fn correct_vehicle(client: &JavaClient, player: &Arc<Player>, vehicle: &dyn EntityBase) {
+fn correct_vehicle(client: &JavaClient, player: &Arc<Player>, vehicle: &dyn EntityBase) -> bool {
     use pumpkin_protocol::{packet::MultiVersionJavaPacket, ser::NetworkReadExt};
 
     let entity = vehicle.get_entity();
@@ -64,11 +64,11 @@ fn correct_vehicle(client: &JavaClient, player: &Arc<Player>, vehicle: &dyn Enti
     let teleport = player.teleport_id_count.load(Ordering::Acquire);
     let Ok(data) = client.serialize_packet(&CMoveVehicle::new(pos.x, pos.y, pos.z, yaw, pitch))
     else {
-        return;
+        return false;
     };
     // The packet has no entity ID. The client applies it to its current root.
     if !root_vehicle(player).is_some_and(|root| std::ptr::eq(root.get_entity(), entity)) {
-        return;
+        return false;
     }
     let awaiting = player
         .awaiting_teleport
@@ -101,7 +101,9 @@ fn correct_vehicle(client: &JavaClient, player: &Arc<Player>, vehicle: &dyn Enti
                     .get_var_int()
                     .is_ok_and(|id| id.0 == CMoveVehicle::to_id(version))
             });
-        });
+        })
+    } else {
+        false
     }
 }
 
@@ -132,17 +134,15 @@ impl JavaClient {
         state.is_some()
     }
 
-    pub(crate) fn tick_vehicle_floating(&self, player: &Player, allow_flight: bool) {
+    /// Vanilla samples flight permission and vehicle flags on accepted moves only.
+    pub(crate) fn tick_vehicle_floating(&self, player: &Player) {
         let Some(mut state) = self.vehicle_movement.load() else {
             return;
         };
         let kick = if state.floating
-            && !allow_flight
             && let Some(root) = root_vehicle(player)
             && state.is_current(player, root.get_entity().entity_id)
             && controls(player, root.as_ref())
-            && !root.is_flying_vehicle()
-            && !root.get_entity().has_no_gravity()
         {
             state.floating_ticks = state.floating_ticks.saturating_add(1);
             state.floating_ticks > Player::get_maximum_flying_ticks(root.as_ref())
@@ -236,11 +236,11 @@ impl JavaClient {
             let tick = player.tick_counter.load(Ordering::Relaxed);
             let sent_at = self.vehicle_correction_tick.load(Ordering::Relaxed);
             let requested = Vector3::new(packet.x, packet.y, packet.z);
-            if tick.wrapping_sub(sent_at) > 20
-                || (vehicle.pos.load() - requested).length_squared() > 1.0
+            if (tick.wrapping_sub(sent_at) > 20
+                || (vehicle.pos.load() - requested).length_squared() > 1.0)
+                && correct_vehicle(self, player, root.as_ref())
             {
                 self.vehicle_correction_tick.store(tick, Ordering::Relaxed);
-                correct_vehicle(self, player, root.as_ref());
             }
             return;
         }
@@ -546,6 +546,39 @@ mod tests {
     use super::*;
     use crate::entity::{Entity, vehicle::boat::BoatEntity};
     use crate::world::vehicle_tests::{CENTER, TestResult, java_rider, vehicle_world};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_queued_passenger_corrections_advance_the_throttle() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (driver, _driver_peer) = java_rider(&server, &world, "Driver")?;
+        let (rider, _peer) = java_rider(&server, &world, "Passenger")?;
+        let boat = crate::world::vehicle_tests::mounted_java_boat(&world, &driver, CENTER);
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), rider.clone());
+        assert!(controls(&driver, boat.as_ref()));
+        assert!(!controls(&rider, boat.as_ref()));
+        let client = rider.client.java().ok_or("Missing Java client")?;
+        let packet = SMoveVehicle {
+            x: CENTER.x,
+            y: CENTER.y,
+            z: CENTER.z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        };
+        rider.tick_counter.store(21, Ordering::Relaxed);
+        client.handle_move_vehicle(&rider, &server, &packet);
+        assert_eq!(client.vehicle_correction_tick.load(Ordering::Relaxed), 21);
+
+        // A failed Java enqueue closes the connection.
+        client.close();
+        rider.tick_counter.store(42, Ordering::Relaxed);
+        client.handle_move_vehicle(&rider, &server, &packet);
+        assert_eq!(client.vehicle_correction_tick.load(Ordering::Relaxed), 21);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_remount_starts_a_new_lava_distance_sample() -> TestResult {
