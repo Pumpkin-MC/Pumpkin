@@ -16,7 +16,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -131,16 +131,17 @@ fn full_id(id: &str) -> String {
     }
 }
 
-/// `tag` is a full identifier; `visiting` holds the tags being resolved further up.
+/// `tag` is a full identifier; `visited` holds every tag already searched for `value`, so
+/// each tag is expanded once per query and self-referencing tags end the search.
 fn tag_contains(
     registry: Option<RegistryKey>,
     datapack_tags: Option<&HashMap<String, tag_loader::DynamicTagEntry>>,
     tag: &str,
     value: &str,
-    visiting: &mut Vec<String>,
+    visited: &mut HashSet<String>,
 ) -> bool {
-    // Vanilla refuses to load tags that reference themselves.
-    if visiting.iter().any(|visited| visited == tag) {
+    // A tag searched earlier either held no match or is still being searched further up.
+    if !visited.insert(tag.to_owned()) {
         return false;
     }
     let entry = datapack_tags.and_then(|tags| tags.get(tag));
@@ -154,15 +155,12 @@ fn tag_contains(
     let Some(entry) = entry else {
         return false;
     };
-    visiting.push(tag.to_owned());
-    let found = entry.values.iter().any(|entry_value| {
+    entry.values.iter().any(|entry_value| {
         entry_value.strip_prefix('#').map_or_else(
             || same_id(entry_value, value),
-            |nested| tag_contains(registry, datapack_tags, &full_id(nested), value, visiting),
+            |nested| tag_contains(registry, datapack_tags, &full_id(nested), value, visited),
         )
-    });
-    visiting.pop();
-    found
+    })
 }
 
 /// Maximum nested functions per command chain. Far below vanilla's `maxCommandChainLength`
@@ -988,7 +986,7 @@ impl DatapackManager {
             guard.get(category),
             &full_id(tag_id.strip_prefix('#').unwrap_or(tag_id)),
             entry_id,
-            &mut Vec::new(),
+            &mut HashSet::new(),
         )
     }
 
@@ -3686,5 +3684,41 @@ mod tests {
         // A reference cycle ends instead of recursing forever.
         assert!(in_tag("repro:loop_a", "pig"));
         assert!(!in_tag("repro:loop_a", "cow"));
+    }
+
+    #[test]
+    fn shared_tag_references_are_expanded_once_per_query() {
+        use std::collections::HashMap;
+
+        // Every tag references the next two, so the number of paths doubles with each level
+        // while the number of distinct tags stays linear.
+        const LEVELS: usize = 40;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("repro").join("tags").join("entity_type");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        for level in 0..LEVELS {
+            let json = if level + 2 < LEVELS {
+                format!(
+                    r##"{{"values":["#repro:t{}","#repro:t{}"]}}"##,
+                    level + 1,
+                    level + 2
+                )
+            } else {
+                r#"{"values":["minecraft:pig"]}"#.to_owned()
+            };
+            std::fs::write(dir.join(format!("t{level}.json")), json).expect("write tag");
+        }
+
+        let mut tags = HashMap::new();
+        super::tag_loader::load_tags_from_dir(
+            "repro",
+            &temp.path().join("repro").join("tags"),
+            &mut tags,
+        );
+        let manager = DatapackManager::new();
+        *manager.tags.write().expect("tags lock") = tags;
+
+        assert!(manager.is_in_tag("entity_type", "repro:t0", "pig"));
+        assert!(!manager.is_in_tag("entity_type", "repro:t0", "cow"));
     }
 }
