@@ -24,7 +24,7 @@ use wasmtime::{
 use super::{
     DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
     RuntimeSpawner, SpawnError, SpawnFuture,
-    chain::{ReentryContext, scope},
+    chain::{ReentryContext, RootAdmission, before_root_release, scope},
 };
 
 struct TestHostState;
@@ -1344,6 +1344,27 @@ async fn detached_work_loses_the_admission_after_its_grace() {
             .await
             .expect("shut down test store");
     }
+}
+
+/// A lease taken while the root is releasing its admission, after it found no leases out,
+/// must not keep the admission without the grace period.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lease_taken_as_the_root_exits_does_not_outlive_the_grace() {
+    let admission = RootAdmission::with_detached_grace(Duration::from_millis(100));
+    let root = admission.acquire_root().await.expect("root admission");
+    let context = root.context();
+    let late = Arc::new(Mutex::new(None));
+    let (hook_admission, hook_late) = (admission.clone(), Arc::clone(&late));
+    before_root_release(move || {
+        *hook_late.lock().expect("late lease lock") = hook_admission.lease(context);
+    });
+    drop(root);
+
+    timeout(Duration::from_secs(2), admission.acquire_root())
+        .await
+        .expect("a lease taken as the root exited kept the admission")
+        .expect("next root admission");
+    drop(late);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

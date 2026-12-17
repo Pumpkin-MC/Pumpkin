@@ -153,12 +153,38 @@ impl Clone for RootAdmissionGuard {
 
 impl Drop for RootAdmissionGuard {
     fn drop(&mut self) {
-        // Leases still out belong to work that outlived the root: give it a grace period.
-        if self.root && Arc::strong_count(&self.hold) > 1 {
-            let grace = self.hold.state.detached_grace;
-            ChainHold::revoke_after(grace, Arc::downgrade(&self.hold));
+        if !self.root {
+            return;
+        }
+        let state = &self.hold.state;
+        let mut holder = state.holder.lock().unwrap_or_else(PoisonError::into_inner);
+        // Leases are only taken under this lock, so the count cannot grow while it is held.
+        if Arc::strong_count(&self.hold) > 1 {
+            // Leases still out belong to work that outlived the root: give it a grace period.
+            drop(holder);
+            ChainHold::revoke_after(state.detached_grace, Arc::downgrade(&self.hold));
+        } else if std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold)) {
+            // Nothing outlived the root, and nothing may join its chain from now on.
+            *holder = Weak::new();
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_ROOT_RELEASE.take() {
+            hook();
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread between a root guard's decision and the release of its hold.
+    static BEFORE_ROOT_RELEASE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+}
+
+/// Runs `hook` the next time a root guard on this thread is dropped, right before its hold
+/// is released, where a concurrent lease could slip in.
+#[cfg(test)]
+pub fn before_root_release(hook: impl FnOnce() + 'static) {
+    BEFORE_ROOT_RELEASE.set(Some(Box::new(hook)));
 }
 
 impl ChainHold {
