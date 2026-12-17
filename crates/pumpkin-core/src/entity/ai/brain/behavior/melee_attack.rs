@@ -99,7 +99,7 @@ mod tests {
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::{server, world};
+    use crate::entity::ai::test_support::{server_with_saved_world, world};
     use crate::entity::mob::{Mob, MobEntity};
     use crate::entity::passive::axolotl::AxolotlEntity;
     use crate::entity::passive::cow::CowEntity;
@@ -248,7 +248,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn axolotl_damage_callback_reads_brain_before_cooldown() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
+        let server = server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let axolotl = AxolotlEntity::new(Entity::new(
             world.clone(),

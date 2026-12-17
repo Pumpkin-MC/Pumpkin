@@ -275,7 +275,7 @@ mod tests {
     async fn sculk_sensor_relays_block_break_to_shrieker() -> Result<(), Box<dyn std::error::Error>>
     {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorMiner")?;
@@ -367,7 +367,7 @@ mod tests {
     async fn calibrated_sculk_sensor_filters_before_selection()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let pos = BlockPos::new(2, 64, 2);
@@ -438,7 +438,7 @@ mod tests {
     async fn sculk_sensor_retains_projectile_until_click() -> Result<(), Box<dyn std::error::Error>>
     {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorThrower")?;
@@ -534,7 +534,7 @@ mod tests {
     async fn sculk_sensor_filters_projectile_land_on_carpet()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let sensor = BlockPos::new(4, 64, 4);
@@ -578,7 +578,7 @@ mod tests {
     async fn sculk_sensor_filters_steps_on_wool_and_selects_landing()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorWalker")?;
@@ -636,7 +636,7 @@ mod tests {
         use crate::item::{ItemBehaviour, items::minecart::MinecartItem};
         use pumpkin_data::{item::Item, item_stack::ItemStack};
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "RailTester")?;
@@ -684,7 +684,7 @@ mod tests {
     async fn sculk_sensor_ignores_rejected_frame_damage() -> Result<(), Box<dyn std::error::Error>>
     {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorArtist")?;
@@ -738,7 +738,7 @@ mod tests {
     async fn sculk_sensor_preserves_destroyed_decoration_and_cause()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorArtist")?;
@@ -835,7 +835,7 @@ mod tests {
     async fn sculk_sensor_self_damage_does_not_retain_the_victim()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let origin = Vector3::new(6.5, 64.5, 4.5);
@@ -867,7 +867,7 @@ mod tests {
     async fn sculk_sensor_retains_direct_step_and_waits_for_neighbors()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorWalker")?;
@@ -1163,7 +1163,7 @@ mod tests {
     async fn sculk_sensor_restored_far_from_source_has_minimum_power()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let pos = BlockPos::new(4, 64, 4);
@@ -1250,7 +1250,7 @@ mod tests {
         use pumpkin_data::{item::Item, item_stack::ItemStack};
         use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorBuilder")?;
@@ -1345,7 +1345,7 @@ mod tests {
         };
         use pumpkin_data::{item::Item, item_stack::ItemStack};
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "SensorIgniter")?;
