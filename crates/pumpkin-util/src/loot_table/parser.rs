@@ -602,6 +602,100 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                             return None;
                         }
                     }
+                    "set_potion" => {
+                        let id = function.get("id").and_then(Value::as_str)?.to_owned();
+                        LootFunctionKind::SetPotion(id.into())
+                    }
+                    "set_damage" => {
+                        let damage = provider(function.get("damage")?)?;
+                        let add = function
+                            .get("add")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        LootFunctionKind::SetDamage { damage, add }
+                    }
+                    "set_ominous_bottle_amplifier" => {
+                        let amplifier = provider(function.get("amplifier")?)?;
+                        LootFunctionKind::SetOminousBottleAmplifier(amplifier)
+                    }
+                    "set_instrument" => {
+                        let options = function.get("options").and_then(Value::as_str)?.to_owned();
+                        LootFunctionKind::SetInstrument(options.into())
+                    }
+                    "set_name" => {
+                        let name_val = function.get("name")?;
+                        let (name, is_translate) = if let Some(s) = name_val.as_str() {
+                            (s.to_owned(), false)
+                        } else if let Some(t) = name_val.get("translate").and_then(Value::as_str) {
+                            (t.to_owned(), true)
+                        } else {
+                            let t = name_val.get("text").and_then(Value::as_str)?;
+                            (t.to_owned(), false)
+                        };
+                        let target_item_name = function
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t == "item_name");
+                        LootFunctionKind::SetName {
+                            name: name.into(),
+                            is_translate,
+                            target_item_name,
+                        }
+                    }
+                    "copy_state" => {
+                        let block = function.get("block").and_then(Value::as_str)?.to_owned();
+                        let properties: Vec<std::borrow::Cow<'static, str>> = function
+                            .get("properties")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(|s| s.to_owned().into())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        LootFunctionKind::CopyState {
+                            block: block.into(),
+                            properties: properties.into(),
+                        }
+                    }
+                    "enchant_randomly" => {
+                        let options = parse_string_list(function.get("options"));
+                        let only_compatible = function
+                            .get("only_compatible")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        LootFunctionKind::EnchantRandomly {
+                            options: options.into(),
+                            only_compatible,
+                        }
+                    }
+                    "enchant_with_levels" => {
+                        let levels = provider(function.get("levels")?)?;
+                        let options = parse_string_list(function.get("options"));
+                        LootFunctionKind::EnchantWithLevels {
+                            levels,
+                            options: options.into(),
+                        }
+                    }
+                    "set_enchantments" => {
+                        let map = function.get("enchantments")?.as_object()?;
+                        let mut enchantments: Vec<(
+                            std::borrow::Cow<'static, str>,
+                            LootNumberProvider,
+                        )> = Vec::with_capacity(map.len());
+                        for (name, val) in map {
+                            enchantments.push((name.clone().into(), provider(val)?));
+                        }
+                        let add = function
+                            .get("add")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        LootFunctionKind::SetEnchantments {
+                            enchantments: enchantments.into(),
+                            add,
+                        }
+                    }
                     _ => return None,
                 };
                 let enchantment = function
@@ -623,4 +717,21 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             })
             .collect()
     }
+}
+
+fn parse_string_list(value: Option<&Value>) -> Vec<std::borrow::Cow<'static, str>> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    if let Some(s) = value.as_str() {
+        return vec![s.to_owned().into()];
+    }
+    if let Some(arr) = value.as_array() {
+        return arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.to_owned().into())
+            .collect();
+    }
+    Vec::new()
 }
