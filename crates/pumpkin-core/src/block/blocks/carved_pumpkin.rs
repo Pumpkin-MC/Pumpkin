@@ -309,6 +309,17 @@ mod tests {
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    // Start from saved metadata so spawn generation cannot populate the empty arena.
+    async fn summon_server(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::{LevelData, WorldInfoWriter, anvil::AnvilLevelInfo};
+
+        AnvilLevelInfo.write_world_info(&LevelData::default(Seed(0)), folder.path())?;
+        test_support::server(folder).await
+    }
+
     struct CancelSummon(AtomicUsize);
 
     impl EventRwHandler<EntitySpawnEvent> for CancelSummon {
@@ -328,7 +339,7 @@ mod tests {
     async fn cancelled_summons_leave_the_structure_intact() -> Result<(), Box<dyn std::error::Error>>
     {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = summon_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Normal);
         world.level.loaded_chunks.insert(
@@ -408,7 +419,7 @@ mod tests {
     async fn changed_summon_patterns_preserve_skulls_and_supports()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = summon_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Normal);
         let head = BlockPos::new(8, 66, 8);
@@ -462,7 +473,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn copper_summon_uses_replacement_copper() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = summon_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let base = BlockPos::new(8, 65, 8);
         world

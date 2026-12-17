@@ -259,7 +259,6 @@ impl Server {
                     disabled: basic_config.initial_disabled_packs.clone(),
                 };
                 DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
-                AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
                 new_world = true;
                 default_data
             }
@@ -284,7 +283,7 @@ impl Server {
         };
 
         let mut level_info = level_info;
-        if basic_config.hardcore {
+        if basic_config.hardcore && !new_world {
             level_info.difficulty = Difficulty::Hard;
             level_info.difficulty_locked = true;
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
@@ -537,16 +536,29 @@ impl Server {
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
             worlds_vec.push(world);
         }
 
+        for world in &worlds_vec {
+            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+            world.level.world_portal.store(Arc::new(Some(portal)));
+        }
+
         if new_world {
-            // `server.dimensions` always starts with the Overworld.
-            worlds_vec[0].set_initial_spawn_y().await;
-            AnvilLevelInfo.write_world_info(&server.level_info.load(), &world_path)?;
+            // Do not leave default metadata that a retry would treat as an existing world.
+            let initialized: Result<(), WorldInfoError> = async {
+                worlds_vec[0].set_initial_spawn_y().await?;
+                AnvilLevelInfo.write_world_info(&server.level_info.load(), &world_path)
+            }
+            .await;
+            if let Err(error) = initialized {
+                // Break the strong portal references before dropping the unpublished worlds.
+                for world in &worlds_vec {
+                    world.level.world_portal.store(Arc::new(None));
+                }
+                return Err(error);
+            }
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
