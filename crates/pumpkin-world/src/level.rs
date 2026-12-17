@@ -775,7 +775,12 @@ impl Level {
                 }
                 let chunk = chunk.value();
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
+                let due_fluids = chunk.fluid_ticks.step_tick();
+                if !due_fluids.is_empty() {
+                    // A fluid check can finish without changing any blocks.
+                    chunk.mark_dirty(true);
+                    ticks.fluid_ticks.extend(due_fluids);
+                }
 
                 // Enqueue releases the queue lock before registering the chunk.
                 self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
@@ -1415,6 +1420,8 @@ impl Level {
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.fluid_ticks.schedule_tick(&scheduled_tick, tick_order);
+                // The neighbor that triggered this tick may be in another chunk.
+                chunk.mark_dirty(true);
             })
             .is_some()
         {
@@ -1475,6 +1482,7 @@ mod tests {
         let ticks = level.get_tick_data(&active, 0);
         assert_eq!(ticks.block_ticks.len(), 1);
         assert_eq!(ticks.fluid_ticks.len(), 1);
+        level.shutdown().await;
     }
 
     #[tokio::test]

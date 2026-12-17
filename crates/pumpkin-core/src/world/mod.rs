@@ -998,7 +998,9 @@ impl World {
         }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
-                crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
+                let (heart_scheduled, unchecked) =
+                    crate::block::entities::creaking_heart::recover_generated_hearts(chunk);
+                (heart_scheduled || chunk.fluid_ticks.has_ticks(), unchecked)
             }) else {
                 continue;
             };
@@ -11862,6 +11864,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inactive_fluid_tick_survives_reload_and_is_consumed_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::fluid::Fluid;
+        use pumpkin_world::{
+            chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
+            tick::TickPriority,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let home = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(home, chunk.clone());
+        chunk.mark_dirty(false);
+        world.schedule_fluid_tick(&Fluid::WATER, pos, 1, TickPriority::Normal);
+        let inactive = rustc_hash::FxHashSet::default();
+        assert!(
+            world
+                .level
+                .get_tick_data(&inactive, 0)
+                .fluid_ticks
+                .is_empty()
+        );
+        assert!(chunk.is_dirty(), "unload must save the pending tick");
+        let saved = chunk.to_pump_bytes()?;
+        world.level.loaded_chunks.remove(&home);
+        world.level.get_tick_data(&inactive, 0);
+        let restored = std::sync::Arc::new(ChunkData::from_bytes(&saved, home)?);
+        restored.mark_dirty(false);
+        world.level.loaded_chunks.insert(home, restored.clone());
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(home);
+        world.update_active_chunks();
+        let active = rustc_hash::FxHashSet::from_iter([home]);
+        let ticks = world.level.get_tick_data(&active, 0);
+        assert_eq!(ticks.fluid_ticks.len(), 1);
+        assert_eq!(ticks.fluid_ticks[0].position, pos);
+        assert_eq!(ticks.fluid_ticks[0].value.id, Fluid::WATER.id);
+        assert!(restored.is_dirty(), "save the removal of the consumed tick");
+        assert!(
+            !ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?
+                .fluid_ticks
+                .has_ticks()
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::{
@@ -11897,7 +11952,7 @@ mod tests {
             assert!(chunk.is_dirty());
             let due = world
                 .level
-                .get_tick_data(&rustc_hash::FxHashSet::default(), 0);
+                .get_tick_data(&rustc_hash::FxHashSet::from_iter([chunk_pos]), 0);
             let [check] = due.block_ticks.as_slice() else {
                 return Err("expected exactly one heart check".into());
             };
