@@ -36,41 +36,9 @@ pub mod linear;
 pub mod pump;
 mod zstd;
 
-const PUMP_CHUNK_VERSION_RAW_BIOMES: u8 = 2;
 const PUMP_CHUNK_VERSION_NAMED_BIOMES: u8 = 3;
 const BIOME_ID_COUNT: usize = u8::MAX as usize + 1;
 pub(super) type PumpBiomeIds = [u8; BIOME_ID_COUNT];
-
-fn write_pump_biome_names(
-    palettes: &[BiomePalette],
-    out: &mut Vec<u8>,
-) -> Result<(), ChunkSerializingError> {
-    let mut seen = [false; BIOME_ID_COUNT];
-    let mut count = 0u16;
-    for palette in palettes {
-        for &id in palette.pump_ids() {
-            if std::mem::replace(&mut seen[usize::from(id)], true) || Biome::from_id(id).is_some() {
-                continue;
-            }
-            let Some(name) = crate::biome::custom::name(id) else {
-                continue;
-            };
-            let len = u16::try_from(name.len())
-                .map_err(|_| ChunkSerializingError::BiomeNameTooLong(id))?;
-            if count == 0 {
-                out.put_u16(count);
-            }
-            out.put_u8(id);
-            out.put_u16(len);
-            out.extend_from_slice(name.as_bytes());
-            count += 1;
-        }
-    }
-    if count != 0 {
-        out[..size_of::<u16>()].copy_from_slice(&count.to_be_bytes());
-    }
-    Ok(())
-}
 
 fn read_pump_biome_names(
     buf: &mut &[u8],
@@ -108,6 +76,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     "yPos",
     "zPos",
     "Status",
+    "status",
     "Heightmaps",
     "sections",
     "block_entities",
@@ -194,7 +163,9 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
     sections
         .iter()
         .filter_map(|tag| match tag {
-            pumpkin_nbt::tag::NbtTag::Compound(compound) if compound.has("biomes") => {
+            pumpkin_nbt::tag::NbtTag::Compound(compound)
+                if compound.has("biomes") || compound.has("noise_biomes") =>
+            {
                 Some(section_y(compound))
             }
             _ => None,
@@ -371,6 +342,166 @@ const PUMP_SKY_LIGHT_FULL: u8 = 1 << 1;
 const PUMP_BLOCK_LIGHT_UNIFORM: u8 = 1 << 2;
 const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
+/// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
+pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
+
+const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
+const PUMP_HEIGHTMAP_MOTION_BLOCKING: u8 = 4;
+const PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES: u8 = 5;
+
+const PUMP_MAX_STRING_BYTES: usize = 1024;
+const PUMP_MAX_BLOCK_PROPERTIES: usize = 64;
+const PUMP_MAX_HEIGHTMAPS: usize = 16;
+const PUMP_MAX_HEIGHTMAP_LONGS: usize = 256;
+
+fn write_pump_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    out.put_u16(bytes.len() as u16);
+    out.extend_from_slice(bytes);
+}
+
+fn write_pump_resource_location(out: &mut Vec<u8>, name: &str) {
+    if name.contains(':') {
+        write_pump_str(out, name);
+    } else {
+        let len = "minecraft:".len() + name.len();
+        out.put_u16(len as u16);
+        out.extend_from_slice(b"minecraft:");
+        out.extend_from_slice(name.as_bytes());
+    }
+}
+
+fn read_pump_str<'a>(buf: &mut &'a [u8], what: &str) -> Result<&'a str, ChunkParsingError> {
+    if buf.remaining() < 2 {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+            "Unexpected EOF reading {what} length"
+        )));
+    }
+    let len = buf.get_u16() as usize;
+    if len > PUMP_MAX_STRING_BYTES || buf.remaining() < len {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+            "Invalid {what} length {len}"
+        )));
+    }
+    let raw = &buf[..len];
+    buf.advance(len);
+    if raw.contains(&0) {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+            "Null byte in {what}"
+        )));
+    }
+    std::str::from_utf8(raw).map_err(|err| {
+        ChunkParsingError::ErrorDeserializingChunk(format!("Invalid UTF-8 in {what}: {err}"))
+    })
+}
+
+fn read_pump_v4_block_state_table(buf: &mut &[u8]) -> Result<Vec<BlockStateId>, ChunkParsingError> {
+    if buf.remaining() < 2 {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(
+            "Unexpected EOF reading block state table count".into(),
+        ));
+    }
+    let count = buf.get_u16() as usize;
+    let mut table = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = read_pump_str(buf, "block state name")?;
+        if !buf.has_remaining() {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading block property count".into(),
+            ));
+        }
+        let prop_count = buf.get_u8() as usize;
+        if prop_count > PUMP_MAX_BLOCK_PROPERTIES {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Block property count {prop_count} exceeds maximum {PUMP_MAX_BLOCK_PROPERTIES}"
+            )));
+        }
+        let block = Block::from_name(name).unwrap_or(&Block::AIR);
+        let mut state_id = block.default_state.id;
+        for _ in 0..prop_count {
+            let key = read_pump_str(buf, "block property key")?;
+            let value = read_pump_str(buf, "block property value")?;
+            if let Ok(prop) = block.parse_property(key, value)
+                && let Some(next) = block.with_property(state_id, prop)
+            {
+                state_id = next;
+            }
+        }
+        table.push(state_id);
+    }
+    Ok(table)
+}
+
+fn read_pump_v4_biome_table(
+    buf: &mut &[u8],
+    mut resolve: impl FnMut(u8, &str) -> Option<u8>,
+) -> Result<Vec<u8>, ChunkParsingError> {
+    if buf.remaining() < 2 {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(
+            "Unexpected EOF reading biome table count".into(),
+        ));
+    }
+    let count = buf.get_u16() as usize;
+    let mut table = Vec::with_capacity(count);
+    let mut next_custom_id = u8::MAX;
+    for _ in 0..count {
+        let name = read_pump_str(buf, "biome name")?;
+        let key = name.strip_prefix("minecraft:").unwrap_or(name);
+        let id = if let Some(biome) = Biome::from_name(key) {
+            biome.id
+        } else {
+            while Biome::from_id(next_custom_id).is_some() && next_custom_id > 0 {
+                next_custom_id -= 1;
+            }
+            if let Some(custom) = resolve(next_custom_id, name) {
+                next_custom_id = next_custom_id.saturating_sub(1);
+                custom
+            } else if name.contains(':') {
+                return Err(ChunkParsingError::MissingCustomBiome(name.into()));
+            } else {
+                0
+            }
+        };
+        table.push(id);
+    }
+    Ok(table)
+}
+
+fn read_pump_v4_block_table(
+    buf: &mut &[u8],
+) -> Result<Vec<Option<&'static Block>>, ChunkParsingError> {
+    if buf.remaining() < 2 {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(
+            "Unexpected EOF reading block tick table count".into(),
+        ));
+    }
+    let count = buf.get_u16() as usize;
+    let mut table = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = read_pump_str(buf, "block tick target")?;
+        table.push(Block::from_name(name));
+    }
+    Ok(table)
+}
+
+fn read_pump_v4_fluid_table(
+    buf: &mut &[u8],
+) -> Result<Vec<Option<&'static Fluid>>, ChunkParsingError> {
+    if buf.remaining() < 2 {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(
+            "Unexpected EOF reading fluid tick table count".into(),
+        ));
+    }
+    let count = buf.get_u16() as usize;
+    let mut table = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = read_pump_str(buf, "fluid tick target")?;
+        let key = name.strip_prefix("minecraft:").unwrap_or(name);
+        table.push(Fluid::from_registry_key(key));
+    }
+    Ok(table)
+}
+
 /// How one light layer of a section is stored in the Pump format.
 enum PumpLight<'a> {
     Full(&'a [u8]),
@@ -457,12 +588,22 @@ impl ChunkData {
         }
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
-        let root_tag = nbt.root_tag;
+        let mut root_tag = nbt.root_tag;
 
         let data_version = root_tag.get_int("DataVersion").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
         })?;
         check_chunk_data_version(data_version)?;
+        let upgraded = if data_version < WORLD_DATA_VERSION {
+            pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::Chunk,
+                &mut root_tag,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            )
+        } else {
+            false
+        };
 
         let x_pos = root_tag.get_int("xPos").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing xPos".to_string())
@@ -579,7 +720,10 @@ impl ChunkData {
                         block_palettes[index] = BlockPalette::default();
                     }
 
-                    if let Some(b_compound) = section_compound.get_compound("biomes") {
+                    if let Some(b_compound) = section_compound
+                        .get_compound("biomes")
+                        .or_else(|| section_compound.get_compound("noise_biomes"))
+                    {
                         let data = b_compound
                             .get_long_array("data")
                             .map(|arr| arr.to_vec().into_boxed_slice());
@@ -680,7 +824,17 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status_str = root_tag.get_string("Status").unwrap_or("minecraft:empty");
+        let mut status_str = root_tag
+            .get_string("status")
+            .or_else(|| root_tag.get_string("Status"))
+            .unwrap_or("minecraft:empty");
+        if status_str == "minecraft:noise_biomes"
+            && let Some(target_status) = root_tag
+                .get_compound("retrogen")
+                .and_then(|r| r.get_string("target_status"))
+        {
+            status_str = target_status;
+        }
         let status = match status_str {
             "minecraft:structure_starts" => ChunkStatus::StructureStarts,
             "minecraft:structure_references" => ChunkStatus::StructureReferences,
@@ -708,8 +862,8 @@ impl ChunkData {
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
             z: position.y,
-            // This chunk is read from disk, so it has not been modified
-            dirty: AtomicBool::new(false),
+            // Mark dirty when datafixer upgraded an older chunk so it saves at current version.
+            dirty: AtomicBool::new(upgraded),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             block_entity_snapshot_revision: AtomicU64::new(0),
@@ -965,8 +1119,15 @@ impl ChunkData {
         nbt.write()
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
+        self.to_pump_bytes_with_custom_biomes(crate::biome::custom::name)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn to_pump_bytes_with_custom_biomes(
+        &self,
+        custom_biome_name: impl Fn(u8) -> Option<Box<str>>,
+    ) -> Result<Bytes, ChunkSerializingError> {
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
             let entities_guard = self
@@ -1020,15 +1181,6 @@ impl ChunkData {
         let has_preserved = !preserved_tags.is_empty();
 
         let mut flags = u8::from(is_light_correct);
-        if ws.is_some() {
-            flags |= 1 << 1;
-        }
-        if mb.is_some() {
-            flags |= 1 << 2;
-        }
-        if mbnl.is_some() {
-            flags |= 1 << 3;
-        }
         if has_custom {
             flags |= 1 << 4;
         }
@@ -1052,17 +1204,43 @@ impl ChunkData {
             ChunkStatus::NoiseBiomes => 10,
         };
 
-        let mut biome_names = Vec::new();
-        write_pump_biome_names(&biome_lock, &mut biome_names)?;
-        let has_biome_names = !biome_names.is_empty();
+        let block_ticks = self.block_ticks.to_vec();
+        let fluid_ticks = self.fluid_ticks.to_vec();
+
+        let mut block_state_table = Vec::new();
+        let mut block_state_index = FxHashMap::default();
+        let mut biome_table = Vec::new();
+        let mut biome_index = FxHashMap::default();
+        for i in 0..self.section.count {
+            block_lock[i].collect_pump_v4_states(&mut block_state_table, &mut block_state_index);
+            biome_lock[i].collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+        }
+
+        let mut block_tick_table: Vec<&'static Block> = Vec::new();
+        let mut block_tick_index: FxHashMap<BlockId, u16> = FxHashMap::default();
+        for tick in &block_ticks {
+            if !block_tick_index.contains_key(&tick.value.id)
+                && let Ok(idx) = u16::try_from(block_tick_table.len())
+            {
+                block_tick_index.insert(tick.value.id, idx);
+                block_tick_table.push(tick.value);
+            }
+        }
+
+        let mut fluid_tick_table: Vec<&'static Fluid> = Vec::new();
+        let mut fluid_tick_index: FxHashMap<u16, u16> = FxHashMap::default();
+        for tick in &fluid_ticks {
+            if !fluid_tick_index.contains_key(&tick.value.id)
+                && let Ok(idx) = u16::try_from(fluid_tick_table.len())
+            {
+                fluid_tick_index.insert(tick.value.id, idx);
+                fluid_tick_table.push(tick.value);
+            }
+        }
 
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
-        out.put_u8(if has_biome_names {
-            PUMP_CHUNK_VERSION_NAMED_BIOMES
-        } else {
-            PUMP_CHUNK_VERSION_RAW_BIOMES
-        });
+        out.put_u8(PUMP_CHUNK_VERSION);
         out.put_i32(WORLD_DATA_VERSION);
         out.put_i32(self.x);
         out.put_i32(self.z);
@@ -1071,19 +1249,62 @@ impl ChunkData {
         out.put_u8(flags);
         out.put_u64(self.inhabited_time.load(Ordering::Relaxed));
 
-        for hm in [ws, mb, mbnl].into_iter().flatten() {
-            for &val in hm {
-                out.put_i64(val);
+        let heightmaps = [
+            (PUMP_HEIGHTMAP_WORLD_SURFACE, ws),
+            (PUMP_HEIGHTMAP_MOTION_BLOCKING, mb),
+            (PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, mbnl),
+        ];
+        let heightmap_count = heightmaps.iter().filter(|(_, hm)| hm.is_some()).count() as u8;
+        out.put_u8(heightmap_count);
+        for (kind, hm) in heightmaps {
+            if let Some(arr) = hm {
+                out.put_u8(kind);
+                out.put_u16(arr.len() as u16);
+                for &val in arr {
+                    out.put_i64(val);
+                }
             }
         }
 
-        if has_biome_names {
-            out.extend_from_slice(&biome_names);
+        out.put_u16(block_state_table.len() as u16);
+        for state_id in block_state_table {
+            let block = Block::from_state_id(state_id);
+            write_pump_resource_location(&mut out, block.name);
+            out.put_u8(block.property_slots.len() as u8);
+            for prop in block.property_values(state_id) {
+                write_pump_str(&mut out, prop.key_str());
+                write_pump_str(&mut out, prop.value_str());
+            }
         }
+
+        out.put_u16(biome_table.len() as u16);
+        for biome_id in biome_table {
+            if let Some(biome) = Biome::from_id(biome_id) {
+                write_pump_resource_location(&mut out, biome.registry_id);
+            } else if let Some(name) = custom_biome_name(biome_id) {
+                if name.len() > PUMP_MAX_STRING_BYTES {
+                    return Err(ChunkSerializingError::BiomeNameTooLong(biome_id));
+                }
+                write_pump_str(&mut out, &name);
+            } else {
+                write_pump_resource_location(&mut out, "plains");
+            }
+        }
+
+        out.put_u16(block_tick_table.len() as u16);
+        for block in block_tick_table {
+            write_pump_resource_location(&mut out, block.name);
+        }
+
+        out.put_u16(fluid_tick_table.len() as u16);
+        for fluid in fluid_tick_table {
+            write_pump_resource_location(&mut out, fluid.name);
+        }
+
         out.put_u16(self.section.count as u16);
         for i in 0..self.section.count {
-            block_lock[i].write_pump_binary(&mut out);
-            biome_lock[i].write_pump_binary(&mut out);
+            block_lock[i].write_pump_binary_v4(&mut out, &block_state_index);
+            biome_lock[i].write_pump_binary_v4(&mut out, &biome_index);
 
             let bl = pump_light_payload(light_lock.block_light.get(i));
             let sl = pump_light_payload(light_lock.sky_light.get(i));
@@ -1108,26 +1329,24 @@ impl ChunkData {
             }
         }
 
-        let block_ticks = self.block_ticks.to_vec();
         out.put_u32(block_ticks.len() as u32);
         for tick in block_ticks {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_i32(i32::from(tick.delay));
             out.put_i8(tick.priority as i32 as i8);
-            out.put_u16(tick.value.id.as_u16());
+            out.put_u16(block_tick_index.get(&tick.value.id).copied().unwrap_or(0));
         }
 
-        let fluid_ticks = self.fluid_ticks.to_vec();
         out.put_u32(fluid_ticks.len() as u32);
         for tick in fluid_ticks {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_i32(i32::from(tick.delay));
             out.put_i8(tick.priority as i32 as i8);
-            out.put_u16(tick.value.id);
+            out.put_u16(fluid_tick_index.get(&tick.value.id).copied().unwrap_or(0));
         }
 
         out.put_u32(block_entities_nbt.len() as u32);
@@ -1175,11 +1394,27 @@ impl ChunkData {
         Ok(chunk.to_anvil_bytes(|id| names.get(&id).cloned()))
     }
 
+    /// Upgrades a legacy `PCHK` v1/v2/v3 payload to v4 while preserving custom biome names
+    /// before plugins register them.
+    pub(crate) fn upgrade_pump_chunk_bytes(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+    ) -> Result<Bytes, ChunkParsingError> {
+        let mut names = std::collections::HashMap::new();
+        let chunk = Self::decode_pump(chunk_data, position, |id, name| {
+            names.insert(id, Box::<str>::from(name));
+            Some(id)
+        })?;
+        chunk
+            .to_pump_bytes_with_custom_biomes(|id| names.get(&id).cloned())
+            .map_err(|err| ChunkParsingError::ErrorDeserializingChunk(err.to_string()))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn decode_pump(
         chunk_data: &[u8],
         position: Vector2<i32>,
-        resolve: impl FnMut(u8, &str) -> Option<u8>,
+        mut resolve: impl FnMut(u8, &str) -> Option<u8>,
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
@@ -1194,17 +1429,19 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(
-            version,
-            1 | PUMP_CHUNK_VERSION_RAW_BIOMES | PUMP_CHUNK_VERSION_NAMED_BIOMES
-        ) {
+        if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
         }
+        let is_v4 = version >= PUMP_CHUNK_VERSION;
 
         let data_version = buf.get_i32();
         check_chunk_data_version(data_version)?;
+        if !is_v4 && data_version < WORLD_DATA_VERSION {
+            // Legacy PCHK v1/v2/v3 payloads store raw numeric IDs tied to a single DataVersion.
+            return Err(ChunkParsingError::UnsupportedDataVersion(data_version));
+        }
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
@@ -1234,32 +1471,105 @@ impl ChunkData {
         };
         let light_correct = (flags & 1) != 0;
 
-        let read_heightmap =
-            |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
-                if !present {
-                    return Ok(None);
-                }
-                if buf.remaining() < ChunkHeightmaps::LONGS * 8 {
+        let heightmaps = if is_v4 {
+            if !buf.has_remaining() {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(
+                    "Unexpected EOF reading heightmap count".into(),
+                ));
+            }
+            let count = buf.get_u8() as usize;
+            if count > PUMP_MAX_HEIGHTMAPS {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Heightmap count {count} exceeds maximum {PUMP_MAX_HEIGHTMAPS}"
+                )));
+            }
+            let mut world_surface = None;
+            let mut motion_blocking = None;
+            let mut motion_blocking_no_leaves = None;
+            for _ in 0..count {
+                if buf.remaining() < 3 {
                     return Err(ChunkParsingError::ErrorDeserializingChunk(
-                        "Unexpected EOF reading heightmap".into(),
+                        "Unexpected EOF reading heightmap header".into(),
                     ));
                 }
-                let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
-                for _ in 0..ChunkHeightmaps::LONGS {
-                    hm.push(buf.get_i64());
+                let kind = buf.get_u8();
+                let long_count = buf.get_u16() as usize;
+                if long_count > PUMP_MAX_HEIGHTMAP_LONGS || buf.remaining() < long_count * 8 {
+                    return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                        "Invalid heightmap long count {long_count}"
+                    )));
                 }
-                Ok(Some(hm.into_boxed_slice()))
-            };
+                if long_count == ChunkHeightmaps::LONGS
+                    && matches!(
+                        kind,
+                        PUMP_HEIGHTMAP_WORLD_SURFACE
+                            | PUMP_HEIGHTMAP_MOTION_BLOCKING
+                            | PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES
+                    )
+                {
+                    let mut hm = Vec::with_capacity(long_count);
+                    for _ in 0..long_count {
+                        hm.push(buf.get_i64());
+                    }
+                    let boxed = hm.into_boxed_slice();
+                    match kind {
+                        PUMP_HEIGHTMAP_WORLD_SURFACE => world_surface = Some(boxed),
+                        PUMP_HEIGHTMAP_MOTION_BLOCKING => motion_blocking = Some(boxed),
+                        PUMP_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES => {
+                            motion_blocking_no_leaves = Some(boxed);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    buf.advance(long_count * 8);
+                }
+            }
+            ChunkHeightmaps {
+                world_surface,
+                motion_blocking,
+                motion_blocking_no_leaves,
+            }
+        } else {
+            let read_heightmap =
+                |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
+                    if !present {
+                        return Ok(None);
+                    }
+                    if buf.remaining() < ChunkHeightmaps::LONGS * 8 {
+                        return Err(ChunkParsingError::ErrorDeserializingChunk(
+                            "Unexpected EOF reading heightmap".into(),
+                        ));
+                    }
+                    let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
+                    for _ in 0..ChunkHeightmaps::LONGS {
+                        hm.push(buf.get_i64());
+                    }
+                    Ok(Some(hm.into_boxed_slice()))
+                };
 
-        let heightmaps = ChunkHeightmaps {
-            world_surface: read_heightmap(&mut buf, (flags & (1 << 1)) != 0)?,
-            motion_blocking: read_heightmap(&mut buf, (flags & (1 << 2)) != 0)?,
-            motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
+            ChunkHeightmaps {
+                world_surface: read_heightmap(&mut buf, (flags & (1 << 1)) != 0)?,
+                motion_blocking: read_heightmap(&mut buf, (flags & (1 << 2)) != 0)?,
+                motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
+            }
         };
 
-        let biome_ids = (version == PUMP_CHUNK_VERSION_NAMED_BIOMES)
-            .then(|| read_pump_biome_names(&mut buf, resolve))
-            .transpose()?;
+        let (v4_tables, biome_ids) = if is_v4 {
+            (
+                Some((
+                    read_pump_v4_block_state_table(&mut buf)?,
+                    read_pump_v4_biome_table(&mut buf, &mut resolve)?,
+                    read_pump_v4_block_table(&mut buf)?,
+                    read_pump_v4_fluid_table(&mut buf)?,
+                )),
+                None,
+            )
+        } else {
+            let biome_ids = (version == PUMP_CHUNK_VERSION_NAMED_BIOMES)
+                .then(|| read_pump_biome_names(&mut buf, &mut resolve))
+                .transpose()?;
+            (None, biome_ids)
+        };
 
         if buf.remaining() < 2 {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1279,11 +1589,19 @@ impl ChunkData {
         let mut sky_lights = Vec::with_capacity(section_count);
 
         for _ in 0..section_count {
-            block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
-            biome_palettes.push(BiomePalette::read_pump_binary(
-                &mut buf,
-                biome_ids.as_ref(),
-            )?);
+            if let Some((ref block_state_table, ref biome_table, _, _)) = v4_tables {
+                block_palettes.push(BlockPalette::read_pump_binary_v4(
+                    &mut buf,
+                    block_state_table,
+                )?);
+                biome_palettes.push(BiomePalette::read_pump_binary_v4(&mut buf, biome_table)?);
+            } else {
+                block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
+                biome_palettes.push(BiomePalette::read_pump_binary(
+                    &mut buf,
+                    biome_ids.as_ref(),
+                )?);
+            }
 
             if !buf.has_remaining() {
                 return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1326,13 +1644,14 @@ impl ChunkData {
             sky_light: sky_lights.into_boxed_slice(),
         };
 
+        let tick_record_bytes = if is_v4 { 19 } else { 16 };
         if buf.remaining() < 4 {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Unexpected EOF reading block tick count".into(),
             ));
         }
         let block_tick_count = buf.get_u32() as usize;
-        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * 16 {
+        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid block tick count".into(),
             ));
@@ -1342,17 +1661,31 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if is_v4 {
+                buf.get_i32().clamp(0, i32::from(u8::MAX)) as u8
+            } else {
+                buf.get_u8()
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
+            let block = if let Some((_, _, ref block_table, _)) = v4_tables {
+                *block_table.get(raw_id as usize).ok_or_else(|| {
+                    ChunkParsingError::ErrorDeserializingChunk(format!(
+                        "Block tick target index {raw_id} out of bounds (len {})",
+                        block_table.len()
+                    ))
+                })?
+            } else {
+                BlockId::new(raw_id).map(Block::from_id)
+            };
             if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(block_id) = BlockId::new(raw_id)
+                && let Some(value) = block
             {
                 block_ticks.push(ScheduledTick {
                     delay,
                     priority,
                     position: BlockPos::new(x, y, z),
-                    value: Block::from_id(block_id),
+                    value,
                 });
             }
         }
@@ -1363,7 +1696,7 @@ impl ChunkData {
             ));
         }
         let fluid_tick_count = buf.get_u32() as usize;
-        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * 16 {
+        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid fluid tick count".into(),
             ));
@@ -1373,17 +1706,31 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if is_v4 {
+                buf.get_i32().clamp(0, i32::from(u8::MAX)) as u8
+            } else {
+                buf.get_u8()
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
+            let fluid = if let Some((_, _, _, ref fluid_table)) = v4_tables {
+                *fluid_table.get(raw_id as usize).ok_or_else(|| {
+                    ChunkParsingError::ErrorDeserializingChunk(format!(
+                        "Fluid tick target index {raw_id} out of bounds (len {})",
+                        fluid_table.len()
+                    ))
+                })?
+            } else {
+                Fluid::from_id(raw_id)
+            };
             if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(fluid) = Fluid::from_id(raw_id)
+                && let Some(value) = fluid
             {
                 fluid_ticks.push(ScheduledTick {
                     delay,
                     priority,
                     position: BlockPos::new(x, y, z),
-                    value: fluid,
+                    value,
                 });
             }
         }
@@ -1414,10 +1761,18 @@ impl ChunkData {
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+            let mut nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
             buf.advance(len);
+            if data_version < WORLD_DATA_VERSION {
+                pumpkin_datafix::update_to_current(
+                    pumpkin_datafix::DataFixType::BlockEntity,
+                    &mut nbt,
+                    data_version,
+                    &pumpkin_datafix::FixContext::default(),
+                );
+            }
             if let Some(x) = nbt.get_int("x")
                 && let Some(y) = nbt.get_int("y")
                 && let Some(z) = nbt.get_int("z")
@@ -1440,10 +1795,18 @@ impl ChunkData {
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+            let mut nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
             buf.advance(len);
+            if data_version < WORLD_DATA_VERSION {
+                pumpkin_datafix::update_to_current(
+                    pumpkin_datafix::DataFixType::BlockEntity,
+                    &mut nbt,
+                    data_version,
+                    &pumpkin_datafix::FixContext::default(),
+                );
+            }
             Ok(nbt)
         };
 
@@ -1463,7 +1826,8 @@ impl ChunkData {
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
             z: position.y,
-            dirty: AtomicBool::new(false),
+            // Mark legacy PCHK v1/v2/v3 or upgraded chunks dirty so they save as current v4.
+            dirty: AtomicBool::new(!is_v4 || data_version < WORLD_DATA_VERSION),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             block_entity_snapshot_revision: AtomicU64::new(0),
@@ -1618,15 +1982,29 @@ impl ChunkEntityData {
         }
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
-        let data_version = nbt.get_int("DataVersion").ok_or_else(|| {
+        let mut root_tag = nbt.root_tag;
+        let data_version = root_tag.get_int("DataVersion").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
         })?;
         check_chunk_data_version(data_version)?;
+        let upgraded = if data_version < WORLD_DATA_VERSION {
+            pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::EntityChunk,
+                &mut root_tag,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            )
+        } else {
+            false
+        };
 
-        let pos_array = match (nbt.get_int("Position-X"), nbt.get_int("Position-Z")) {
+        let pos_array = match (
+            root_tag.get_int("Position-X"),
+            root_tag.get_int("Position-Z"),
+        ) {
             (Some(x), Some(z)) => [x, z],
             _ => {
-                if let Some(pumpkin_nbt::tag::NbtTag::IntArray(pos)) = nbt.get("Position") {
+                if let Some(pumpkin_nbt::tag::NbtTag::IntArray(pos)) = root_tag.get("Position") {
                     if pos.len() >= 2 {
                         [pos[0], pos[1]]
                     } else {
@@ -1645,7 +2023,7 @@ impl ChunkEntityData {
             )));
         }
 
-        let entities = match nbt.get("Entities") {
+        let entities = match root_tag.get("Entities") {
             Some(pumpkin_nbt::tag::NbtTag::List(list)) => list
                 .iter()
                 .filter_map(|t| match t {
@@ -1661,7 +2039,7 @@ impl ChunkEntityData {
             z: position.y,
             data: std::sync::Mutex::new(entities),
             live: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(upgraded),
         })
     }
 
@@ -1871,7 +2249,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_pump_chunk_reads_and_rewrites_as_v2() {
+    fn legacy_pump_chunk_reads_and_rewrites_as_v4() {
         let [v0, v1, v2, v3] = WORLD_DATA_VERSION.to_be_bytes();
         #[rustfmt::skip]
         let legacy = [
@@ -1891,13 +2269,20 @@ mod tests {
         ];
         let chunk = ChunkData::internal_from_pump_bytes(&legacy, Vector2::new(0, 0))
             .expect("legacy chunk decodes");
+        assert!(chunk.dirty.load(Ordering::Relaxed));
         assert_eq!(
             chunk.section.get_rough_biome_absolute_y(0, -64, 0),
             Some(41)
         );
         let saved = chunk.internal_to_pump_bytes().expect("legacy chunk saves");
-        assert_eq!(saved[4], 2);
-        assert_eq!(&saved[9..], &legacy[9..]);
+        assert_eq!(saved[4], PUMP_CHUNK_VERSION);
+        let reloaded = ChunkData::internal_from_pump_bytes(&saved, Vector2::new(0, 0))
+            .expect("upgraded v4 chunk decodes");
+        assert!(!reloaded.dirty.load(Ordering::Relaxed));
+        assert_eq!(
+            reloaded.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(41)
+        );
     }
 
     #[test]
@@ -1917,7 +2302,7 @@ mod tests {
         };
 
         let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
-        assert_eq!(bytes[4], 3);
+        assert_eq!(bytes[4], PUMP_CHUNK_VERSION);
         custom::register(old_id, "pumpkin_test:pump_reused_biome_id");
         assert!(matches!(
             ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)),
@@ -2239,26 +2624,23 @@ mod tests {
     }
 
     #[test]
-    fn pump_format_reads_v1_and_rejects_future_versions() {
-        // Uniform 15 is flagged, so a v1 file from before the bump depends on reading it.
+    fn pump_format_writes_v4_and_rejects_future_versions() {
         let chunk = chunk_with_sky(|index| match index {
             0 => LightContainer::new_filled(12),
             1 => LightContainer::Empty(0),
             _ => LightContainer::Empty(15),
         });
         let before = sky_levels(&chunk);
-        let v2_bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
-        assert_eq!(v2_bytes[4], 2);
+        let v4_bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
+        assert_eq!(v4_bytes[4], PUMP_CHUNK_VERSION);
 
-        let mut v1_bytes = v2_bytes.to_vec();
-        v1_bytes[4] = 1;
         let reloaded =
-            ChunkData::internal_from_pump_bytes(&v1_bytes, Vector2::new(0, 0)).expect("reads v1");
+            ChunkData::internal_from_pump_bytes(&v4_bytes, Vector2::new(0, 0)).expect("reads v4");
         assert_eq!(sky_levels(&reloaded), before);
 
-        let mut v4_bytes = v2_bytes.to_vec();
-        v4_bytes[4] = 4;
-        assert!(ChunkData::internal_from_pump_bytes(&v4_bytes, Vector2::new(0, 0)).is_err());
+        let mut future_bytes = v4_bytes.to_vec();
+        future_bytes[4] = PUMP_CHUNK_VERSION + 1;
+        assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
     }
 
     #[test]
@@ -2382,7 +2764,7 @@ mod tests {
         let mut old_anvil = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
         old_anvil
             .root_tag
-            .put_int("DataVersion", WORLD_DATA_VERSION - 1);
+            .put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         assert!(matches!(
             ChunkData::from_bytes(&old_anvil.write(), Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(
@@ -2396,7 +2778,7 @@ mod tests {
         )
         .expect("current version chunk parses");
         let mut pump_bytes = valid.to_pump_bytes().expect("pump serializes").to_vec();
-        pump_bytes[5..9].copy_from_slice(&(WORLD_DATA_VERSION - 1).to_be_bytes());
+        pump_bytes[5..9].copy_from_slice(&(MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1).to_be_bytes());
         assert!(matches!(
             ChunkData::from_bytes(&pump_bytes.into(), Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(
@@ -2405,7 +2787,7 @@ mod tests {
         ));
 
         let mut old_entity = NbtCompound::new();
-        old_entity.put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        old_entity.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         old_entity.put("Position", NbtTag::IntArray(vec![0, 0]));
         let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity).write();
         assert!(matches!(
