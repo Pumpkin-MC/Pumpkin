@@ -80,6 +80,9 @@ mod test_environment;
 pub mod tick_rate_manager;
 pub mod ticker;
 
+#[cfg(test)]
+mod transit_tests;
+
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
