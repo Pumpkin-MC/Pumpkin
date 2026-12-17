@@ -916,7 +916,13 @@ impl Server {
             ));
         }
 
-        let result = world_to_unload.shutdown().await;
+        // A live unload can be requested from inside an arena callback. Leave
+        // the world usable if the final snapshot cannot be taken yet.
+        world_to_unload
+            .save_for_shutdown()
+            .await
+            .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
@@ -934,7 +940,7 @@ impl Server {
             new_list
         });
 
-        result.map_err(|err| format!("Unloaded world '{name}' with a save error: {err}"))
+        Ok(())
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1436,6 +1442,7 @@ impl Server {
     }
 
     pub async fn shutdown(&self) {
+        self.stop();
         self.management_hub.broadcast_server_stopping();
 
         server_test_manager::stop_game_tests(self);

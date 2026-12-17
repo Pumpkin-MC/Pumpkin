@@ -1176,9 +1176,17 @@ impl World {
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        let result = self.save_dimension_data(true).await;
+        let result = self.save_for_shutdown().await;
+        self.close_storage().await;
+        result
+    }
 
+    pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
+        self.save_forced_chunks().await;
+        self.save_dimension_data(true).await
+    }
+
+    pub(crate) async fn close_storage(&self) {
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -1199,7 +1207,6 @@ impl World {
         }
 
         self.level.shutdown().await;
-        result
     }
 
     pub(crate) fn queue_portal_teleport(

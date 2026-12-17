@@ -1748,6 +1748,27 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dragon_fight_busy_unload_keeps_world_open() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world =
+            server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END);
+        let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
+        let update = ArenaUpdate::begin(
+            mutex,
+            &mut mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        assert!(server.unload_world("arena").await.is_err());
+        assert!(!world.level.cancel_token.is_cancelled());
+        drop(update);
+        server.unload_world("arena").await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dragon_fight_keeps_failed_save_intact() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support::world_in_dimension;
