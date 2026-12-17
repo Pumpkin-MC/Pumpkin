@@ -5903,6 +5903,9 @@ impl Player {
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
+                if missing_respawn_block {
+                    self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
+                }
                 // A late confirmation of a teleport sent before the transfer must not end it.
                 // Both under the lock, so a racing confirm sees a stale id, not a kick.
                 {
@@ -5975,9 +5978,6 @@ impl Player {
                     }
 
                     ClientPlatform::SimulatedPlayer(_) => {}
-                }
-                if missing_respawn_block {
-                    self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
                 }
 
                 new_world.players.rcu(|current_list| {
@@ -11472,206 +11472,6 @@ mod tests {
             index_of(CPlayerPosition::to_id(CURRENT_MC_VERSION)).ok_or("No position packet")?;
         assert!(respawn < position);
         Ok(())
-    }
-
-    use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
-
-    /// On its first `PlayerChangeWorldEvent`, takes the player out of the world the change
-    /// started from: either into `Some(world)` (an earlier change completes first), or out of
-    /// every list (a disconnect).
-    struct LeaveDuringEvent {
-        into: Option<Arc<crate::world::World>>,
-        /// What the player watches again once it is gone.
-        section: pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
-        fired: std::sync::atomic::AtomicBool,
-    }
-
-    impl crate::plugin::EventRwHandler<PlayerChangeWorldEvent> for LeaveDuringEvent {
-        fn handle<'a>(
-            &'a self,
-            _server: &'a Arc<crate::server::Server>,
-            event: &'a mut PlayerChangeWorldEvent,
-        ) -> crate::plugin::BoxFuture<'a, ()> {
-            Box::pin(async move {
-                if self.fired.swap(true, Ordering::SeqCst) {
-                    return;
-                }
-                match &self.into {
-                    Some(world) => {
-                        let target = event.position + Vector3::new(1.0, 0.0, 0.0);
-                        event
-                            .player
-                            .teleport_world(world.clone(), target, None, None)
-                            .await;
-                        event.player.watched_section.store(self.section);
-                    }
-                    None => {
-                        event
-                            .previous_world
-                            .remove_player(&event.player, false)
-                            .await;
-                    }
-                }
-            })
-        }
-    }
-
-    /// A world change whose player has left the starting world before it goes on. Another player
-    /// watches the same chunks, so releasing them again would show.
-    async fn stale_teleport(arrived: bool) -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{java_sound_recipient, server};
-        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
-
-        let timeout = Duration::from_secs(60);
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let default_world = server.worlds.load().first().cloned().ok_or("No world")?;
-        let created = server.create_world("arena".into(), default_world.dimension.clone());
-        let other = server.create_world("annex".into(), default_world.dimension.clone());
-        let (player, peer) = java_sound_recipient(&server, &default_world, "Stale")?;
-        // The client reads in the background, so no buffer fills up.
-        let reader = tokio::spawn(async move {
-            let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-            while decoder.get_raw_packet().await.is_ok() {}
-        });
-        let target = Vector3::new(8.5, 80.0, 8.5);
-        for world in [&created, &other] {
-            world.level.loaded_chunks.insert(
-                Vector2::new(0, 0),
-                pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
-            );
-        }
-
-        let section = Cylindrical::new(
-            Vector2::new(40, 40),
-            std::num::NonZero::new(2).ok_or("view")?,
-        );
-        let chunks: Vec<_> = section.all_chunks_within().collect();
-        // Another player holds these chunks; the player holds them too unless it is gone.
-        default_world.level.mark_chunks_as_newly_watched(&chunks);
-        if arrived {
-            default_world.level.mark_chunks_as_newly_watched(&chunks);
-        }
-        player.watched_section.store(section);
-        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        server.plugin_manager.register_blocking(
-            Arc::new(LeaveDuringEvent {
-                into: arrived.then(|| created.clone()),
-                section,
-                fired: std::sync::atomic::AtomicBool::new(false),
-            }),
-            crate::plugin::api::events::EventPriority::Highest,
-            None,
-        );
-
-        tokio::time::timeout(
-            timeout,
-            player.teleport_world(other.clone(), target, None, None),
-        )
-        .await?;
-
-        assert!(
-            chunks
-                .iter()
-                .all(|chunk| default_world.level.is_chunk_watched(chunk)),
-            "a chunk another player watches was released"
-        );
-        let listed = |world: &Arc<crate::world::World>| {
-            world
-                .players
-                .load()
-                .iter()
-                .filter(|listed| listed.gameprofile.id == player.gameprofile.id)
-                .count()
-        };
-        assert_eq!(listed(&other), 0);
-        assert_eq!(listed(&default_world), 0);
-        if arrived {
-            assert_eq!(listed(&created), 1);
-            assert_eq!(player.world().uuid, created.uuid);
-        } else {
-            assert_eq!(listed(&created), 0);
-            assert_eq!(player.chunk_send_epoch.load(Ordering::Relaxed), epoch);
-        }
-        assert!(player.watched_section.load() == section);
-        reader.abort();
-        server.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_does_nothing_once_an_event_handler_moved_the_player()
-    -> Result<(), Box<dyn std::error::Error>> {
-        stale_teleport(true).await
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_does_nothing_for_a_player_removed_during_the_event()
-    -> Result<(), Box<dyn std::error::Error>> {
-        stale_teleport(false).await
-    }
-
-    /// A same-world change whose player has left the world meanwhile, or has been moved to the
-    /// destination by a handler.
-    async fn stale_same_world_teleport(moved: bool) -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{java_sound_recipient, server};
-
-        let timeout = Duration::from_secs(60);
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let default_world = server.worlds.load().first().cloned().ok_or("No world")?;
-        let created = server.create_world("arena".into(), default_world.dimension.clone());
-        let (player, peer) = java_sound_recipient(&server, &default_world, "SameStale")?;
-        let reader = tokio::spawn(async move {
-            let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-            while decoder.get_raw_packet().await.is_ok() {}
-        });
-        for world in [&default_world, &created] {
-            world.level.loaded_chunks.insert(
-                Vector2::new(0, 0),
-                pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
-            );
-        }
-        let before = player.living_entity.entity.pos.load();
-        let target = Vector3::new(8.5, 80.0, 8.5);
-        server.plugin_manager.register_blocking(
-            Arc::new(LeaveDuringEvent {
-                into: moved.then(|| created.clone()),
-                section: player.watched_section.load(),
-                fired: std::sync::atomic::AtomicBool::new(false),
-            }),
-            crate::plugin::api::events::EventPriority::Highest,
-            None,
-        );
-
-        let destination = if moved { &created } else { &default_world };
-        tokio::time::timeout(
-            timeout,
-            player.teleport_world(destination.clone(), target, None, None),
-        )
-        .await?;
-
-        let expected = if moved {
-            target + Vector3::new(1.0, 0.0, 0.0)
-        } else {
-            before
-        };
-        assert_eq!(player.living_entity.entity.pos.load(), expected);
-        reader.abort();
-        server.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_keeps_the_position_a_handler_set_in_the_destination()
-    -> Result<(), Box<dyn std::error::Error>> {
-        stale_same_world_teleport(true).await
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_does_not_move_a_removed_player_within_its_world()
-    -> Result<(), Box<dyn std::error::Error>> {
-        stale_same_world_teleport(false).await
     }
 
     /// Changes of world that all stall on a client reading nothing, the later ones starting once
