@@ -49,10 +49,7 @@ use pumpkin_protocol::bedrock::client::{
         AttributeData as BedrockAttribute, CUpdateAttributes as CBedrockAttributes,
     },
 };
-use pumpkin_protocol::bedrock::server::{
-    respawn::{RespawnState, SRespawn as SBedrockRespawn},
-    text::SText,
-};
+use pumpkin_protocol::bedrock::server::respawn::{RespawnState, SRespawn as SBedrockRespawn};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -7570,21 +7567,7 @@ impl Player {
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
-        let be_packet = match &*text.0.content {
-            pumpkin_util::text::TextContent::Translate {
-                translate,
-                bedrock_translate,
-                with,
-            } => {
-                let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let parameters = with
-                    .iter()
-                    .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                    .collect();
-                SText::translation(text.0.to_bedrock_translation_message(key), parameters)
-            }
-            _ => SText::system_message(text.0.to_bedrock_legacy(locale)),
-        };
+        let be_packet = World::component_to_bedrock_text(text, locale);
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
