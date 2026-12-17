@@ -891,6 +891,8 @@ impl Level {
     }
 
     /// Vanilla `areEntitiesLoaded`: the chunk's saved entities are in the world.
+    // TODO: vanilla loads the entities of the ring around a forced chunk too (it is FULL), so
+    // ticks there run; Pumpkin activates only the forced chunk, so they wait for a player.
     fn are_entities_live(&self, pos: Vector2<i32>) -> bool {
         self.loaded_entity_chunks
             .get(&pos)
@@ -986,11 +988,17 @@ impl Level {
             return Some(res);
         }
         let chunk = self.fetch_chunk(pos).await?;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+        self.insert_loaded_chunk(pos, chunk.clone());
+        Some(f(&chunk))
+    }
+
+    /// Adds a loaded chunk and, if it wasn't loaded yet, announces it through
+    /// `loaded_chunk_changes`, which also registers its saved ticks.
+    pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
+        if self.loaded_chunks.insert(pos, chunk).is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
-        Some(f(&chunk))
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.

@@ -154,6 +154,15 @@ pub(crate) mod test_support {
         .await?
     }
 
+    /// Makes a chunk's entities live, so its scheduled ticks run (vanilla `areEntitiesLoaded`).
+    /// Tests that insert chunks directly skip the async activation of the real loading path.
+    pub fn load_entities(world: &Arc<World>, pos: pumpkin_util::math::vector2::Vector2<i32>) {
+        world.level.spawn_entity_generation(pos);
+        if let Some(chunk) = world.level.get_entity_chunk_sync(&pos) {
+            world.activate_entity_chunk(&chunk);
+        }
+    }
+
     pub fn world(folder: &tempfile::TempDir) -> Arc<World> {
         world_in_dimension(folder, Dimension::OVERWORLD.clone())
     }

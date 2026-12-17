@@ -20,6 +20,8 @@
 //!   ticks that have the same trigger tick and priority: first scheduled, first run.
 //! - Overdue tick: `trigger_tick < now`. This happens when the chunk stopped ticking for
 //!   a while. The tick runs as soon as the chunk ticks again.
+//! - Ticking chunk: vanilla `tickCheck`. The chunk is in block ticking range (an entity
+//!   ticking chunk from `active_chunks` or the ring around them) and its entities are live.
 //!
 //! # Main parts
 //! - [`ChunkTickScheduler`]: the ticks of one chunk. Every chunk has two, one for blocks
@@ -29,7 +31,7 @@
 //!   - `queued_ticks`: a set of `(position, type)`. Scheduling the same block twice
 //!     keeps only the first tick, like vanilla.
 //!   - `pending`: ticks loaded from disk. They don't have a `trigger_tick` yet and wait
-//!     here until the chunk ticks for the first time.
+//!     here until the chunk comes into block ticking range.
 //!   - `now`: the last tick this chunk has seen, used to turn `trigger_tick` back into a
 //!     delay when saving.
 //! - `Level::scheduled_chunks`: the chunks that may have ticks. Each tick only visits
@@ -43,10 +45,13 @@
 //! - `Level::is_block_tick_scheduled` ([`ChunkTickScheduler::is_scheduled`]): "do I
 //!   already have a tick waiting?". Observers use it, for example.
 //! - [`ChunkTickScheduler::step_tick`]: takes every due tick out of one chunk.
-//! - [`ChunkTickScheduler::advance_clock`]: only moves `now` for a chunk that doesn't
-//!   tick, so its saved delays stay correct.
+//! - [`ChunkTickScheduler::start_ticking`]: unpacks `pending` for a chunk in range whose
+//!   entities aren't live yet, so its ticks count down but don't run.
+//! - [`ChunkTickScheduler::advance_clock`]: only moves `now` for a chunk out of range, so
+//!   its saved delays stay correct.
 //! - [`ChunkTickScheduler::to_vec`]: the ticks to write to disk.
-//! - `Level::get_tick_data`: collects all due ticks of the level, in vanilla order.
+//! - `Level::get_tick_data`: collects the due block ticks of the level, in vanilla order.
+//! - `Level::collect_fluid_ticks`: the same for fluid ticks, once the block ticks ran.
 //! - `World::tick_chunks` (pumpkin-core): runs them.
 //!
 //! # One game tick, step by step (`Level::get_tick_data`)
@@ -56,13 +61,17 @@
 //!    - Chunk is ticking: `step_tick` first moves `pending` ticks into the heap. They
 //!      get negative `sub_tick_order`s, so they run before ticks scheduled later. Then
 //!      it pops every tick with `trigger_tick <= now`.
-//!    - Chunk is not ticking: `advance_clock` only. Its ticks wait and become overdue.
-//!    - Chunk has no ticks left: removed from `scheduled_chunks`.
+//!    - Chunk is in range, but its entities aren't live yet: `start_ticking` unpacks
+//!      `pending`, so the wait counts as delay, like vanilla `startTickingChunk`.
+//!    - Chunk is out of range: `advance_clock` only. Its ticks wait and become overdue.
 //! 3. `ChunkTickMerge` combines the ticks of all chunks like vanilla `drainContainers`.
 //!    Each chunk keeps its own order, and the chunks take turns by
 //!    `(priority, sub_tick_order)` of their next tick.
-//! 4. `World::tick_chunks` runs the block ticks, then the fluid ticks, one at a time
-//!    (never in parallel; that would break redstone timing).
+//! 4. `World::tick_chunks` runs the block ticks one at a time (never in parallel; that
+//!    would break redstone timing). Then `Level::collect_fluid_ticks` does steps 2 and 3
+//!    for the fluid queues, and the fluid ticks run the same way. Collecting them only
+//!    now keeps waiting fluid ticks scheduled during the block ticks, like vanilla.
+//!    Chunks without ticks left are removed from `scheduled_chunks`.
 //!    - A tick is skipped when the block or fluid at its position is no longer the one
 //!      that scheduled it.
 //!    - `will_block_tick_this_tick` answers "is my tick still coming later in this
@@ -76,7 +85,9 @@
 //!   overdue tick, exactly like vanilla's saved `t`.
 //! - Loading: the ticks go to `pending` with their delay frozen. The chunk is registered
 //!   in `scheduled_chunks`. The ticks get their `trigger_tick` when the chunk first
-//!   ticks (vanilla `unpack`), so time spent unloaded doesn't count.
+//!   comes into block ticking range (vanilla `unpack`), so time spent unloaded or out of
+//!   range doesn't count. Ticks scheduled later count down from the start, as in vanilla.
+//! - Saved ticks outside the chunk are dropped (vanilla `filterTickListForChunk`).
 //! - Running, skipping or waiting on ticks does not mark the chunk dirty. Like vanilla
 //!   (`LevelChunkTicks` never calls `markUnsaved`), the ticks are only written when
 //!   something else marks the chunk unsaved, usually the block change a tick makes.

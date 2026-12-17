@@ -66,14 +66,14 @@
   <text class="small" x="32" y="404">clock advances to now,</text>
   <text class="small" x="32" y="419">visit scheduled_chunks</text>
   <text class="small" x="32" y="434">in sorted order</text>
-  <text class="small" x="32" y="449">idle chunks: unregistered</text>
+  <text class="small" x="32" y="449">(fluids: collect_fluid_ticks)</text>
 
   <rect class="box" x="250" y="366" width="196" height="96"/>
   <text class="title" x="262" y="386">2. per chunk</text>
-  <text class="small" x="262" y="404">ticking: step_tick</text>
-  <text class="small" x="262" y="419">  unpack pending, then pop</text>
-  <text class="small" x="262" y="434">  trigger_tick &lt;= now</text>
-  <text class="small" x="262" y="449">not ticking: advance_clock</text>
+  <text class="small" x="262" y="404">in range, entities: step_tick</text>
+  <text class="small" x="262" y="419">  unpack pending, pop due</text>
+  <text class="small" x="262" y="434">in range only: start_ticking</text>
+  <text class="small" x="262" y="449">out of range: advance_clock</text>
 
   <rect class="box" x="486" y="366" width="180" height="96"/>
   <text class="title" x="498" y="386">3. ChunkTickMerge</text>
@@ -84,10 +84,10 @@
 
   <rect class="run" x="706" y="366" width="174" height="96"/>
   <text class="title" x="718" y="386">4. World::tick_chunks</text>
-  <text class="small" x="718" y="404">block ticks, then</text>
-  <text class="small" x="718" y="419">fluid ticks, one by one</text>
-  <text class="small" x="718" y="434">skip if block / fluid</text>
-  <text class="small" x="718" y="449">changed</text>
+  <text class="small" x="718" y="404">block ticks one by one,</text>
+  <text class="small" x="718" y="419">then collect and run</text>
+  <text class="small" x="718" y="434">the fluid ticks; skip if</text>
+  <text class="small" x="718" y="449">block / fluid changed</text>
 
   <path class="line" d="M210,414 L250,414"/>
   <path class="line" d="M446,414 L486,414"/>

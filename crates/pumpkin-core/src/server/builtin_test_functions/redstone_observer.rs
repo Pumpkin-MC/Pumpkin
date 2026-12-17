@@ -76,7 +76,8 @@ fn snapshot(trace: &Trace) -> Vec<bool> {
     trace.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// `(rising tick, ticks powered)` for every finished pulse.
+/// `(rising tick, ticks powered)` for every pulse. A pulse still on at the end has length 0,
+/// so it fails every length check instead of hiding.
 fn pulses(trace: &[bool]) -> Vec<(usize, usize)> {
     let mut pulses = Vec::new();
     let mut start = None;
@@ -90,7 +91,15 @@ fn pulses(trace: &[bool]) -> Vec<(usize, usize)> {
             _ => {}
         }
     }
+    if let Some(rise) = start {
+        pulses.push((rise, 0));
+    }
     pulses
+}
+
+/// The pulses that ended before the trace did.
+fn finished_pulses(trace: &[bool]) -> Vec<(usize, usize)> {
+    pulses(trace).into_iter().filter(|p| p.1 != 0).collect()
 }
 
 fn expect(
@@ -217,16 +226,23 @@ pub(super) async fn test_redstone_observer_clock(test: GameTestContext) -> GameT
                 .map(|(a, b)| (snapshot(a), snapshot(b)))
                 .collect();
             async move {
-                for (a, b) in &traces {
-                    let (a, b) = (pulses(a), pulses(b));
+                for (a_trace, b_trace) in &traces {
+                    let (a, b) = (finished_pulses(a_trace), finished_pulses(b_trace));
                     expect(&test, a.len() >= 5 && a.iter().all(|p| p.1 == 2), || {
                         format!("A pulses {a:?}")
                     })?;
                     expect(&test, a.windows(2).all(|w| w[1].0 - w[0].0 == 6), || {
                         format!("A period is not 6: {a:?}")
                     })?;
-                    expect(&test, a.iter().zip(&b).all(|(a, b)| b.0 - a.0 == 2), || {
-                        format!("B is not 2 ticks behind A: {a:?} {b:?}")
+                    // Every A pulse gives a 2 tick B pulse 2 ticks later; only the last one
+                    // may still be running when recording stops.
+                    let expected: Vec<_> = a
+                        .iter()
+                        .map(|a| (a.0 + 2, 2))
+                        .filter(|b| b.0 + b.1 < b_trace.len())
+                        .collect();
+                    expect(&test, b == expected, || {
+                        format!("B is not a 2 tick pulse 2 ticks behind A: {a:?} {b:?}")
                     })?;
                 }
                 // Same build, same tick: identical traces.
@@ -347,9 +363,11 @@ pub(super) async fn test_redstone_observer_ignores_other_sides(
             let trace = snapshot(&trace);
             async move {
                 let pulses = pulses(&trace);
-                expect(&test, pulses.len() == 1 && pulses[0].0 > 10, || {
-                    format!("expected one pulse, from the front only, got {pulses:?}")
-                })
+                expect(
+                    &test,
+                    pulses.len() == 1 && pulses[0].0 > 10 && pulses[0].1 == 2,
+                    || format!("expected one pulse, from the front only, got {pulses:?}"),
+                )
             }
         })
         .then_succeed();
@@ -443,7 +461,7 @@ pub(super) async fn test_redstone_observer_output_through_block(
             async move {
                 expect(
                     &test,
-                    pulses(&observer).len() == 1 && observer == wire,
+                    matches!(pulses(&observer).as_slice(), [(_, 2)]) && observer == wire,
                     || format!("the wire doesn't follow the observer: {observer:?} {wire:?}"),
                 )
             }

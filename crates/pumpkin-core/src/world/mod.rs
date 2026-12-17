@@ -11896,6 +11896,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn observer_pulse_survives_a_save_and_reload_mid_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{load_entities, world as test_world};
+        use crate::world::World;
+        use pumpkin_data::block_properties::{Facing, ObserverLikeProperties};
+        use pumpkin_world::{
+            chunk::{ChunkData, format::anvil::SingleChunkDataSerializer},
+            world::BlockFlags,
+        };
+
+        let pos = Vector2::new(0, 0);
+        let target = BlockPos::new(1, 64, 1);
+        let observer = BlockPos::new(1, 64, 2);
+        let force = |world: &Arc<World>| {
+            world
+                .forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pos);
+            world.update_active_chunks();
+            load_entities(world, pos);
+        };
+
+        let saved = {
+            let folder = tempfile::tempdir()?;
+            let world = test_world(&folder);
+            let chunk = ChunkData::empty_sync(0, 0);
+            world.level.loaded_chunks.insert(pos, chunk.clone());
+            force(&world);
+            let mut props = ObserverLikeProperties::default(&Block::OBSERVER);
+            props.facing = Facing::North;
+            world.set_block_state(&target, Block::STONE.default_state.id, BlockFlags::empty());
+            world.set_block_state(
+                &observer,
+                props.to_state_id(&Block::OBSERVER),
+                BlockFlags::empty(),
+            );
+            world.set_block_state(
+                &target,
+                Block::DIRT.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            assert!(world.is_block_tick_scheduled(&observer, &Block::OBSERVER));
+            // One of the two ticks passes, then the chunk is saved and the level closes.
+            world.tick_chunks();
+            assert!(world.is_block_tick_scheduled(&observer, &Block::OBSERVER));
+            let saved = chunk.to_pump_bytes()?;
+            world.level.shutdown().await;
+            saved
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let loaded = ChunkData::from_bytes(&saved, pos)?;
+        world.level.insert_loaded_chunk(pos, Arc::new(loaded));
+        // Takes the load notice, which registers the saved tick.
+        force(&world);
+        let trace: Vec<bool> = (0..6)
+            .map(|_| {
+                world.tick_chunks();
+                ObserverLikeProperties::from_state_id(world.get_block_state_id(&observer)).powered
+            })
+            .collect();
+        // The remaining tick runs first, then the 2 tick pulse ends.
+        assert_eq!(trace, [true, true, false, false, false, false]);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::block_properties::{
@@ -11921,6 +11991,7 @@ mod tests {
             chunk.set_block_absolute_y(14, 64, 8, log);
             chunk.set_block_absolute_y(15, 64, 8, heart.to_state_id(&Block::CREAKING_HEART));
             world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+            crate::entity::ai::test_support::load_entities(&world, chunk_pos);
             chunk.mark_dirty(false);
             world.level.schedule_persistent_block_tick(
                 &Block::CREAKING_HEART,
@@ -11984,6 +12055,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(chunk_pos);
             world.update_active_chunks();
+            crate::entity::ai::test_support::load_entities(&world, chunk_pos);
             let neighbor = ChunkData::empty_sync(1, 0);
             neighbor.set_block_absolute_y(0, 64, 8, log);
             world
