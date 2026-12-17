@@ -11,8 +11,8 @@ use pumpkin_util::math::position::BlockPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::RwLock;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use thiserror::Error;
 
 pub mod format;
@@ -196,8 +196,65 @@ pub struct ChunkEntityData {
     /// Whether the live entity list is authoritative. Activation consumes `data`, and
     /// unloading restores the saved records and clears this flag.
     pub live: AtomicBool,
+    pub tick_window: EntityTickWindow,
 
     pub dirty: AtomicBool,
+}
+
+/// The level ticks, `from..until`, in which scheduled ticks see a chunk's entities as loaded.
+///
+/// Vanilla applies entity loads and unloads only between ticks (`processPendingLoads`,
+/// `processUnloads`); stamping the next tick keeps every phase of one tick consistent.
+pub struct EntityTickWindow {
+    from: AtomicI64,
+    until: AtomicI64,
+}
+
+impl Default for EntityTickWindow {
+    fn default() -> Self {
+        Self {
+            from: AtomicI64::new(i64::MAX),
+            until: AtomicI64::new(i64::MAX),
+        }
+    }
+}
+
+impl EntityTickWindow {
+    #[must_use]
+    pub fn contains(&self, tick: i64) -> bool {
+        self.from.load(Ordering::SeqCst) <= tick && tick < self.until.load(Ordering::SeqCst)
+    }
+
+    /// Entities are loaded from the next tick on, or stay loaded if they still are this tick.
+    pub fn open(&self, clock: &AtomicI64) {
+        Self::stamp(clock, |tick| {
+            if !self.contains(tick) {
+                self.from.store(tick + 1, Ordering::SeqCst);
+            }
+            self.until.store(i64::MAX, Ordering::SeqCst);
+        });
+    }
+
+    /// Entities are unloaded from the next tick on.
+    pub fn close(&self, clock: &AtomicI64) {
+        Self::stamp(clock, |tick| {
+            self.until.store(
+                self.until.load(Ordering::SeqCst).min(tick + 1),
+                Ordering::SeqCst,
+            );
+        });
+    }
+
+    /// Retries until no tick started meanwhile, so the stamp lands between two ticks.
+    fn stamp(clock: &AtomicI64, write: impl Fn(i64)) {
+        loop {
+            let tick = clock.load(Ordering::SeqCst);
+            write(tick);
+            if clock.load(Ordering::SeqCst) == tick {
+                break;
+            }
+        }
+    }
 }
 
 impl ChunkEntityData {

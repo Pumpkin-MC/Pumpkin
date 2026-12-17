@@ -1361,6 +1361,7 @@ impl World {
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
+                self.level.close_entity_ticks(&chunk);
             }
         }
     }
@@ -6119,6 +6120,9 @@ impl World {
     }
 
     /// Makes saved entities in a loaded chunk live once.
+    // TODO: vanilla adds loaded entities between ticks (`processPendingLoads`). Here a task
+    // adds them at once, so code running mid-tick, like entity ticks or block ticks in a
+    // neighboring chunk, can see them a tick early. Scheduled ticks wait (`EntityTickWindow`).
     pub(crate) fn activate_entity_chunk(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
@@ -6165,6 +6169,7 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
+        self.level.open_entity_ticks(chunk);
         // An in-flight save may still need the dormant records or be flushing them.
         if self.dimension_data_save_lock.try_lock().is_err() {
             *data = entity_nbts;
@@ -7094,11 +7099,7 @@ impl World {
         true
     }
 
-    fn retain_ticking_entities(
-        &self,
-        pos: Vector2<i32>,
-        active: &FxHashSet<Vector2<i32>>,
-    ) -> bool {
+    fn retain_ticking_entities(&self, pos: Vector2<i32>, active: &FxHashSet<Vector2<i32>>) -> bool {
         active.contains(&pos)
             || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
     }
@@ -11930,7 +11931,9 @@ mod tests {
         .await?;
         world.tick_chunks();
         let state = world.get_block_state_id(&pos);
-        assert!(pumpkin_data::block_properties::ObserverLikeProperties::from_state_id(state).powered);
+        assert!(
+            pumpkin_data::block_properties::ObserverLikeProperties::from_state_id(state).powered
+        );
         *world.active_chunks.write().map_err(|_| "active chunks")? =
             Arc::new(std::iter::once(chunk.add_raw(1, 0)).collect());
         assert!(!world.entity_chunks_to_clean().contains(&chunk));

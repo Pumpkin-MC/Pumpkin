@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     chunk::{
-        ChunkEntityData, ChunkReadingError, ChunkSerializingError,
+        ChunkEntityData, ChunkReadingError, ChunkSerializingError, EntityTickWindow,
         format::anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
         io::{Dirtiable, file_manager::PathFromLevelFolder},
     },
@@ -2063,6 +2063,7 @@ impl ChunkEntityData {
             z: position.y,
             data: std::sync::Mutex::new(entities),
             live: AtomicBool::new(false),
+            tick_window: EntityTickWindow::default(),
             dirty: AtomicBool::new(upgraded),
         })
     }

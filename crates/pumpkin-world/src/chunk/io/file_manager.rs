@@ -779,7 +779,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::{ChunkEntityData, ChunkSerializingError, io::Dirtiable};
+    use crate::chunk::{ChunkEntityData, ChunkSerializingError, EntityTickWindow, io::Dirtiable};
     use bytes::Bytes;
     use pumpkin_config::chunk::AnvilChunkConfig;
     use std::{path::Path, sync::atomic::AtomicBool};
@@ -800,6 +800,7 @@ mod tests {
             z: 0,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            tick_window: EntityTickWindow::default(),
             dirty: AtomicBool::new(true),
         }
     }
@@ -997,6 +998,7 @@ mod tests {
             z: pos.y,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            tick_window: EntityTickWindow::default(),
             dirty: AtomicBool::new(true),
         });
         manager

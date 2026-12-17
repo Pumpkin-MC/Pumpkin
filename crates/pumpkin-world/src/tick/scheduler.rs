@@ -22,6 +22,8 @@
 //!   a while. The tick runs as soon as the chunk ticks again.
 //! - Ticking chunk: vanilla `tickCheck`. The chunk is in block ticking range (an entity
 //!   ticking chunk from `active_chunks` or the ring around them) and its entities are live.
+//!   Loading or unloading entities counts from the next tick on (`EntityTickWindow`), so
+//!   the block and fluid phases of one tick agree, like vanilla.
 //!
 //! # Main parts
 //! - [`ChunkTickScheduler`]: the ticks of one chunk. Every chunk has two, one for blocks

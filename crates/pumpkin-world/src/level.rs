@@ -4,7 +4,7 @@ use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
-        ChunkData, ChunkEntityData, ChunkReadingError,
+        ChunkData, ChunkEntityData, ChunkReadingError, EntityTickWindow,
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
@@ -488,6 +488,7 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
+                    tick_window: EntityTickWindow::default(),
                     dirty: AtomicBool::new(false),
                 })
             })
@@ -737,7 +738,8 @@ impl Level {
         let samples_per_section = random_tick_speed.max(0);
         ticks.clear();
         ticks.random_ticks.reserve(active_chunks.len() * 3);
-        self.tick_clock.fetch_add(1, Ordering::Relaxed);
+        // SeqCst: `EntityTickWindow` stamps must land on one side of this.
+        self.tick_clock.fetch_add(1, Ordering::SeqCst);
 
         // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
@@ -876,7 +878,7 @@ impl Level {
             let queue = queue(chunk.value());
             if !Self::in_block_ticking_range(pos, active_chunks) {
                 queue.advance_clock(now);
-            } else if self.are_entities_live(pos) {
+            } else if self.are_entities_live(pos, now) {
                 let start = out.len();
                 queue.step_tick(now, out);
                 merge.push_run(start, out.len());
@@ -889,6 +891,7 @@ impl Level {
 
     /// Vanilla `inBlockTickingRange`: entity ticking chunks (`active_chunks`) and the ring
     /// around them, one level further out.
+    #[must_use]
     pub fn in_block_ticking_range(
         pos: Vector2<i32>,
         active_chunks: &FxHashSet<Vector2<i32>>,
@@ -896,11 +899,21 @@ impl Level {
         (-1..=1).any(|dx| (-1..=1).any(|dz| active_chunks.contains(&pos.add_raw(dx, dz))))
     }
 
-    /// Vanilla `areEntitiesLoaded`: the chunk's saved entities are in the world.
-    fn are_entities_live(&self, pos: Vector2<i32>) -> bool {
+    /// Vanilla `areEntitiesLoaded` for scheduled ticks in level tick `now`.
+    fn are_entities_live(&self, pos: Vector2<i32>, now: i64) -> bool {
         self.loaded_entity_chunks
             .get(&pos)
-            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+            .is_some_and(|chunk| chunk.tick_window.contains(now))
+    }
+
+    /// Scheduled ticks see the chunk's entities as loaded from the next level tick on.
+    pub fn open_entity_ticks(&self, chunk: &ChunkEntityData) {
+        chunk.tick_window.open(&self.tick_clock);
+    }
+
+    /// Scheduled ticks see the chunk's entities as unloaded from the next level tick on.
+    pub fn close_entity_ticks(&self, chunk: &ChunkEntityData) {
+        chunk.tick_window.close(&self.tick_clock);
     }
 
     fn lock_scheduled_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
@@ -1189,6 +1202,7 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
+                    tick_window: EntityTickWindow::default(),
                     dirty: AtomicBool::new(false),
                 })
             }
@@ -1214,6 +1228,7 @@ impl Level {
                             z: pos.y,
                             data: std::sync::Mutex::new(Vec::new()),
                             live: AtomicBool::new(false),
+                            tick_window: EntityTickWindow::default(),
                             dirty: AtomicBool::new(false),
                         }),
                     )
@@ -1766,16 +1781,26 @@ mod tests {
     }
 
     fn set_entities_live(level: &Level, pos: Vector2<i32>, live: bool) {
-        level.loaded_entity_chunks.insert(
-            pos,
-            Arc::new(ChunkEntityData {
-                x: pos.x,
-                z: pos.y,
-                data: std::sync::Mutex::new(Vec::new()),
-                live: AtomicBool::new(live),
-                dirty: AtomicBool::new(false),
-            }),
-        );
+        let chunk = level
+            .loaded_entity_chunks
+            .entry(pos)
+            .or_insert_with(|| {
+                Arc::new(ChunkEntityData {
+                    x: pos.x,
+                    z: pos.y,
+                    data: std::sync::Mutex::new(Vec::new()),
+                    live: AtomicBool::new(false),
+                    tick_window: EntityTickWindow::default(),
+                    dirty: AtomicBool::new(false),
+                })
+            })
+            .clone();
+        chunk.live.store(live, Ordering::Release);
+        if live {
+            level.open_entity_ticks(&chunk);
+        } else {
+            level.close_entity_ticks(&chunk);
+        }
     }
 
     #[tokio::test]
@@ -1902,6 +1927,42 @@ mod tests {
 
         tick_level(&level, &mut ticks, &active);
         assert!(ticks.fluid_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn entities_loaded_mid_tick_count_from_the_next_tick() {
+        use crate::tick::TickPriority;
+        // Vanilla applies entity loads between ticks, so both phases of a tick agree and
+        // the block tick still runs before the fluid tick.
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        set_entities_live(&level, pos, false);
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        level.schedule_block_tick(
+            &Block::OBSERVER,
+            BlockPos::new(1, 64, 1),
+            1,
+            TickPriority::Normal,
+        );
+        level.schedule_fluid_tick(
+            &Fluid::WATER,
+            BlockPos::new(2, 64, 1),
+            1,
+            TickPriority::Normal,
+        );
+
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        assert!(ticks.block_ticks.is_empty());
+        // The async activation finishes between the block and the fluid phase.
+        set_entities_live(&level, pos, true);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        assert!(ticks.fluid_ticks.is_empty());
+
+        tick_level(&level, &mut ticks, &active);
+        assert_eq!((ticks.block_ticks.len(), ticks.fluid_ticks.len()), (1, 1));
         level.shutdown().await;
     }
 
