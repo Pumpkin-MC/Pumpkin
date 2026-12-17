@@ -221,6 +221,15 @@ impl Nbt {
         bytes.into()
     }
 
+    /// Serializes this document without the root compound's name, failing on any unrepresentable tag.
+    pub fn try_write_unnamed(self) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        let mut writer = NbtWriteHelperJava::new(&mut bytes);
+        writer.write_u8(COMPOUND_ID)?;
+        self.root_tag.serialize_content(&mut writer)?;
+        Ok(bytes)
+    }
+
     /// Writes this document without the root compound's name.
     pub fn write_unnamed_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
         writer.write_all(&self.write_unnamed())?;

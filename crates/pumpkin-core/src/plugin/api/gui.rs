@@ -1,6 +1,9 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_GUI_ID: AtomicU64 = AtomicU64::new(1);
 
 use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use pumpkin_inventory::inventory::SimpleInventory;
@@ -46,6 +49,8 @@ impl PluginGui {
 }
 
 pub struct PluginInventory {
+    /// Unique per GUI, so plugins can tell which of their GUIs an inventory event belongs to.
+    pub id: u64,
     pub slots: RwLock<Vec<ItemStack>>,
 }
 
@@ -53,6 +58,7 @@ impl PluginInventory {
     #[must_use]
     pub fn new(size: usize) -> Self {
         Self {
+            id: NEXT_GUI_ID.fetch_add(1, Ordering::Relaxed),
             slots: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
         }
     }

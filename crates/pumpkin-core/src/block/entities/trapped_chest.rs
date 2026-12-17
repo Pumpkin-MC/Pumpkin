@@ -19,6 +19,7 @@ pub struct TrappedChestBlockEntity {
 
     /// Pending loot-table key. Set during generation; cleared on first open.
     pub loot_table: StdMutex<Option<String>>,
+    generating_loot: StdMutex<Option<String>>,
     /// Seed used for deterministic loot generation.
     pub loot_table_seed: i64,
     pub metadata: crate::block::entities::ContainerMetadata,

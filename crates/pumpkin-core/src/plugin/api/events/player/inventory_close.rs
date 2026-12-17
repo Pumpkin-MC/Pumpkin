@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::entity::player::Player;
 use pumpkin_data::screen::WindowType;
 use pumpkin_macros::Event;
+use pumpkin_util::math::position::BlockPos;
 
 use super::PlayerEvent;
 
@@ -14,6 +15,12 @@ pub struct InventoryCloseEvent {
 
     /// The window type of the inventory that was closed.
     pub window_type: Option<WindowType>,
+
+    /// The ID of the plugin GUI that was closed, if it was one.
+    pub gui_id: Option<u64>,
+
+    /// The position of the block whose container was closed, if any.
+    pub block_pos: Option<BlockPos>,
 }
 
 impl InventoryCloseEvent {
@@ -31,6 +38,8 @@ impl InventoryCloseEvent {
         Self {
             player: Arc::clone(player),
             window_type,
+            gui_id: player.open_plugin_gui_id(),
+            block_pos: player.open_container_pos.load(),
         }
     }
 }

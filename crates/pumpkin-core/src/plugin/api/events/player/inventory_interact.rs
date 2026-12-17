@@ -4,6 +4,7 @@ use crate::entity::player::Player;
 use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use pumpkin_inventory::screen_handler::ClickType;
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::math::position::BlockPos;
 
 use super::PlayerEvent;
 
@@ -16,6 +17,12 @@ pub struct InventoryClickEvent {
 
     /// The window type of the inventory being interacted with.
     pub window_type: Option<WindowType>,
+
+    /// The ID of the plugin GUI that was clicked, if it was one.
+    pub gui_id: Option<u64>,
+
+    /// The position of the block whose container was clicked, if any.
+    pub block_pos: Option<BlockPos>,
 
     /// The type of click performed.
     pub click_type: ClickType,
@@ -68,6 +75,8 @@ impl InventoryClickEvent {
         Self {
             player: Arc::clone(player),
             window_type,
+            gui_id: player.open_plugin_gui_id(),
+            block_pos: player.open_container_pos.load(),
             click_type,
             slot,
             raw_slot,

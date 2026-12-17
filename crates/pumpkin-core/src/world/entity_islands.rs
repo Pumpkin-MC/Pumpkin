@@ -153,6 +153,9 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+        // Copper golems unpack chest loot tables during entity ticks.
+        || plugins.has_handlers::<crate::plugin::api::events::world::loot_generate::LootGenerateEvent>()
+        || plugins.has_handlers::<crate::plugin::api::events::world::loot_generate::LootGenerateItemsEvent>()
 }
 
 pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {

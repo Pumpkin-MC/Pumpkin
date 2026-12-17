@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::state::PluginHostState;
 use crate::{
     events::{
-        CleanupEvent, ToFromWasmEvent, consume_world, from_wasm_block_position,
-        to_wasm_block_position,
+        CleanupEvent, ToFromWasmEvent, consume_world, from_wasm_block_position, from_wasm_position,
+        to_wasm_block_position, to_wasm_position,
     },
     pumpkin::plugin::event::{
         ChunkLoadEvent as ChunkLoadEventData, ChunkSaveEvent as ChunkSaveEventData,
@@ -479,27 +479,73 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::generic_game:
     }
 }
 
+/// All or nothing, so a stack a plugin task still holds can't silently drop out of the loot.
+fn read_loot_items(
+    state: &PluginHostState,
+    items: &[wasmtime::component::Resource<crate::pumpkin::plugin::item_stack::ItemStack>],
+) -> Option<Vec<pumpkin_data::item_stack::ItemStack>> {
+    let read: Option<Vec<_>> = items
+        .iter()
+        .map(|res| {
+            let stack = state.get(res).ok()?;
+            let stack = stack.try_lock().ok()?;
+            Some(stack.clone())
+        })
+        .collect();
+    if read.is_none() {
+        tracing::warn!("A loot item stack was busy, keeping the generated loot");
+    }
+    read
+}
+
 impl ToFromWasmEvent
-    for pumpkin_core::plugin::api::events::world::loot_generate::LootGenerateEvent
+    for pumpkin_core::plugin::api::events::world::loot_generate::LootGenerateItemsEvent
 {
     type Wit = crate::pumpkin::plugin::event::LootGenerateEvent;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        let items = self
+            .items
+            .iter()
+            .map(|item| {
+                state
+                    .add(Arc::new(tokio::sync::Mutex::new(item.clone())))
+                    .expect("failed to add item stack resource")
+            })
+            .collect();
         Self::Wit {
+            target_world,
+            position: to_wasm_position(self.position),
             loot_table: self.loot_table.clone(),
+            items,
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        let world = consume_world(state, &data.target_world);
+        let items = read_loot_items(state, &data.items).unwrap_or_default();
+        for res in data.items {
+            let _ = state.take(res);
+        }
         Self {
+            world,
+            position: from_wasm_position(data.position),
             loot_table: data.loot_table,
+            items,
             cancelled: data.cancelled,
         }
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        if let Some(items) = read_loot_items(state, &data.items) {
+            self.items = items;
+        }
         data.cleanup_event(state);
+        self.loot_table = data.loot_table;
         self.cancelled = data.cancelled;
     }
 }

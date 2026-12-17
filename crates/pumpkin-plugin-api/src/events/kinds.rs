@@ -258,6 +258,7 @@ event_kinds! {
         InventoryMoveItemEvent => InventoryMoveItem, get_inventory_move_item, set_inventory_move_item;
         EntityDamageByBlockEvent => EntityDamageByBlock, get_entity_damage_by_block, set_entity_damage_by_block;
         EntityDamageByEntityEvent => EntityDamageByEntity, get_entity_damage_by_entity, set_entity_damage_by_entity;
+        LootGenerateEvent => LootGenerate, get_loot_generate, set_loot_generate;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;
@@ -279,7 +280,6 @@ event_kinds! {
         AsyncStructureGenerateEvent => AsyncStructureGenerate, get_async_structure_generate, set_async_structure_generate;
         AsyncStructureSpawnEvent => AsyncStructureSpawn, get_async_structure_spawn, set_async_structure_spawn;
         GenericGameEvent => GenericGame, get_generic_game, set_generic_game;
-        LootGenerateEvent => LootGenerate, get_loot_generate, set_loot_generate;
         PortalCreateEvent => PortalCreate, get_portal_create, set_portal_create;
         StructureGrowEvent => StructureGrow, get_structure_grow, set_structure_grow;
         WorldSaveEvent => WorldSave, get_world_save, set_world_save;

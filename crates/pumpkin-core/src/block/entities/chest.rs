@@ -20,6 +20,7 @@ pub struct ChestBlockEntity {
     /// Pending loot-table key (e.g. `"minecraft:chests/simple_dungeon"`).
     /// Set during world generation; cleared when items are generated on first open.
     pub loot_table: StdMutex<Option<String>>,
+    generating_loot: StdMutex<Option<String>>,
     /// Seed used for deterministic loot generation, paired with `loot_table`.
     pub loot_table_seed: i64,
     pub metadata: crate::block::entities::ContainerMetadata,
