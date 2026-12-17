@@ -3234,6 +3234,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-datafix"
+version = "0.3.0+26.4-26.70"
+dependencies = [
+ "pumpkin-data",
+ "pumpkin-nbt",
+]
+
+[[package]]
 name = "pumpkin-fuzzer"
 version = "0.3.0+26.4-26.70"
 dependencies = [
@@ -3499,6 +3507,7 @@ dependencies = [
  "once_cell",
  "pumpkin-config",
  "pumpkin-data",
+ "pumpkin-datafix",
  "pumpkin-nbt",
  "pumpkin-util",
  "rand 0.10.5",
