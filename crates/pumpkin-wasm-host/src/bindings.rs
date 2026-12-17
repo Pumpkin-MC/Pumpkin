@@ -93,6 +93,7 @@ define_bindings! {
         "pumpkin:plugin/world@0.2.1.[method]world.set-thundering": async | store | trappable,
         "pumpkin:plugin/world@0.2.1.[method]world.set-worldgen-worker": async | store | trappable,
         "pumpkin:plugin/world@0.2.1.[method]world.spawn-entity": async | store | trappable,
+        "pumpkin:plugin/world@0.2.1.[method]world.spawn-falling-block": async | store | trappable,
         "pumpkin:plugin/world@0.2.1.[method]world.spawn-entity-with-uuid": async | store | trappable,
         "pumpkin:plugin/world@0.2.1.[method]world.spawn-experience-orb-with-uuid": async | store | trappable,
         "pumpkin:plugin/world@0.2.1.[method]world.spawn-item-with-uuid": async | store | trappable,
