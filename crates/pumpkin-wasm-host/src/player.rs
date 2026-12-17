@@ -2179,9 +2179,13 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<Option<(String, pumpkin::plugin::common::BlockPos)>> {
         let player = self.get(&player)?;
         let guard = player.last_death_location.lock_ignore_poison();
-        Ok(guard.as_ref().map(|(dim, pos)| {
+        let server = player.world().server.upgrade();
+        Ok(guard.as_ref().map(|(key, pos)| {
             (
-                dim.clone(),
+                server.as_ref().map_or_else(
+                    || key.clone(),
+                    |server| server.dimension_name_of_world_key(key),
+                ),
                 pumpkin::plugin::common::BlockPos {
                     x: pos.0.x,
                     y: pos.0.y,

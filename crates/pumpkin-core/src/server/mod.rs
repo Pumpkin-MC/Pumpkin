@@ -825,6 +825,19 @@ impl Server {
             .cloned()
     }
 
+    /// The dimension of the world known by `key`, or `key` itself when no loaded world has it.
+    #[must_use]
+    pub fn dimension_name_of_world_key(&self, key: &str) -> String {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| world.world_key() == key)
+            .map_or_else(
+                || key.to_string(),
+                |world| world.dimension.minecraft_name.to_string(),
+            )
+    }
+
     /// A world key no other world has: the dimension's own name while it is free, otherwise
     /// `minecraft:<lowercase folder name>`.
     fn new_world_key(&self, world: &World) -> String {
@@ -849,7 +862,7 @@ impl Server {
         let base = format!("minecraft:{name}");
         let mut key = base.clone();
         let mut suffix = 2;
-        while taken(&key) {
+        while taken(&key) || Dimension::from_name(&key).is_some() {
             key = format!("{base}_{suffix}");
             suffix += 1;
         }
@@ -2454,6 +2467,16 @@ mod tests {
         assert_eq!(
             keys,
             ["minecraft:arena", "minecraft:a_b", "minecraft:a_b_2"]
+        );
+        let nether_named = server.create_world("The_Nether".to_owned(), Dimension::OVERWORLD);
+        assert_eq!(nether_named.world_key(), "minecraft:the_nether_2");
+        assert_eq!(
+            server.dimension_name_of_world_key("minecraft:arena"),
+            "minecraft:overworld"
+        );
+        assert_eq!(
+            server.dimension_name_of_world_key("minecraft:gone"),
+            "minecraft:gone"
         );
         server.shutdown().await;
         Ok(())

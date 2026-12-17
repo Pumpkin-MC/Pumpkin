@@ -229,3 +229,48 @@ impl<'a> ServerPacket<'a> for CRespawn {
         Ok(Self::new(player_spawn_info, data_kept))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arena_round_trip(version: JavaMinecraftVersion) {
+        let spawn_data = PlayerSpawnData::new(
+            Dimension::OVERWORLD,
+            123_456_789,
+            0,
+            -1,
+            false,
+            false,
+            None,
+            VarInt(0),
+            VarInt(63),
+        )
+        .with_world_name("minecraft:arena");
+        let serialized = crate::java::packet_encoder::serialize_packet(
+            &CRespawn::new(spawn_data, CRespawn::KEEP_ALL_DATA),
+            &version,
+        )
+        .expect("serialization failed");
+
+        let mut slice = &serialized[..];
+        slice.get_var_int().expect("packet_id");
+        let respawn = CRespawn::read(&mut slice, &version).expect("read");
+        assert!(slice.is_empty());
+        assert_eq!(
+            respawn.player_spawn_info.dimension.minecraft_name,
+            "minecraft:overworld"
+        );
+        assert_eq!(respawn.player_spawn_info.world_name(), "minecraft:arena");
+    }
+
+    #[test]
+    fn world_name_round_trips_in_the_inline_format() {
+        arena_round_trip(JavaMinecraftVersion::V_1_20);
+    }
+
+    #[test]
+    fn world_name_round_trips_through_player_spawn_data() {
+        arena_round_trip(JavaMinecraftVersion::V_26_4);
+    }
+}
