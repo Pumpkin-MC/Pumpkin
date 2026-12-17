@@ -6,7 +6,7 @@ use crate::{
     item::{ItemBehaviour, ItemMetadata},
 };
 use pumpkin_data::{
-    Block, BlockDirection, BlockState,
+    Block, BlockDirection, BlockState, BlockStateId,
     data_component_impl::{
         BucketEntityDataImpl, CustomNameImpl, EquipmentSlot, SulfurCubeContentImpl,
     },
@@ -19,6 +19,8 @@ use pumpkin_data::{
     statistic::StatisticCategory,
     tag::{self, Taggable},
 };
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     GameMode, Hand,
@@ -274,42 +276,121 @@ fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
     player.inventory.set_stack_in_hand(hand, held_stack);
 }
 
+fn resync_bucket_hand(player: &Player, hand: Hand) {
+    let slot_index = match hand {
+        Hand::Right => player.inventory.get_selected_slot() as usize,
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+    };
+    let stack = player.inventory.get_stack_in_hand(hand);
+    player.sync_hand_slot(slot_index, stack);
+    // The client may have predicted a filled bucket in another slot; overwrite predictions.
+    if let Ok(mut handler) = player.player_screen_handler.lock() {
+        handler.sync_state();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FluidPickup {
+    PowderSnow,
+    BubbleColumn,
+    Waterlogged,
+    WaterSource,
+    LavaSource,
+}
+
+impl FluidPickup {
+    const fn item(self) -> &'static Item {
+        match self {
+            Self::PowderSnow => &Item::POWDER_SNOW_BUCKET,
+            Self::BubbleColumn | Self::Waterlogged | Self::WaterSource => &Item::WATER_BUCKET,
+            Self::LavaSource => &Item::LAVA_BUCKET,
+        }
+    }
+}
+
+/// Identifies a pickup target without changing the world.
+fn identify_fluid_pickup(
+    world: &Arc<World>,
+    block_pos: BlockPos,
+) -> Option<(FluidPickup, BlockStateId)> {
+    let (block, state) = world.get_block_and_state_id(&block_pos);
+
+    if block == &Block::POWDER_SNOW {
+        return Some((FluidPickup::PowderSnow, state));
+    }
+    // Vanilla `BubbleColumnBlock.pickupBlock`.
+    if block == &Block::BUBBLE_COLUMN {
+        return Some((FluidPickup::BubbleColumn, state));
+    }
+    if block.is_waterlogged(state) {
+        return Some((FluidPickup::Waterlogged, state));
+    }
+    if state == Block::LAVA.default_state.id {
+        return Some((FluidPickup::LavaSource, state));
+    }
+    if state == Block::WATER.default_state.id {
+        return Some((FluidPickup::WaterSource, state));
+    }
+    None
+}
+
+/// Removes `pickup` only if the target still has `target_state_id`; returns the bucket item.
+/// The state check and the write are one conditional write, so a parallel pickup or a block
+/// placed meanwhile is not overwritten.
+fn remove_fluid_pickup(
+    world: &Arc<World>,
+    block_pos: BlockPos,
+    pickup: FluidPickup,
+    target_state_id: BlockStateId,
+) -> Option<&'static Item> {
+    let removed = match pickup {
+        FluidPickup::PowderSnow => world
+            .break_block_if_state(
+                &block_pos,
+                target_state_id,
+                BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
+                None,
+            )
+            .is_some(),
+        FluidPickup::BubbleColumn | FluidPickup::WaterSource | FluidPickup::LavaSource => world
+            .set_block_state_if(
+                &block_pos,
+                Block::AIR.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+                |state_id| state_id == target_state_id,
+            )
+            .is_some(),
+        FluidPickup::Waterlogged => {
+            let block = Block::from_state_id(target_state_id);
+            let drained_state_id = block
+                .set_waterlogged(target_state_id, false)
+                .unwrap_or(target_state_id);
+            let removed = world
+                .set_block_state_if(
+                    &block_pos,
+                    drained_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                    |state_id| state_id == target_state_id,
+                )
+                .is_some();
+            if removed {
+                world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
+            }
+            removed
+        }
+    };
+    removed.then_some(pickup.item())
+}
+
 pub(crate) fn try_pickup_fluid_at(
     world: &Arc<World>,
     block_pos: BlockPos,
 ) -> Option<&'static Item> {
-    let (block, state) = world.get_block_and_state_id(&block_pos);
-
-    if block == &Block::POWDER_SNOW {
-        world.break_block(
-            &block_pos,
-            None,
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-        );
-        return Some(&Item::POWDER_SNOW_BUCKET);
-    }
-
-    if block.is_waterlogged(state) {
-        let state_id = block.set_waterlogged(state, false).unwrap_or(state);
-        world.set_block_state(&block_pos, state_id, BlockFlags::NOTIFY_ALL);
-        world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
-        return Some(&Item::WATER_BUCKET);
-    }
-
-    if state == Block::LAVA.default_state.id || state == Block::WATER.default_state.id {
-        world.set_block_state(
-            &block_pos,
-            Block::AIR.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
-        return Some(if state == Block::LAVA.default_state.id {
-            &Item::LAVA_BUCKET
-        } else {
-            &Item::WATER_BUCKET
-        });
-    }
-
-    None
+    let (pickup, target_state_id) = identify_fluid_pickup(world, block_pos)?;
+    let filled = remove_fluid_pickup(world, block_pos, pickup, target_state_id)?;
+    world.play_block_sound(get_fill_sound(filled), SoundCategory::Blocks, block_pos);
+    world.emit_game_event(GameEvent::FluidPickup.name(), block_pos.to_centered_f64());
+    Some(filled)
 }
 
 /// `BucketItem.content`; mob buckets hold water except the sulfur cube.
@@ -635,13 +716,15 @@ impl ItemBehaviour for EmptyBucketItem {
         }
 
         let block_pos = hit.block_pos;
-
-        // TODO: fire `PlayerBucketFillEvent` before the pickup and remove the fluid only if it
-        // is unchanged (like `change_cauldron`); a cancel now deletes the source with no bucket
-        // and no client resync. Bucket emptying needs the same order.
-        let Some(filled_item) = try_pickup_fluid_at(&world, block_pos) else {
+        let Some((pickup, target_state_id)) = identify_fluid_pickup(&world, block_pos) else {
             return;
         };
+        if world.is_in_spawn_protection(player, &block_pos) {
+            player.sync_block_state(&world, block_pos);
+            resync_bucket_hand(player, hand);
+            return;
+        }
+        let filled_item = pickup.item();
 
         if let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
@@ -654,10 +737,17 @@ impl ItemBehaviour for EmptyBucketItem {
                     filled_item.registry_key.to_string(),
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+                resync_bucket_hand(player, hand);
                 return;
             }
         }
+
+        let Some(filled_item) = remove_fluid_pickup(&world, block_pos, pickup, target_state_id)
+        else {
+            resync_bucket_hand(player, hand);
+            return;
+        };
 
         world.play_sound(
             get_fill_sound(filled_item),
