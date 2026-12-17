@@ -142,6 +142,12 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
+    /// Every player currently online on this server, independent of which world lists
+    /// them. A world change takes the player out of the old world's list before the new
+    /// world's list has it; this list stays consistent across that window. Players are
+    /// added in [`Server::admit_player`] and removed in [`Server::remove_player`].
+    online_players: ArcSwap<Vec<Arc<Player>>>,
+    /// Held from the loaded-world check until the new world is published.
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
@@ -396,6 +402,7 @@ impl Server {
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             worlds: ArcSwap::from_pointee(vec![]),
+            online_players: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
             dimensions,
@@ -1415,18 +1422,54 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        self.forget_online_player(player);
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
     }
 
-    /// Adds the player to `world` unless shutdown already closed admission.
+    /// Adds the player to `world` unless shutdown already closed admission or the
+    /// player's disconnect is already underway.
+    ///
+    /// The `disconnecting_simulated` check is the shared lifecycle signal: a disconnect
+    /// takes the player out of every world and forgets it here. A publish that runs after
+    /// that point (a late teleport confirmation, a plugin republishing the player) must
+    /// not put the player back into a world, or the entry would be orphaned.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        if *closed || player.is_disconnecting_simulated() || world.add_player(player).is_err() {
+            return false;
+        }
+        self.track_online_player(player);
+        true
+    }
+
+    /// Adds `player` to the server-wide online list, skipping duplicates.
+    fn track_online_player(&self, player: &Arc<Player>) {
+        self.online_players.rcu(|online| {
+            let mut online = (**online).clone();
+            if !online
+                .iter()
+                .any(|other| std::ptr::eq(other.as_ref(), player.as_ref()))
+            {
+                online.push(player.clone());
+            }
+            online
+        });
+    }
+
+    /// Takes `player` out of the server-wide online list.
+    fn forget_online_player(&self, player: &Player) {
+        self.online_players.rcu(|online| {
+            online
+                .iter()
+                .filter(|other| !std::ptr::eq(other.as_ref(), player))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
@@ -1690,10 +1733,10 @@ impl Server {
         }
     }
 
-    /// Searches for a player by their username across all worlds.
+    /// Searches for a player by their username among all online players.
     ///
-    /// This function iterates through each world managed by the server and attempts to find a player with the specified username.
-    /// If a player is found in any world, it returns an `Arc<Player>` reference to that player. Otherwise, it returns `None`.
+    /// The server-wide online list covers every admitted player, including those in
+    /// transit between worlds and those watching the end credits.
     ///
     /// # Arguments
     ///
@@ -1703,13 +1746,11 @@ impl Server {
     ///
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_name(&self, name: &str) -> Option<Arc<Player>> {
-        for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_player_by_name(name) {
-                return Some(player);
-            }
-        }
-        self.players_in_credits()
+        self.online_players
+            .load()
+            .iter()
             .find(|player| player.gameprofile.name.eq_ignore_ascii_case(name))
+            .cloned()
     }
 
     pub fn get_players_by_ip(&self, ip: IpAddr) -> Vec<Arc<Player>> {
@@ -1730,16 +1771,9 @@ impl Server {
         players
     }
 
-    /// Returns all players from all worlds, also those watching the end credits.
+    /// Returns all players online on this server, also those watching the end credits.
     pub fn get_all_players(&self) -> Vec<Arc<Player>> {
-        let mut players = Vec::<Arc<Player>>::new();
-
-        for world in self.worlds.load().iter() {
-            players.extend(world.players.load().iter().cloned());
-        }
-        players.extend(self.players_in_credits());
-
-        players
+        self.online_players.load().iter().cloned().collect()
     }
 
     pub(crate) fn player_list(&self) -> Vec<Arc<Player>> {
@@ -1793,10 +1827,10 @@ impl Server {
         players.choose(&mut rand::rng()).map(Arc::<_>::clone)
     }
 
-    /// Searches for a player by their UUID across all worlds.
+    /// Searches for a player by their UUID among all online players.
     ///
-    /// This function iterates through each world managed by the server and attempts to find a player with the specified UUID.
-    /// If a player is found in any world, it returns an `Arc<Player>` reference to that player. Otherwise, it returns `None`.
+    /// The server-wide online list covers every admitted player, including those in
+    /// transit between worlds and those watching the end credits.
     ///
     /// # Arguments
     ///
@@ -1806,34 +1840,27 @@ impl Server {
     ///
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
-        for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_online_player_by_uuid(id) {
-                return Some(player);
-            }
-        }
-        None
+        self.online_players
+            .load()
+            .iter()
+            .find(|player| player.gameprofile.id == id)
+            .cloned()
     }
 
-    /// Counts connected players across all worlds, excluding simulated players.
+    /// Counts online players, excluding simulated players.
     ///
-    /// This function iterates through each world and counts connected network players.
+    /// This counts the server-wide online list, so it also covers players in transit
+    /// between worlds and those watching the end credits.
     ///
     /// # Returns
     ///
     /// The number of connected network players.
     pub fn get_player_count(&self) -> usize {
-        let mut count = 0;
-        for world in self.worlds.load().iter() {
-            count += world
-                .players
-                .load()
-                .iter()
-                .filter(|player| {
-                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                })
-                .count();
-        }
-        count + self.players_in_credits().count()
+        self.online_players
+            .load()
+            .iter()
+            .filter(|player| !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)))
+            .count()
     }
 
     /// Similar to [`Server::get_player_count`] >= n, but may be more efficient since it stops its iteration through all worlds as soon as n players were found.

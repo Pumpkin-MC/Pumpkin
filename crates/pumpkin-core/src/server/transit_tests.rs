@@ -173,6 +173,39 @@ async fn lookups_keep_finding_a_player_changing_worlds() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_late_admission_of_a_disconnecting_player_is_rejected() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let (player, _peer) = join(&server, overworld)?;
+    let id = player.gameprofile.id;
+
+    // A disconnect starts, then a late publish (a teleport confirmation or a plugin
+    // republish) reaches admission: it must not put the player back into a world.
+    player
+        .disconnecting_simulated
+        .store(true, Ordering::Release);
+    overworld
+        .remove_player(&player, false)
+        .await
+        .ok_or("player1 is not in the overworld")?;
+
+    assert!(
+        !server.admit_player(nether, &player),
+        "a disconnecting player was admitted into a world"
+    );
+    assert!(
+        nether.get_player_by_uuid(id).is_none(),
+        "a disconnecting player was listed in a world"
+    );
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_player_leaving_during_a_change_of_world_is_in_no_world() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;
