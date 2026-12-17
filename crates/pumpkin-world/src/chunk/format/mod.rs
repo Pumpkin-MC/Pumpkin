@@ -354,6 +354,10 @@ const PUMP_BLOCK_LIGHT_UNIFORM: u8 = 1 << 2;
 const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
 /// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
+///
+/// Every save writes this version, and legacy v1-v3 chunks are upgraded to it on startup.
+/// Builds before PUMP 1.1 can't read v4, so rolling back needs a backup made before the upgrade.
+/// A newer version is refused, so the stored chunk is not regenerated.
 pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
 
 const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
@@ -1439,10 +1443,13 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                "Unsupported pump chunk version {version}"
-            )));
+        if version > PUMP_CHUNK_VERSION {
+            return Err(ChunkParsingError::UnsupportedPumpVersion(version));
+        }
+        if version == 0 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid pump chunk version 0".into(),
+            ));
         }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
@@ -2740,7 +2747,13 @@ mod tests {
 
         let mut future_bytes = v4_bytes.to_vec();
         future_bytes[4] = PUMP_CHUNK_VERSION + 1;
-        assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
+        assert!(matches!(
+            ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)),
+            Err(ChunkParsingError::UnsupportedPumpVersion(v)) if v == PUMP_CHUNK_VERSION + 1
+        ));
+        // The chunk system keeps refused chunks instead of regenerating them.
+        let refused = ChunkData::from_bytes(&future_bytes.into(), Vector2::new(0, 0));
+        assert!(refused.is_err_and(|err| err.is_unsupported_version()));
     }
 
     #[test]
