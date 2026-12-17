@@ -22,4 +22,6 @@ matchesStickyCritera = "matchesStickyCritera"
 COMMANDS_TEST_ERROR_NON_EXISTANT_TEST = "COMMANDS_TEST_ERROR_NON_EXISTANT_TEST"
 # Generated advancement constant matching vanilla naming.
 ADVENTURE_WHOS_THE_PILLAGER_NOW = "ADVENTURE_WHOS_THE_PILLAGER_NOW"
+# Generated tag constant matching vanilla's `minecraft:clonable_maps` tag.
+MINECRAFT_CLONABLE_MAPS = "MINECRAFT_CLONABLE_MAPS"
 combineWithNeigbour = "combineWithNeigbour"

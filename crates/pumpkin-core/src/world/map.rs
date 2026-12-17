@@ -1,12 +1,24 @@
 use crate::entity::player::Player;
+use crate::world::World;
 use dashmap::DashMap;
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{
+    dimension::Dimension,
+    map_color::MapColor,
+    structures::{StructureKeys, StructurePlacementType, StructureSet},
+    tag::{self, RegistryKey, WorldgenBiome},
+};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::world_info::{
-    WorldInfoError,
-    data_files::{
-        MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
-        NO_MAP_ID, read_map_data, read_map_index, write_map_data, write_map_index,
+use pumpkin_world::{
+    generation::generator::structure_finder::{
+        StructureSearch, find_nearest_structure, find_nearest_structure_start,
+        structure_set_containing,
+    },
+    world_info::{
+        WorldInfoError,
+        data_files::{
+            MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
+            NO_MAP_ID, read_map_data, read_map_index, write_map_data, write_map_index,
+        },
     },
 };
 use std::{
@@ -18,6 +30,11 @@ use std::{
     },
 };
 use tracing::warn;
+
+const MAP_BRIGHTNESS_LOW: u8 = 0;
+const MAP_BRIGHTNESS_NORMAL: u8 = 1;
+const MAP_BRIGHTNESS_HIGH: u8 = 2;
+const MAP_BRIGHTNESS_LOWEST: u8 = 3;
 
 pub struct MapManager {
     world_path: PathBuf,
@@ -206,6 +223,97 @@ impl MapData {
         Self::new(dimension, center_x, center_z, scale)
     }
 
+    pub fn add_target_decoration(&mut self, target: BlockPos, icon_type: i32) {
+        let scale = 1 << self.scale;
+        let dx = (target.0.x - self.center_x) as f32 / scale as f32;
+        let dz = (target.0.z - self.center_z) as f32 / scale as f32;
+        let icon_x = (dx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
+        let icon_z = (dz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
+        self.decorations.push(MapDecoration {
+            icon_type,
+            x: icon_x,
+            z: icon_z,
+            direction: 8,
+            display_name: None,
+        });
+        self.dirty = true;
+    }
+
+    /// Ports vanilla `MapItem.renderBiomePreviewMap`.
+    pub fn render_biome_preview(&mut self, world: &World) {
+        if world.dimension != self.dimension {
+            return;
+        }
+        let scale = 1 << self.scale;
+        let start_x = self.center_x / scale - 64;
+        let start_z = self.center_z / scale - 64;
+        let sea_level = world.sea_level;
+        let world_gen = world.level.world_gen();
+
+        let mut biome_ids = vec![0u8; MAP_COLORS_LEN];
+        world_gen.sample_biome_ids_grid(start_x, start_z, scale, sea_level, 128, &mut biome_ids);
+        let watery: Vec<bool> = biome_ids
+            .iter()
+            .map(|&id| {
+                WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES
+                    .1
+                    .contains(&u16::from(id))
+            })
+            .collect();
+
+        for x in 1..127 {
+            for z in 1..127 {
+                let mut water_neighbors = 0u8;
+                for dx in -1i32..=1 {
+                    for dz in -1i32..=1 {
+                        if dx == 0 && dz == 0 {
+                            continue;
+                        }
+                        let nx = (x as i32 + dx) as usize;
+                        let nz = (z as i32 + dz) as usize;
+                        if watery[nz * 128 + nx] {
+                            water_neighbors += 1;
+                        }
+                    }
+                }
+
+                let mut brightness = MAP_BRIGHTNESS_LOWEST;
+                let mut color = MapColor::NONE_0;
+                if watery[z * 128 + x] {
+                    color = MapColor::COLOR_ORANGE;
+                    if water_neighbors > 7 && z % 2 == 0 {
+                        let stripe = ((x as i32 + ((z as f32).sin() * 7.0) as i32) / 8) % 5;
+                        brightness = match stripe {
+                            0 | 4 => MAP_BRIGHTNESS_LOW,
+                            1 | 3 => MAP_BRIGHTNESS_NORMAL,
+                            2 => MAP_BRIGHTNESS_HIGH,
+                            _ => brightness,
+                        };
+                    } else if water_neighbors > 7 {
+                        color = MapColor::NONE_0;
+                    } else if water_neighbors > 5 {
+                        brightness = MAP_BRIGHTNESS_NORMAL;
+                    } else if water_neighbors > 1 {
+                        brightness = MAP_BRIGHTNESS_LOW;
+                    }
+                } else if water_neighbors > 0 {
+                    color = MapColor::COLOR_BROWN;
+                    brightness = if water_neighbors > 3 {
+                        MAP_BRIGHTNESS_NORMAL
+                    } else {
+                        MAP_BRIGHTNESS_LOWEST
+                    };
+                }
+
+                if color != MapColor::NONE_0 {
+                    self.set_color(x, z, color.id * 4 + brightness);
+                }
+            }
+        }
+
+        self.fully_updated = true;
+    }
+
     #[must_use]
     pub fn from_saved_data(saved: MapSavedData) -> Option<Self> {
         let dimension = Dimension::from_name(&saved.dimension)?.clone();
@@ -326,6 +434,107 @@ pub struct MapDecoration {
     pub z: i8,
     pub direction: i8,
     pub display_name: Option<String>,
+}
+
+/// Finds the nearest structure matching a `#tag` or single structure ID for an exploration map.
+#[must_use]
+pub fn find_nearest_structure_for_destination(
+    world: &World,
+    origin: BlockPos,
+    destination: &str,
+    search_radius: i32,
+) -> Option<BlockPos> {
+    let structure_keys: Vec<StructureKeys> = if let Some(raw_tag) = destination.strip_prefix('#') {
+        let tag_key = if raw_tag.contains(':') {
+            raw_tag.to_string()
+        } else {
+            format!("minecraft:{raw_tag}")
+        };
+        tag::get_tag_values(RegistryKey::WorldgenStructure, &tag_key)?
+            .iter()
+            .filter_map(|name| StructureKeys::from_name(name))
+            .collect()
+    } else {
+        let key_name = destination
+            .strip_prefix("minecraft:")
+            .unwrap_or(destination);
+        vec![StructureKeys::from_name(key_name)?]
+    };
+
+    if structure_keys.is_empty() {
+        return None;
+    }
+
+    let world_gen = world.level.world_gen();
+    let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
+    for key in structure_keys {
+        let Some(set_index) = structure_set_containing(key) else {
+            continue;
+        };
+        if !world_gen.can_locate_structure(set_index, key) {
+            continue;
+        }
+        if let Some((_, keys)) = scans.iter_mut().find(|(idx, _)| *idx == set_index) {
+            keys.push(key);
+        } else {
+            scans.push((set_index, vec![key]));
+        }
+    }
+
+    let mut best: Option<(BlockPos, i64)> = None;
+    for (set_index, keys) in scans {
+        let set = &StructureSet::ALL[set_index];
+        let found = match &set.placement.placement_type {
+            StructurePlacementType::ConcentricRings(_) => {
+                match find_nearest_structure(origin, &[&set.placement], search_radius, &world_gen) {
+                    StructureSearch::Found(pos) => Some(pos),
+                    StructureSearch::Pending | StructureSearch::NotFound => None,
+                }
+            }
+            StructurePlacementType::RandomSpread(_) => {
+                find_nearest_structure_start(origin, set, &keys, search_radius, &world_gen)
+                    .map(|(pos, _)| pos)
+            }
+        };
+
+        if let Some(pos) = found {
+            let dx = i64::from(pos.0.x - origin.0.x);
+            let dz = i64::from(pos.0.z - origin.0.z);
+            let dist_sq = dx * dx + dz * dz;
+            if best.is_none_or(|(_, best_dist)| dist_sq < best_dist) {
+                best = Some((pos, dist_sq));
+            }
+        }
+    }
+
+    best.map(|(pos, _)| pos)
+}
+
+/// Creates a new exploration map pointing at `target` with biome outline preview and target icon.
+#[must_use]
+pub fn create_exploration_map(
+    world: &World,
+    target: BlockPos,
+    zoom: i8,
+    decoration_id: i32,
+) -> Option<i32> {
+    let server = world.server.upgrade()?;
+    let map_id = server.next_map_id();
+    let map = server.map_manager.create_fresh_map(
+        map_id,
+        world.dimension.clone(),
+        f64::from(target.0.x),
+        f64::from(target.0.z),
+        zoom,
+    );
+    let mut data = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    data.unlimited_tracking = true;
+    data.render_biome_preview(world);
+    data.add_target_decoration(target, decoration_id);
+    drop(data);
+    Some(map_id)
 }
 
 /// Resolves `minecraft:map_post_processing` (`MapItem.onCraftedPostProcess`) on a crafted map stack.
