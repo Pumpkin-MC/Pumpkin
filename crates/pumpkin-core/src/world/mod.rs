@@ -1904,11 +1904,15 @@ impl World {
 
     pub fn broadcast_system_message(&self, message: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(message, overlay);
-        let be_packet = Self::component_to_bedrock_text(message);
+        let be_packet =
+            Self::component_to_bedrock_text(message, pumpkin_util::translation::Locale::EnUs);
         self.broadcast_editioned(&je_packet, &be_packet);
     }
 
-    fn component_to_bedrock_text(message: &TextComponent) -> SText<'static> {
+    pub(crate) fn component_to_bedrock_text(
+        message: &TextComponent,
+        locale: pumpkin_util::translation::Locale,
+    ) -> SText<'static> {
         match &*message.0.content {
             pumpkin_util::text::TextContent::Translate {
                 translate,
@@ -1916,17 +1920,17 @@ impl World {
                 with,
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let parameters = with
-                    .iter()
-                    .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                    .collect();
-                SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                if pumpkin_util::translation::has_bedrock_translation(key) {
+                    let parameters = with
+                        .iter()
+                        .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
+                        .collect();
+                    SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                } else {
+                    SText::system_message(message.0.to_bedrock_legacy(locale))
+                }
             }
-            _ => SText::system_message(
-                message
-                    .0
-                    .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
-            ),
+            _ => SText::system_message(message.0.to_bedrock_legacy(locale)),
         }
     }
 
