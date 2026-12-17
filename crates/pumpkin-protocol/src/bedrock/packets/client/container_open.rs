@@ -1,11 +1,13 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{codec::var_long::VarLong, serial::PacketWrite};
+use crate::{bedrock::types::ActorUniqueID, serial::PacketWrite};
 
 /// Sent by the server to open an inventory container screen (chest, furnace, anvil) on the client.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/container-open-packet/
 #[derive(PacketWrite)]
 #[packet(46)]
 pub struct CContainerOpen {
@@ -16,5 +18,5 @@ pub struct CContainerOpen {
     /// Block coordinates of the container block entity in world space.
     pub position: BlockPos,
     /// Entity ID if the container belongs to an entity (e.g. horse or donkey chest).
-    pub target_entity_id: VarLong,
+    pub target_actor_id: ActorUniqueID,
 }

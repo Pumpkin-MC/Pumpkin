@@ -34,7 +34,7 @@ use pumpkin_protocol::{
             TransactionData,
         },
     },
-    codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+    codec::{var_int::VarInt, var_uint::VarUInt, var_ulong::VarULong},
     java::{
         client::play::{
             Animation, CEntityAnimation, CSetSelectedSlot, CSwingArm, CSystemChatMessage,

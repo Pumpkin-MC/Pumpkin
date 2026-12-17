@@ -7,8 +7,8 @@ pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 use pumpkin_protocol::bedrock::types::{
-    BuildPlatform, CommandPermissionLevel, PlayerPermissionLevel, SerializedAbilitiesData,
-    SerializedAbilitiesDataSerializedLayer,
+    ActorUniqueID, BuildPlatform, CommandPermissionLevel, PlayerPermissionLevel,
+    SerializedAbilitiesData, SerializedAbilitiesDataSerializedLayer,
 };
 
 use core::f32;
@@ -7715,7 +7715,7 @@ impl Player {
                 container_id: sync_id,
                 container_type: bedrock_window_type,
                 position: block_pos.unwrap_or(BlockPos::ZERO),
-                target_entity_id: VarLong(-1),
+                target_actor_id: ActorUniqueID(-1),
             };
 
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
@@ -7890,7 +7890,7 @@ impl Player {
             container_id: sync_id,
             container_type: bedrock_window_type,
             position: BlockPos::ZERO,
-            target_entity_id: VarLong(-1),
+            target_actor_id: ActorUniqueID(-1),
         };
 
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);

@@ -3248,7 +3248,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.position.1,
                     data.position.2,
                 ),
-                target_entity_id: pumpkin_protocol::codec::var_long::VarLong(
+                target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.target_entity_id.try_into().unwrap(),
                 ),
             };
@@ -3745,7 +3745,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CCo
                 container_id: self.container_id.try_into().unwrap(),
                 container_type: self.container_type.try_into().unwrap(),
                 position: (self.position.0.x, self.position.0.y, self.position.0.z),
-                target_entity_id: self.target_entity_id.0.try_into().unwrap(),
+                target_entity_id: self.target_actor_id.0.try_into().unwrap(),
             },
         )
     }
