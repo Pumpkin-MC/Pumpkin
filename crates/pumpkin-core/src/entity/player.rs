@@ -5916,11 +5916,9 @@ impl Player {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
                 let released_chunks = self.release_watched_chunks(&current_world);
-                if Arc::ptr_eq(&new_world, &current_world) {
-                    // Same key, so the client keeps its level and its chunks.
-                    for chunk in &released_chunks {
-                        self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
-                    }
+                // A client older than 1.16 keeps its level between two worlds of one dimension.
+                for chunk in &released_chunks {
+                    self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
                 }
                 self.change_world_chunks(&current_world.level, &new_world);
                 let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -6011,7 +6009,6 @@ impl Player {
 
                 new_world.send_world_info(&player);
                 // The player has arrived: the old world's entity chunks can be cleaned now.
-                // The client rebuilds its level on `Respawn`, so no `UnloadChunk` is needed.
                 Self::clean_entity_chunks_of(&current_world, &released_chunks).await;
                 server.tick_rate_manager.update_joining_player(&player).await;
                 // A later teleport or change of world decides where the player ends up.
