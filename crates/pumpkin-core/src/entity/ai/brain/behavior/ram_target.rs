@@ -356,7 +356,7 @@ mod tests {
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
     use crate::entity::ai::brain::behavior::Timed;
-    use crate::entity::ai::test_support::{java_sound_recipient, server_with_saved_world};
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::passive::goat::GoatEntity;
     use crate::plugin::{
@@ -457,7 +457,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ram_damage_event_allows_reading_brain_before_clearing_ram_target() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = server_with_saved_world(&folder).await?;
+        let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = Vector3::new(0.5, 64.0, 0.5);
         let goat = GoatEntity::new(Entity::new(world.clone(), pos, &EntityType::GOAT));
@@ -494,7 +494,7 @@ mod tests {
     async fn horn_snap_item_spawn_event_allows_reading_brain_before_clearing_ram_target()
     -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = server_with_saved_world(&folder).await?;
+        let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world
             .level
@@ -543,7 +543,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ram_target_ignores_player_in_peaceful_difficulty() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = server_with_saved_world(&folder).await?;
+        let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.level_info.rcu(|info| {
             let mut next = (**info).clone();

@@ -28,6 +28,19 @@ pub(crate) mod test_support {
     pub async fn server(
         folder: &tempfile::TempDir,
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::{WorldInfoWriter, anvil::AnvilLevelInfo};
+
+        // Arena fixtures supply their own blocks. Preserve metadata when reopening a fixture.
+        if !folder.path().join("level.dat").try_exists()? {
+            AnvilLevelInfo.write_world_info(&LevelData::default(Seed(0)), folder.path())?;
+        }
+        server_from_disk(folder).await
+    }
+
+    pub async fn server_from_disk(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
             allow_nether: false,
@@ -48,17 +61,6 @@ pub(crate) mod test_support {
             Vec::new(),
         )
         .await
-    }
-
-    // Arena fixtures supply their own blocks and must start without generated spawn terrain.
-    pub async fn server_with_saved_world(
-        folder: &tempfile::TempDir,
-    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
-        use pumpkin_util::world_seed::Seed;
-        use pumpkin_world::world_info::{WorldInfoWriter, anvil::AnvilLevelInfo};
-
-        AnvilLevelInfo.write_world_info(&LevelData::default(Seed(0)), folder.path())?;
-        server(folder).await
     }
 
     pub fn java_sound_recipient(

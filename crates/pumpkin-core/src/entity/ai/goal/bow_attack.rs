@@ -417,7 +417,7 @@ impl Goal for BowAttackGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::entity::ai::test_support::{server, world};
     use crate::entity::mob::illusioner::IllusionerEntity;
     use crate::entity::passive::cow::CowEntity;
     use crate::world::World;
@@ -463,7 +463,7 @@ mod tests {
         use std::borrow::Cow;
 
         let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server_with_saved_world(&folder).await?;
+        let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (shooter, _target, mut goal) = bow_and_target(&world);
         let mut bow = ItemStack::new(1, &Item::BOW);

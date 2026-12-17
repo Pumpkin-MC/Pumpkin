@@ -2067,7 +2067,7 @@ mod tests {
     async fn anger_nearby_piglins_line_of_sight_and_universal_anger_rules() -> TestResult {
         let folder = tempfile::tempdir()?;
         // The sight line at Y=64 must be clear regardless of the spawn terrain.
-        let server = crate::entity::ai::test_support::server_with_saved_world(&folder).await?;
+        let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _stream) = java_sound_recipient(&server, &world, "PiglinThief")?;
         player.get_entity().pos.store(Vector3::new(0.5, 64.0, 0.5));
@@ -2640,7 +2640,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let piglin = spawn_piglin(&world, 0.5)?;
         let (player, _stream) = java_sound_recipient(&srv, &world, "RedirectPlayer")?;
         player.get_entity().pos.store(Vector3::new(3.5, 64.0, 0.5));

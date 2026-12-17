@@ -699,7 +699,7 @@ mod tests {
     async fn expired_long_jump_recovers_after_a_standing_veto()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server_with_saved_world(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let breeze = BreezeEntity::new(Entity::new(
             world.clone(),

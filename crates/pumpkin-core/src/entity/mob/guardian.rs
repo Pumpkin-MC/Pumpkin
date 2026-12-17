@@ -430,7 +430,7 @@ mod tests {
     async fn guardian_beam_locks_and_deals_damage_on_schedule()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server_with_saved_world(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         world.set_difficulty(Difficulty::Hard);
         for (kind, hit_tick, impaling, damage) in [
@@ -520,7 +520,7 @@ mod tests {
     async fn guardian_beam_recharges_when_target_changes_mid_charge()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server_with_saved_world(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let guardian = GuardianEntity::new(Entity::new(
             world.clone(),

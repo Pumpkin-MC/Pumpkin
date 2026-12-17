@@ -10673,12 +10673,12 @@ mod tests {
     #[tokio::test]
     async fn initial_spawn_is_saved_once_and_preserves_an_explicit_height()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::server;
+        use crate::entity::ai::test_support::server_from_disk;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::world_info::{WorldInfoReader, WorldInfoWriter, anvil::AnvilLevelInfo};
 
         let folder = tempfile::tempdir()?;
-        let first = server(&folder).await?;
+        let first = server_from_disk(&folder).await?;
         let world = first.get_world_from_dimension(&Dimension::OVERWORLD);
         let mut saved = AnvilLevelInfo.read_world_info(folder.path())?;
         let column = Vector2::new(saved.spawn_x, saved.spawn_z);
@@ -10690,7 +10690,7 @@ mod tests {
 
         saved.spawn_y = 200;
         AnvilLevelInfo.write_world_info(&saved, folder.path())?;
-        let reopened = server(&folder).await?;
+        let reopened = server_from_disk(&folder).await?;
         assert_eq!(reopened.level_info.load().spawn_y, 200);
         reopened.stop();
         reopened.shutdown().await;

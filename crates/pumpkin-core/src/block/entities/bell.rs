@@ -308,7 +308,7 @@ mod tests {
         use crate::entity::ai::test_support::read_java_packets_through_marker;
 
         let folder = tempfile::tempdir()?;
-        let server = test_support::server_with_saved_world(&folder).await?;
+        let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(8, 64, 8);
         world
