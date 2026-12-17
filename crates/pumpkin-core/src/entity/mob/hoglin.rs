@@ -545,7 +545,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hurt_adult_targets_attacker_and_rallies_visible_adults() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = crate::entity::ai::test_support::server_with_saved_world(&folder).await?;
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let adult = hoglin_at(&world, 0.0);
         let ally = hoglin_at(&world, 2.0);
