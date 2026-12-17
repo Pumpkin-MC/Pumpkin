@@ -62,7 +62,7 @@ use crate::{
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
-        player::Player,
+        player::{Player, RespawnCheckpoint},
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -5601,8 +5601,29 @@ impl World {
         }
     }
 
+    pub async fn finish_respawn_player(
+        &self,
+        player: &Arc<Player>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        // Load chunks and send world info FIRST (before teleport packet)
+        self.send_world_info(player);
+        if !self.send_center_chunk(player).await {
+            return false;
+        }
+
+        // Send teleport packet after at least the center chunk was delivered
+        player.request_teleport(position, yaw, pitch);
+
+        self.refresh_java_player_for_bedrock(player).await;
+        true
+    }
+
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
+        player.clear_respawn_checkpoint();
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5888,16 +5909,18 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
-        // Load chunks and send world info FIRST (before teleport packet)
-        target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+        if !target_world
+            .finish_respawn_player(player, position, yaw, pitch)
+            .await
+        {
+            player.set_respawn_checkpoint(RespawnCheckpoint {
+                world: target_world.clone(),
+                position,
+                yaw,
+                pitch,
+            });
             return false;
         }
-
-        // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
-
-        target_world.refresh_java_player_for_bedrock(player).await;
         true
     }
 

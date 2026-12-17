@@ -661,6 +661,14 @@ pub struct RespawnRequestState {
     pub incomplete: bool,
 }
 
+/// The post-effect respawn setup needed to finish an interrupted respawn.
+pub struct RespawnCheckpoint {
+    pub world: Arc<World>,
+    pub position: Vector3<f64>,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
     host: String,
@@ -794,6 +802,8 @@ pub struct Player {
     pub client_loaded: AtomicBool,
     /// Tracks client-requested respawns, including requests received while one is running.
     pub respawn_state: Mutex<RespawnRequestState>,
+    /// The post-effect setup for a respawn that has not finished yet.
+    pub respawn_checkpoint: Mutex<Option<RespawnCheckpoint>>,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1137,6 +1147,7 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             respawn_state: Mutex::new(RespawnRequestState::default()),
+            respawn_checkpoint: Mutex::new(None),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -6511,6 +6522,27 @@ impl Player {
 
     pub fn get_ip(&self) -> String {
         self.client.address().to_string()
+    }
+
+    pub fn set_respawn_checkpoint(&self, checkpoint: RespawnCheckpoint) {
+        *self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(checkpoint);
+    }
+
+    pub fn take_respawn_checkpoint(&self) -> Option<RespawnCheckpoint> {
+        self.respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    pub fn clear_respawn_checkpoint(&self) {
+        *self
+            .respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub async fn respawn(self: &Arc<Self>) {

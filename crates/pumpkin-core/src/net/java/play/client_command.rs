@@ -31,6 +31,33 @@ impl Drop for RespawnGuard {
     }
 }
 
+async fn respawn_once(player: &Arc<Player>) -> bool {
+    let checkpoint = if player.living_entity.health.load() > 0.0 {
+        player.take_respawn_checkpoint()
+    } else {
+        None
+    };
+    if let Some(checkpoint) = checkpoint {
+        let completed = checkpoint
+            .world
+            .finish_respawn_player(
+                player,
+                checkpoint.position,
+                checkpoint.yaw,
+                checkpoint.pitch,
+            )
+            .await;
+        if completed {
+            player.clear_respawn_checkpoint();
+        } else {
+            player.set_respawn_checkpoint(checkpoint);
+        }
+        completed
+    } else {
+        player.world().clone().respawn_player(player, false).await
+    }
+}
+
 impl JavaClient {
     pub fn handle_client_status(&self, player: &Arc<Player>, client_status: &SClientCommand) {
         player.update_last_action_time();
@@ -64,11 +91,7 @@ impl JavaClient {
                 let hardcore = server.basic_config.hardcore;
                 server.spawn_task(async move {
                     let completed = loop {
-                        let completed = player_c
-                            .world()
-                            .clone()
-                            .respawn_player(&player_c, false)
-                            .await;
+                        let completed = respawn_once(&player_c).await;
                         let mut state = player_c
                             .respawn_state
                             .lock()
