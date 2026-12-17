@@ -1874,6 +1874,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fluid_ticks_are_collected_after_the_block_ticks() {
+        use crate::tick::TickPriority;
+        // Vanilla `ServerLevel.tick` runs `fluidTicks.tick` after the block ticks ran.
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        let (due, fresh) = (BlockPos::new(1, 64, 1), BlockPos::new(2, 64, 1));
+        level.schedule_fluid_tick(&Fluid::WATER, due, 1, TickPriority::Normal);
+
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        // While the block ticks run, the due water tick still counts as scheduled, so a
+        // neighbor update can't queue a second one.
+        assert!(level.is_fluid_tick_scheduled(&due, &Fluid::WATER));
+        level.schedule_fluid_tick(&Fluid::WATER, due, 1, TickPriority::Normal);
+        // A tick scheduled now without delay still runs in this tick.
+        level.schedule_fluid_tick(&Fluid::WATER, fresh, 0, TickPriority::Normal);
+        level.collect_fluid_ticks(&mut ticks, &active);
+        let ran: Vec<_> = ticks.fluid_ticks.iter().map(|t| t.position).collect();
+        assert_eq!(ran, [due, fresh]);
+
+        tick_level(&level, &mut ticks, &active);
+        assert!(ticks.fluid_ticks.is_empty());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn ticks_of_different_chunks_run_in_schedule_order() {
         use crate::tick::TickPriority;
         // Vanilla `drainContainers`: chunks don't run one after another, their ticks merge by
