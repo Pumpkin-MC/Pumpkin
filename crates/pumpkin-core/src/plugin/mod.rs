@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    pin::{Pin, pin},
+    pin::Pin,
     sync::{
         Arc, Mutex as SyncMutex, PoisonError, RwLock as SyncRwLock,
         atomic::{AtomicBool, AtomicU64},
@@ -47,6 +47,22 @@ tokio::task_local! {
     static INITIALIZING_PLUGIN: PluginKey;
     /// Manager id and token of each plugin whose `on_unload` runs on this task
     static UNLOADING_PLUGINS: Vec<(u64, u64)>;
+    /// Set while a plugin host call runs a synchronous server operation.
+    static PLUGIN_HOST_OPERATION: ();
+}
+
+/// Runs a boxed asynchronous plugin host operation with its synchronous callbacks kept on the
+/// caller's task-local scope.
+pub fn scope_host_operation<T>(
+    future: Pin<Box<dyn std::future::Future<Output = T> + Send + '_>>,
+) -> impl std::future::Future<Output = T> {
+    PLUGIN_HOST_OPERATION.scope((), future)
+}
+
+/// Runs a synchronous plugin host operation with its synchronous callbacks kept on the
+/// caller's task-local scope.
+pub fn sync_scope_host_operation<T>(operation: impl FnOnce() -> T) -> T {
+    PLUGIN_HOST_OPERATION.sync_scope((), operation)
 }
 
 /// A plugin and the manager that owns it, since managers can hold same-named plugins.
@@ -2469,7 +2485,7 @@ impl PluginManager {
     /// Runs handlers synchronously, returning immediately when none are registered.
     #[expect(
         clippy::expect_used,
-        reason = "The pinned future stores the event before returning."
+        reason = "The dispatch future sends the event result before returning."
     )]
     pub fn fire_blocking<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
         let snapshot = self.handlers.load();
@@ -2480,22 +2496,58 @@ impl PluginManager {
             return event;
         };
 
-        let mut result = None;
-        Self::block_on_dispatch(
-            server,
-            pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers).await);
-            }),
-        );
-        result.expect("blocking dispatch returned the event")
+        let handlers: Vec<Arc<dyn DynEventHandler>> = handlers.clone();
+        let server = Arc::clone(server);
+        let dispatch_server = Arc::clone(&server);
+        let (result_sender, result_receiver) = std::sync::mpsc::sync_channel(1);
+        let initializing = INITIALIZING_PLUGIN.try_with(Clone::clone).ok();
+        let unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+        let packet_writer = crate::net::bedrock::current_packet_writer();
+        let dispatch: BoxFuture<'static, ()> = Box::pin(async move {
+            let result = Self::dispatch_event(&dispatch_server, event, &handlers).await;
+            let _ = result_sender.send(result);
+        });
+        let dispatch = Box::pin(UNLOADING_PLUGINS.scope(unloading, dispatch));
+        let dispatch: BoxFuture<'static, ()> = if let Some(initializing) = initializing {
+            Box::pin(INITIALIZING_PLUGIN.scope(initializing, dispatch))
+        } else {
+            dispatch
+        };
+        let dispatch: BoxFuture<'static, ()> = if let Some(writer) = packet_writer {
+            Box::pin(crate::net::bedrock::scope_packet_writer(writer, dispatch))
+        } else {
+            dispatch
+        };
+        Self::block_on_dispatch(&server, dispatch);
+        result_receiver
+            .recv()
+            .expect("blocking dispatch returned the event")
     }
 
-    fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
-        let dispatch = || server.runtime.block_on(dispatch);
+    fn block_on_dispatch(server: &Arc<Server>, dispatch: BoxFuture<'static, ()>) {
+        if PLUGIN_HOST_OPERATION.try_with(|()| ()).is_ok() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(|| {
+                    server.runtime.block_on(dispatch);
+                });
+            } else {
+                server.runtime.block_on(dispatch);
+            }
+            return;
+        }
         if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(dispatch);
+            // Spawn the dispatch so this runtime worker is released while handlers
+            // wait for host results produced by other runtime workers.
+            tokio::task::block_in_place(|| {
+                let (done_sender, done_receiver) = std::sync::mpsc::sync_channel(1);
+                server.runtime.spawn(async move {
+                    dispatch.await;
+                    let _ = done_sender.send(());
+                });
+                let _ = done_receiver.recv();
+            });
         } else {
-            dispatch();
+            server.runtime.block_on(dispatch);
         }
     }
 

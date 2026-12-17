@@ -669,7 +669,9 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .spawn_blocking_in_active_context(operation)
+        .spawn_blocking_in_active_context(move || {
+            pumpkin_core::plugin::sync_scope_host_operation(operation)
+        })
         .await
 }
 
@@ -679,17 +681,19 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 /// The reentry depth is checked before the future is polled
 pub(crate) async fn in_active_context<R>(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
-    future: impl std::future::Future<Output = R>,
+    future: impl std::future::Future<Output = R> + Send,
 ) -> wasmtime::Result<R> {
-    active_plugin(accessor)?
-        .store
-        .in_active_context(async {
+    let operation: std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send + '_>> =
+        Box::pin(async {
             if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
                 pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
             } else {
                 future.await
             }
-        })
+        });
+    active_plugin(accessor)?
+        .store
+        .in_active_context(pumpkin_core::plugin::scope_host_operation(operation))
         .await
 }
 

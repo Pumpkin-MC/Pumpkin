@@ -2,6 +2,10 @@ use super::unload::Registrations;
 use super::*;
 use crate::plugin::api::PluginFuture;
 
+tokio::task_local! {
+    static TEST_HOST_SCOPE: u32;
+}
+
 type Hook = Box<dyn Fn(Arc<Context>) -> PluginFuture<'static, Result<(), String>> + Send + Sync>;
 
 fn hook<F>(f: impl Fn(Arc<Context>) -> F + Send + Sync + 'static) -> Hook
@@ -130,6 +134,162 @@ impl Payload for TestService {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+}
+
+struct HostScopeHandler {
+    observed_scope: Arc<AtomicBool>,
+}
+
+impl EventRwHandler<TestService> for HostScopeHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut TestService,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let seen = TEST_HOST_SCOPE
+                .try_with(|scope| *scope == 7)
+                .unwrap_or(false);
+            self.observed_scope
+                .store(seen, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+}
+
+struct PacketWriterHandler {
+    observed_writer: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl EventRwHandler<TestService> for PacketWriterHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut TestService,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let writer = crate::net::bedrock::current_packet_writer().unwrap_or(0);
+            self.observed_writer
+                .store(writer, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+}
+
+struct BlockingWaitHandler {
+    manager: Arc<PluginManager>,
+    detected_deadlock: Arc<AtomicBool>,
+}
+
+impl EventRwHandler<TestService> for BlockingWaitHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut TestService,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let result = tokio::time::timeout(
+                HANDLER_DRAIN_TIMEOUT,
+                self.manager.wait_for_initialization("a"),
+            )
+            .await;
+            let detected_deadlock =
+                matches!(result, Ok(Err(ManagerError::InitializationDeadlock(_))));
+            self.detected_deadlock
+                .store(detected_deadlock, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_dispatch_preserves_initializing_plugin_scope() {
+    let server = test_server(
+        &tempfile::tempdir().unwrap(),
+        Arc::new(TestLoader::default()),
+    )
+    .await;
+    server
+        .plugin_manager
+        .plugin_states
+        .write()
+        .await
+        .insert("a".to_string(), PluginState::Loading);
+    let detected_deadlock = Arc::new(AtomicBool::new(false));
+    server.plugin_manager.register_blocking::<TestService, _>(
+        Arc::new(BlockingWaitHandler {
+            manager: Arc::clone(&server.plugin_manager),
+            detected_deadlock: Arc::clone(&detected_deadlock),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let manager = Arc::clone(&server.plugin_manager);
+    let dispatch_server = Arc::clone(&server);
+    INITIALIZING_PLUGIN
+        .scope((manager.id, "a".to_string()), async move {
+            manager.fire_blocking(&dispatch_server, TestService);
+        })
+        .await;
+    assert!(detected_deadlock.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_dispatch_in_host_operation_preserves_task_scope() {
+    let server = test_server(
+        &tempfile::tempdir().unwrap(),
+        Arc::new(TestLoader::default()),
+    )
+    .await;
+    let observed_scope = Arc::new(AtomicBool::new(false));
+    server.plugin_manager.register_blocking::<TestService, _>(
+        Arc::new(HostScopeHandler {
+            observed_scope: Arc::clone(&observed_scope),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let dispatch_server = Arc::clone(&server);
+    tokio::task::spawn_blocking(move || {
+        crate::plugin::sync_scope_host_operation(|| {
+            TEST_HOST_SCOPE.sync_scope(7, || {
+                dispatch_server
+                    .plugin_manager
+                    .fire_blocking(&dispatch_server, TestService);
+            });
+        });
+    })
+    .await
+    .unwrap();
+    assert!(observed_scope.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_dispatch_preserves_packet_writer_scope() {
+    let server = test_server(
+        &tempfile::tempdir().unwrap(),
+        Arc::new(TestLoader::default()),
+    )
+    .await;
+    let observed_writer = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    server.plugin_manager.register_blocking::<TestService, _>(
+        Arc::new(PacketWriterHandler {
+            observed_writer: Arc::clone(&observed_writer),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let dispatch_server = Arc::clone(&server);
+    crate::net::bedrock::scope_packet_writer(42, async move {
+        dispatch_server
+            .plugin_manager
+            .fire_blocking(&dispatch_server, TestService);
+    })
+    .await;
+    assert_eq!(
+        observed_writer.load(std::sync::atomic::Ordering::SeqCst),
+        42
+    );
 }
 
 #[test]
