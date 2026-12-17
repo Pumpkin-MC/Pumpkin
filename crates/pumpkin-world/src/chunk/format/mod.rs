@@ -571,6 +571,24 @@ fn parse_chunk_status(status: &str) -> ChunkStatus {
     }
 }
 
+fn parse_nbt_to_chunk_status(nbt: &NbtCompound) -> ChunkStatus {
+    let mut status_str = nbt
+        .get_string("Status")
+        .filter(|s| *s != "minecraft:empty")
+        .or_else(|| nbt.get_string("status"))
+        .unwrap_or("minecraft:empty");
+
+    if status_str == "minecraft:noise_biomes"
+        && let Some(target_status) = nbt
+            .get_compound("retrogen")
+            .and_then(|r| r.get_string("target_status"))
+    {
+        status_str = target_status;
+    }
+
+    parse_chunk_status(status_str)
+}
+
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
         .contains(&data_version)
@@ -840,20 +858,7 @@ impl ChunkData {
         }
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
-
-        let mut status_str = root_tag
-            .get_string("Status")
-            .or_else(|| root_tag.get_string("status"))
-            .unwrap_or("minecraft:empty");
-
-        if status_str == "minecraft:noise_biomes"
-            && let Some(target_status) = root_tag
-                .get_compound("retrogen")
-                .and_then(|r| r.get_string("target_status"))
-        {
-            status_str = target_status;
-        }
-        let status = parse_chunk_status(status_str);
+        let status = parse_nbt_to_chunk_status(&root_tag);
         let custom_data = root_tag
             .get_compound("PumpkinCustomData")
             .or_else(|| root_tag.get_compound("BukkitValues"))
@@ -1826,11 +1831,7 @@ impl ChunkData {
         };
 
         let status = if status == ChunkStatus::Empty {
-            parse_chunk_status(
-                preserved_tags
-                    .get_string("status")
-                    .unwrap_or("minecraft:empty"),
-            )
+            parse_nbt_to_chunk_status(&preserved_tags)
         } else {
             status
         };
@@ -2296,6 +2297,19 @@ mod tests {
         assert_eq!(root.get_string("Status"), Some("minecraft:full"));
     }
 
+    /// An older converter could export `Status` as empty next to the original `status`.
+    #[test]
+    fn empty_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:empty".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
     /// A recorded stage past empty means the server has worked on the chunk since.
     #[test]
     fn pump_chunk_with_a_recorded_stage_ignores_its_leftover_status() {
@@ -2696,6 +2710,25 @@ mod tests {
         let bytes = chunk.to_pump_bytes().expect("serializes");
         let reloaded = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("deserializes");
         assert_eq!(sky_levels(&reloaded), before);
+    }
+
+    /// An upgraded chunk keeps its real stage in `retrogen` until it is saved again.
+    #[test]
+    fn pump_chunk_recovers_its_leftover_retrogen_status() {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = ChunkStatus::Empty;
+        let mut retrogen = NbtCompound::new();
+        retrogen.put_string("target_status", "minecraft:full".to_string());
+        let mut preserved = chunk.preserved_tags.lock().unwrap();
+        preserved.put_string("status", "minecraft:noise_biomes".to_string());
+        preserved.put_compound("retrogen", retrogen);
+        drop(preserved);
+
+        let bytes = chunk.to_pump_bytes().expect("chunk serializes");
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
     }
 
     #[test]
