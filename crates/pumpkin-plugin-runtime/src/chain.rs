@@ -157,15 +157,19 @@ impl Drop for RootAdmissionGuard {
             return;
         }
         let state = &self.hold.state;
-        let mut holder = state.holder.lock().unwrap_or_else(PoisonError::into_inner);
-        // Leases are only taken under this lock, so the count cannot grow while it is held.
-        if Arc::strong_count(&self.hold) > 1 {
+        let outlived = {
+            let mut holder = state.holder.lock().unwrap_or_else(PoisonError::into_inner);
+            // Leases are only taken under this lock, so the count cannot grow while it is held.
+            let outlived = Arc::strong_count(&self.hold) > 1;
+            if !outlived && std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold)) {
+                // Nothing outlived the root, and nothing may join its chain from now on.
+                *holder = Weak::new();
+            }
+            outlived
+        };
+        if outlived {
             // Leases still out belong to work that outlived the root: give it a grace period.
-            drop(holder);
             ChainHold::revoke_after(state.detached_grace, Arc::downgrade(&self.hold));
-        } else if std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold)) {
-            // Nothing outlived the root, and nothing may join its chain from now on.
-            *holder = Weak::new();
         }
         #[cfg(test)]
         if let Some(hook) = BEFORE_ROOT_RELEASE.take() {
