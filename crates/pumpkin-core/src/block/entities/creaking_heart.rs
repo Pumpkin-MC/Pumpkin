@@ -994,7 +994,7 @@ mod tests {
         let home = ChunkData::empty_sync(0, 0);
         let east = pos.east().chunk_position();
         *world.active_chunks.write().map_err(|_| "active chunks")? =
-            Arc::new([pos.chunk_position()].into_iter().collect());
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
         world
             .level
             .loaded_chunks
@@ -1074,7 +1074,7 @@ mod tests {
         let position = BlockPos::new(15, 64, 8);
         let chunk = position.chunk_position();
         *world.active_chunks.write().map_err(|_| "active chunks")? =
-            Arc::new([chunk].into_iter().collect());
+            Arc::new(std::iter::once(chunk).collect());
         world
             .level
             .loaded_chunks
