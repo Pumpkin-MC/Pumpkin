@@ -1257,7 +1257,7 @@ impl World {
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
         unloading: bool,
     ) {
-        let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
+        let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
             if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
@@ -1268,13 +1268,14 @@ impl World {
             groups
                 .entry(base_entity.chunk_pos.load())
                 .or_default()
+                .1
                 .push(nbt);
         }
         for pos in snapshot_chunks {
-            groups.entry(pos).or_default();
+            groups.entry(pos).or_default().0 = true;
         }
 
-        for (pos, records) in groups {
+        for (pos, (was_live, records)) in groups {
             let chunk = if records.is_empty() {
                 let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                     continue;
@@ -1291,7 +1292,8 @@ impl World {
             if !live && records.is_empty() {
                 continue;
             }
-            merge_entity_records(&mut data, live, records);
+            // Activation during the snapshot can publish entities absent from this list.
+            merge_entity_records(&mut data, live && was_live, records);
             chunk.mark_dirty(true);
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
@@ -6106,6 +6108,10 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
+        // An in-flight save may still need the dormant records or be flushing them.
+        if self.dimension_data_save_lock.try_lock().is_err() {
+            *data = entity_nbts;
+        }
         Some(entities)
     }
 
@@ -10084,7 +10090,9 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, live, false).await;
         } else if !arena.is_empty() {
-            let positions: FxHashSet<_> = arena
+            let positions: FxHashSet<_> = arena.iter().copied().collect();
+            // Include newly placed entities even when their chunk still holds dormant NBT.
+            let live: Vec<_> = positions
                 .iter()
                 .copied()
                 .filter(|pos| {
@@ -10100,8 +10108,7 @@ impl World {
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&entities, positions, false)
-                .await;
+            self.save_entities_by_chunk(&entities, live, false).await;
         }
     }
 
@@ -10111,6 +10118,9 @@ impl World {
     ) -> Result<Option<NbtCompound>, String> {
         let Some(mutex) = &self.dragon_fight else {
             self.snapshot_entities(save_all_entities, &[]).await;
+            if self.dimension.minecraft_name == Dimension::THE_END.minecraft_name {
+                return Err("Dragon fight disabled because its save could not be loaded".into());
+            }
             return Ok(None);
         };
         let lock = || {

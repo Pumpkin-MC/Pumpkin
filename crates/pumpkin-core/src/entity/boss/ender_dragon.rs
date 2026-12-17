@@ -671,6 +671,14 @@ impl Mob for EnderDragonEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        // Chunk loading constructs the parts before restoring the parent's position.
+        if self.mob_entity.is_no_ai() {
+            let pos = self.get_entity().pos.load();
+            for part in &self.parts {
+                part.entity.set_pos(pos);
+                part.entity.update_last_pos();
+            }
+        }
         self.summoning_crystal
             .store(nbt.get_uuid("PumpkinSummoningCrystal"));
         if let Some(id) = nbt.get_numeric_int("DragonPhase") {
