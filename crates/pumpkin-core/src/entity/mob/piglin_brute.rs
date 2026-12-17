@@ -185,7 +185,9 @@ impl Mob for PiglinBruteEntity {
 mod tests {
     use super::*;
     use crate::entity::ai::brain::sensing::DEFAULT_SCAN_RATE;
-    use crate::entity::ai::test_support::{java_sound_recipient, server, world_in_dimension};
+    use crate::entity::ai::test_support::{
+        java_sound_recipient, server_with_saved_world, world_in_dimension,
+    };
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::entity::r#type::from_type;
     use pumpkin_data::damage::DamageType;
@@ -225,7 +227,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn vetoed_brute_retries_immediately_when_the_same_target_attacks() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = server_with_saved_world(&folder).await?;
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let brute = brute_in(&world, 0.5);
         let attacker = from_type(
@@ -336,7 +338,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gold_does_not_deter_a_brute_and_retaliation_overrides_the_player() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
+        let srv = server_with_saved_world(&folder).await?;
         let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
         let brute = brute_in(&world, 0.5);
         let piglin = PiglinEntity::new(Entity::new(
