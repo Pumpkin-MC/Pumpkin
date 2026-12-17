@@ -624,7 +624,7 @@ impl Mob for EnderDragonEntity {
         let e = self.get_entity();
         let world = e.world.load();
         if let Some(fight) = &world.dragon_fight
-            && !DragonFight::can_tick_death(fight, e)
+            && !DragonFight::can_tick_death(fight, self)
         {
             return;
         }
