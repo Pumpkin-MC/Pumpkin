@@ -63,12 +63,13 @@ impl PlayerTurn {
         }
     }
 
-    fn active(&self, world: &Arc<World>) -> bool {
+    fn active(&self, world: &Arc<World>, packets: bool) -> bool {
         !self.player.client.closed()
             && Arc::ptr_eq(&self.player.world(), world)
-            && world
+            && (world
                 .get_player_by_id(self.player.entity_id())
                 .is_some_and(|current| Arc::ptr_eq(&self.player, &current))
+                || (packets && self.player.is_out_of_level()))
     }
 
     /// Includes interactions that can outlast the packet that started them.
@@ -156,7 +157,7 @@ impl PlayerTurn {
                 self.remaining -= 1;
                 if server.plugin_manager.has_handlers::<PacketReceivedEvent>() {
                     self.pending = player.filter_inbound_packet(server, raw);
-                    if !self.active(world) {
+                    if !self.active(world, true) {
                         break;
                     }
                     if context.is_some_and(|ctx| self.current_route(world) != Some(ctx.route())) {
@@ -181,7 +182,7 @@ impl PlayerTurn {
             self.targets.clear();
             self.pending = None;
             if let Some(context) = context {
-                if !self.active(world) {
+                if !self.active(world, true) {
                     break;
                 }
                 if self.current_route(world) != Some(context.route()) {
@@ -228,7 +229,7 @@ impl World {
         route: RegionRoute,
     ) -> bool {
         let turn = PlayerTurn::new(0, player.clone());
-        if !turn.active(self)
+        if !turn.active(self, false)
             || turn.current_route(self) != Some(route)
             || turn.regions(self).iter().any(|&other| other != route)
         {
@@ -254,7 +255,7 @@ impl World {
             .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
         {
             return self
-                .run_player_turns(players, move |world, turn, _| {
+                .run_player_turns(players, false, move |world, turn, _| {
                     work(world, turn.player.clone());
                     TurnResult::Done
                 })
@@ -294,12 +295,48 @@ impl World {
             .await
     }
 
+    /// Players watching the End credits still send packets, including the request
+    /// to respawn. They stay out of the gameplay tick until they return to a level.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "reuse the player list when nobody is watching the credits"
+    )]
+    pub(super) fn packet_players(
+        &self,
+        deferred: &pumpkin_world::region::DeferredRegions,
+    ) -> Arc<Vec<Arc<Player>>> {
+        if self.players_in_credits.load().is_empty() {
+            return self.ticking_players(deferred);
+        }
+
+        // A cancelled portal transfer can put a player back in the level
+        // between the two reads. Take both snapshots together to avoid a second turn.
+        let (mut players, credits) = {
+            let _registration = self
+                .entity_registration
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                self.players.load_full(),
+                self.players_in_credits.load_full(),
+            )
+        };
+        let players_for_tick = Arc::make_mut(&mut players);
+        players_for_tick.extend(credits.iter().cloned());
+        if !deferred.is_empty() {
+            players_for_tick.retain(|player| {
+                !deferred.contains_player(player.entity_id(), player.get_entity().chunk_pos.load())
+            });
+        }
+        players
+    }
+
     pub(super) async fn process_packets_except(
         self: &Arc<Self>,
         server: &Arc<Server>,
         deferred: &pumpkin_world::region::DeferredRegions,
     ) -> Result<(), RegionAccessError> {
-        self.process_packet_batch(server, self.ticking_players(deferred).as_ref().clone())
+        self.process_packet_batch(server, Arc::unwrap_or_clone(self.packet_players(deferred)))
             .await
     }
 
@@ -318,7 +355,7 @@ impl World {
                 })
                 .await;
         }
-        self.run_player_turns(players, move |world, turn, context| {
+        self.run_player_turns(players, true, move |world, turn, context| {
             turn.process_packets(world, &server, Some(context))
         })
         .await
@@ -328,6 +365,7 @@ impl World {
     async fn run_player_turns<F>(
         self: &Arc<Self>,
         players: Vec<Arc<Player>>,
+        packets: bool,
         work: F,
     ) -> Result<(), RegionAccessError>
     where
@@ -343,7 +381,7 @@ impl World {
             self.maintain_regions().await?;
             let mut items = Vec::with_capacity(pending.len());
             for turn in pending {
-                if !turn.active(self) {
+                if !turn.active(self, packets) {
                     continue;
                 }
                 let routes = turn.regions(self);
@@ -361,7 +399,7 @@ impl World {
             let work = work.clone();
             pending = self
                 .run_region_groups(items, move |world, context, turns| {
-                    world.apply_player_turns(turns, context, &*work)
+                    world.apply_player_turns(turns, context, packets, &*work)
                 })
                 .await?;
             #[cfg(test)]
@@ -377,11 +415,12 @@ impl World {
         self: &Arc<Self>,
         turns: Vec<PlayerTurn>,
         context: &RegionContext,
+        packets: bool,
         work: &PlayerAction,
     ) -> Result<Vec<PlayerTurn>, SchedulerError> {
         let mut retry = Vec::new();
         for mut turn in turns {
-            if !turn.active(self) {
+            if !turn.active(self, packets) {
                 continue;
             }
             let Some(route) = turn.current_route(self) else {

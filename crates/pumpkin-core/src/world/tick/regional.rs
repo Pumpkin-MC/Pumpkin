@@ -1327,7 +1327,11 @@ impl World {
         time: RegionTickTime,
         packets: bool,
     ) -> Result<Option<PacketBarrier>, RegionAccessError> {
-        let players = self.ticking_players(deferred);
+        let players = if packets {
+            self.packet_players(deferred)
+        } else {
+            self.ticking_players(deferred)
+        };
         if players.is_empty() {
             return Ok(None);
         }

@@ -1352,14 +1352,24 @@ impl World {
         for be in entities {
             if super::MovingBlocks::is_moving_block(be.as_ref()) {
                 moving.push(be);
-            } else {
+            } else if be.game_event_listener().is_none() {
                 be.tick(self);
             }
         }
         if !moving.is_empty() {
             self.moving_blocks.tick(self, moving);
         }
-        // Every block entity in the region must tick before comparators read its output.
+        self.finish_block_entity_ticks(entities);
+    }
+
+    fn finish_block_entity_ticks(self: &Arc<Self>, entities: &[Arc<dyn BlockEntity>]) {
+        // A moving block can trigger a vibration. Tick listeners in order once
+        // the other block entities have finished and before comparators update.
+        for be in entities {
+            if be.game_event_listener().is_some() {
+                be.tick(self);
+            }
+        }
         self.flush_comparator_updates(entities);
         self.flush_dirty_block_entities(entities);
     }
@@ -1479,14 +1489,15 @@ impl World {
             self.run_region_batches(
                 block_entities.clone(),
                 |be| be.get_position().chunk_position(),
-                |world, be| be.tick(world),
+                |world, be| {
+                    if be.game_event_listener().is_none() {
+                        be.tick(world);
+                    }
+                },
             )
             .await?;
-            self.run_simulation(move |world| {
-                world.flush_comparator_updates(&block_entities);
-                world.flush_dirty_block_entities(&block_entities);
-            })
-            .await?;
+            self.run_simulation(move |world| world.finish_block_entity_ticks(&block_entities))
+                .await?;
         } else {
             self.run_simulation(move |world| world.apply_block_entity_ticks(&block_entities))
                 .await?;

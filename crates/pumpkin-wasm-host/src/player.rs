@@ -3707,13 +3707,15 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         in_active_context(
             accessor,
             Box::pin(async move {
-                player.teleport_world_with_cause(
-                    world,
-                    position,
-                    Some(yaw),
-                    Some(pitch),
-                    pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
-                ).await;
+                player
+                    .teleport_world_with_cause(
+                        world,
+                        position,
+                        Some(yaw),
+                        Some(pitch),
+                        pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+                    )
+                    .await;
             }),
         )
         .await

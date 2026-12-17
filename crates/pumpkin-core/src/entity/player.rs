@@ -5759,9 +5759,10 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
-        self.teleport_world_with_vehicle(
+        self.teleport_world_from(
             TeleportTransition::absolute(new_world, position, yaw, pitch),
             cause,
+            None,
             None,
         )
         .await
@@ -5876,7 +5877,9 @@ impl Player {
             let transition = crate::world::portal::PortalType::End
                 .get_portal_destination(&world, dest_world, player.as_ref(), entry_pos, None)
                 .await;
-            if let Some(transition) = transition {
+            if let Some(transition) = transition
+                && Arc::ptr_eq(&player.world(), &world)
+            {
                 if Arc::ptr_eq(&transition.new_world, &world) {
                     player.request_teleport_to(
                         transition.position,
@@ -5886,7 +5889,12 @@ impl Player {
                     );
                 } else {
                     player
-                        .teleport_world_with_vehicle(transition, TeleportCause::EndPortal, None)
+                        .teleport_world_from(
+                            transition,
+                            TeleportCause::EndPortal,
+                            None,
+                            Some(world.clone()),
+                        )
                         .await;
                 }
             }
@@ -5926,20 +5934,13 @@ impl Player {
         }
     }
 
-    pub(crate) async fn teleport_world_with_vehicle(
-        self: &Arc<Self>,
-        transition: TeleportTransition,
-        cause: TeleportCause,
-        mount_vehicle_id: Option<i32>,
-    ) -> bool {
-        self.teleport_world_from(transition, cause, mount_vehicle_id, None).await
-    }
-
+    /// A queued portal or vehicle transfer belongs to the world where it started.
+    /// Ignore it if another transfer moved the player before this one could run.
     #[expect(
         clippy::too_many_lines,
         reason = "world changes revalidate the source after a tick completes"
     )]
-    async fn teleport_world_from(
+    pub(super) async fn teleport_world_from(
         self: &Arc<Self>,
         transition: TeleportTransition,
         cause: TeleportCause,
@@ -5966,7 +5967,10 @@ impl Player {
                 .upgrade()
                 .is_some_and(|server| server.advanced_config.world.region_tick_scheduler);
             if !regional {
-                return self.change_world(&transition, cause, mount_vehicle_id).await.unwrap_or(false);
+                return self
+                    .change_world(&transition, cause, mount_vehicle_id)
+                    .await
+                    .unwrap_or(false);
             }
             let member = self.get_entity().region_member();
             let route = source
@@ -6018,11 +6022,13 @@ impl Player {
                     {
                         return Ok(None);
                     }
-                    self.change_world(request, cause, mount_vehicle_id).await.map(Some)
+                    self.change_world(request, cause, mount_vehicle_id)
+                        .await
+                        .map(Some)
                 })
                 .await;
             match result {
-                Ok(None) => continue,
+                Ok(None) => (),
                 Ok(Some(moved)) => return moved,
                 Err(error) => {
                     if source.regions().is_closed() {
@@ -6275,7 +6281,9 @@ impl Player {
                     return Ok(transfer().await);
                 }
                 let entity: Arc<dyn EntityBase> = self.clone();
-                match source.with_entity_transition(entity, target.clone(), block_pos, Vec::new(), transfer).await {
+                // Keep the region locks and the respawn sequence out of each caller's future.
+                let transfer = source.with_entity_transition(entity, target.clone(), block_pos, Vec::new(), transfer);
+                match Box::pin(transfer).await {
                     Ok(moved) => return Ok(moved.unwrap_or(false)),
                     // A stale region can only fail before the transfer starts.
                     Err(crate::world::region::RegionAccessError::Scheduler(error @ (
@@ -9723,7 +9731,8 @@ impl EntityBase for Player {
         world: Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        if Arc::ptr_eq(&world, &self.world()) {
+        let source = self.world();
+        if Arc::ptr_eq(&world, &source) {
             // Same world
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
             // Vanilla `ServerPlayer.teleportTo`.
@@ -9749,17 +9758,20 @@ impl EntityBase for Player {
                 ),
             );
             Some(entity.pos.load())
-        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+        } else {
+            let player_arc = source.get_player_by_uuid(self.gameprofile.id)?;
             // No task on a closed connection, so the player stays where it is.
-            let source = self.world();
             self.spawn_task(async move {
                 player_arc
-                    .teleport_world_from(TeleportTransition::absolute(world, position, yaw, pitch), cause, None, Some(source))
+                    .teleport_world_from(
+                        TeleportTransition::absolute(world, position, yaw, pitch),
+                        cause,
+                        None,
+                        Some(source),
+                    )
                     .await;
             })
             .map(|_| position)
-        } else {
-            None
         }
     }
 

@@ -2140,7 +2140,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         world: Resource<World>,
     ) -> wasmtime::Result<Result<(), String>> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
-        in_active_context(accessor, world.save()).await
+        in_active_context(accessor, Box::pin(world.save())).await
     }
 
     #[owner_block_update(world, BlockPos::new(pos.x, pos.y, pos.z))]

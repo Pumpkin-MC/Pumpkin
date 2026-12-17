@@ -195,10 +195,17 @@ async fn dimension_transfer_removes_the_source_region_member()
     let member = cow.get_entity().region_member();
     assert!(source.add_entity_silent(cow.clone()));
     source.level.maintain_regions().await?;
-    let transferred = cow
-        .get_entity()
-        .teleport_and_return(Vector3::new(4096.0, 64.0, 0.0), None, None, &destination)
-        .ok_or("Entity was not transferred")?;
+    let Some(crate::entity::Teleported::ToWorld(transferred)) =
+        cow.get_entity().teleport_and_return(
+            Vector3::new(4096.0, 64.0, 0.0),
+            None,
+            None,
+            &destination,
+            super::TeleportCause::Unknown,
+        )
+    else {
+        return Err("Entity was not transferred".into());
+    };
     source.level.maintain_regions().await?;
     destination.level.maintain_regions().await?;
     assert!(source.regions().region_for_member(member).is_none());
@@ -663,6 +670,41 @@ async fn player_packet_turn_runs_for_block_acknowledgements_resyncs_and_input()
     world.process_player_packets(&server).await?;
     assert!(player.has_client_loaded());
     assert!(!player.needs_packet_processing());
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn players_in_end_credits_receive_packets_until_disconnect()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{java_sound_recipient, regional_server};
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{MultiVersionJavaPacket, RawPacket, java::server::play::SPlayerLoaded};
+    use pumpkin_world::region::DeferredRegions;
+
+    let folder = tempfile::tempdir()?;
+    let server = regional_server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) = java_sound_recipient(&server, &world, "Explorer")?;
+    let member = player.get_entity().region_member();
+    load_player_regions(&world, &[player.get_entity().chunk_pos.load()]).await?;
+    assert!(world.take_player_out_for_credits(&player));
+    assert!(
+        world
+            .ticking_players(&DeferredRegions::default())
+            .is_empty()
+    );
+
+    player.set_client_loaded(false);
+    player.inbound_packets.push(RawPacket {
+        id: SPlayerLoaded::to_id(CURRENT_MC_VERSION),
+        payload: bytes::Bytes::new(),
+    });
+    world.process_player_packets(&server).await?;
+    assert!(player.has_client_loaded());
+    assert!(world.remove_player(&player, false).await.is_some());
+    world.maintain_regions().await?;
+    assert!(world.regions().region_for_member(member).is_none());
     server.shutdown().await;
     Ok(())
 }

@@ -79,7 +79,7 @@ pub mod wandering_trader_spawner;
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
-    block::{OnNeighborUpdateArgs, registry::BlockRegistry},
+    block::{OnNeighborUpdateArgs, OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
@@ -1319,7 +1319,8 @@ impl World {
                                     let fight = fight
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    fight.has_players() && fight.arena_chunks().any(|chunk| chunk == pos)
+                                    fight.has_players()
+                                        && fight.arena_chunks().any(|chunk| chunk == pos)
                                 });
                             if still_forced && world.level.is_chunk_loaded(&pos) {
                                 world.activate_entity_chunk(&chunk);
@@ -3169,7 +3170,6 @@ impl World {
                 let autosave = self.level.autosave_ticks as i64;
                 if autosave == 0 || world_age % autosave != 0 {
                     self.level.level_channel.notify();
-
                 }
             }
         }
@@ -6975,24 +6975,24 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player;
-
-        {
+        let (removed_player, left_credits) = {
             let _registration = self
                 .entity_registration
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            removed_player = Self::take_from_list(&self.players, player);
-            if let Some(ref player) = removed_player {
+            let mut removed = Self::take_from_list(&self.players, player);
+            let left_credits = removed.is_none() && self.leave_credits(player);
+            if left_credits {
+                removed = Some(player.clone());
+            }
+            if let Some(player) = &removed {
                 self.regions()
                     .remove_member(RegionMember::Player(player.entity_id()));
             }
+            (removed, left_credits)
         };
-        // Out of the level already, so only the tab list entry goes.
-        let left_credits = removed_player.is_none() && self.leave_credits(player);
-        if left_credits {
-            removed_player = Some(player.clone());
-        } else if let Some(ref player) = removed_player {
+        // Players watching the credits have already left the entity tracker.
+        if !left_credits && let Some(ref player) = removed_player {
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
             self.broadcast_editioned(
@@ -7197,8 +7197,21 @@ impl World {
     /// leaves the level for the credits, but keeps its tab list entry. Returns false if
     /// it was not in this world.
     pub fn take_player_out_for_credits(&self, player: &Arc<Player>) -> bool {
-        let Some(player) = Self::take_from_list(&self.players, player) else {
-            return false;
+        // Keep the region membership until the client ends the credits or disconnects.
+        let player = {
+            let _registration = self
+                .entity_registration
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(player) = Self::take_from_list(&self.players, player) else {
+                return false;
+            };
+            self.players_in_credits.rcu(|current_list| {
+                let mut new_list = (**current_list).clone();
+                new_list.push(player.clone());
+                new_list
+            });
+            player
         };
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
@@ -7206,25 +7219,26 @@ impl World {
             &CRemoveEntities::new(&[player.entity_id().into()]),
             &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
         );
-        self.players_in_credits.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
         true
     }
 
     /// Puts a player watching the credits back into this world where it stands, when
     /// the credits did not take it elsewhere. Returns false if it was not watching them.
     pub fn bring_back_from_credits(&self, player: &Arc<Player>) -> bool {
-        if !self.leave_credits(player) {
-            return false;
-        }
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        {
+            let _registration = self
+                .entity_registration
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.leave_credits(player) {
+                return false;
+            }
+            self.players.rcu(|current_list| {
+                let mut new_list = (**current_list).clone();
+                new_list.push(player.clone());
+                new_list
+            })
+        };
         self.add_arriving_player(player);
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);
@@ -12071,7 +12085,6 @@ mod tests {
         use pumpkin_world::{
             chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
         };
-        use rustc_hash::FxHashSet;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
@@ -12129,7 +12142,6 @@ mod tests {
         use pumpkin_world::{
             chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
         };
-        use rustc_hash::FxHashSet;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
@@ -12302,7 +12314,6 @@ mod tests {
         use pumpkin_world::{
             chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
         };
-        use rustc_hash::FxHashSet;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
@@ -12480,7 +12491,6 @@ mod tests {
         use pumpkin_world::{
             chunk::ChunkData, generation::feature::features::sculk::vein::VeinRules,
         };
-        use rustc_hash::FxHashSet;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);

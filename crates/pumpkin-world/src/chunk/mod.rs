@@ -209,7 +209,10 @@ impl ChunkEntityData {
     pub fn live_revision(&self) -> Option<u64> {
         self.live
             .load(std::sync::atomic::Ordering::Acquire)
-            .then(|| self.activation_revision.load(std::sync::atomic::Ordering::Acquire))
+            .then(|| {
+                self.activation_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
     }
 }
 

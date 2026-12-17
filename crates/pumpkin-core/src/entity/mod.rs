@@ -4336,9 +4336,10 @@ impl Entity {
                     relative_rotation: false,
                     ..transition
                 };
+                let source = source_world.clone();
                 player.spawn_task(async move {
                     player_arc
-                        .teleport_world_with_vehicle(destination, cause, None)
+                        .teleport_world_from(destination, cause, None, Some(source))
                         .await;
                 });
             }
