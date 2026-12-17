@@ -477,6 +477,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
         all(conditions)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn functions(&self, value: &Value) -> Vec<Function> {
         let Some(functions) = value.get("modifier").or_else(|| value.get("functions")) else {
             return Vec::new();
@@ -554,6 +555,52 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     "explosion_decay" => LootFunctionKind::ExplosionDecay,
                     "set_stew_effect" => {
                         LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                    }
+                    "exploration_map" => {
+                        let destination = function
+                            .get("destination")
+                            .and_then(Value::as_str)?
+                            .to_owned();
+                        let decoration = function
+                            .get("decoration")
+                            .and_then(Value::as_str)
+                            .unwrap_or("minecraft:mansion")
+                            .to_owned();
+                        let zoom = function
+                            .get("zoom")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i8::try_from(v).ok())
+                            .unwrap_or(2);
+                        let search_radius =
+                            function.get("search_radius").and_then(number).unwrap_or(50);
+                        let skip_existing_chunks = function
+                            .get("skip_existing_chunks")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        LootFunctionKind::ExplorationMap {
+                            destination: destination.into(),
+                            decoration: decoration.into(),
+                            zoom,
+                            search_radius,
+                            skip_existing_chunks,
+                        }
+                    }
+                    "filtered" => {
+                        let checks_map_id = function
+                            .pointer("/item_filter/predicates")
+                            .and_then(Value::as_object)
+                            .is_some_and(|predicates| {
+                                predicates.contains_key("minecraft:map_id")
+                                    || predicates.contains_key("map_id")
+                            });
+                        let discards_on_fail = function
+                            .get("on_fail")
+                            .is_some_and(|on_fail| kind(on_fail) == "discard");
+                        if checks_map_id && discards_on_fail {
+                            LootFunctionKind::DiscardWithoutMapId
+                        } else {
+                            return None;
+                        }
                     }
                     _ => return None,
                 };

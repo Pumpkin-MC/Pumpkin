@@ -131,8 +131,6 @@ pub struct Server {
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
-    /// Assigns unique IDs to maps.
-    map_id: AtomicI32,
     /// Mojang's public keys, used for chat session signing
     /// Pulled from Mojang API on startup
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
@@ -145,7 +143,7 @@ pub struct Server {
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
-    pub map_manager: MapManager,
+    pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
@@ -374,7 +372,6 @@ impl Server {
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-            map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
@@ -389,7 +386,10 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
-            map_manager: MapManager::new(),
+            map_manager: Arc::new(MapManager::new(
+                world_path.clone(),
+                level_info.load().map_id,
+            )),
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1039,6 +1039,19 @@ impl Server {
             result = result.and(Err(format!("Failed to save world info: {err}")));
         }
 
+        let map_manager = self.map_manager.clone();
+        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("Failed to save maps: {err}");
+                result = result.and(Err(format!("Failed to save maps: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join map save task: {err}");
+                result = result.and(Err(format!("Failed to join map save task: {err}")));
+            }
+        }
+
         if let Err(err) = self.player_data_storage.save_all_players(self) {
             error!("Failed to save player data: {err}");
             result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1459,6 +1472,12 @@ impl Server {
                 error!("Failed to save dimension during shutdown: {err}");
             }
         }
+        let map_manager = self.map_manager.clone();
+        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
+            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
+        }
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
         }
@@ -1791,13 +1810,7 @@ impl Server {
 
     /// Generates a new map id.
     pub fn next_map_id(&self) -> i32 {
-        let id = self.map_id.fetch_add(1, Ordering::SeqCst);
-        self.level_info.rcu(|level_info| {
-            let mut new_level_info = (**level_info).clone();
-            new_level_info.map_id = self.map_id.load(Ordering::SeqCst);
-            new_level_info
-        });
-        id
+        self.map_manager.next_map_id()
     }
 
     pub const fn get_branding(&self) -> CPluginMessage<'_> {

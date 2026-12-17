@@ -6,6 +6,7 @@ use pumpkin_data::{
     fluid::Fluid,
 };
 use pumpkin_util::encompassing_bits;
+use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::format::{ChunkSectionBiomes, ChunkSectionBlockStates};
@@ -1074,6 +1075,7 @@ impl BlockPalette {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
 
@@ -1099,6 +1101,159 @@ impl BlockPalette {
                     }
                 }
             },
+        }
+    }
+
+    pub(crate) fn collect_pump_v4_states(
+        &self,
+        table: &mut Vec<BlockStateId>,
+        index_map: &mut FxHashMap<BlockStateId, u16>,
+    ) {
+        let mut insert = |id: BlockStateId| {
+            if !index_map.contains_key(&id)
+                && let Ok(idx) = u16::try_from(table.len())
+            {
+                index_map.insert(id, idx);
+                table.push(id);
+            }
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => match &data.storage {
+                PaletteStorage::Indexed(_) => {
+                    for &id in &data.palette {
+                        insert(id);
+                    }
+                }
+                PaletteStorage::Dense(cube) => {
+                    for &id in cube.as_flattened().as_flattened() {
+                        insert(id);
+                    }
+                }
+            },
+        }
+    }
+
+    pub(crate) fn write_pump_binary_v4(
+        &self,
+        out: &mut Vec<u8>,
+        index_map: &FxHashMap<BlockStateId, u16>,
+    ) {
+        use bytes::BufMut;
+
+        let idx_of = |id: BlockStateId| index_map.get(&id).copied().unwrap_or(0);
+        match self {
+            Self::Homogeneous(id) => {
+                out.put_u8(0);
+                out.put_u16(idx_of(*id));
+            }
+            Self::Heterogeneous(data) => match &data.storage {
+                PaletteStorage::Indexed(indices) => {
+                    out.put_u8(1);
+                    out.put_u16(data.palette.len() as u16);
+                    for &id in &data.palette {
+                        out.put_u16(idx_of(id));
+                    }
+                    out.extend_from_slice(indices.as_flattened().as_flattened());
+                }
+                PaletteStorage::Dense(cube) => {
+                    out.put_u8(2);
+                    for &id in cube.as_flattened().as_flattened() {
+                        out.put_u16(idx_of(id));
+                    }
+                }
+            },
+        }
+    }
+
+    pub(crate) fn read_pump_binary_v4(
+        buf: &mut &[u8],
+        table: &[BlockStateId],
+    ) -> Result<Self, super::ChunkParsingError> {
+        use bytes::Buf;
+
+        let resolve = |idx: u16| -> Result<BlockStateId, super::ChunkParsingError> {
+            table.get(idx as usize).copied().ok_or_else(|| {
+                super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Block state table index {idx} out of bounds (len {})",
+                    table.len()
+                ))
+            })
+        };
+
+        if !buf.has_remaining() {
+            return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading block palette mode".into(),
+            ));
+        }
+        match buf.get_u8() {
+            0 => {
+                if buf.remaining() < 2 {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading homogeneous block palette".into(),
+                    ));
+                }
+                Ok(Self::Homogeneous(resolve(buf.get_u16())?))
+            }
+            1 => {
+                if buf.remaining() < 2 {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading indexed block palette length".into(),
+                    ));
+                }
+                let palette_len = buf.get_u16() as usize;
+                if !(1..=256).contains(&palette_len)
+                    || buf.remaining() < palette_len * 2 + Self::VOLUME
+                {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Invalid indexed block palette length".into(),
+                    ));
+                }
+                let mut palette = Vec::with_capacity(palette_len);
+                for _ in 0..palette_len {
+                    palette.push(resolve(buf.get_u16())?);
+                }
+                if palette_len == 1 {
+                    buf.advance(Self::VOLUME);
+                    return Ok(Self::Homogeneous(palette[0]));
+                }
+                let mut indices = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let flat = indices.as_flattened_mut().as_flattened_mut();
+                flat.copy_from_slice(&buf[..Self::VOLUME]);
+                buf.advance(Self::VOLUME);
+
+                let mut counts = vec![0; palette_len];
+                for idx in flat.iter_mut() {
+                    if *idx as usize >= palette_len {
+                        return Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                            "Block palette index {} out of bounds (len {palette_len})",
+                            *idx
+                        )));
+                    }
+                    counts[*idx as usize] += 1;
+                }
+                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
+                    storage: PaletteStorage::Indexed(indices),
+                    palette,
+                    counts,
+                })))
+            }
+            2 => {
+                if buf.remaining() < Self::VOLUME * 2 {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading dense block palette".into(),
+                    ));
+                }
+                let mut cube =
+                    Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                for slot in cube.as_flattened_mut().as_flattened_mut() {
+                    *slot = resolve(buf.get_u16())?;
+                }
+                Ok(Self::from_cube(cube))
+            }
+            mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unknown block palette mode {mode}"
+            ))),
         }
     }
 
@@ -1181,13 +1336,7 @@ impl BlockPalette {
 }
 
 impl BiomePalette {
-    pub(super) fn pump_ids(&self) -> &[u8] {
-        match self {
-            Self::Homogeneous(id) => std::slice::from_ref(id),
-            Self::Heterogeneous(data) => &data.palette,
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
 
@@ -1214,6 +1363,145 @@ impl BiomePalette {
                     }
                 }
             }
+        }
+    }
+
+    pub(crate) fn collect_pump_v4_biomes(
+        &self,
+        table: &mut Vec<u8>,
+        index_map: &mut FxHashMap<u8, u16>,
+    ) {
+        let mut insert = |id: u8| {
+            if !index_map.contains_key(&id)
+                && let Ok(idx) = u16::try_from(table.len())
+            {
+                index_map.insert(id, idx);
+                table.push(id);
+            }
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => {
+                for &id in &data.palette {
+                    insert(id);
+                }
+                if let PaletteStorage::Dense(cube) = &data.storage {
+                    for &id in cube.as_flattened().as_flattened() {
+                        insert(id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn write_pump_binary_v4(&self, out: &mut Vec<u8>, index_map: &FxHashMap<u8, u16>) {
+        use bytes::BufMut;
+
+        let idx_of = |id: u8| index_map.get(&id).copied().unwrap_or(0);
+        match self {
+            Self::Homogeneous(id) => {
+                out.put_u8(0);
+                out.put_u16(idx_of(*id));
+            }
+            Self::Heterogeneous(data) => {
+                out.put_u8(1);
+                out.put_u8(data.palette.len() as u8);
+                for &id in &data.palette {
+                    out.put_u16(idx_of(id));
+                }
+                match &data.storage {
+                    PaletteStorage::Indexed(indices) => {
+                        out.extend_from_slice(indices.as_flattened().as_flattened());
+                    }
+                    PaletteStorage::Dense(cube) => {
+                        for &id in cube.as_flattened().as_flattened() {
+                            let local_idx =
+                                data.palette.iter().position(|&p| p == id).unwrap_or(0) as u8;
+                            out.put_u8(local_idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn read_pump_binary_v4(
+        buf: &mut &[u8],
+        table: &[u8],
+    ) -> Result<Self, super::ChunkParsingError> {
+        use bytes::Buf;
+
+        let resolve = |idx: u16| -> Result<u8, super::ChunkParsingError> {
+            table.get(idx as usize).copied().ok_or_else(|| {
+                super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Biome table index {idx} out of bounds (len {})",
+                    table.len()
+                ))
+            })
+        };
+
+        if !buf.has_remaining() {
+            return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading biome palette mode".into(),
+            ));
+        }
+        match buf.get_u8() {
+            0 => {
+                if buf.remaining() < 2 {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading homogeneous biome palette".into(),
+                    ));
+                }
+                Ok(Self::Homogeneous(resolve(buf.get_u16())?))
+            }
+            1 => {
+                if !buf.has_remaining() {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading indexed biome palette length".into(),
+                    ));
+                }
+                let palette_len = buf.get_u8() as usize;
+                if !(1..=Self::VOLUME).contains(&palette_len)
+                    || buf.remaining() < palette_len * 2 + Self::VOLUME
+                {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "Invalid indexed biome palette length".into(),
+                    ));
+                }
+                let mut palette = Vec::with_capacity(palette_len);
+                for _ in 0..palette_len {
+                    palette.push(resolve(buf.get_u16())?);
+                }
+                let raw_indices = &buf[..Self::VOLUME];
+                buf.advance(Self::VOLUME);
+                if palette_len == 1 {
+                    return Ok(Self::Homogeneous(palette[0]));
+                }
+                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut counts = vec![0u16; palette_len];
+                for (slot, &idx) in cube
+                    .as_flattened_mut()
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(raw_indices)
+                {
+                    let Some(&biome_id) = palette.get(idx as usize) else {
+                        return Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                            "Biome palette index {idx} out of bounds (len {palette_len})"
+                        )));
+                    };
+                    *slot = biome_id;
+                    counts[idx as usize] += 1;
+                }
+                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
+                    storage: PaletteStorage::Dense(cube),
+                    palette,
+                    counts,
+                })))
+            }
+            mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unknown biome palette mode {mode}"
+            ))),
         }
     }
 
