@@ -1037,3 +1037,29 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
             .all(|stack| stack.item.id != Item::GOLD_INGOT.id)
     );
 }
+
+#[test]
+fn shipwreck_map_discards_unfilled_buried_treasure_map_without_world() {
+    let table = pumpkin_data::loot_table::get_loot_table("minecraft:chests/shipwreck_map").unwrap();
+    let map_entry = &table.pools[0].entries[0];
+    assert!(matches!(
+        map_entry.functions[0].kind,
+        LootFunctionKind::ExplorationMap {
+            zoom: 1,
+            search_radius: 50,
+            skip_existing_chunks: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        map_entry.functions[1].kind,
+        LootFunctionKind::DiscardWithoutMapId
+    );
+
+    let items = generate_loot(table, 42);
+    assert!(
+        items
+            .iter()
+            .all(|stack| stack.item.id != Item::BURIED_TREASURE_MAP.id)
+    );
+}
