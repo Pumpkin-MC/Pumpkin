@@ -89,6 +89,7 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
@@ -398,6 +399,7 @@ impl Level {
             entity_saver,
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
+            io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
@@ -1127,6 +1129,20 @@ impl Level {
                     hook.before_chunk_save(&chunk, false);
                 }
                 terrain.push((pos, chunk));
+            } else if self
+                .io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&pos)
+            {
+                // The unload hook or writer still owns the only copy. A later save can retry.
+                return Err(crate::chunk::ChunkWritingError::IoError(
+                    std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "Arena chunk is being saved",
+                    ),
+                ));
             }
             if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
                 entities.push((pos, chunk));
