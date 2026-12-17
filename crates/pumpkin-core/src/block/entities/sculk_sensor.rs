@@ -1059,7 +1059,7 @@ mod tests {
     async fn sculk_sensor_rechecks_phase_and_identity_during_callbacks()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = test_support::server_with_saved_world(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         load_chunks(&world);
         let pos = BlockPos::new(4, 64, 4);

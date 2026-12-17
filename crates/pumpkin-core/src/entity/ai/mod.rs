@@ -50,6 +50,17 @@ pub(crate) mod test_support {
         .await
     }
 
+    // Arena fixtures supply their own blocks and must start without generated spawn terrain.
+    pub async fn server_with_saved_world(
+        folder: &tempfile::TempDir,
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::{WorldInfoWriter, anvil::AnvilLevelInfo};
+
+        AnvilLevelInfo.write_world_info(&LevelData::default(Seed(0)), folder.path())?;
+        server(folder).await
+    }
+
     pub fn java_sound_recipient(
         server: &Arc<Server>,
         world: &Arc<World>,
