@@ -99,20 +99,27 @@ impl<W: Clone + SameWorld> UpdateStack<W> {
         }
     }
 
-    fn world_slot(&mut self, world: &W) -> u8 {
-        let slot = self
-            .worlds
-            .iter()
-            .position(|known| known.same_world(world))
-            .unwrap_or_else(|| {
-                self.worlds.push(world.clone());
-                self.worlds.len() - 1
-            });
-        u8::try_from(slot).unwrap_or(u8::MAX)
+    /// `None` once a cascade touches more worlds than a slot can name.
+    fn world_slot(&mut self, world: &W) -> Option<u8> {
+        if let Some(slot) = self.worlds.iter().position(|known| known.same_world(world)) {
+            return u8::try_from(slot).ok();
+        }
+        let slot = u8::try_from(self.worlds.len()).ok()?;
+        self.worlds.push(world.clone());
+        Some(slot)
     }
 
-    fn stage(&mut self, world: &W, kinds: impl Iterator<Item = UpdateKind>) {
-        let world = self.world_slot(world);
+    fn stage(&mut self, world: &W, mut kinds: impl Iterator<Item = UpdateKind>) {
+        let Some(world) = self.world_slot(world) else {
+            if let Some(kind) = kinds.next() {
+                error!(
+                    "block updates reached more than {} worlds in one cascade, updates at {} have been skipped",
+                    u8::MAX as usize + 1,
+                    kind.position()
+                );
+            }
+            return;
+        };
         for kind in kinds {
             if self.submitted >= self.limit {
                 if !self.gave_up {
@@ -412,6 +419,24 @@ mod tests {
         assert_eq!(remaining_worlds(&stack), vec![OVERWORLD, OVERWORLD, NETHER]);
         // One handle per world, not per update.
         assert_eq!(stack.worlds, vec![OVERWORLD, NETHER]);
+    }
+
+    #[test]
+    fn updates_past_the_last_world_slot_are_skipped() {
+        let names: Vec<&'static str> = (0..=256)
+            .map(|i| &*Box::leak(format!("world{i}").into_boxed_str()))
+            .collect();
+        let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
+        for (x, name) in (0..).zip(&names) {
+            stack.stage(name, std::iter::once(neighbor_at(x)));
+        }
+        stack.promote_staged();
+
+        // The 257th world gets no slot, so its update can't land in another world.
+        assert_eq!(stack.remaining.len(), 256);
+        assert!(stack.remaining.iter().all(|update| {
+            stack.worlds[usize::from(update.world)] == names[update.kind.position().0.x as usize]
+        }));
     }
 
     #[test]

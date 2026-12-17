@@ -3298,7 +3298,9 @@ impl World {
         self.lock_block_ticks_this_tick()
             .finish(&mut tick_data.block_ticks);
 
-        // 2. Fluid ticks
+        // 2. Fluid ticks, collected only now (vanilla `ServerLevel.tick`)
+        self.level
+            .collect_fluid_ticks(&mut tick_data, &active_chunks);
         for scheduled_tick in &tick_data.fluid_ticks {
             let pos = scheduled_tick.position;
             let fluid = self.get_fluid(&pos);

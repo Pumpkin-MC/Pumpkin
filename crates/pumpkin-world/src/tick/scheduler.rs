@@ -144,8 +144,6 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         let mut inner = self.lock();
         inner.now = now;
         // Vanilla `startTickingChunk` unpacks between ticks, before the clock advances.
-        // TODO: vanilla unpacks when the chunk starts block ticking, but runs the ticks only
-        // once its entities are loaded too; that wait counts as delay there, not here.
         inner.unpack(now - 1);
         while inner
             .queue
@@ -157,6 +155,15 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                 out.push(tick);
             }
         }
+        !inner.queued_ticks.is_empty()
+    }
+
+    /// Vanilla `startTickingChunk` for a chunk that may not run its ticks yet: saved ticks
+    /// start counting down, nothing runs. Returns whether ticks are left.
+    pub fn start_ticking(&self, now: i64) -> bool {
+        let mut inner = self.lock();
+        inner.now = now;
+        inner.unpack(now - 1);
         !inner.queued_ticks.is_empty()
     }
 
