@@ -846,7 +846,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        entity::ai::test_support::{server, world},
+        entity::ai::test_support::{load_entities, server, world},
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{EventPriority, world::generic_game::GenericGameEvent},
@@ -1008,6 +1008,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(pos.chunk_position());
         world.update_active_chunks();
+        load_entities(&world, pos.chunk_position());
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1089,6 +1090,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
         world.update_active_chunks();
+        load_entities(&world, chunk);
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;

@@ -450,7 +450,7 @@ pub struct World {
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-    pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -665,7 +665,7 @@ impl World {
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
-            pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -3296,6 +3296,9 @@ impl World {
         // 2. Fluid ticks, collected only now (vanilla `ServerLevel.tick`)
         self.level
             .collect_fluid_ticks(&mut tick_data, &active_chunks);
+        for &pos in &tick_data.chunks_waiting_for_entities {
+            self.request_entity_chunk(pos);
+        }
         for scheduled_tick in &tick_data.fluid_ticks {
             let pos = scheduled_tick.position;
             let fluid = self.get_fluid(&pos);
@@ -6073,9 +6076,9 @@ impl World {
         });
     }
 
-    /// Requests and activates an entity chunk asynchronously so restored raids do not wait
-    /// on player view-distance requests (and never re-enter `raids_tick_lock` synchronously).
-    pub(crate) fn request_raid_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
+    /// Raids and scheduled ticks can need entities beyond player view distance.
+    /// Load asynchronously to avoid re-entering `raids_tick_lock`.
+    pub(crate) fn request_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
         if self
             .level
             .get_entity_chunk_sync(&pos)
@@ -6085,7 +6088,7 @@ impl World {
         }
         {
             let mut pending = self
-                .pending_raid_entity_chunks
+                .pending_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !pending.insert(pos) {
@@ -6101,14 +6104,14 @@ impl World {
                     world.activate_entity_chunk(&chunk);
                 }
                 world
-                    .pending_raid_entity_chunks
+                    .pending_entity_chunks
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&pos);
             })
             .is_none()
         {
-            self.pending_raid_entity_chunks
+            self.pending_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&pos);
@@ -7091,6 +7094,15 @@ impl World {
         true
     }
 
+    fn retain_ticking_entities(
+        &self,
+        pos: Vector2<i32>,
+        active: &FxHashSet<Vector2<i32>>,
+    ) -> bool {
+        active.contains(&pos)
+            || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
+    }
+
     pub(crate) fn entity_chunks_to_clean(&self) -> Vec<Vector2<i32>> {
         let active = self
             .active_chunks
@@ -7098,7 +7110,7 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let mut chunks = self.level.clean_memory();
-        chunks.retain(|pos| !active.contains(pos));
+        chunks.retain(|pos| !self.retain_ticking_entities(*pos, &active));
         // Worldgen can spawn mobs before their entity chunk has ever been loaded.
         let mut missing = FxHashSet::default();
         for entity in self.entities.load().iter() {
@@ -7129,7 +7141,9 @@ impl World {
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
-            .filter(|pos| !active.contains(pos) && !self.level.is_chunk_retained(pos))
+            .filter(|pos| {
+                !self.retain_ticking_entities(*pos, &active) && !self.level.is_chunk_retained(pos)
+            })
             .collect();
         if chunks_set.is_empty() {
             return;
@@ -11889,9 +11903,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_ticks_load_entities_outside_player_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use pumpkin_world::{chunk::ChunkData, tick::TickPriority, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = BlockPos::new(97, 64, 1);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(chunk).collect());
+        world.set_block_state(&pos, Block::OBSERVER.default_state.id, BlockFlags::empty());
+        world.schedule_block_tick(&Block::OBSERVER, pos, 1, TickPriority::Normal);
+        world.tick_chunks();
+        assert!(world.is_block_tick_scheduled(&pos, &Block::OBSERVER));
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !world.level.live_entity_chunk_positions().contains(&chunk) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        world.tick_chunks();
+        let state = world.get_block_state_id(&pos);
+        assert!(pumpkin_data::block_properties::ObserverLikeProperties::from_state_id(state).powered);
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(chunk.add_raw(1, 0)).collect());
+        assert!(!world.entity_chunks_to_clean().contains(&chunk));
+        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::default();
+        assert!(world.entity_chunks_to_clean().contains(&chunk));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn observer_pulse_survives_a_save_and_reload_mid_tick()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world as test_world;
+        use crate::entity::ai::test_support::{load_entities, world as test_world};
         use crate::world::World;
         use pumpkin_data::block_properties::{Facing, ObserverLikeProperties};
         use pumpkin_world::{
@@ -11909,6 +11961,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(pos);
             world.update_active_chunks();
+            load_entities(world, pos);
         };
 
         let saved = {
@@ -11960,6 +12013,7 @@ mod tests {
     #[tokio::test]
     async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::load_entities;
         use pumpkin_data::block_properties::{
             Axis, CreakingHeartLikeProperties, CreakingHeartState, PaleOakWoodLikeProperties,
         };
@@ -11983,6 +12037,7 @@ mod tests {
             chunk.set_block_absolute_y(14, 64, 8, log);
             chunk.set_block_absolute_y(15, 64, 8, heart.to_state_id(&Block::CREAKING_HEART));
             world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+            load_entities(&world, chunk_pos);
             chunk.mark_dirty(false);
             world.level.schedule_persistent_block_tick(
                 &Block::CREAKING_HEART,
@@ -12046,6 +12101,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(chunk_pos);
             world.update_active_chunks();
+            load_entities(&world, chunk_pos);
             let neighbor = ChunkData::empty_sync(1, 0);
             neighbor.set_block_absolute_y(0, 64, 8, log);
             world

@@ -70,9 +70,10 @@
 
   <rect class="box" x="250" y="366" width="196" height="96"/>
   <text class="title" x="262" y="386">2. per chunk</text>
-  <text class="small" x="262" y="404">in range: step_tick</text>
+  <text class="small" x="262" y="404">in range, entities: step_tick</text>
   <text class="small" x="262" y="419">  unpack pending, pop due</text>
-  <text class="small" x="262" y="434">out of range: advance_clock</text>
+  <text class="small" x="262" y="434">in range only: start_ticking</text>
+  <text class="small" x="262" y="449">out of range: advance_clock</text>
 
   <rect class="box" x="486" y="366" width="180" height="96"/>
   <text class="title" x="498" y="386">3. ChunkTickMerge</text>

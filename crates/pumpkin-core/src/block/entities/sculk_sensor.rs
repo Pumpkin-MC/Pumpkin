@@ -253,6 +253,7 @@ mod tests {
                     .level
                     .loaded_chunks
                     .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                test_support::load_entities(world, Vector2::new(x, z));
             }
         }
         *world
