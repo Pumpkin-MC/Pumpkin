@@ -744,9 +744,11 @@ pub struct Player {
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
     pub current_block_breaking_speed: AtomicU32,
-    /// The held item's Efficiency level last synced to the client via the `mining_efficiency`
-    /// attribute. -1 means never synced
+    /// The held item's Efficiency level last applied to the `mining_efficiency` attribute.
+    /// -1 means never applied.
     pub synced_mining_efficiency_level: AtomicI32,
+    /// Whether the held item's Efficiency change still needs an attribute update packet.
+    mining_efficiency_update_pending: AtomicBool,
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
@@ -1090,6 +1092,7 @@ impl Player {
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
             synced_mining_efficiency_level: AtomicI32::new(-1),
+            mining_efficiency_update_pending: AtomicBool::new(false),
             enchantment_seed: AtomicI32::new(rand::random()),
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
@@ -4063,6 +4066,7 @@ impl Player {
         if let Ok(mut adv) = self.advancements.try_lock() {
             adv.flush_dirty(self, true);
         }
+        self.flush_mining_efficiency_update();
 
         // experience handling
         self.tick_experience();
@@ -7355,6 +7359,9 @@ impl Player {
     /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
     const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
 
+    /// Applies the held item's Efficiency level to the `mining_efficiency` attribute.
+    /// The client update is deferred to [`Self::tick`] because `get_mining_speed` can be
+    /// called from plugin host operations.
     fn sync_mining_efficiency(&self) {
         let level = self
             .inventory()
@@ -7379,10 +7386,33 @@ impl Player {
                     inst.remove_modifier(Self::EFFICIENCY_ATTRIBUTE_MODIFIER_ID);
                 }
             });
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::MINING_EFFICIENCY],
-        );
+        self.mining_efficiency_update_pending
+            .store(true, Ordering::Relaxed);
+    }
+
+    fn flush_mining_efficiency_update(&self) {
+        if !self
+            .mining_efficiency_update_pending
+            .load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let world = self.living_entity.entity.world.load();
+        if world
+            .get_online_player_by_uuid(self.gameprofile.id)
+            .is_none()
+        {
+            return;
+        }
+        if self
+            .mining_efficiency_update_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            crate::entity::attributes::send_attribute_updates_for_living(
+                &self.living_entity,
+                vec![Attributes::MINING_EFFICIENCY],
+            );
+        }
     }
 
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
