@@ -813,6 +813,7 @@ impl ChunkData {
             ChunkStatus::Full => "minecraft:full",
         };
         root_compound.put_string("status", status_str.to_string());
+        root_compound.put_string("Status", status_str.to_string());
 
         let mut heightmaps_compound = NbtCompound::new();
         if let Some(ref arr) = heightmap_lock.world_surface {
