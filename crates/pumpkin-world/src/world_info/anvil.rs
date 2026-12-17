@@ -287,7 +287,12 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(map_id) = data.get_int("map_id") {
         level_data.map_id = map_id;
     }
-    if let Some(day_time) = data.get_long("DayTime") {
+    if let Some(day_time) = data
+        .get_compound("world_clocks")
+        .and_then(|c| c.get_compound("minecraft:overworld"))
+        .and_then(|c| c.get_long("total_ticks"))
+        .or_else(|| data.get_long("DayTime"))
+    {
         level_data.day_time = day_time;
     }
     if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
@@ -395,21 +400,32 @@ impl WorldInfoReader for AnvilLevelInfo {
             }
             Err(error) => return Err(error.into()),
         };
-        let root = read_gzip_compound_tag(file)
+        let mut root = read_gzip_compound_tag(file)
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
-        let Some(data) = root.get_compound(LEVEL_DATA_TAG) else {
+        let Some(NbtTag::Compound(mut data)) = root.child_tags.remove(LEVEL_DATA_TAG) else {
             error!("The level.dat file has no {LEVEL_DATA_TAG} compound and is therefore corrupt");
             return Err(WorldInfoError::DeserializationError("Missing Data".into()));
         };
 
-        check_data_version(data)?;
-        check_level_version(data)?;
+        check_data_version(&data)?;
+        check_level_version(&data)?;
 
-        let Some(seed) = stored_world_seed(level_folder, data) else {
+        if let Some(data_version) = data.get_int("DataVersion")
+            && data_version < MAXIMUM_SUPPORTED_WORLD_DATA_VERSION
+        {
+            pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::Level,
+                &mut data,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            );
+        }
+
+        let Some(seed) = stored_world_seed(level_folder, &data) else {
             return Err(WorldInfoError::MissingWorldSeed);
         };
 
-        let mut level_data = level_data_from_nbt(data, seed);
+        let mut level_data = level_data_from_nbt(&data, seed);
 
         if let Some(wgs) = read_world_gen_settings(level_folder) {
             level_data.world_gen_settings = wgs;
@@ -929,7 +945,7 @@ mod test {
         assert_eq!(data.border_size, 1024.0);
         assert_eq!(data.border_safe_zone, 5.0);
         assert_eq!(data.day_time, 5000);
-        assert_eq!(data.data_version, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        assert_eq!(data.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.level_version, MINIMUM_SUPPORTED_LEVEL_VERSION);
         assert_eq!(data.world_version.name, "1.21.9");
         assert_eq!(data.world_version.id, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
