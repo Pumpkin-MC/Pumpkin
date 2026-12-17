@@ -108,7 +108,11 @@ impl LevelTime {
     pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
         let mut level_time = Self::new();
         if *dimension == Dimension::OVERWORLD {
-            level_time.load_from(level_data.day_time, 0);
+            level_time.load_from(level_data.day_time, level_data.time);
+        } else {
+            // Vanilla: dimensions other than the overworld read the
+            // overworld's game time, so they start from the same value.
+            level_time.load_from(0, level_data.time);
         }
         level_time
     }
@@ -252,6 +256,28 @@ mod tests {
         clock.set_paused(true);
         clock.tick();
         assert_eq!(clock.total_ticks, 4);
+    }
+
+    #[test]
+    fn level_time_for_dimension_persists_world_age() {
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::LevelData;
+
+        let mut level_data = LevelData::default(Seed(0));
+        level_data.day_time = 12_345;
+        level_data.time = 98_765;
+
+        let overworld = LevelTime::for_dimension(&Dimension::OVERWORLD, &level_data);
+        assert_eq!(overworld.time_of_day, 12_345);
+        assert_eq!(overworld.world_age, 98_765);
+
+        let nether = LevelTime::for_dimension(&Dimension::THE_NETHER, &level_data);
+        assert_eq!(nether.time_of_day, 0);
+        assert_eq!(nether.world_age, 98_765);
+
+        let fresh = LevelData::default(Seed(0));
+        let fresh_time = LevelTime::for_dimension(&Dimension::OVERWORLD, &fresh);
+        assert_eq!(fresh_time.world_age, 0);
     }
 
     #[test]

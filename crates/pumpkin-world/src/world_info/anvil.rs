@@ -287,6 +287,9 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(map_id) = data.get_int("map_id") {
         level_data.map_id = map_id;
     }
+    if let Some(time) = data.get_long("Time") {
+        level_data.time = time;
+    }
     if let Some(day_time) = data
         .get_compound("world_clocks")
         .and_then(|c| c.get_compound("minecraft:overworld"))
@@ -344,6 +347,8 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     put_spawn(info, data);
     data.put_compound("Version", world_version_to_nbt(&info.world_version));
     data.put_int("version", info.level_version);
+    data.put_int("map_id", info.map_id);
+    data.put_long("Time", info.time);
     put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
@@ -544,6 +549,10 @@ impl AnvilLevelInfo {
                 level_data_to_nbt(info, data);
             } else {
                 put_spawn(info, data);
+                // Refresh the persisted game time even when only the spawn
+                // section changes, so the next load does not resume from a
+                // stale `Time`.
+                data.put_long("Time", info.time);
             }
         })?;
         write_game_rules(level_folder, info, info.data_version)
@@ -1092,6 +1101,8 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
+        original.time = 98_765;
+        original.map_id = 3;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1120,6 +1131,8 @@ mod test {
         assert_eq!(data.get_float("SpawnAngle"), Some(45.0));
         assert_eq!(data.get_double("BorderSize"), Some(2048.0));
         assert_eq!(data.get_double("BorderCenterX"), Some(8.0));
+        assert_eq!(data.get_int("map_id"), Some(3));
+        assert_eq!(data.get_long("Time"), Some(98_765));
         assert!(data.get_long("LastPlayed").is_some_and(|played| played > 0));
 
         let version = data.get_compound("Version").unwrap();
@@ -1150,6 +1163,31 @@ mod test {
         reloaded.last_played = original.last_played;
 
         assert_eq!(reloaded, original);
+    }
+
+    #[test]
+    fn write_spawn_refreshes_time_on_existing_level_dat() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Seed an existing level.dat with an old game time.
+        let mut initial = LevelData::default(Seed(4242));
+        initial.time = 1_000;
+        AnvilLevelInfo
+            .write_world_info(&initial, temp_dir.path())
+            .unwrap();
+
+        // A secondary-root save only updates the spawn data, but must still
+        // refresh the persisted `Time` so the next load does not resume from
+        // the stale value.
+        let mut updated = LevelData::default(Seed(4242));
+        updated.time = 42_4242;
+        updated.set_pos(7, -9);
+        AnvilLevelInfo::write_spawn(&updated, temp_dir.path()).unwrap();
+
+        let reloaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
+        assert_eq!(reloaded.time, 42_4242);
+        assert_eq!(reloaded.spawn_x, 7);
+        assert_eq!(reloaded.spawn_z, -9);
     }
 
     static LEVEL_DAT: LazyLock<LevelDat> = LazyLock::new(|| LevelDat {
@@ -1221,6 +1259,7 @@ mod test {
             spawn_yaw: 0.0,
             spawn_pitch: 0.0,
             level_version: 19133,
+            time: 54_321,
             world_version: WorldVersion {
                 name: "1.21.4".to_string(),
                 id: 4189,

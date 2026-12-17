@@ -951,10 +951,13 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
-            &world.level.level_folder.root_folder,
-        )
+        // A secondary root's `level_info` is not updated by the world tick,
+        // so persist the live world age alongside the spawn data. Without
+        // this, `Time` written here stays stale and the next load resumes
+        // from an outdated game time.
+        let mut info = (**world.level_info.load()).clone();
+        info.time = world.get_world_age();
+        AnvilLevelInfo::write_spawn(&info, &world.level.level_folder.root_folder)
     }
 
     fn save_all_world_info(&self) -> Result<(), WorldInfoError> {
@@ -980,6 +983,7 @@ impl Server {
                 && Arc::ptr_eq(&world.level_info, &self.level_info)
         }) {
             level_data.day_time = world.get_time_of_day();
+            level_data.time = world.get_world_age();
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
