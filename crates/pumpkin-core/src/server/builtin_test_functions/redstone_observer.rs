@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pumpkin_data::{
     Block, BlockStateId,
-    block_properties::{Facing, ObserverLikeProperties},
+    block_properties::{Facing, ObserverLikeProperties, RedstoneWireLikeProperties},
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
@@ -46,6 +46,30 @@ fn record_powered(test: &GameTestContext, pos: BlockPos) -> Trace {
         }
     });
     trace
+}
+
+/// Records each tick whether the wire at `pos` has power.
+fn record_wire_powered(test: &GameTestContext, pos: BlockPos) -> Trace {
+    let trace = Trace::default();
+    let recorded = trace.clone();
+    test.on_each_tick(move |test| {
+        let recorded = recorded.clone();
+        async move {
+            let power =
+                RedstoneWireLikeProperties::from_state_id(test.block_state_id(&pos).await).power;
+            recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(power != 0);
+            Ok(())
+        }
+    });
+    trace
+}
+
+/// The tick a trace has reached, to line a change up with the pulses it causes.
+fn now(trace: &Trace) -> usize {
+    trace.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
 fn snapshot(trace: &Trace) -> Vec<bool> {
@@ -281,6 +305,167 @@ pub(super) async fn test_redstone_observer_indirect_changes(
                     || "the observed wall never changed".into(),
                 )
             }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Vanilla `updateShape` starts a signal only for `FACING`; changes on the other five sides
+/// stay unseen.
+pub(super) async fn test_redstone_observer_ignores_other_sides(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let observer_pos = BlockPos::new(2, 1, 2);
+    test.set_block(&observer_pos, observer(&test, Facing::North).await?)
+        .await?;
+    let trace = record_powered(&test, observer_pos);
+    let others = [
+        BlockPos::new(1, 1, 2),
+        BlockPos::new(3, 1, 2),
+        BlockPos::new(2, 1, 3),
+        BlockPos::new(2, 2, 2),
+        BlockPos::new(2, 0, 2),
+    ];
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            for pos in others {
+                test.set_block_default(&pos, &Block::DIRT).await?;
+            }
+            Ok(())
+        })
+        .then_idle(8)
+        .then_execute(move |test| async move {
+            test.set_block_default(&BlockPos::new(2, 1, 1), &Block::DIRT)
+                .await
+        })
+        .then_idle(8)
+        .then_execute(move |test| {
+            let trace = snapshot(&trace);
+            async move {
+                let pulses = pulses(&trace);
+                expect(&test, pulses.len() == 1 && pulses[0].0 > 10, || {
+                    format!("expected one pulse, from the front only, got {pulses:?}")
+                })
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Vanilla `startSignal` skips a change while a tick is pending, which covers the whole pulse
+/// (the off tick is pending while powered): three changes within it give one pulse. The
+/// sequence changes blocks before
+/// the level tick, so like a player action between ticks the 2 tick delay counts from the
+/// last finished tick: the pulse is recorded one tick after the change.
+pub(super) async fn test_redstone_observer_rapid_changes(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 3, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let target = BlockPos::new(2, 1, 1);
+    let observer_pos = BlockPos::new(2, 1, 2);
+    test.set_block_default(&target, &Block::STONE).await?;
+    test.set_block(&observer_pos, observer(&test, Facing::North).await?)
+        .await?;
+    let trace = record_powered(&test, observer_pos);
+    let changed_at = Arc::new(Mutex::new(0));
+    let (mark, marked) = (trace.clone(), changed_at.clone());
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| {
+            *marked.lock().unwrap_or_else(PoisonError::into_inner) = now(&mark);
+            async move { test.set_block_default(&target, &Block::DIRT).await }
+        })
+        // Tick pending.
+        .then_idle(1)
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::STONE).await },
+        )
+        // Powered.
+        .then_idle(2)
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
+        .then_idle(10)
+        .then_execute(move |test| {
+            let trace = snapshot(&trace);
+            let changed_at = *changed_at.lock().unwrap_or_else(PoisonError::into_inner);
+            async move {
+                let pulses = pulses(&trace);
+                expect(
+                    &test,
+                    pulses.len() == 1 && pulses[0].1 == 2 && pulses[0].0 == changed_at + 1,
+                    || {
+                        format!(
+                            "expected one 2 tick pulse rising at tick {}, got {pulses:?}",
+                            changed_at + 1
+                        )
+                    },
+                )
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Vanilla `updateNeighborsInFront` and `affectNeighborsAfterRemoval`: the observer strongly
+/// powers the block behind it, and removing it mid-pulse updates that block's neighbors.
+pub(super) async fn test_redstone_observer_output_through_block(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 3, 6).await?;
+    test.build_floor(5, 6, &Block::STONE).await?;
+    let target = BlockPos::new(2, 1, 1);
+    let observer_pos = BlockPos::new(2, 1, 2);
+    let wire = BlockPos::new(2, 1, 4);
+    test.set_block_default(&target, &Block::STONE).await?;
+    test.set_block(&observer_pos, observer(&test, Facing::North).await?)
+        .await?;
+    test.set_block_default(&BlockPos::new(2, 1, 3), &Block::STONE)
+        .await?;
+    test.set_block_default(&wire, &Block::REDSTONE_WIRE).await?;
+    let observer_trace = record_powered(&test, observer_pos);
+    let wire_trace = record_wire_powered(&test, wire);
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::DIRT).await },
+        )
+        .then_idle(8)
+        .then_execute(move |test| {
+            let (observer, wire) = (snapshot(&observer_trace), snapshot(&wire_trace));
+            async move {
+                expect(
+                    &test,
+                    pulses(&observer).len() == 1 && observer == wire,
+                    || format!("the wire doesn't follow the observer: {observer:?} {wire:?}"),
+                )
+            }
+        })
+        .then_execute(
+            move |test| async move { test.set_block_default(&target, &Block::STONE).await },
+        )
+        .then_wait_until(move |test| async move {
+            let state = test.block_state_id(&observer_pos).await;
+            test.assert_true(
+                ObserverLikeProperties::from_state_id(state).powered,
+                "observer not powered yet",
+            )
+        })
+        .then_execute(move |test| async move {
+            test.set_block_default(&observer_pos, &Block::AIR).await
+        })
+        .then_idle(1)
+        .then_execute(move |test| async move {
+            let power =
+                RedstoneWireLikeProperties::from_state_id(test.block_state_id(&wire).await).power;
+            test.assert_true(power == 0, format!("wire kept power {power} after removal"))
         })
         .then_succeed();
     Ok(())

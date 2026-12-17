@@ -10625,6 +10625,35 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
+        // Vanilla `willTickThisTick`: ticks of this tick that haven't run, not the ones that
+        // already did.
+        let tick = |x| pumpkin_world::tick::OrderedTick {
+            trigger_tick: 1,
+            priority: pumpkin_world::tick::TickPriority::Normal,
+            sub_tick_order: 0,
+            position: BlockPos::new(x, 0, 0),
+            value: &Block::REPEATER,
+        };
+        let pos = |x| BlockPos::new(x, 0, 0);
+        let repeater = Block::REPEATER.id;
+        let mut buffer = vec![tick(1), tick(2), tick(3)];
+        let mut this_tick = super::BlockTicksThisTick::default();
+        this_tick.start(&mut buffer);
+        assert!(this_tick.contains(pos(1), repeater));
+        assert_eq!(this_tick.next().map(|t| t.0), Some(pos(1)));
+        assert!(!this_tick.contains(pos(1), repeater));
+        assert!(this_tick.contains(pos(2), repeater));
+        assert!(!this_tick.contains(pos(2), Block::OBSERVER.id));
+        assert_eq!(this_tick.next().map(|t| t.0), Some(pos(2)));
+        assert!(!this_tick.contains(pos(2), repeater));
+        assert!(this_tick.contains(pos(3), repeater));
+        this_tick.finish(&mut buffer);
+        assert!(!this_tick.contains(pos(3), repeater));
+        assert_eq!(buffer.len(), 3);
+    }
+
     use pumpkin_data::{
         Block,
         block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},

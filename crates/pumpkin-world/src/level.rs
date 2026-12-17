@@ -1666,6 +1666,74 @@ mod tests {
         level.shutdown().await;
     }
 
+    fn tick_test_level(folder: &TempDir, chunks: &[Vector2<i32>]) -> Arc<Level> {
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        for &pos in chunks {
+            level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        level
+    }
+
+    #[tokio::test]
+    async fn ticks_wait_in_a_chunk_that_does_not_tick() {
+        use crate::tick::TickPriority;
+        // Vanilla `LevelTicks.tickCheck`: the tick stays queued and runs overdue later.
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        level.schedule_block_tick(
+            &Block::OBSERVER,
+            BlockPos::new(1, 64, 1),
+            1,
+            TickPriority::Normal,
+        );
+
+        let mut ticks = TickData::default();
+        for _ in 0..3 {
+            level.get_tick_data(&mut ticks, &FxHashSet::default(), 0);
+            assert!(ticks.block_ticks.is_empty());
+        }
+        level.get_tick_data(&mut ticks, &std::iter::once(pos).collect(), 0);
+        assert_eq!(ticks.block_ticks.len(), 1);
+        assert!(!level.lock_scheduled_chunks().contains(&pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ticks_of_different_chunks_run_in_schedule_order() {
+        use crate::tick::TickPriority;
+        // Vanilla `drainContainers`: chunks don't run one after another, their ticks merge by
+        // (priority, schedule order).
+        let folder = TempDir::new().unwrap();
+        let (west, east) = (Vector2::new(0, 0), Vector2::new(1, 0));
+        let level = tick_test_level(&folder, &[west, east]);
+        for x in [17, 1, 18, 2] {
+            level.schedule_block_tick(
+                &Block::OBSERVER,
+                BlockPos::new(x, 64, 1),
+                2,
+                TickPriority::Normal,
+            );
+        }
+
+        let active = [west, east].into_iter().collect();
+        let mut ticks = TickData::default();
+        level.get_tick_data(&mut ticks, &active, 0);
+        assert!(ticks.block_ticks.is_empty());
+        level.get_tick_data(&mut ticks, &active, 0);
+        let order: Vec<_> = ticks.block_ticks.iter().map(|t| t.position.0.x).collect();
+        assert_eq!(order, [17, 1, 18, 2]);
+        level.shutdown().await;
+    }
+
     #[tokio::test]
     async fn generating_entity_chunk_twice_keeps_existing_records() {
         let folder = TempDir::new().unwrap();

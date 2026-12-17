@@ -352,6 +352,35 @@ mod tests {
     }
 
     #[test]
+    fn trigger_tick_comes_before_priority() {
+        // Vanilla `DRAIN_ORDER`: an overdue tick runs before a more urgent one due later.
+        let scheduler = ChunkTickScheduler::default();
+        scheduler.schedule_tick(&tick(1, 1, &A), 0, 5);
+        let mut urgent = tick(2, 2, &A);
+        urgent.priority = TickPriority::ExtremelyHigh;
+        scheduler.schedule_tick(&urgent, 0, 1);
+        scheduler.advance_clock(1);
+        assert_eq!(step(&scheduler, 2), vec![1, 2]);
+    }
+
+    #[test]
+    fn loaded_ticks_block_duplicates_and_save_first() {
+        // Vanilla `LevelChunkTicks`: pending ticks count as scheduled and `pack` writes them
+        // before the queue.
+        let saved = ChunkTickScheduler::default();
+        saved.schedule_tick(&tick(1, 4, &A), 0, 0);
+        let loaded: ChunkTickScheduler<_> = saved.to_vec().into_iter().collect();
+        loaded.schedule_tick(&tick(1, 1, &A), 0, 3);
+        loaded.schedule_tick(&tick(2, 1, &A), 0, 4);
+        let order: Vec<_> = loaded
+            .to_vec()
+            .iter()
+            .map(|t| (t.position.0.x, t.delay))
+            .collect();
+        assert_eq!(order, vec![(1, 4), (2, 1)]);
+    }
+
+    #[test]
     fn saved_ticks_keep_schedule_order() {
         let saved = ChunkTickScheduler::default();
         saved.schedule_tick(&tick(1, 1, &A), 0, 5);
