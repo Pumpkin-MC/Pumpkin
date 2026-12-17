@@ -73,7 +73,9 @@ impl Phase {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .upgrade();
-        let Some(player) = target else {
+        let Some(player) =
+            target.filter(|player| Arc::ptr_eq(&player.world(), &dragon.get_entity().world.load()))
+        else {
             tracing::warn!("Skipping dragon strafe because no player was found");
             dragon.set_phase(EnderDragonPhase::Circling);
             return;
