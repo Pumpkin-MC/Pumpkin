@@ -1,10 +1,12 @@
-// Last verified for v2225
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 
 use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
 /// Sent by the server to update container property data (e.g. furnace burn/cook progress or brewing stand timers).
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/container-set-data-packet/
 #[derive(PacketWrite, Debug)]
 #[packet(51)]
 pub struct CContainerSetData {
