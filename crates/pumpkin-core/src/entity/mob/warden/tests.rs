@@ -609,7 +609,6 @@ async fn restored_vibration_retries_particle_once_and_delivers_after_pose_change
         .level
         .loaded_chunks
         .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-    test_support::load_entities(&world, pos.chunk_position());
     let body = warden(&world);
     body.get_entity().set_pos(pos.to_centered_f64());
     let source = cow(&world, 8.0);

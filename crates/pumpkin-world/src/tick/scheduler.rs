@@ -45,8 +45,6 @@
 //! - `Level::is_block_tick_scheduled` ([`ChunkTickScheduler::is_scheduled`]): "do I
 //!   already have a tick waiting?". Observers use it, for example.
 //! - [`ChunkTickScheduler::step_tick`]: takes every due tick out of one chunk.
-//! - [`ChunkTickScheduler::start_ticking`]: unpacks `pending` for a chunk in range whose
-//!   entities aren't live yet, so its ticks count down but don't run.
 //! - [`ChunkTickScheduler::advance_clock`]: only moves `now` for a chunk out of range, so
 //!   its saved delays stay correct.
 //! - [`ChunkTickScheduler::to_vec`]: the ticks to write to disk.
@@ -61,8 +59,6 @@
 //!    - Chunk is ticking: `step_tick` first moves `pending` ticks into the heap. They
 //!      get negative `sub_tick_order`s, so they run before ticks scheduled later. Then
 //!      it pops every tick with `trigger_tick <= now`.
-//!    - Chunk is in range, but its entities aren't live yet: `start_ticking` unpacks
-//!      `pending`, so the wait counts as delay, like vanilla `startTickingChunk`.
 //!    - Chunk is out of range: `advance_clock` only. Its ticks wait and become overdue.
 //! 3. `ChunkTickMerge` combines the ticks of all chunks like vanilla `drainContainers`.
 //!    Each chunk keeps its own order, and the chunks take turns by
@@ -170,15 +166,6 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                 out.push(tick);
             }
         }
-        !inner.queued_ticks.is_empty()
-    }
-
-    /// Vanilla `startTickingChunk` for a chunk that may not run its ticks yet: saved ticks
-    /// start counting down, nothing runs. Returns whether ticks are left.
-    pub fn start_ticking(&self, now: i64) -> bool {
-        let mut inner = self.lock();
-        inner.now = now;
-        inner.unpack(now - 1);
         !inner.queued_ticks.is_empty()
     }
 

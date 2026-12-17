@@ -11888,7 +11888,7 @@ mod tests {
     #[tokio::test]
     async fn observer_pulse_survives_a_save_and_reload_mid_tick()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{load_entities, world as test_world};
+        use crate::entity::ai::test_support::world as test_world;
         use crate::world::World;
         use pumpkin_data::block_properties::{Facing, ObserverLikeProperties};
         use pumpkin_world::{
@@ -11906,7 +11906,6 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(pos);
             world.update_active_chunks();
-            load_entities(world, pos);
         };
 
         let saved = {
@@ -11958,7 +11957,6 @@ mod tests {
     #[tokio::test]
     async fn reloaded_heart_retry_runs_without_another_neighbor_update()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::load_entities;
         use pumpkin_data::block_properties::{
             Axis, CreakingHeartLikeProperties, CreakingHeartState, PaleOakWoodLikeProperties,
         };
@@ -11982,7 +11980,6 @@ mod tests {
             chunk.set_block_absolute_y(14, 64, 8, log);
             chunk.set_block_absolute_y(15, 64, 8, heart.to_state_id(&Block::CREAKING_HEART));
             world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
-            load_entities(&world, chunk_pos);
             chunk.mark_dirty(false);
             world.level.schedule_persistent_block_tick(
                 &Block::CREAKING_HEART,
@@ -12046,7 +12043,6 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(chunk_pos);
             world.update_active_chunks();
-            load_entities(&world, chunk_pos);
             let neighbor = ChunkData::empty_sync(1, 0);
             neighbor.set_block_absolute_y(0, 64, 8, log);
             world

@@ -854,10 +854,13 @@ impl Level {
             .sort_unstable_by_key(|pos| (pos.x, pos.y));
     }
 
-    /// Vanilla `LevelTicks.tick` for one queue type. A chunk starts counting down its saved
-    /// ticks once it is in block ticking range (`startTickingChunk`), and runs due ticks only
-    /// while its entities are live too (`tickCheck`); otherwise they wait and run overdue
-    /// later. `merge` orders ticks across chunks like `drainContainers`.
+    /// Vanilla `LevelTicks.tick` for one queue type. A chunk runs its due ticks while it is in
+    /// block ticking range; otherwise they wait and run overdue later. `merge` orders ticks
+    /// across chunks like `drainContainers`.
+    // TODO: vanilla `tickCheck` also waits for the chunk's entities (`areEntitiesLoaded`).
+    // Pumpkin makes entities live only in watched and forced chunks, not in the whole block
+    // ticking range (ring around forced chunks, simulation distance beyond view distance),
+    // so that check would stop ticks there for good. Add it once entities load in that range.
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         now: i64,
@@ -872,14 +875,12 @@ impl Level {
                 continue;
             };
             let queue = queue(chunk.value());
-            if !Self::in_block_ticking_range(pos, active_chunks) {
-                queue.advance_clock(now);
-            } else if self.are_entities_live(pos) {
+            if Self::in_block_ticking_range(pos, active_chunks) {
                 let start = out.len();
                 queue.step_tick(now, out);
                 merge.push_run(start, out.len());
             } else {
-                queue.start_ticking(now);
+                queue.advance_clock(now);
             }
         }
         merge.merge(out);
@@ -889,15 +890,6 @@ impl Level {
     /// around them, one level further out.
     fn in_block_ticking_range(pos: Vector2<i32>, active_chunks: &FxHashSet<Vector2<i32>>) -> bool {
         (-1..=1).any(|dx| (-1..=1).any(|dz| active_chunks.contains(&pos.add_raw(dx, dz))))
-    }
-
-    /// Vanilla `areEntitiesLoaded`: the chunk's saved entities are in the world.
-    // TODO: vanilla loads the entities of the ring around a forced chunk too (it is FULL), so
-    // ticks there run; Pumpkin activates only the forced chunk, so they wait for a player.
-    fn are_entities_live(&self, pos: Vector2<i32>) -> bool {
-        self.loaded_entity_chunks
-            .get(&pos)
-            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
     }
 
     fn lock_scheduled_chunks(&self) -> MutexGuard<'_, FxHashSet<Vector2<i32>>> {
@@ -1725,7 +1717,6 @@ mod tests {
             .loaded_chunk_changes
             .push(LoadedChunkChange::Loaded(pos));
         level.loaded_chunk_changes().for_each(drop);
-        set_entities_live(&level, pos, true);
 
         let active = std::iter::once(pos).collect();
         let mut ticks = TickData::default();
@@ -1757,22 +1748,8 @@ mod tests {
             level
                 .loaded_chunks
                 .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
-            set_entities_live(&level, pos, true);
         }
         level
-    }
-
-    fn set_entities_live(level: &Level, pos: Vector2<i32>, live: bool) {
-        level.loaded_entity_chunks.insert(
-            pos,
-            Arc::new(ChunkEntityData {
-                x: pos.x,
-                z: pos.y,
-                data: std::sync::Mutex::new(Vec::new()),
-                live: AtomicBool::new(live),
-                dirty: AtomicBool::new(false),
-            }),
-        );
     }
 
     #[tokio::test]
@@ -1837,12 +1814,12 @@ mod tests {
     #[tokio::test]
     async fn ticks_run_one_chunk_beyond_the_entity_ticking_range() {
         // Vanilla `inBlockTickingRange`: block ticking reaches one chunk further than entities.
+        // The ring has no live entities, like the ring around a forced chunk.
         let folder = TempDir::new().unwrap();
         // (1, 1) is in the ring, (2, 0) beyond it.
         let level = tick_test_level(&folder, &[]);
         for pos in [Vector2::new(1, 1), Vector2::new(2, 0)] {
             load_chunk_with_saved_tick(&level, pos);
-            set_entities_live(&level, pos, true);
         }
         let active: FxHashSet<_> = std::iter::once(Vector2::new(0, 0)).collect();
         assert_eq!(ticks_until_due(&level, &active), 2);
@@ -1851,26 +1828,6 @@ mod tests {
             tick_level(&level, &mut ticks, &active);
             assert!(ticks.block_ticks.is_empty());
         }
-        level.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn saved_ticks_count_down_while_entities_load() {
-        // Vanilla unpacks saved ticks when the chunk starts block ticking, but `tickCheck` runs
-        // them only once the chunk's entities are loaded: the wait counts as delay.
-        let folder = TempDir::new().unwrap();
-        let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[]);
-        load_chunk_with_saved_tick(&level, pos);
-        set_entities_live(&level, pos, false);
-        let active: FxHashSet<_> = std::iter::once(pos).collect();
-        let mut ticks = TickData::default();
-        for _ in 0..5 {
-            tick_level(&level, &mut ticks, &active);
-            assert!(ticks.block_ticks.is_empty());
-        }
-        set_entities_live(&level, pos, true);
-        assert_eq!(ticks_until_due(&level, &active), 1);
         level.shutdown().await;
     }
 
