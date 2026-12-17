@@ -475,6 +475,7 @@ impl DragonFight {
         self.portal_was_closed = !active_portal_exists;
 
         if active_portal_exists {
+            self.find_exit_portal(world);
             info!("Found that the dragon has been killed in this world already.");
             self.previously_killed = true;
         } else {
@@ -1019,12 +1020,31 @@ impl DragonFight {
         Self::tick_respawn_stage(mutex, world, stage, time, &crystals);
     }
 
+    pub(crate) fn can_tick_death(mutex: &Mutex<Self>, entity: &Entity) -> bool {
+        let fight = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if fight.dragon_uuid != Some(entity.entity_uuid) {
+            return true;
+        }
+        if fight.dragon_killed {
+            // The checkpoint may have committed before the last entity removal.
+            drop(fight);
+            entity.remove();
+            return false;
+        }
+        !fight.check_saved_arena
+    }
+
     // Region writes precede the fight file. Recover completed effects without replaying them.
     fn reconcile_saved_arena(mutex: &Mutex<Self>, world: &Arc<World>) {
         let mut fight = mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         fight.check_saved_arena = false;
+        if fight.exit_portal_location.is_none() {
+            fight.find_exit_portal(world);
+        }
         let active = fight.exit_portal_location.map_or_else(
             || Self::has_active_exit_portal(world),
             |pos| super::end_podium::is_active(world, pos),
@@ -1032,14 +1052,16 @@ impl DragonFight {
         let reopened = active && fight.portal_was_closed;
         fight.portal_was_closed = !active;
         let entities = world.entities.load();
-        let mut dragons = entities.iter().filter(|entity| {
-            entity.get_entity().entity_type == &EntityType::ENDER_DRAGON
-                && entity
-                    .get_living_entity()
-                    .is_some_and(crate::entity::living::LivingEntity::is_alive)
-                && fight
-                    .arena_chunks()
-                    .any(|pos| pos == entity.get_entity().chunk_pos.load())
+        let mut arena_dragons = entities.iter().filter(|entity| {
+            let base = entity.get_entity();
+            base.entity_type == &EntityType::ENDER_DRAGON
+                && !base.is_removed()
+                && fight.arena_chunks().any(|pos| pos == base.chunk_pos.load())
+        });
+        let mut dragons = arena_dragons.clone().filter(|entity| {
+            entity
+                .get_living_entity()
+                .is_some_and(crate::entity::living::LivingEntity::is_alive)
         });
         if fight.is_respawning() {
             let mut matches = dragons.filter(|entity| {
@@ -1066,16 +1088,16 @@ impl DragonFight {
             });
             // A terrain flush can precede removal of the dying dragon from entity storage.
             // Only the UUID from the old checkpoint can be discarded as stale.
-            let mut stale = None;
+            let stale = arena_dragons
+                .find(|dragon| Some(dragon.get_entity().entity_uuid) == fight.dragon_uuid);
             let mut successor = None;
             for dragon in dragons {
                 let uuid = dragon.get_entity().entity_uuid;
-                if Some(uuid) == fight.dragon_uuid {
-                    stale = Some(dragon);
-                } else if dragon
-                    .cast_any()
-                    .downcast_ref::<EnderDragonEntity>()
-                    .is_some_and(|boss| boss.summoning_crystal.load().is_some())
+                if Some(uuid) != fight.dragon_uuid
+                    && dragon
+                        .cast_any()
+                        .downcast_ref::<EnderDragonEntity>()
+                        .is_some_and(|boss| boss.summoning_crystal.load().is_some())
                 {
                     if successor.is_some() {
                         return;
@@ -1105,19 +1127,23 @@ impl DragonFight {
                     fight.dragon_killed = false;
                 }
                 (None, None) if fight.exit_portal_location.is_some() => {
-                    // The closed podium reached disk before the ritual checkpoint.
                     drop(fight);
-                    Self::try_respawn(mutex, world);
-                    let mut fight = mutex
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !fight.is_respawning() && fight.dragon_killed {
-                        let _update = ArenaUpdate::begin(mutex, &mut fight);
-                        Self::abort_respawn_sequence(fight, world);
-                    }
+                    Self::recover_closed_podium(mutex, world);
                 }
                 _ => {}
             }
+        }
+    }
+
+    // The closed podium reached disk before the ritual checkpoint.
+    fn recover_closed_podium(mutex: &Mutex<Self>, world: &Arc<World>) {
+        Self::try_respawn(mutex, world);
+        let mut fight = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !fight.is_respawning() && fight.dragon_killed {
+            let _update = ArenaUpdate::begin(mutex, &mut fight);
+            Self::abort_respawn_sequence(fight, world);
         }
     }
 
@@ -1311,11 +1337,17 @@ impl DragonFight {
                 && existing
                     .cast_any()
                     .downcast_ref::<EndCrystalEntity>()
-                    .is_some_and(|c| c.beam_target() == Some(origin_target))
+                    .is_some_and(|c| {
+                        c.beam_target() == Some(origin_target)
+                            && c.summoning_crystal
+                                .load()
+                                .is_some_and(|id| crystals.first() == Some(&id))
+                    })
         }) {
             return current(&lock());
         }
         let crystal = Self::new_spike_crystal(world, spike);
+        crystal.summoning_crystal.store(crystals.first().copied());
         crystal.get_entity().set_invulnerable(true);
         crystal.set_beam_target(Some(origin_target));
         if world.spawn_entity_with(crystal, || {
@@ -1368,6 +1400,7 @@ impl DragonFight {
         for spike in spikes {
             for entity in Self::spike_crystals(world, spike) {
                 if let Some(crystal) = entity.cast_any().downcast_ref::<EndCrystalEntity>() {
+                    crystal.summoning_crystal.store(None);
                     crystal.get_entity().set_invulnerable(false);
                     crystal.set_beam_target(None);
                 }
@@ -1593,6 +1626,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dragon_fight_replays_only_its_own_pillar() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let mut fight = DragonFight::new();
+        let spike = fight.spikes[0];
+        let cap = BlockPos::new(spike.center_x, spike.height, spike.center_z);
+        let pos = cap.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        let ids = [Uuid::new_v4()];
+        fight.respawn_stage = Some(DragonRespawnStage::SummoningPillars);
+        fight.respawn_crystals = ids.to_vec();
+        let mutex = Mutex::new(fight);
+        let target = BlockPos::new(0, DRAGON_SPAWN_Y, 0);
+        let unrelated = DragonFight::new_spike_crystal(&world, &spike);
+        unrelated.get_entity().set_invulnerable(true);
+        unrelated.set_beam_target(Some(target));
+        assert!(world.spawn_entity(unrelated));
+        let rebuild = || DragonFight::regenerate_spike(&mutex, &world, &spike, target, &ids);
+        assert!(rebuild());
+        assert_eq!(world.get_block(&cap), &Block::BEDROCK);
+        let crystals = DragonFight::spike_crystals(&world, &spike);
+        for crystal in &crystals {
+            let mut nbt = NbtCompound::new();
+            crystal.write_nbt(&mut nbt);
+            crystal.get_entity().remove();
+            let restored =
+                crate::entity::r#type::load_entity_from_nbt(&nbt, Vector3::default(), &world)
+                    .ok_or("missing saved crystal")?;
+            assert!(world.add_entity_silent(restored));
+        }
+        assert!(rebuild());
+        assert_eq!(
+            DragonFight::spike_crystals(&world, &spike).len(),
+            crystals.len()
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dragon_fight_first_beam_and_abort() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support::world_in_dimension;
         use pumpkin_data::dimension::Dimension;
@@ -1649,11 +1729,15 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let world = world_in_dimension(&folder, Dimension::THE_END);
-        let portal = BlockPos::new(8, 64, 8);
-        world
-            .level
-            .loaded_chunks
-            .insert(portal.chunk_position(), ChunkData::empty_sync(0, 0));
+        let portal = BlockPos::new(0, 64, 0);
+        for x in -1..=0 {
+            for z in -1..=0 {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+            }
+        }
         let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
         let fight = || {
             mutex
@@ -1661,9 +1745,9 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
         fight().dragon_killed = true;
-        fight().exit_portal_location = Some(portal);
+        // Legacy checkpoints can lack the coordinates even after the podium closes.
         super::super::end_podium::place(&world, portal, false);
-        for (x, z) in [(8, 5), (8, 11), (5, 8), (11, 8)] {
+        for (x, z) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
             let entity = Entity::new(
                 world.clone(),
                 Vector3::new(f64::from(x) + 0.5, 65., f64::from(z) + 0.5),
@@ -1719,6 +1803,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        fight().needs_state_scanning = false;
         fight().dragon_uuid = Some(uuid);
         fight().exit_portal_location = Some(portal);
         world.set_block_state(
@@ -1736,6 +1821,17 @@ mod tests {
         DragonFight::reconcile_saved_arena(mutex, &world);
         write_saved_data(folder.path(), SAVE_FILE, fight().save())?;
         *fight() = DragonFight::load(folder.path(), 42)?;
+        // A saved dragon may already be partway through its XP animation.
+        let mut saved = NbtCompound::new();
+        saved.put_int("DragonDeathTime", 199);
+        let mob = dragon.get_mob().ok_or("missing dragon mob")?;
+        mob.mob_read_nbt(&saved);
+        dragon
+            .get_living_entity()
+            .ok_or("not living")?
+            .set_health(0.0);
+        mob.base_tick();
+        assert!(!dragon.get_entity().is_removed());
         world.set_block_state(
             &portal.west(),
             Block::END_PORTAL.default_state.id,

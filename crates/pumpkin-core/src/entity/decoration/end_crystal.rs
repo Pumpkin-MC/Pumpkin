@@ -1,5 +1,7 @@
+use crossbeam::atomic::AtomicCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use uuid::Uuid;
 
 use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
@@ -24,6 +26,7 @@ pub struct EndCrystalEntity {
     entity: Entity,
     beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
+    pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
 }
 
 impl EndCrystalEntity {
@@ -34,6 +37,7 @@ impl EndCrystalEntity {
             entity,
             beam_target: Mutex::new(None),
             show_bottom: AtomicBool::new(true),
+            summoning_crystal: AtomicCell::new(None),
         }
     }
 
@@ -93,12 +97,17 @@ impl EntityBase for EndCrystalEntity {
         }
     }
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(id) = self.summoning_crystal.load() {
+            nbt.put_uuid("PumpkinSummoningCrystal", id);
+        }
         if let Some(pos) = self.beam_target() {
             nbt.put("beam_target", block_pos_to_tag(pos));
         }
         nbt.put_bool("ShowBottom", self.show_bottom());
     }
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.summoning_crystal
+            .store(nbt.get_uuid("PumpkinSummoningCrystal"));
         self.set_beam_target(nbt.get("beam_target").and_then(block_pos_from_tag));
         self.set_show_bottom(nbt.get_numeric_byte("ShowBottom").unwrap_or(1) != 0);
     }

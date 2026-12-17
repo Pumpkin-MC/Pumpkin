@@ -620,6 +620,14 @@ impl Mob for EnderDragonEntity {
         if self.mob_entity.living_entity.health.load() > 0.0 {
             return;
         }
+        // Entities can tick before the arena has reconciled a saved death.
+        let e = self.get_entity();
+        let world = e.world.load();
+        if let Some(fight) = &world.dragon_fight
+            && !DragonFight::can_tick_death(fight, e)
+        {
+            return;
+        }
         let xp = if DragonFight::update_dragon(&self.mob_entity.living_entity, false) {
             12000
         } else {
@@ -627,8 +635,6 @@ impl Mob for EnderDragonEntity {
         };
         let time = self.dragon_death_time.load(Relaxed).saturating_add(1);
         self.dragon_death_time.store(time, Relaxed);
-        let e = self.get_entity();
-        let world = e.world.load();
         let drops = world.level_info.load().game_rules.mob_drops;
         if time > 150 && time % 5 == 0 && drops {
             ExperienceOrbEntity::spawn(&world, e.pos.load(), xp * 8 / 100);
