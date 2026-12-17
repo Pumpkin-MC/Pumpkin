@@ -2,15 +2,13 @@
 
 use crate::{
     bedrock::types::{
-        ActorRuntimeID, ActorUniqueID, PassengerOfBlockData, PropertySyncData, SyncedActorDataList,
-        SyncedAttribute,
+        ActorLink, ActorRuntimeID, ActorUniqueID, PassengerOfBlockData, PropertySyncData,
+        SyncedActorDataList, SyncedAttribute,
     },
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
-
-use super::common::ActorLink;
 
 /// Sent by the server to spawn non-player entities (mobs, projectiles, vehicles, items) on the client.
 ///

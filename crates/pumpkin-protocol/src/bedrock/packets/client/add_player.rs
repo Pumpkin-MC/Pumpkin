@@ -3,16 +3,16 @@
 use crate::{
     bedrock::{
         network_item::NetworkItemStackDescriptor,
-        packets::client::GameType,
-        types::{ActorRuntimeID, PassengerOfBlockData, PropertySyncData, SyncedActorDataList},
+        types::{
+            ActorLink, ActorRuntimeID, BuildPlatform, GameType, PassengerOfBlockData,
+            PropertySyncData, SerializedAbilitiesData, SyncedActorDataList,
+        },
     },
     serial::PacketWrite,
 };
 use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use uuid::Uuid;
-
-use super::common::{ActorLink, BuildPlatform, SerializedAbilitiesData};
 
 /// Sent by the server to spawn another player client-side into the world.
 ///

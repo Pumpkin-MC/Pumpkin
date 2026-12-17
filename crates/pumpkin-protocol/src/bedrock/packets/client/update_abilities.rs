@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{bedrock::packets::client::SerializedAbilitiesData, serial::PacketWrite};
+use crate::{bedrock::types::SerializedAbilitiesData, serial::PacketWrite};
 
 /// Updates player movement and interaction abilities such as flight and build permissions.
 #[packet(187)]

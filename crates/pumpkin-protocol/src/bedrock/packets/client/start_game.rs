@@ -1,7 +1,6 @@
 use crate::{
-    bedrock::{
-        packets::client::GameType,
-        types::{BlockProperty, LevelSettings, ServerJoinInformation, ServerTelemetryData},
+    bedrock::types::{
+        BlockProperty, GameType, LevelSettings, ServerJoinInformation, ServerTelemetryData,
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     serial::PacketWrite,

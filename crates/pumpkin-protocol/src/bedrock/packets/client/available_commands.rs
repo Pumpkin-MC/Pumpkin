@@ -1,7 +1,7 @@
 // Last verified for v2259
 
 use crate::{
-    bedrock::{enum_as_str::EnumAsStr, packets::client::CommandPermissionLevel},
+    bedrock::{enum_as_str::EnumAsStr, types::CommandPermissionLevel},
     codec::var_uint::VarUInt,
     serial::PacketWrite,
 };

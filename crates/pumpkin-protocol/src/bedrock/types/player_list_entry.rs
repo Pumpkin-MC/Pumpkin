@@ -3,7 +3,7 @@ use std::io::{Error, Write};
 use uuid::Uuid;
 
 use crate::{
-    bedrock::{packets::client::BuildPlatform, types::Skin},
+    bedrock::types::{BuildPlatform, Skin},
     codec::var_long::VarLong,
     serial::PacketWrite,
 };

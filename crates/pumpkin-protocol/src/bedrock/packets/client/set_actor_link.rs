@@ -2,7 +2,7 @@
 
 use pumpkin_macros::packet;
 
-use crate::{bedrock::packets::client::common::ActorLink, serial::PacketWrite};
+use crate::{bedrock::types::ActorLink, serial::PacketWrite};
 
 /// Sent by the server to create, modify, or remove an attachment link between two entities (e.g. riding).
 #[derive(PacketWrite)]

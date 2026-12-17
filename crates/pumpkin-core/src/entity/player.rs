@@ -6,6 +6,10 @@ pub mod simulated_player;
 pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
+use pumpkin_protocol::bedrock::types::{
+    BuildPlatform, CommandPermissionLevel, PlayerPermissionLevel, SerializedAbilitiesData,
+    SerializedAbilitiesDataSerializedLayer,
+};
 
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -34,10 +38,8 @@ use pumpkin_protocol::RawPacket;
 use pumpkin_protocol::bedrock::{
     packets::{
         client::{
-            BuildPlatform, CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CPlayerList,
+            CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CPlayerList,
             CSetActorMotion, CSetTime, CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
-            CommandPermissionLevel, PlayerPermissionLevel, SerializedAbilitiesData,
-            SerializedAbilitiesDataSerializedLayer,
         },
         server::{SRespawn as SBedrockRespawn, SText},
     },

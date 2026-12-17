@@ -2,10 +2,7 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::{
     VarInt,
-    bedrock::{
-        packets::client::GameType,
-        types::{Experiments, GamePublishSetting, GameRule},
-    },
+    bedrock::types::{Experiments, GamePublishSetting, GameRule, GameType},
     codec::var_uint::VarUInt,
     serial::PacketWrite,
 };

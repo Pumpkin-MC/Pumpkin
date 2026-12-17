@@ -6,6 +6,7 @@ use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
+use pumpkin_protocol::bedrock::types::BuildPlatform;
 use pumpkin_protocol::bedrock::{
     network_item::NetworkItemDescriptor,
     packets::client::{
@@ -121,8 +122,8 @@ use pumpkin_protocol::{
     bedrock::{
         packets::{
             client::{
-                BuildPlatform, CBlockEvent as CBedrockBlockEvent, CCreativeContent,
-                CLevelSoundEvent, CPlayerList, CRemoveActor, CUpdateAttributes,
+                CBlockEvent as CBedrockBlockEvent, CCreativeContent, CLevelSoundEvent, CPlayerList,
+                CRemoveActor, CUpdateAttributes,
             },
             server::{SActorEvent, SText},
         },

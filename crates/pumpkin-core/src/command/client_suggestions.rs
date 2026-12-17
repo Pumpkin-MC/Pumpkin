@@ -1,5 +1,5 @@
 use pumpkin_protocol::{
-    bedrock::packets::client::CommandPermissionLevel,
+    bedrock::types::CommandPermissionLevel,
     codec::var_int::VarInt,
     java::client::play::{
         ArgumentType, CCommands, ProtoNode, ProtoNodeType, StringProtoArgBehavior,

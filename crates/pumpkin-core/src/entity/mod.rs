@@ -2306,25 +2306,21 @@ impl Entity {
     }
 
     #[must_use]
-    pub fn bedrock_actor_links(
-        &self,
-    ) -> Vec<pumpkin_protocol::bedrock::packets::client::common::ActorLink> {
+    pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::types::ActorLink> {
         let Ok(passengers) = self.passengers.try_lock() else {
             return Vec::new();
         };
         passengers
             .iter()
             .enumerate()
-            .map(
-                |(idx, p)| pumpkin_protocol::bedrock::packets::client::common::ActorLink {
-                    ridden_unique_id: VarLong(i64::from(self.entity_id)),
-                    rider_unique_id: VarLong(i64::from(p.get_entity().entity_id)),
-                    link_type: if idx == 0 { 1 } else { 2 },
-                    immediate: true,
-                    rider_initiated: false,
-                    vehicle_angular_velocity: 0.0,
-                },
-            )
+            .map(|(idx, p)| pumpkin_protocol::bedrock::types::ActorLink {
+                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                rider_unique_id: VarLong(i64::from(p.get_entity().entity_id)),
+                link_type: if idx == 0 { 1 } else { 2 },
+                immediate: true,
+                rider_initiated: false,
+                vehicle_angular_velocity: 0.0,
+            })
             .collect()
     }
 
@@ -6635,7 +6631,7 @@ impl Entity {
         }
 
         let be_link = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
+            link: pumpkin_protocol::bedrock::types::ActorLink {
                 ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_entity_id)),
                 link_type,
@@ -6742,7 +6738,7 @@ impl Entity {
         drop(passengers);
 
         let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
-            link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
+            link: pumpkin_protocol::bedrock::types::ActorLink {
                 ridden_unique_id: VarLong(i64::from(self.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_id)),
                 link_type: 0,
@@ -6874,7 +6870,7 @@ impl Entity {
             let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::packets::client::CSetActorLink {
-                link: pumpkin_protocol::bedrock::packets::client::common::ActorLink {
+                link: pumpkin_protocol::bedrock::types::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
                     rider_unique_id: VarLong(i64::from(passenger_id)),
                     link_type: 0,
