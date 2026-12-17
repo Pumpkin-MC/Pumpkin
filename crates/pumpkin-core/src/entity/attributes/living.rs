@@ -89,11 +89,24 @@ impl LivingEntity {
                 })
                 .collect()
         };
+        let applied: Vec<bool> = equipment
+            .iter()
+            .zip(&requests)
+            .map(|((slot, stack), &request)| {
+                self.apply_equipment_slot_attribute_modifiers(slot, stack, request)
+            })
+            .collect();
+        // A listener of a later slot may have taken over an earlier one after it committed.
+        let map = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         equipment
             .iter()
             .zip(requests)
-            .map(|((slot, stack), request)| {
-                self.apply_equipment_slot_attribute_modifiers(slot, stack, request)
+            .zip(applied)
+            .map(|(((slot, _), request), applied)| {
+                applied && Self::owns_equipment_slot(&map, slot, request)
             })
             .collect()
     }
@@ -1199,6 +1212,48 @@ mod tests {
                 .get_attribute_modifier(speed, "minecraft:effect.speed")
                 .is_some()
         );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_nested_update_of_an_earlier_slot_wins_over_the_batch() -> TestResult {
+        use pumpkin_data::item::Item;
+        use std::sync::atomic::AtomicBool;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let living = Arc::new(test_support::living(&world, &EntityType::PLAYER));
+        let (inner, nested) = (living.clone(), AtomicBool::new(false));
+        // While the helmet is asked about, the main hand already committed; a listener empties it.
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(move |event: &mut EntityAttributeChangeEvent| {
+                if event.attribute.id == Attributes::ARMOR.id
+                    && matches!(event.action, AttributeAction::AddModifier)
+                    && !nested.swap(true, Ordering::Relaxed)
+                {
+                    inner.apply_equipment_attribute_modifiers(&[(
+                        EquipmentSlot::MAIN_HAND,
+                        ItemStack::EMPTY.clone(),
+                    )]);
+                }
+            })),
+            EventPriority::Normal,
+            None,
+        );
+
+        let current = living.apply_equipment_attribute_modifiers(&[
+            (
+                EquipmentSlot::MAIN_HAND,
+                ItemStack::new(1, &Item::DIAMOND_SWORD),
+            ),
+            (
+                EquipmentSlot::HEAD,
+                ItemStack::new(1, &Item::DIAMOND_HELMET),
+            ),
+        ]);
+        assert_eq!(current, [false, true]);
         server.shutdown().await;
         Ok(())
     }
