@@ -40,6 +40,10 @@ const PUMP_CHUNK_VERSION_RAW_BIOMES: u8 = 2;
 const PUMP_CHUNK_VERSION_NAMED_BIOMES: u8 = 3;
 /// v4: the biome name table is always written (it may be empty) and tick delays
 /// are i32, like vanilla's `t`.
+// TODO: old saves. Servers before v4 reject every v4 chunk as unparsable and generate a
+// new one in its place, which a later save writes over the original; their startup
+// converter (Pump to Anvil or Linear) aborts on v4 too. Write v2/v3 when every delay fits
+// a u8, and refuse an unknown version instead of regenerating, so a rollback keeps terrain.
 const PUMP_CHUNK_VERSION: u8 = 4;
 const BIOME_ID_COUNT: usize = u8::MAX as usize + 1;
 pub(super) type PumpBiomeIds = [u8; BIOME_ID_COUNT];
