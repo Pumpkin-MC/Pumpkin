@@ -39,6 +39,10 @@ impl World {
         }
 
         // Vanilla `Level.setBlock`: no shape updates past the update limit.
+        // TODO: vanilla skips them only for UPDATE_KNOWN_SHAPE (16), not for
+        // UPDATE_MOVE_BY_PISTON (64). Its pistons set the extended base and the finished
+        // block with 67 and moving blocks with 324, all with shape updates, so observers see
+        // them; here MOVED skips those. Fix together with the piston flags.
         if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE)
             && updater::shape_limit() > 0
         {

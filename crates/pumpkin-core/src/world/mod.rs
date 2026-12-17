@@ -2561,6 +2561,10 @@ impl World {
 
         self.flush_block_updates();
         // Vanilla runs block events at the end of its level tick, still inside `handlingTick`.
+        // TODO: vanilla runs them after scheduled and random ticks but before entities and
+        // block entities of the same tick, and after this tick's player packets. Here they run
+        // a tick later, before the packets, so a piston's moving block entity first ticks
+        // one level tick later relative to the scheduled tick that started it.
         self.handling_tick.store(true, Ordering::Relaxed);
         self.flush_synced_block_events();
         self.handling_tick.store(false, Ordering::Relaxed);

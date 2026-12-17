@@ -781,6 +781,11 @@ impl Level {
             }
         }
 
+        // TODO: vanilla collects fluid ticks only after the block ticks ran, so due fluid ticks
+        // still count as scheduled during block ticks, and fluid ticks scheduled then without
+        // delay run in the same tick.
+        // TODO: vanilla caps block and fluid ticks at 65536 each per tick
+        // (`maxTicksToProcess`); the rest stay queued for the next tick.
         // 2. Scheduled ticks, vanilla `LevelTicks`: only ticking chunks run theirs, the rest
         // keep them overdue. Sorted chunks make ties between chunks reproducible.
         // Copy first: the set lock must not be held while locking `loaded_chunks`.
