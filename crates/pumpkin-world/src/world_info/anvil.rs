@@ -344,7 +344,6 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     put_spawn(info, data);
     data.put_compound("Version", world_version_to_nbt(&info.world_version));
     data.put_int("version", info.level_version);
-    data.put_int("map_id", info.map_id);
     put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
@@ -1093,7 +1092,6 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
-        original.map_id = 3;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1122,7 +1120,6 @@ mod test {
         assert_eq!(data.get_float("SpawnAngle"), Some(45.0));
         assert_eq!(data.get_double("BorderSize"), Some(2048.0));
         assert_eq!(data.get_double("BorderCenterX"), Some(8.0));
-        assert_eq!(data.get_int("map_id"), Some(3));
         assert!(data.get_long("LastPlayed").is_some_and(|played| played > 0));
 
         let version = data.get_compound("Version").unwrap();

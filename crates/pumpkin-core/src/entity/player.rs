@@ -7753,76 +7753,97 @@ impl Player {
                 && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
             {
                 let map_id = map_id_comp.id;
-                if let Some(map_data_arc) = server.map_manager.get_map(map_id)
-                    && let Ok(mut map_data) = map_data_arc.try_lock()
-                {
+                let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
+                    let mut map_data = map_data_arc.try_lock().ok()?;
                     if !map_data.locked {
                         map_data.update(self);
                     }
 
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    if map_data.dirty || tick_count % 10 == 0 {
-                        let scale = 1 << map_data.scale;
-                        let pos = self.position();
-                        let dx = pos.x - map_data.center_x as f64;
-                        let dz = pos.z - map_data.center_z as f64;
+                    let player_entity_id = self.entity_id();
+                    let needs_pixels =
+                        map_data.dirty || !map_data.synced_players.contains(&player_entity_id);
+                    if !needs_pixels && tick_count % 10 != 0 {
+                        return None;
+                    }
 
-                        let raw_x = dx / scale as f64 * 2.0;
-                        let raw_z = dz / scale as f64 * 2.0;
-                        let is_off_map = !(-127.0..=127.0).contains(&raw_x)
-                            || !(-127.0..=127.0).contains(&raw_z);
+                    let scale = 1 << map_data.scale;
+                    let pos = self.position();
+                    let dx = pos.x - map_data.center_x as f64;
+                    let dz = pos.z - map_data.center_z as f64;
 
-                        let icon_x = raw_x.clamp(-128.0, 127.0) as i8;
-                        let icon_z = raw_z.clamp(-128.0, 127.0) as i8;
+                    let raw_x = dx / scale as f64 * 2.0;
+                    let raw_z = dz / scale as f64 * 2.0;
+                    let is_off_map =
+                        !(-127.0..=127.0).contains(&raw_x) || !(-127.0..=127.0).contains(&raw_z);
 
-                        let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                    let icon_x = raw_x.clamp(-128.0, 127.0) as i8;
+                    let icon_z = raw_z.clamp(-128.0, 127.0) as i8;
 
-                        let decoration_type = if is_off_map {
-                            &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP
-                        } else {
-                            &pumpkin_data::map_decoration::MapDecorationType::PLAYER
-                        };
+                    let yaw = self.living_entity.entity.yaw.load();
+                    let icon_direction =
+                        ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
 
-                        let mut icons = vec![MapIcon {
+                    let decoration_type = if is_off_map {
+                        &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP
+                    } else {
+                        &pumpkin_data::map_decoration::MapDecorationType::PLAYER
+                    };
+
+                    let mut icons = Vec::new();
+                    if map_data.tracking_position {
+                        icons.push(MapIcon {
                             icon_type: VarInt(decoration_type.id as i32),
                             x: icon_x,
                             z: icon_z,
                             direction: icon_direction,
                             display_name: None,
-                        }];
-                        icons.extend(map_data.decorations.iter().map(|decoration| {
-                            MapIcon {
-                                icon_type: VarInt(decoration.icon_type),
-                                x: decoration.x,
-                                z: decoration.z,
-                                direction: decoration.direction,
-                                display_name: decoration
-                                    .display_name
-                                    .as_ref()
-                                    .map(|name| TextComponent::text(name.clone())),
-                            }
-                        }));
-
-                        let data = map_data.dirty.then(|| MapPatch {
-                            columns: 128,
-                            rows: 128,
-                            x: 0,
-                            z: 0,
-                            data: &*map_data.colors,
                         });
-
-                        self.try_send_client_packet(&CMapItemData {
-                            map_id: VarInt(map_id),
-                            scale: map_data.scale,
-                            tracking_position: true,
-                            locked: map_data.locked,
-                            icons: Some(&icons),
-                            data,
-                        });
-                        map_data.dirty = false;
                     }
+                    icons.extend(map_data.decorations.iter().map(|decoration| {
+                        MapIcon {
+                            icon_type: VarInt(decoration.icon_type),
+                            x: decoration.x,
+                            z: decoration.z,
+                            direction: decoration.direction,
+                            display_name: decoration
+                                .display_name
+                                .as_ref()
+                                .map(|name| TextComponent::text(name.clone())),
+                        }
+                    }));
+
+                    let colors = needs_pixels.then(|| {
+                        map_data.synced_players.insert(player_entity_id);
+                        map_data.dirty = false;
+                        map_data.colors.clone()
+                    });
+
+                    Some((
+                        map_data.scale,
+                        map_data.tracking_position,
+                        map_data.locked,
+                        icons,
+                        colors,
+                    ))
+                });
+
+                if let Some((scale, tracking_position, locked, icons, colors)) = packet_payload {
+                    let data = colors.as_ref().map(|bytes| MapPatch {
+                        columns: 128,
+                        rows: 128,
+                        x: 0,
+                        z: 0,
+                        data: &**bytes,
+                    });
+                    self.try_send_client_packet(&CMapItemData {
+                        map_id: VarInt(map_id),
+                        scale,
+                        tracking_position,
+                        locked,
+                        icons: Some(&icons),
+                        data,
+                    });
                 }
             }
         }
