@@ -841,10 +841,18 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status_str = root_tag
+        let mut status_str = root_tag
             .get_string("Status")
             .or_else(|| root_tag.get_string("status"))
             .unwrap_or("minecraft:empty");
+
+        if status_str == "minecraft:noise_biomes"
+            && let Some(target_status) = root_tag
+                .get_compound("retrogen")
+                .and_then(|r| r.get_string("target_status"))
+        {
+            status_str = target_status;
+        }
         let status = parse_chunk_status(status_str);
         let custom_data = root_tag
             .get_compound("PumpkinCustomData")
