@@ -2,6 +2,8 @@ use std::any::Any;
 
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
+use crate::entity::area_effect_cloud::AreaEffectCloudEntity;
+use crate::entity::boss::ender_dragon::EnderDragonEntity;
 use crate::entity::player::Player;
 use crate::item::items::bucket::create_filled_result;
 use crate::item::{ItemBehaviour, ItemMetadata};
@@ -56,30 +58,11 @@ impl GlassBottleItem {
         player: &Player,
         hand: pumpkin_util::Hand,
         mut held: ItemStack,
-        mut stack_to_give: ItemStack,
+        stack_to_give: ItemStack,
     ) {
         player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
-        let world = player.world();
-        if held.item_count == 1 && player.gamemode.load() != pumpkin_util::GameMode::Creative {
-            match hand {
-                pumpkin_util::Hand::Right => player.inventory().set_held_item(stack_to_give),
-                pumpkin_util::Hand::Left => player
-                    .inventory()
-                    .set_stack_in_hand(pumpkin_util::Hand::Left, stack_to_give),
-            }
-        } else {
-            held.decrement_unless_creative(player.gamemode.load(), 1);
-            match hand {
-                pumpkin_util::Hand::Right => player.inventory().set_held_item(held),
-                pumpkin_util::Hand::Left => player
-                    .inventory()
-                    .set_stack_in_hand(pumpkin_util::Hand::Left, held),
-            }
-            let was_added = player.inventory().insert_stack_anywhere(&mut stack_to_give);
-            if !was_added && !stack_to_give.is_empty() {
-                world.drop_stack(&player.position().to_block_pos(), stack_to_give);
-            }
-        }
+        create_filled_result(&mut held, player, stack_to_give, true);
+        player.inventory().set_stack_in_hand(hand, held);
     }
 }
 
@@ -112,40 +95,23 @@ impl ItemBehaviour for GlassBottleItem {
             .load()
             .expand(2.0, 2.0, 2.0);
         for candidate in world.get_entities_at_box(&search_box) {
-            if let Some(cloud) = candidate
-                .cast_any()
-                .downcast_ref::<crate::entity::area_effect_cloud::AreaEffectCloudEntity>(
-            ) && cloud.entity.is_alive()
+            if let Some(cloud) = candidate.cast_any().downcast_ref::<AreaEffectCloudEntity>()
+                && cloud.entity.is_alive()
                 && cloud
-                    .item_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .item
-                    .id
-                    == Item::DRAGON_BREATH.id
+                    .owner
+                    .get(&world)
+                    .is_some_and(|owner| owner.cast_any().is::<EnderDragonEntity>())
             {
-                let mut radius = cloud
-                    .radius
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *radius -= 0.5;
-                let new_radius = *radius;
-                drop(radius);
-                if new_radius <= 0.0 {
-                    cloud.entity.remove();
-                } else {
-                    cloud.entity.set_synced_data(
-                        pumpkin_data::tracked_data::area_effect_cloud::RADIUS,
-                        new_radius,
-                    );
-                }
-
+                cloud.shrink_for_bottle();
                 world.play_sound(
                     Sound::ItemBottleFillDragonbreath,
                     SoundCategory::Neutral,
                     &player.position(),
                 );
-                world.emit_game_event(GameEvent::FluidPickup.name(), player.position());
+                player
+                    .get_entity()
+                    .emit_own_game_event(player, GameEvent::FluidPickup);
+                player.trigger_interacted_with_entity(&cloud.entity, &held);
                 Self::turn_bottle_into_item(
                     player,
                     hand,

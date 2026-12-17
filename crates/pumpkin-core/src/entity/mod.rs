@@ -835,6 +835,19 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    fn get_pick_result(&self) -> Option<ItemStack> {
+        use pumpkin_data::entity::{entity_from_egg, spawn_egg_ids};
+        use pumpkin_data::item::Item;
+
+        let kind = self.get_entity().entity_type;
+        spawn_egg_ids()
+            .iter()
+            .copied()
+            .find(|&id| entity_from_egg(id) == Some(kind))
+            .and_then(Item::from_id)
+            .map(|item| ItemStack::new(1, item))
+    }
+
     fn can_hit(&self) -> bool {
         false
     }
@@ -1282,13 +1295,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Vanilla `Entity.getRootVehicle`: walk up the ride chain.
     fn root_vehicle_id(&self) -> i32 {
-        let mut current_id = self.get_entity().entity_id;
-        let mut vehicle = self.get_entity().get_vehicle();
-        while let Some(ridden) = vehicle {
-            current_id = ridden.get_entity().entity_id;
-            vehicle = ridden.get_entity().get_vehicle();
-        }
-        current_id
+        self.get_entity().root_vehicle_id()
     }
 
     /// Vanilla `Entity.isPassengerOfSameVehicle`.
@@ -1841,6 +1848,7 @@ pub enum LeashTick {
 pub struct Entity {
     /// A unique identifier for the entity
     pub entity_id: i32,
+    part_of: Option<i32>,
     /// A persistent, unique identifier for the entity
     pub entity_uuid: uuid::Uuid,
     /// The type of entity (e.g., player, zombie, item)
@@ -2196,6 +2204,11 @@ impl Entity {
         Self::from_uuid(Uuid::new_v4(), world, position, entity_type)
     }
 
+    pub(crate) fn parent_entity(&self) -> Option<Arc<dyn EntityBase>> {
+        let parent = self.part_of?;
+        self.world.load().get_entity_by_id(parent)
+    }
+
     pub fn reserve_ids(count: i32) -> i32 {
         CURRENT_ID.fetch_add(count, Relaxed)
     }
@@ -2207,7 +2220,7 @@ impl Entity {
         entity_type: &'static EntityType,
     ) -> Self {
         Self::from_uuid_with_id(
-            CURRENT_ID.fetch_add(1, Relaxed),
+            Self::reserve_ids(r#type::entity_id_count(entity_type)),
             entity_uuid,
             world,
             position,
@@ -2245,6 +2258,7 @@ impl Entity {
 
         Self {
             entity_id,
+            part_of: None,
             entity_uuid,
             entity_type,
             on_ground: AtomicBool::new(false),
@@ -2838,6 +2852,9 @@ impl Entity {
 
     #[must_use]
     pub fn root_vehicle_id(&self) -> i32 {
+        if let Some(parent) = self.parent_entity() {
+            return parent.root_vehicle_id();
+        }
         let mut id = self.entity_id;
         let mut vehicle = self.get_vehicle();
         while let Some(current) = vehicle {
@@ -4590,6 +4607,16 @@ impl Entity {
     }
 
     /// Removes the `Entity` from their current `World`
+    pub(crate) fn kill_and_emit_event(&self, caller: &dyn EntityBase) {
+        if self
+            .world
+            .load()
+            .remove_entity_with_reason(caller, RemovalReason::Killed)
+        {
+            self.emit_own_game_event(caller, GameEvent::EntityDie);
+        }
+    }
+
     pub fn remove(&self) {
         self.world.load().remove_entity(self);
     }
@@ -5796,14 +5823,17 @@ impl Entity {
     /// No colliding block between the two eye positions (vanilla's default sight check).
     #[must_use]
     pub fn has_line_of_sight(&self, other: &Self) -> bool {
+        let world = self.world.load();
+        if !Arc::ptr_eq(&world, &other.world.load()) {
+            return false;
+        }
         let from = self.get_eye_pos();
         let to = other.get_eye_pos();
         let distance_sq = from.squared_distance_to_vec(&to);
         if distance_sq.is_nan() || distance_sq > 128.0 * 128.0 {
             return false;
         }
-        self.world
-            .load_full()
+        world
             .clip(&pumpkin_world::clip::ClipContext::new(
                 from,
                 to,
@@ -8422,6 +8452,8 @@ mod cross_dimension_teleport_tests {
         assert!(end_world.add_entity_silent(dragon.clone()));
         assert!(!dragon.can_use_portal());
         assert!(!wither.can_use_portal());
+        assert!(dragon.get_entity().has_line_of_sight(new_vex.get_entity()));
+        assert!(!dragon.get_entity().has_line_of_sight(holder.get_entity()));
         // Vanilla `teleport` returns null when the dragon cannot change world.
         assert_eq!(
             dragon.teleport_with_cause(
