@@ -5880,15 +5880,6 @@ impl Player {
                 {
                     return false;
                 }
-                // Still listed in its own world: no `Respawn`, the client keeps its level.
-                if Arc::ptr_eq(&new_world, &current_world) {
-                    self.send_teleport(position, event_yaw, event_pitch);
-                    self.broadcast_position_sync();
-                    if let Some(vehicle_id) = mount_vehicle_id {
-                        new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
-                    }
-                    return true;
-                }
                 self.reset_mining();
                 self.set_client_loaded(false);
                 // The client rebuilds its player on respawn, so health, hunger
@@ -5897,12 +5888,11 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
-                // No await from here until the player is in the new world's list: the
-                // client rebuilds its level on `Respawn`, so every packet of the new
-                // world has to be queued after it.
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
+                // No await until the player is in the new world's list: the client rebuilds
+                // its level on `Respawn`, so every packet of the new world goes after it.
                 if missing_respawn_block {
                     self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
                 }
@@ -5926,6 +5916,12 @@ impl Player {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
                 let released_chunks = self.release_watched_chunks(&current_world);
+                if Arc::ptr_eq(&new_world, &current_world) {
+                    // Same key, so the client keeps its level and its chunks.
+                    for chunk in &released_chunks {
+                        self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
+                    }
+                }
                 self.change_world_chunks(&current_world.level, &new_world);
                 let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                 self.living_entity.entity.set_world(new_world.clone());
@@ -6234,26 +6230,6 @@ impl Player {
         };
         self.send_teleport(position, yaw, pitch);
         true
-    }
-
-    /// Tells the players watching this one where it stands now.
-    fn broadcast_position_sync(&self) {
-        let entity = self.get_entity();
-        let (position, yaw, pitch) = (entity.pos.load(), entity.yaw.load(), entity.pitch.load());
-        let chunk_pos = entity.chunk_pos.load();
-        entity.world.load().broadcast_to_chunk_except(
-            chunk_pos,
-            &[self.living_entity.entity.entity_uuid],
-            &CEntityPositionSync::new(
-                self.living_entity.entity.entity_id.into(),
-                position,
-                Vector3::new(0.0, 0.0, 0.0),
-                yaw,
-                pitch,
-                entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
-            ),
-        );
     }
 
     /// Moves the player and sends the position packet, without firing an event.
@@ -9498,8 +9474,25 @@ impl EntityBase for Player {
             if !self.request_teleport_to(position, yaw, pitch, cause) {
                 return None;
             }
-            self.broadcast_position_sync();
-            Some(self.get_entity().pos.load())
+            let entity = self.get_entity();
+            // A plugin may have cancelled or moved the teleport.
+            let position = entity.pos.load();
+            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
+            let chunk_pos = entity.chunk_pos.load();
+            entity.world.load().broadcast_to_chunk_except(
+                chunk_pos,
+                &[self.living_entity.entity.entity_uuid],
+                &CEntityPositionSync::new(
+                    self.living_entity.entity.entity_id.into(),
+                    position,
+                    Vector3::new(0.0, 0.0, 0.0),
+                    yaw,
+                    pitch,
+                    entity.head_yaw.load(),
+                    entity.on_ground.load(Ordering::SeqCst),
+                ),
+            );
+            Some(entity.pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {
@@ -11563,66 +11556,6 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let xs = superseded_arrivals(&["arena", "annex", "arena"]).await?;
         assert_eq!(xs, [10.5]);
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_to_the_current_world_keeps_the_client_level()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::{java_sound_recipient, server};
-        use pumpkin_protocol::java::client::play::{CPlayerPosition, CRespawn};
-
-        let timeout = Duration::from_secs(60);
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let world = server.worlds.load().first().cloned().ok_or("No world")?;
-        let (player, peer) = java_sound_recipient(&server, &world, "SameWorld")?;
-        let client = player.client.java().ok_or("No Java client")?;
-        let chunks = [Vector2::new(3, 3), Vector2::new(3, 4)];
-        world.level.mark_chunks_as_newly_watched(&chunks);
-        let target = Vector3::new(123.5, 80.0, 45.5);
-        world.level.loaded_chunks.insert(
-            Vector2::new(7, 2),
-            pumpkin_world::chunk::ChunkData::empty_sync(7, 2),
-        );
-
-        tokio::time::timeout(
-            timeout,
-            player.teleport_world(world.clone(), target, None, None),
-        )
-        .await?;
-
-        assert_eq!(player.living_entity.entity.pos.load(), target);
-        assert_eq!(
-            world
-                .players
-                .load()
-                .iter()
-                .filter(|listed| listed.gameprofile.id == player.gameprofile.id)
-                .count(),
-            1
-        );
-        assert!(
-            chunks
-                .iter()
-                .all(|chunk| world.level.is_chunk_watched(chunk))
-        );
-        assert!(client.try_send_packet(&CKeepAlive::new(2)));
-        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let mut ids = Vec::new();
-        tokio::time::timeout(timeout, async {
-            loop {
-                let packet = decoder.get_raw_packet().await?;
-                if packet.id == KEEP_ALIVE.0 && packet.payload.as_ref() == 2i64.to_be_bytes() {
-                    return Ok::<_, Box<dyn std::error::Error>>(());
-                }
-                ids.push(packet.id);
-            }
-        })
-        .await??;
-        assert!(!ids.contains(&CRespawn::to_id(CURRENT_MC_VERSION)));
-        assert!(ids.contains(&CPlayerPosition::to_id(CURRENT_MC_VERSION)));
-        server.shutdown().await;
         Ok(())
     }
 
