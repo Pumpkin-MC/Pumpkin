@@ -340,10 +340,10 @@ use pumpkin_protocol::java::client::play::{
     CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
     CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
     CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    CPlayerRotation, CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent,
+    CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+    CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage,
+    CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
     PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
@@ -770,6 +770,10 @@ pub struct Player {
     pub is_changing_dimension: AtomicBool,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
+    /// Serializes teleport state changes and their outgoing packets.
+    teleport_lock: Mutex<()>,
+    /// Whether a full position teleport has been sent to the Java client.
+    pub(crate) sent_position_teleport: AtomicBool,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -1084,6 +1088,8 @@ impl Player {
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),
+            teleport_lock: Mutex::new(()),
+            sent_position_teleport: AtomicBool::new(false),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -6025,6 +6031,14 @@ impl Player {
     /// pending teleport always belongs to the newest id, as in vanilla `teleport`.
     /// Java clients before 1.9 have no teleport confirmation and get only the id.
     pub fn start_teleport(&self, position: Vector3<f64>) -> i32 {
+        let _teleport = self
+            .teleport_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.start_teleport_locked(position)
+    }
+
+    fn start_teleport_locked(&self, position: Vector3<f64>) -> i32 {
         let mut awaiting = self
             .awaiting_teleport
             .lock()
@@ -6188,18 +6202,67 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
+        let from_before = self.living_entity.entity.pos.load();
         let Some((position, yaw, pitch)) = self.fire_teleport_event(position, yaw, pitch, cause)
         else {
             return false;
         };
+        if self.try_rotation_only_teleport(from_before, position, yaw, pitch) {
+            return true;
+        }
         self.send_teleport(position, yaw, pitch);
+        true
+    }
+
+    fn try_rotation_only_teleport(
+        &self,
+        from_before: Vector3<f64>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+    ) -> bool {
+        let _teleport = self
+            .teleport_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entity = self.get_entity();
+        let from = entity.pos.load();
+        let (Some(yaw), Some(pitch)) = (yaw, pitch) else {
+            return false;
+        };
+        if position != from
+            || from != from_before
+            || self.gamemode.load() == GameMode::Spectator
+            || !self.sent_position_teleport.load(Ordering::Relaxed)
+            || self
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        {
+            return false;
+        }
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return false;
+        };
+        entity.set_rotation(yaw, pitch);
+        client.reset_flying_ticks();
+        let packet = CPlayerRotation::new(yaw, pitch);
+        if let Ok(data) = client.serialize_packet(&packet) {
+            client.try_enqueue_packet(data);
+        }
         true
     }
 
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
+        let teleport = self
+            .teleport_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let teleport_id = self.start_teleport(position);
+        let teleport_id = self.start_teleport_locked(position);
+        self.sent_position_teleport.store(true, Ordering::Relaxed);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
         let (new_yaw, new_pitch) = (
@@ -6230,6 +6293,9 @@ impl Player {
                 self.send_teleport_packet(&packet);
             }
             ClientPlatform::Bedrock(client) => {
+                // Enqueueing fires blocking plugin events, whose handlers may
+                // start another teleport and need the lock.
+                drop(teleport);
                 self.send_bedrock_teleport(client);
             }
             ClientPlatform::SimulatedPlayer(_) => {
