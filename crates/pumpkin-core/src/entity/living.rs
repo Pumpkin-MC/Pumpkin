@@ -762,10 +762,18 @@ impl LivingEntity {
     }
 
     pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
+        // A slot a listener changed meanwhile was already published with its newer stack.
+        let current = self.apply_equipment_attribute_modifiers(equipment);
+        let equipment: Vec<(EquipmentSlot, ItemStack)> = equipment
+            .iter()
+            .zip(current)
+            .filter(|(_, current)| *current)
+            .map(|(entry, _)| entry.clone())
+            .collect();
+        let equipment = equipment.as_slice();
         if equipment.is_empty() {
             return;
         }
-        self.apply_equipment_attribute_modifiers(equipment);
 
         if equipment
             .iter()

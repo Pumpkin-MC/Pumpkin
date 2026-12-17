@@ -5870,6 +5870,8 @@ impl World {
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+        // Bedrock viewers re-created the actor above, after the respawn's own resync.
+        player.living_entity.sync_all_attributes();
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
