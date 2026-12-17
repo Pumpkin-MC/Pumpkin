@@ -120,6 +120,19 @@ impl<T: PacketWrite> PacketCollectionWrite for Vec<T> {
     }
 }
 
+impl<T: PacketWrite> PacketCollectionWrite for &'_ [T] {
+    fn collection_len(&self) -> usize {
+        self.len()
+    }
+
+    fn write_collection<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        for item in self.iter() {
+            item.write(writer)?;
+        }
+        Ok(())
+    }
+}
+
 impl PacketCollectionWrite for String {
     fn collection_len(&self) -> usize {
         self.len()

@@ -443,7 +443,7 @@ fn is_string_like_type(ty: &syn::Type) -> bool {
 
 struct SerialValidationOptions {
     is_enum: bool,
-    is_vec: bool,
+    is_vec_or_slice: bool,
     is_string_like: bool,
     allow_big_endian: bool,
     allow_no_prefix_vec: bool,
@@ -461,10 +461,10 @@ fn validate_serial(
             "`#[serial(varint)]` is only supported on enums",
         ));
     }
-    if serial.max_items.is_some() && (opts.is_enum || !opts.is_vec) {
+    if serial.max_items.is_some() && (opts.is_enum || !opts.is_vec_or_slice) {
         return Err(syn::Error::new(
             target_span,
-            "`max_items` can only be used on `Vec` fields",
+            "`max_items` can only be used on `Vec` or `[T]` fields",
         ));
     }
     if serial.max_length.is_some() && (opts.is_enum || !opts.is_string_like) {
@@ -479,19 +479,19 @@ fn validate_serial(
             "`max_items` cannot be used with `no_prefix`",
         ));
     }
-    if serial.no_prefix && (opts.is_enum || !opts.is_vec) {
+    if serial.no_prefix && (opts.is_enum || !opts.is_vec_or_slice) {
         return Err(syn::Error::new(
             target_span,
-            "`no_prefix` can only be used on `Vec` fields",
+            "`no_prefix` can only be used on `Vec` or `[T]` fields",
         ));
     }
-    if opts.is_vec && serial.no_prefix && !opts.allow_no_prefix_vec {
+    if opts.is_vec_or_slice && serial.no_prefix && !opts.allow_no_prefix_vec {
         return Err(syn::Error::new(
             fallback_span,
-            "Cannot handle non-prefixed vecs",
+            "Cannot handle non-prefixed vecs or slices",
         ));
     }
-    if (opts.is_vec || opts.is_string_like) && serial.is_big_endian {
+    if (opts.is_vec_or_slice || opts.is_string_like) && serial.is_big_endian {
         return Err(syn::Error::new(
             target_span,
             "`big_endian` is not supported on vec or string-like fields",
@@ -557,7 +557,7 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
         let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
-            let is_vec = is_vec(&f.ty);
+            let is_vec_or_slice = is_vec_or_slice(&f.ty);
             let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
@@ -565,21 +565,21 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
                 &serial,
                 SerialValidationOptions {
                     is_enum: false,
-                    is_vec,
+                    is_vec_or_slice,
                     is_string_like,
                     allow_big_endian: true,
                     allow_no_prefix_vec: true,
                 },
             )?;
 
-            if is_vec || is_string_like {
+            if is_vec_or_slice || is_string_like {
                 let field_name = ident.to_string();
-                let bound_choice = if is_vec {
+                let bound_choice = if is_vec_or_slice {
                     serial.max_items.as_ref()
                 } else {
                     serial.max_length.as_ref()
                 };
-                let default_val = if is_vec {
+                let default_val = if is_vec_or_slice {
                     DEFAULT_MAX_VEC_ITEMS
                 } else {
                     DEFAULT_MAX_STRING_LEN
@@ -610,7 +610,7 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
                     }
                 };
 
-                if is_vec && serial.no_prefix {
+                if is_vec_or_slice && serial.no_prefix {
                     Ok(quote! {
                         #max_check
                         <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
@@ -681,7 +681,7 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
         let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
-            let is_vec = is_vec(&f.ty);
+            let is_vec_or_slice = is_vec_or_slice(&f.ty);
             let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
@@ -689,14 +689,14 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
                 &serial,
                 SerialValidationOptions {
                     is_enum: false,
-                    is_vec,
+                    is_vec_or_slice,
                     is_string_like,
                     allow_big_endian: true,
                     allow_no_prefix_vec: false,
                 },
             )?;
 
-            if is_vec {
+            if is_vec_or_slice {
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
@@ -770,7 +770,7 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
         let field_tokens: Result<Vec<_>, syn::Error> = data.fields.iter().map(|f| {
             let ident = f.ident.as_ref().unwrap();
             let serial = check_serial_attributes(&f.attrs)?;
-            let is_vec = is_vec(&f.ty);
+            let is_vec_or_slice = is_vec_or_slice(&f.ty);
             let is_string_like = is_string_like_type(&f.ty);
             validate_serial(
                 f.span(),
@@ -778,14 +778,14 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
                 &serial,
                 SerialValidationOptions {
                     is_enum: false,
-                    is_vec,
+                    is_vec_or_slice,
                     is_string_like,
                     allow_big_endian: false,
                     allow_no_prefix_vec: false,
                 },
             )?;
 
-            if is_vec {
+            if is_vec_or_slice {
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
@@ -1106,23 +1106,22 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
     Ok(out)
 }
 
-/// Returns true if the type is a `Vec<_>`.
+/// Returns `true` if the type is a `Vec<_>` or a slice reference `&[T]` / `&'a [T]`.
 ///
 /// # Arguments
 /// - `ty` – The `Type` to check.
 ///
 /// # Returns
-/// `true` if the type is a `Vec`, otherwise `false`.
-fn is_vec(ty: &Type) -> bool {
-    if let Type::Path(type_path) = ty {
-        type_path
+/// `true` if the type is a `Vec` or a slice reference, otherwise `false`.
+fn is_vec_or_slice(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(type_path) => type_path
             .path
             .segments
-            .iter()
-            .next_back()
-            .is_some_and(|segment| segment.ident == "Vec")
-    } else {
-        false
+            .last()
+            .is_some_and(|segment| segment.ident == "Vec"),
+        syn::Type::Reference(type_ref) => matches!(type_ref.elem.as_ref(), syn::Type::Slice(_)),
+        _ => false,
     }
 }
 
