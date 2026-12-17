@@ -5653,9 +5653,15 @@ impl World {
         yaw: f32,
         pitch: f32,
     ) -> bool {
+        if player.world().uuid != self.uuid || !player.has_respawn_checkpoint() {
+            return false;
+        }
         // Load chunks and send world info FIRST (before teleport packet)
         self.send_world_info(player);
         if !self.send_center_chunk(player).await {
+            return false;
+        }
+        if player.world().uuid != self.uuid || !player.has_respawn_checkpoint() {
             return false;
         }
 
@@ -5663,12 +5669,13 @@ impl World {
         player.request_teleport(position, yaw, pitch);
 
         self.refresh_java_player_for_bedrock(player).await;
+        player.clear_respawn_recovery();
         true
     }
 
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
-        player.clear_respawn_checkpoint();
+        player.clear_respawn_recovery();
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5954,16 +5961,19 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
+        player.set_respawn_checkpoint(RespawnCheckpoint {
+            world: target_world.clone(),
+            position,
+            yaw,
+            pitch,
+        });
         if !target_world
             .finish_respawn_player(player, position, yaw, pitch)
             .await
         {
-            player.set_respawn_checkpoint(RespawnCheckpoint {
-                world: target_world.clone(),
-                position,
-                yaw,
-                pitch,
-            });
+            if !Arc::ptr_eq(&player.world(), &target_world) {
+                player.clear_respawn_recovery();
+            }
             return false;
         }
         true

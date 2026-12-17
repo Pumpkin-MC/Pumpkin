@@ -32,12 +32,17 @@ impl Drop for RespawnGuard {
 }
 
 async fn respawn_once(player: &Arc<Player>) -> bool {
-    let checkpoint = if player.living_entity.health.load() > 0.0 {
-        player.take_respawn_checkpoint()
+    let alive = player.living_entity.health.load() > 0.0;
+    let checkpoint = if alive {
+        player.respawn_checkpoint()
     } else {
         None
     };
     if let Some(checkpoint) = checkpoint {
+        if !Arc::ptr_eq(&checkpoint.world, &player.world()) {
+            player.clear_respawn_recovery();
+            return true;
+        }
         let completed = checkpoint
             .world
             .finish_respawn_player(
@@ -47,12 +52,17 @@ async fn respawn_once(player: &Arc<Player>) -> bool {
                 checkpoint.pitch,
             )
             .await;
-        if completed {
-            player.clear_respawn_checkpoint();
-        } else {
-            player.set_respawn_checkpoint(checkpoint);
+        if !completed
+            && (!Arc::ptr_eq(&checkpoint.world, &player.world())
+                || !player.has_respawn_checkpoint())
+        {
+            player.clear_respawn_recovery();
+            return true;
         }
         completed
+    } else if alive {
+        player.clear_respawn_recovery();
+        true
     } else {
         player.world().clone().respawn_player(player, false).await
     }
@@ -112,11 +122,11 @@ impl JavaClient {
                         break completed;
                     };
                     drop(guard);
-                    if !completed {
-                        return;
-                    }
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
+                    }
+                    if !completed {
+                        return;
                     }
 
                     {

@@ -661,6 +661,7 @@ pub struct RespawnRequestState {
 }
 
 /// The post-effect respawn setup needed to finish an interrupted respawn.
+#[derive(Clone)]
 pub struct RespawnCheckpoint {
     pub world: Arc<World>,
     pub position: Vector3<f64>,
@@ -5923,6 +5924,7 @@ impl Player {
 
                 self.change_world_chunks(&current_world.level, &new_world);
                 self.living_entity.entity.set_world(new_world.clone());
+                self.clear_respawn_recovery();
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6223,6 +6225,7 @@ impl Player {
 
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
+        self.clear_respawn_recovery();
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
@@ -6974,18 +6977,29 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(checkpoint);
     }
 
-    pub fn take_respawn_checkpoint(&self) -> Option<RespawnCheckpoint> {
+    pub fn respawn_checkpoint(&self) -> Option<RespawnCheckpoint> {
         self.respawn_checkpoint
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .clone()
     }
 
-    pub fn clear_respawn_checkpoint(&self) {
+    pub fn has_respawn_checkpoint(&self) -> bool {
+        self.respawn_checkpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    pub fn clear_respawn_recovery(&self) {
         *self
             .respawn_checkpoint
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.respawn_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .incomplete = false;
     }
 
     pub async fn respawn(self: &Arc<Self>) {
