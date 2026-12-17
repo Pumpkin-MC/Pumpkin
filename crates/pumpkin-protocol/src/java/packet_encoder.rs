@@ -73,11 +73,15 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             .len()
             .saturating_add(packet_data.len() / 16)
             .saturating_add(64);
-        let current_capacity = self.compression_scratch.capacity();
-        if reserve_hint > current_capacity {
-            self.compression_scratch
-                .reserve(reserve_hint.saturating_sub(current_capacity));
-        }
+        // `Vec::reserve` guarantees capacity for `additional` elements beyond
+        // the current length, and since the scratch buffer was just cleared
+        // (len == 0), we must reserve the full `reserve_hint`. Reserving only
+        // the delta against the current capacity is a no-op whenever the
+        // existing spare capacity already covers it, which would leave the
+        // buffer too small: `compress_vec` only writes into the spare capacity
+        // and would return `Status::Ok` ("output buffer is full") for large
+        // incompressible packets (see #5039).
+        self.compression_scratch.reserve(reserve_hint);
 
         let needs_new_compressor = match self.compressor.as_ref() {
             Some((level, _)) => *level != compression_level,
@@ -843,5 +847,44 @@ mod tests {
         let mut frame = vec![1, 2, 3];
         let result = encoder.write_frame(&mut frame).await;
         assert!(result.is_err());
+    }
+
+    /// Regression test for Pumpkin-MC/Pumpkin#5039: when the reused compression
+    /// scratch buffer had already been sized by a previous (smaller) packet, a
+    /// larger incompressible packet could overflow the remaining spare capacity.
+    /// `compress_vec` then returned `Status::Ok` ("output buffer is full"),
+    /// which made `compress_packet_data` fail and drop the connection with a
+    /// malformed/truncated zlib stream (client-side `incorrect header check`).
+    #[test]
+    fn compress_large_incompressible_packet_over_reused_scratch_buffer() {
+        let mut buf = Vec::new();
+        let mut encoder = TCPNetworkEncoder::new(&mut buf);
+        let level: CompressionLevel = 6;
+
+        // First packet: warms up the reused scratch buffer.
+        let small = vec![0x5Au8; 300];
+        encoder.compress_packet_data(&small, level).unwrap();
+        let capacity = encoder.compression_scratch.capacity();
+
+        // Second packet: incompressible and large enough that the required
+        // reserve hint lands between the current capacity and twice it — the
+        // exact range where reserving only the delta against the capacity was
+        // a no-op and left the buffer too small.
+        let large: Vec<u8> = (0..600usize)
+            .map(|i| ((i * 2654435761) >> 13) as u8)
+            .collect();
+        let reserve_hint = large.len() + large.len() / 16 + 64;
+        assert!(
+            reserve_hint > capacity && reserve_hint <= capacity * 2,
+            "test precondition broken: reserve_hint {reserve_hint} not in ({capacity}, {}]",
+            capacity * 2
+        );
+
+        encoder.compress_packet_data(&large, level).unwrap();
+
+        // Roundtrip: the compressed payload must be a valid zlib stream that
+        // decompresses back to the original bytes.
+        let decoded = decompress_zlib(&encoder.compression_scratch, large.len()).unwrap();
+        assert_eq!(decoded, large);
     }
 }
