@@ -1,16 +1,21 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
-use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
+use crate::{
+    bedrock::types::{PlayerInputTick, RewindType},
+    serial::PacketWrite,
+};
 
 /// Sent by the server to correct the client's predicted movement under server authoritative movement.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/correct-player-move-prediction-packet/
 #[derive(PacketWrite)]
 #[packet(161)]
 pub struct CCorrectPlayerMovePrediction {
     /// Prediction mode type (e.g. player movement vs vehicle movement).
-    pub prediction_type: u8,
+    pub prediction_type: RewindType,
     /// Corrected world position coordinates.
     pub pos: Vector3<f32>,
     /// Positional delta velocity vector.
@@ -22,7 +27,7 @@ pub struct CCorrectPlayerMovePrediction {
     /// Whether the player was resting on solid ground.
     pub on_ground: bool,
     /// Tick number on which the prediction error occurred.
-    pub tick: VarULong,
+    pub tick: PlayerInputTick,
 }
 
 #[cfg(test)]
@@ -34,13 +39,13 @@ mod tests {
     #[test]
     fn player_correction_layout() {
         let packet = CCorrectPlayerMovePrediction {
-            prediction_type: 0,
+            prediction_type: RewindType::Player,
             pos: Vector3::new(1.0, 2.0, 3.0),
             pos_delta: Vector3::new(0.5, 0.0, -0.5),
             rotation: Vector2::default(),
             vehicle_angular_velocity: None,
             on_ground: true,
-            tick: VarULong(300),
+            tick: PlayerInputTick(300),
         };
         let mut buf = Vec::new();
         packet.write(&mut buf).unwrap();
