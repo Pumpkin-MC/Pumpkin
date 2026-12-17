@@ -17,6 +17,7 @@ use super::World;
 pub const PODIUM_RADIUS: i32 = 4;
 pub const PODIUM_PILLAR_HEIGHT: i32 = 4;
 pub const RIM_RADIUS: i32 = 1;
+const INTERIOR_RADIUS: f64 = 2.5;
 pub const CORNER_ROUNDING: f32 = 0.5;
 pub const END_PODIUM_LOCATION: BlockPos = BlockPos::new(0, 0, 0);
 
@@ -27,6 +28,20 @@ pub const fn get_location(offset: BlockPos) -> BlockPos {
         END_PODIUM_LOCATION.0.y + offset.0.y,
         END_PODIUM_LOCATION.0.z + offset.0.z,
     )
+}
+
+pub(super) fn is_active(world: &World, origin: BlockPos) -> bool {
+    let radius = INTERIOR_RADIUS as i32;
+    BlockPos::between_closed(
+        origin.add(-radius, 0, -radius),
+        origin.add(radius, 0, radius),
+    )
+    .any(|tile| {
+        tile != origin
+            && f64::from(tile.0.squared_distance_to_vec(&origin.0))
+                < INTERIOR_RADIUS * INTERIOR_RADIUS
+            && world.get_block(&tile) == &Block::END_PORTAL
+    })
 }
 
 fn set_block(world: &Arc<World>, pos: &BlockPos, block: &Block) {
@@ -65,7 +80,7 @@ pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
                 let dz = (z - oz) as f64;
                 let dist_sq = dx * dx + dy * dy + dz * dz;
 
-                let closer_than_2_5 = dist_sq < 2.5 * 2.5;
+                let closer_than_2_5 = dist_sq < INTERIOR_RADIUS * INTERIOR_RADIUS;
                 let closer_than_3_5 = dist_sq < 3.5 * 3.5;
 
                 if closer_than_2_5 || closer_than_3_5 {
