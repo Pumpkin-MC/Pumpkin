@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 
@@ -9,6 +9,8 @@ use crate::{
 };
 
 /// Sent by the server to synchronize the entire contents of an inventory or container window.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/inventory-content-packet/
 #[derive(PacketWrite)]
 #[packet(49)]
 pub struct CInventoryContent {
