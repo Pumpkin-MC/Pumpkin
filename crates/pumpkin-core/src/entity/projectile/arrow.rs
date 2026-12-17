@@ -124,6 +124,10 @@ impl ArrowEntity {
         mut pickup: ArrowPickup,
     ) -> Self {
         let clean_stack = Self::sanitize_pickup_stack(entity.entity_type, item_stack, &mut pickup);
+        // AbstractArrow.setOwner runs after the intangible projectile component is applied.
+        if owner.is_some_and(|e| e.entity_type == &EntityType::OMINOUS_ITEM_SPAWNER) {
+            pickup = ArrowPickup::Disallowed;
+        }
         Self {
             entity,
             owner: ProjectileOwner::new(owner),
@@ -784,7 +788,9 @@ impl EntityBase for ArrowEntity {
         let picked_up = match pickup {
             ArrowPickup::Disallowed => false,
             ArrowPickup::CreativeOnly => player.is_creative(),
-            ArrowPickup::Allowed => player.inventory.insert_stack_anywhere(&mut stack),
+            ArrowPickup::Allowed => {
+                player.inventory.insert_stack_anywhere(&mut stack) || player.is_creative()
+            }
         };
         if picked_up {
             player.increment_stat(
@@ -1251,6 +1257,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creative_pickup_with_full_inventory_respects_spawner_owner()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{AbstractArrow, ArrowPickup, Entity, EntityBase};
+        use crate::entity::ai::test_support;
+        use pumpkin_data::data_component_impl::IntangibleProjectileImpl;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_inventory::player::player_inventory::PlayerInventory;
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Archer")?;
+        for slot in 0..PlayerInventory::MAIN_SIZE {
+            player
+                .inventory
+                .set_slot(slot, ItemStack::new(64, &Item::DIRT));
+        }
+        let entity = |ty| Entity::new(world.clone(), player.position(), ty);
+        let mut stack = ItemStack::new(1, &Item::ARROW);
+        let arrow = ArrowEntity::new_with_item(
+            entity(&EntityType::ARROW),
+            None,
+            &stack,
+            ArrowPickup::Allowed,
+        );
+        arrow.set_in_ground(true);
+        arrow.on_player_collision(&player);
+        assert!(!arrow.entity.is_removed());
+        player.gamemode.store(GameMode::Creative);
+        arrow.on_player_collision(&player);
+        assert!(arrow.entity.is_removed());
+
+        let spawner = entity(&EntityType::OMINOUS_ITEM_SPAWNER);
+        stack.set_data_component(IntangibleProjectileImpl);
+        let spawned = ArrowEntity::new_with_item(
+            entity(&EntityType::ARROW),
+            Some(&spawner),
+            &stack,
+            ArrowPickup::Disallowed,
+        );
+        spawned.set_in_ground(true);
+        spawned.on_player_collision(&player);
+        assert!(!spawned.entity.is_removed());
+
+        player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn arrow_and_spectral_nbt_round_trip_and_absent_reset()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{ArrowPickup, Entity, EntityBase, Ordering};
@@ -1553,6 +1610,7 @@ mod tests {
         let arrow = ArrowEntity::new(Entity::new(world.clone(), start, &EntityType::ARROW), None);
         arrow.set_in_ground(true);
         arrow.flight.life.store(50, Ordering::Relaxed);
+        arrow.flight.in_ground_time.store(599, Ordering::Relaxed);
 
         arrow.move_by(&arrow, MoverType::SelfMove, Vector3::new(0.0, 0.2, 0.0));
         assert!(arrow.flight.is_in_ground());
@@ -1561,6 +1619,7 @@ mod tests {
         arrow.move_by(&arrow, MoverType::Piston, Vector3::new(0.0, 0.2, 0.0));
         assert!(!arrow.flight.is_in_ground());
         assert_eq!(arrow.flight.life.load(Ordering::Relaxed), 0);
+        assert_eq!(arrow.flight.in_ground_time.load(Ordering::Relaxed), 599);
 
         world.level.shutdown().await;
         Ok(())
