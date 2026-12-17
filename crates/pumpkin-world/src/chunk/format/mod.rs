@@ -1874,6 +1874,46 @@ mod tests {
         );
         pumpkin_nbt::Nbt::new(String::new(), root)
     }
+    fn saved_root_tag(bytes: &Bytes) -> NbtCompound {
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read(&mut reader)
+            .expect("saved chunk parses")
+            .root_tag
+    }
+
+    /// Vanilla 26.4 only writes the lowercase label.
+    #[test]
+    fn chunk_with_only_the_lowercase_status_keeps_its_stage() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag.child_tags.remove("Status");
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// Older builds wrote `Status` and carried an outdated `status` along with it.
+    #[test]
+    fn uppercase_status_wins_over_a_stale_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("status", "minecraft:empty".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    #[test]
+    fn saving_writes_the_same_stage_under_both_status_labels() {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+
+        let root = saved_root_tag(&chunk.to_bytes().expect("chunk serializes"));
+        assert_eq!(root.get_string("status"), Some("minecraft:full"));
+        assert_eq!(root.get_string("Status"), Some("minecraft:full"));
+    }
 
     #[test]
     fn legacy_pump_chunk_reads_and_rewrites_as_v2() {
