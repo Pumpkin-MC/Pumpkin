@@ -4,6 +4,8 @@ use std::sync::atomic::Ordering;
 use crate::entity::EntityBase;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::living::LivingEntity;
+use pumpkin_data::Block;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{
@@ -47,7 +49,17 @@ impl AttackType {
             return Self::Knockback;
         }
 
-        if is_strong && !on_ground && fall_distance > 0.0 {
+        if is_strong
+            && !on_ground
+            && fall_distance > 0.0
+            && !player.on_climbable()
+            && !player.living_entity.is_in_water()
+            && !player.has_effect(&StatusEffect::BLINDNESS)
+            && !player.has_effect(&StatusEffect::SLOW_FALLING)
+            && !player.has_effect(&StatusEffect::LEVITATION)
+            && !player.is_passenger()
+            && *player.world().get_block(&entity.block_pos.load()) != Block::COBWEB
+        {
             return Self::Critical;
         }
 
@@ -64,6 +76,7 @@ pub fn can_smash_attack(attacker: &LivingEntity) -> bool {
     attacker.entity.fall_distance.load() > 1.5
         && !attacker.entity.on_ground.load(Ordering::Relaxed)
         && !attacker.entity.is_fall_flying()
+        && !attacker.has_effect(&StatusEffect::SLOW_FALLING)
 }
 
 /// Vanilla `MaceItem.getAttackDamageBonus`, before the enchantment part.
