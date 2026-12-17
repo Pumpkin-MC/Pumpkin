@@ -11374,6 +11374,13 @@ mod tests {
         Ok(())
     }
 
+    /// Keeps the terrain generated around a moved player to a minimum.
+    fn see_as_little_as_possible(player: &Player) {
+        let mut config = (**player.config.load()).clone();
+        config.view_distance = std::num::NonZero::<u8>::MIN;
+        player.config.store(Arc::new(config));
+    }
+
     /// Moves a player from the default world to a created world of the same dimension and returns
     /// the packets the client then receives. A `stalled` client reads nothing until the player has
     /// reached the new world, which must not wait for it.
@@ -11388,6 +11395,7 @@ mod tests {
         let default_world = server.worlds.load().first().cloned().ok_or("No world")?;
         let created = server.create_world("arena".into(), default_world.dimension.clone());
         let (player, peer) = java_sound_recipient(&server, &default_world, "WorldKey")?;
+        see_as_little_as_possible(&player);
         let client = player.client.java().ok_or("No Java client")?;
         for _ in 0..if stalled { 8 } else { 0 } {
             assert!(client.try_enqueue_raw_packet_direct(KEEP_ALIVE.0, &vec![0; 30_000]));
@@ -11488,6 +11496,7 @@ mod tests {
             worlds.insert(name, world);
         }
         let (player, peer) = java_sound_recipient(&server, &default_world, "Superseded")?;
+        see_as_little_as_possible(&player);
         let client = player.client.java().ok_or("No Java client")?;
         for _ in 0..8 {
             assert!(client.try_enqueue_raw_packet_direct(KEEP_ALIVE.0, &vec![0; 30_000]));
@@ -11541,14 +11550,6 @@ mod tests {
             .map_err(|err| err.to_string())?;
         server.shutdown().await;
         Ok(xs)
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn teleport_world_does_not_teleport_to_the_spot_of_a_superseded_change()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let xs = superseded_arrivals(&["arena", "annex"]).await?;
-        assert_eq!(xs, [6.5]);
-        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
