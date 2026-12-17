@@ -665,6 +665,7 @@ pub struct EntityPredicate {
     pub is_baby: Option<bool>,
     pub vehicle_type: Option<TagOrIdMatcher>,
     pub passenger_type: Option<TagOrIdMatcher>,
+    pub direct_passenger_type: Option<TagOrIdMatcher>,
     pub stepping_on: Option<String>,
     pub looking_at: Option<TagOrIdMatcher>,
     pub feet_item: Option<TagOrIdMatcher>,
@@ -759,15 +760,16 @@ impl EntityPredicate {
 
     /// Evaluates every supported condition against a killed-arrow victim snapshot.
     #[must_use]
-    pub fn matches_killed_victim(&self, victim: &KilledArrowVictim) -> bool {
+    pub fn matches_killed_victim(&self, victim: &KilledArrowVictim, origin: Vector3<f64>) -> bool {
         if !self
             .all_of
             .iter()
-            .all(|term| term.matches_killed_victim(victim))
-            || self
-                .any_of
-                .as_ref()
-                .is_some_and(|terms| !terms.iter().any(|term| term.matches_killed_victim(victim)))
+            .all(|term| term.matches_killed_victim(victim, origin))
+            || self.any_of.as_ref().is_some_and(|terms| {
+                !terms
+                    .iter()
+                    .any(|term| term.matches_killed_victim(victim, origin))
+            })
         {
             return false;
         }
@@ -777,12 +779,12 @@ impl EntityPredicate {
             return false;
         }
         if let Some(dist_bounds) = &self.distance_horizontal
-            && !dist_bounds.matches(victim.horizontal_distance)
+            && !dist_bounds.matches((origin - victim.position).horizontal_length())
         {
             return false;
         }
         if let Some(dist_bounds) = &self.distance_absolute
-            && !dist_bounds.matches(victim.absolute_distance)
+            && !dist_bounds.matches((origin - victim.position).length())
         {
             return false;
         }
@@ -801,6 +803,14 @@ impl EntityPredicate {
         if let Some(types) = &self.passenger_type
             && !victim
                 .passenger_types
+                .iter()
+                .any(|p| types.matches(RegistryKey::EntityType, p))
+        {
+            return false;
+        }
+        if let Some(types) = &self.direct_passenger_type
+            && !victim
+                .direct_passenger_types
                 .iter()
                 .any(|p| types.matches(RegistryKey::EntityType, p))
         {
@@ -983,6 +993,18 @@ impl EntityPredicate {
             .and_then(|f| f.get("is_baby"))
             .and_then(Value::as_bool);
 
+        let passenger_type_of = |value: &Value| {
+            value
+                .get("minecraft:passenger")
+                .or_else(|| value.get("passenger"))
+                .and_then(Value::as_object)
+                .map(|p| {
+                    p.get("minecraft:entity_type")
+                        .or_else(|| p.get("type"))
+                        .and_then(TagOrIdMatcher::from_value)
+                        .unwrap_or_default()
+                })
+        };
         let (vehicle_type, passenger_type) = map
             .get("minecraft:vehicle")
             .or_else(|| map.get("vehicle"))
@@ -991,12 +1013,7 @@ impl EntityPredicate {
                     .get("minecraft:entity_type")
                     .or_else(|| v.get("type"))
                     .and_then(TagOrIdMatcher::from_value);
-                let pt = v
-                    .get("minecraft:passenger")
-                    .or_else(|| v.get("passenger"))
-                    .and_then(|p| p.get("minecraft:entity_type").or_else(|| p.get("type")))
-                    .and_then(TagOrIdMatcher::from_value);
-                (vt, pt)
+                (vt, passenger_type_of(v))
             });
 
         let stepping_on = map
@@ -1032,6 +1049,7 @@ impl EntityPredicate {
             is_baby,
             vehicle_type,
             passenger_type,
+            direct_passenger_type: passenger_type_of(pred_val),
             stepping_on,
             looking_at,
             feet_item,
@@ -1124,11 +1142,11 @@ fn feet_and_safe_armor(living: &LivingEntity) -> (&'static str, bool) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct KilledArrowVictim {
     pub entity_type: &'static pumpkin_data::entity::EntityType,
-    pub horizontal_distance: f64,
-    pub absolute_distance: f64,
+    pub position: Vector3<f64>,
     pub is_baby: Option<bool>,
     pub vehicle_type: Option<&'static str>,
     pub passenger_types: Vec<&'static str>,
+    pub direct_passenger_types: Vec<&'static str>,
     pub stepping_on: Option<&'static str>,
     pub feet_item: Option<&'static str>,
     pub wearing_safe_armor: bool,
@@ -1140,11 +1158,11 @@ impl KilledArrowVictim {
     pub const fn from_type(entity_type: &'static pumpkin_data::entity::EntityType) -> Self {
         Self {
             entity_type,
-            horizontal_distance: 0.0,
-            absolute_distance: 0.0,
+            position: Vector3::new(0.0, 0.0, 0.0),
             is_baby: None,
             vehicle_type: None,
             passenger_types: Vec::new(),
+            direct_passenger_types: Vec::new(),
             stepping_on: None,
             feet_item: None,
             wearing_safe_armor: false,
@@ -1153,29 +1171,21 @@ impl KilledArrowVictim {
     }
 
     #[must_use]
-    pub fn capture(
-        shooter: Option<&Player>,
-        target: &dyn EntityBase,
-        living: &LivingEntity,
-    ) -> Self {
+    pub fn capture(target: &dyn EntityBase, living: &LivingEntity) -> Self {
         let base = target.get_entity();
-        let (horizontal_distance, absolute_distance) = shooter.map_or((0.0, 0.0), |player| {
-            let distance = player.position() - base.pos.load();
-            (distance.horizontal_length(), distance.length())
-        });
         let vehicle = base.get_vehicle();
         let vehicle_type = vehicle
             .as_ref()
             .map(|v| v.get_entity().entity_type.resource_name);
-        let passenger_types = vehicle.as_ref().map_or_else(Vec::new, |v| {
-            v.get_entity()
+        let passenger_types = |entity: &crate::entity::Entity| {
+            entity
                 .passengers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .map(|p| p.get_entity().entity_type.resource_name)
                 .collect()
-        });
+        };
         let stepping_on = Some(base.world.load().get_block(&base.get_on_pos()).name);
         let (feet, wearing_safe_armor) = feet_and_safe_armor(living);
         let looking_at_type = target
@@ -1184,11 +1194,13 @@ impl KilledArrowVictim {
             .map(|looked| looked.get_entity().entity_type.resource_name);
         Self {
             entity_type: base.entity_type,
-            horizontal_distance,
-            absolute_distance,
+            position: base.pos.load(),
             is_baby: Some(living.is_baby()),
             vehicle_type,
-            passenger_types,
+            passenger_types: vehicle
+                .as_ref()
+                .map_or_else(Vec::new, |v| passenger_types(v.get_entity())),
+            direct_passenger_types: passenger_types(base),
             stepping_on,
             feet_item: Some(feet),
             wearing_safe_armor,
@@ -1208,6 +1220,7 @@ impl KilledByArrowPredicate {
     #[must_use]
     pub fn matches(
         &self,
+        origin: Vector3<f64>,
         victims: &[KilledArrowVictim],
         fired_from_weapon: Option<&pumpkin_data::item_stack::ItemStack>,
     ) -> bool {
@@ -1235,11 +1248,9 @@ impl KilledByArrowPredicate {
         if !self.victims.is_empty() {
             let mut matched = vec![false; victims.len()];
             for pred in &self.victims {
-                let Some(idx) = victims
-                    .iter()
-                    .enumerate()
-                    .position(|(idx, victim)| !matched[idx] && pred.matches_killed_victim(victim))
-                else {
+                let Some(idx) = victims.iter().enumerate().position(|(idx, victim)| {
+                    !matched[idx] && pred.matches_killed_victim(victim, origin)
+                }) else {
                     return false;
                 };
                 matched[idx] = true;
@@ -2319,6 +2330,7 @@ fn from_entity_condition(e: &pumpkin_data::advancement_data::EntityCondition) ->
             patterns: vpatterns,
         }),
         passenger_type,
+        direct_passenger_type: None,
         stepping_on: e.stepping_on.map(ToString::to_string),
         looking_at,
         feet_item,
@@ -3350,10 +3362,10 @@ mod tests {
         use pumpkin_data::item::Item;
         use pumpkin_data::item_stack::ItemStack;
 
+        let origin = Vector3::new(0.0, 0.0, 0.0);
         let victim = |entity_type: &'static EntityType| {
             let mut v = KilledArrowVictim::from_type(entity_type);
-            v.horizontal_distance = 10.0;
-            v.absolute_distance = 10.0;
+            v.position = Vector3::new(10.0, 0.0, 0.0);
             v.is_baby = Some(false);
             v
         };
@@ -3366,11 +3378,13 @@ mod tests {
             panic!("expected KilledByArrow for two_birds_one_arrow");
         };
         assert!(two_birds.matches(
+            origin,
             &[victim(&EntityType::PHANTOM), victim(&EntityType::PHANTOM)],
             Some(&crossbow),
         ));
-        assert!(!two_birds.matches(&[victim(&EntityType::PHANTOM)], Some(&crossbow)));
+        assert!(!two_birds.matches(origin, &[victim(&EntityType::PHANTOM)], Some(&crossbow)));
         assert!(!two_birds.matches(
+            origin,
             &[victim(&EntityType::PHANTOM), victim(&EntityType::PHANTOM)],
             Some(&bow),
         ));
@@ -3380,9 +3394,9 @@ mod tests {
         ) else {
             panic!("expected KilledByArrow for kill_pillager");
         };
-        assert!(pillager_kill.matches(&[victim(&EntityType::PILLAGER)], Some(&crossbow)));
-        assert!(!pillager_kill.matches(&[victim(&EntityType::ZOMBIE)], Some(&crossbow)));
-        assert!(!pillager_kill.matches(&[victim(&EntityType::PILLAGER)], Some(&bow)));
+        assert!(pillager_kill.matches(origin, &[victim(&EntityType::PILLAGER)], Some(&crossbow)));
+        assert!(!pillager_kill.matches(origin, &[victim(&EntityType::ZOMBIE)], Some(&crossbow)));
+        assert!(!pillager_kill.matches(origin, &[victim(&EntityType::PILLAGER)], Some(&bow)));
 
         let CriterionConditions::KilledByArrow(arbalistic) = CriterionConditions::from(
             Advancement::ADVENTURE_ARBALISTIC.criteria_definitions[0].conditions,
@@ -3403,9 +3417,9 @@ mod tests {
             victim(&EntityType::COW),
             victim(&EntityType::COW),
         ];
-        assert!(arbalistic.matches(&five_distinct, Some(&crossbow)));
-        assert!(!arbalistic.matches(&five_with_duplicate, Some(&crossbow)));
-        assert!(!arbalistic.matches(&five_distinct, Some(&bow)));
+        assert!(arbalistic.matches(origin, &five_distinct, Some(&crossbow)));
+        assert!(!arbalistic.matches(origin, &five_with_duplicate, Some(&crossbow)));
+        assert!(!arbalistic.matches(origin, &five_distinct, Some(&bow)));
 
         let CriterionConditions::KilledByArrow(riding_zombie) = CriterionConditions::parse(
             "minecraft:killed_by_arrow",
@@ -3415,8 +3429,8 @@ mod tests {
         };
         let mut mounted_zombie = victim(&EntityType::ZOMBIE);
         mounted_zombie.vehicle_type = Some("minecart");
-        assert!(riding_zombie.matches(&[mounted_zombie], None));
-        assert!(!riding_zombie.matches(&[victim(&EntityType::ZOMBIE)], None));
+        assert!(riding_zombie.matches(origin, &[mounted_zombie], None));
+        assert!(!riding_zombie.matches(origin, &[victim(&EntityType::ZOMBIE)], None));
 
         let CriterionConditions::KilledByArrow(stone_boots_any_of) = CriterionConditions::parse(
             "minecraft:killed_by_arrow",
@@ -3426,8 +3440,37 @@ mod tests {
         };
         let mut stone_zombie = victim(&EntityType::ZOMBIE);
         stone_zombie.stepping_on = Some("stone");
-        assert!(stone_boots_any_of.matches(&[stone_zombie], None));
-        assert!(!stone_boots_any_of.matches(&[victim(&EntityType::ZOMBIE)], None));
-        assert!(stone_boots_any_of.matches(&[victim(&EntityType::SKELETON)], None));
+        assert!(stone_boots_any_of.matches(origin, &[stone_zombie], None));
+        assert!(!stone_boots_any_of.matches(origin, &[victim(&EntityType::ZOMBIE)], None));
+        assert!(stone_boots_any_of.matches(origin, &[victim(&EntityType::SKELETON)], None));
+    }
+
+    #[test]
+    fn killed_by_arrow_uses_current_shooter_position_and_direct_passengers() {
+        use pumpkin_data::entity::EntityType;
+        let CriterionConditions::KilledByArrow(pred) = CriterionConditions::parse(
+            "minecraft:killed_by_arrow",
+            r#"{"victims":[{"type":"minecraft:entity_properties","entity":"this","predicate":{
+                "minecraft:distance":{"horizontal":{"min":3},"absolute":{"max":5}},
+                "minecraft:passenger":{"minecraft:entity_type":"minecraft:zombie"}
+            }}]}"#,
+        ) else {
+            panic!("expected killed_by_arrow");
+        };
+        let mut victim = KilledArrowVictim::from_type(&EntityType::CHICKEN);
+        victim.passenger_types.push("zombie");
+        let origin = Vector3::new(3.0, 4.0, 0.0);
+        assert!(!pred.matches(origin, std::slice::from_ref(&victim), None));
+        let any_passenger =
+            EntityPredicate::from_value(&serde_json::json!({"minecraft:passenger": {}}));
+        assert!(!any_passenger.matches_killed_victim(&victim, origin));
+        victim.direct_passenger_types.push("skeleton");
+        assert!(any_passenger.matches_killed_victim(&victim, origin));
+        assert!(!pred.matches(origin, std::slice::from_ref(&victim), None));
+        victim.direct_passenger_types.push("zombie");
+        let victims = [victim];
+        assert!(pred.matches(origin, &victims, None));
+        assert!(!pred.matches(Vector3::new(2.0, 4.0, 0.0), &victims, None));
+        assert!(!pred.matches(Vector3::new(3.0, 5.0, 0.0), &victims, None));
     }
 }

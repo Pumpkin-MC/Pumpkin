@@ -869,6 +869,7 @@ impl ArrowEntity {
         };
         if let (Some(victims), Some(shooter)) = (victims, shooter) {
             shooter.trigger_advancement(AdvancementTrigger::KilledByArrow {
+                origin: shooter.position(),
                 victims,
                 fired_from_weapon: weapon,
             });
@@ -943,7 +944,7 @@ impl ArrowEntity {
         let pre_hit_victim = target
             .get_living_entity()
             .filter(|_| shooter.is_some())
-            .map(|living| KilledArrowVictim::capture(shooter.as_deref(), target.as_ref(), living));
+            .map(|living| KilledArrowVictim::capture(target.as_ref(), living));
 
         let hurt = target.damage_with_context(
             target.as_ref(),

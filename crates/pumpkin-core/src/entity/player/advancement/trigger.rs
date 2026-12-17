@@ -16,6 +16,7 @@ pub enum AdvancementTrigger {
         direct_entity_type: Option<&'static str>,
     },
     KilledByArrow {
+        origin: pumpkin_util::math::vector3::Vector3<f64>,
         victims: Vec<KilledArrowVictim>,
         fired_from_weapon: Option<ItemStack>,
     },
@@ -299,12 +300,13 @@ impl Player {
     ) {
         match trigger {
             AdvancementTrigger::KilledByArrow {
+                origin,
                 victims,
                 fired_from_weapon,
             } => {
                 Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |cond| match cond {
                     CriterionConditions::KilledByArrow(pred) => {
-                        pred.matches(&victims, fired_from_weapon.as_ref())
+                        pred.matches(origin, &victims, fired_from_weapon.as_ref())
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
