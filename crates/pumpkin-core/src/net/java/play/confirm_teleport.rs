@@ -345,6 +345,12 @@ mod view_tests {
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // The transfer checks the destination chunk before sending the respawn packet.
+        let spawn = overworld.get_spawn_location().0.chunk_position();
+        overworld
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
         for _ in 0..2 {
             player
                 .get_entity()
