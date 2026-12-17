@@ -1827,7 +1827,7 @@ mod tests {
         let mut ticks = TickData::default();
         (1..=10)
             .find(|_| {
-                tick_level(&level, &mut ticks, active);
+                tick_level(level, &mut ticks, active);
                 !ticks.block_ticks.is_empty()
             })
             .expect("the saved tick runs")
@@ -1837,9 +1837,9 @@ mod tests {
     async fn ticks_run_one_chunk_beyond_the_entity_ticking_range() {
         // Vanilla `inBlockTickingRange`: block ticking reaches one chunk further than entities.
         let folder = TempDir::new().unwrap();
-        let (ring, outside) = (Vector2::new(1, 1), Vector2::new(2, 0));
+        // (1, 1) is in the ring, (2, 0) beyond it.
         let level = tick_test_level(&folder, &[]);
-        for pos in [ring, outside] {
+        for pos in [Vector2::new(1, 1), Vector2::new(2, 0)] {
             load_chunk_with_saved_tick(&level, pos);
             set_entities_live(&level, pos, true);
         }
