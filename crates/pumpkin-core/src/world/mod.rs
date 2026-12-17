@@ -3273,6 +3273,8 @@ impl World {
             let Some((pos, scheduled_block)) = next else {
                 break;
             };
+            // TODO: vanilla unloads chunks only between ticks. Here the chunk worker can unload
+            // a chunk after its ticks were drained; the tick then reads air and is lost.
             let block = self.get_block(&pos);
             // Bubble columns schedule their first tick while the block is still water.
             let pending_bubble_column =
