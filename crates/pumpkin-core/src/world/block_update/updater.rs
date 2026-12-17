@@ -177,7 +177,9 @@ impl Drop for CascadeGuard {
     }
 }
 
-/// Whether the running cascade fires `BlockPhysicsEvent`.
+/// Whether the running cascade fires `BlockPhysicsEvent`. Read once per cascade: a first
+/// listener registered by another thread mid-cascade takes effect with the next cascade, as if
+/// it had registered just after this one. Vanilla has no such event.
 pub(super) fn physics_listeners() -> bool {
     PHYSICS_LISTENERS.get()
 }
