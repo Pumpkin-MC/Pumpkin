@@ -97,11 +97,12 @@ fn create_away_from<T: MemoryValue>(
                 return false;
             }
             for _ in 0..ATTEMPTS {
-                if let Some(flee_to) = land_random_pos::get_pos_away(
+                if let Some(flee_to) = land_random_pos::get_pos_away_with_brain(
                     tick.mob,
                     HORIZONTAL_DISTANCE,
                     VERTICAL_DISTANCE,
                     avoid_position,
+                    Some(&*tick.state),
                 ) {
                     tick.state.set(
                         types::WALK_TARGET,

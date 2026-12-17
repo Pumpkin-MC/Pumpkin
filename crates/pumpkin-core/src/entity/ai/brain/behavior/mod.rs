@@ -8,6 +8,7 @@ pub mod animal_make_love;
 pub mod animal_panic;
 pub mod baby_follow_adult;
 pub mod back_up_if_too_close;
+pub mod become_passive_if_memory_present;
 pub mod charge_attack;
 pub mod copy_memory_with_expiry;
 pub mod count_down_cooldown_ticks;
