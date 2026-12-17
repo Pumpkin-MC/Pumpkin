@@ -4060,7 +4060,7 @@ impl World {
         }
 
         let item_registry = CItemRegistry {
-            items: BedrockItem::ALL_BEDROCK_ITEMS
+            item_data: BedrockItem::ALL_BEDROCK_ITEMS
                 .iter()
                 .map(|b| ItemData {
                     item_name: b.registry_key.into(),
