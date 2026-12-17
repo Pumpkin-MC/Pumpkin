@@ -12,6 +12,7 @@ use recipe::RecipeConfig;
 use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::{fs, num::NonZero, path::Path};
 use tracing::{debug, warn};
@@ -447,11 +448,71 @@ pub trait LoadConfiguration {
         config
     }
 
+    /// Applies `change` to the configuration file in `config_dir` and saves it, like vanilla's
+    /// `DedicatedServerSettings.update`. A file with invalid values is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be read, has invalid values or can't be replaced.
+    fn update(config_dir: &Path, change: impl FnOnce(&mut Self)) -> io::Result<()>
+    where
+        Self: Sized + Default + Serialize + for<'de> FromToml<'de>,
+    {
+        let path = config_dir.join(Self::get_path());
+        let source = fs::read_to_string(&path)?;
+        let (mut config, _, diagnostics) = parse_configuration::<Self>(&source, &path);
+        // The last line says what `load` falls back to, which doesn't apply here.
+        if let Some((_, errors)) = diagnostics.split_last() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                errors.join("\n").trim_end(),
+            ));
+        }
+        change(&mut config);
+        let contents = toml::to_string(&config).map_err(io::Error::other)?;
+        replace_file(&path, contents.as_bytes())
+    }
+
     /// Returns the path to the configuration file relative to the config directory.
     fn get_path() -> &'static Path;
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
+}
+
+/// Writes `contents` next to `path` and renames it over `path`, so a failed write leaves the old
+/// file as it was.
+fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    // Renaming over a symlink would replace the link with a regular file.
+    let path = fs::canonicalize(path)?;
+    // Renaming also works on a read-only file, so check that this one can be written.
+    let metadata = fs::OpenOptions::new().write(true).open(&path)?.metadata()?;
+    let mut temp_path = path.clone().into_os_string();
+    temp_path.push(".tmp");
+    let temp_path = PathBuf::from(temp_path);
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // The file can hold secrets: nobody else may open the new one before it has the group and
+    // permissions of the old one.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let result = options.open(&temp_path).and_then(|mut file| {
+        #[cfg(unix)]
+        std::os::unix::fs::fchown(
+            &file,
+            None,
+            Some(std::os::unix::fs::MetadataExt::gid(&metadata)),
+        )?;
+        file.set_permissions(metadata.permissions())?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&temp_path, &path)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
 }
 
 fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
@@ -880,5 +941,51 @@ default_level_name = "my-precious-world"
         let on_disk = fs::read_to_string(&path).expect("read config back");
         assert!(on_disk.contains("my-precious-world"), "{on_disk}");
         assert!(on_disk.contains("allow_nether"), "{on_disk}");
+    }
+
+    #[test]
+    fn update_keeps_the_other_values_and_the_permissions() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, MISSING_VALUES).expect("write config");
+        #[cfg(unix)]
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod config");
+
+        PumpkinConfig::update(dir.path(), |config| config.basic.white_list = true)
+            .expect("update config");
+
+        let config = PumpkinConfig::load(dir.path());
+        assert!(config.basic.white_list);
+        assert_eq!(config.basic.default_level_name, "my-precious-world");
+        assert!(!dir.path().join("pumpkin.toml.tmp").exists());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&path)
+                .expect("stat config")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn update_leaves_a_file_with_invalid_values_untouched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, BAD_FIELD_TYPE).expect("write config");
+
+        let err = PumpkinConfig::update(dir.path(), |config| config.basic.white_list = true)
+            .expect_err("tps is invalid");
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("Invalid setting `tps`"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config back"),
+            BAD_FIELD_TYPE
+        );
     }
 }
