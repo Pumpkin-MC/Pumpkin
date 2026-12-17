@@ -530,7 +530,7 @@ impl Server {
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
             let world = Arc::new(World::load(
-                level.clone(),
+                level,
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
