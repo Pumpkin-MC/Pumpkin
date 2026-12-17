@@ -108,6 +108,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     "yPos",
     "zPos",
     "Status",
+    "status",
     "Heightmaps",
     "sections",
     "block_entities",
@@ -680,7 +681,10 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status_str = root_tag.get_string("Status").unwrap_or("minecraft:empty");
+        let status_str = root_tag
+            .get_string("Status")
+            .or_else(|| root_tag.get_string("status"))
+            .unwrap_or("minecraft:empty");
         let status = match status_str {
             "minecraft:structure_starts" => ChunkStatus::StructureStarts,
             "minecraft:structure_references" => ChunkStatus::StructureReferences,
@@ -808,7 +812,7 @@ impl ChunkData {
             ChunkStatus::Spawn => "minecraft:spawn",
             ChunkStatus::Full => "minecraft:full",
         };
-        root_compound.put_string("Status", status_str.to_string());
+        root_compound.put_string("status", status_str.to_string());
 
         let mut heightmaps_compound = NbtCompound::new();
         if let Some(ref arr) = heightmap_lock.world_surface {
