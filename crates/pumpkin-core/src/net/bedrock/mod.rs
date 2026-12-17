@@ -39,7 +39,7 @@ use pumpkin_protocol::{
                 SSubClientLogin, SText,
             },
         },
-        types::MissingBlobData,
+        types::{DisconnectPacketMessages, MissingBlobData},
     },
     packet::Packet,
     serial::{PacketRead, PacketReadSlice, PacketWrite},
@@ -587,7 +587,7 @@ impl BedrockClient {
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
         warn!("Closing connection for {}: {message}", self.address);
-        let packet = CDisconnect::new(reason as i32, message);
+        let packet = CDisconnect::new(reason.into(), message);
         if let Some(data) = self
             .serialize_packet(&packet)
             .ok()
@@ -608,25 +608,27 @@ impl BedrockClient {
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
         warn!("Closing connection for {}: {message}", self.address);
-        self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
+        self.send_disconnect_and_close(CDisconnect::new(reason.into(), message))
             .await;
     }
 
     pub async fn kick_explicit(
         self: &Arc<Self>,
         reason: DisconnectReason,
-        message: String,
-        skip_message: bool,
-        filtered_message: String,
+        messages: Option<DisconnectPacketMessages>,
         send_packet: bool,
     ) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            self.address,
+            messages
+                .as_ref()
+                .map_or_default(|msgs| msgs.message.as_str())
+        );
         if send_packet {
             self.send_disconnect_and_close(CDisconnect {
-                reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
-                skip_message,
-                message,
-                filtered_message,
+                reason: reason.into(),
+                messages,
             })
             .await;
         } else {
@@ -1473,7 +1475,7 @@ impl BedrockClient {
         reason: DisconnectReason,
         message: String,
     ) {
-        let packet = CDisconnect::new(reason as i32, message);
+        let packet = CDisconnect::new(reason.into(), message);
         if let Ok(data) = self.serialize_packet(&packet) {
             let packet_len = data.len();
             if let Some(reserved) = self.reserve_bytes(packet_len) {

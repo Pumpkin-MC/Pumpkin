@@ -4797,9 +4797,12 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 bedrock
                     .kick_explicit(
                         disconnect_reason,
-                        options.message,
-                        options.skip_message,
-                        options.filtered_message,
+                        (!options.skip_message).then(|| {
+                            pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
+                                message: options.message,
+                                filtered_message: options.filtered_message,
+                            }
+                        }),
                         send_packet,
                     )
                     .await;

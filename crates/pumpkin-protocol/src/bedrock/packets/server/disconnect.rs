@@ -41,7 +41,7 @@ mod tests {
     use std::io::Cursor;
 
     use crate::{
-        bedrock::packets::client::disconnect::CDisconnect,
+        bedrock::{packets::client::disconnect::CDisconnect, types::DisconnectFailReason},
         serial::{PacketRead, PacketWrite},
     };
 
@@ -50,22 +50,25 @@ mod tests {
     #[test]
     fn roundtrips_disconnect_with_and_without_message() {
         for packet in [
-            CDisconnect::new(0, String::new()),
-            CDisconnect {
-                reason: VarInt(5),
-                skip_message: false,
-                message: "Leaving".to_string(),
-                filtered_message: "Leaving".to_string(),
-            },
+            CDisconnect::new(DisconnectFailReason::Unknown, String::new()),
+            CDisconnect::new(
+                DisconnectFailReason::ThirdPartyNoInternet,
+                "Leaving".to_string(),
+            ),
         ] {
             let mut buf = Vec::new();
             packet.write(&mut buf).expect("write CDisconnect");
 
             let decoded = SDisconnect::read(&mut Cursor::new(buf)).expect("read SDisconnect");
-            assert_eq!(decoded.reason.0, packet.reason.0);
-            assert_eq!(decoded.skip_message, packet.skip_message);
-            assert_eq!(decoded.message, packet.message);
-            assert_eq!(decoded.filtered_message, packet.filtered_message);
+            assert_eq!(decoded.reason.0, packet.reason as i32);
+            assert_eq!(decoded.skip_message, packet.messages.is_none());
+            if !decoded.skip_message {
+                assert_eq!(decoded.message, packet.messages.as_ref().unwrap().message);
+                assert_eq!(
+                    decoded.filtered_message,
+                    packet.messages.as_ref().unwrap().filtered_message
+                );
+            }
         }
     }
 }

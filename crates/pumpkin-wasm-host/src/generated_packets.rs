@@ -3268,10 +3268,13 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CDisconnect(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CDisconnect {
-                reason: VarInt(data.reason),
-                skip_message: data.skip_message.try_into().unwrap(),
-                message: data.message.clone(),
-                filtered_message: data.filtered_message.clone(),
+                reason: data.reason.try_into().unwrap(),
+                messages: (!data.skip_message).then(|| {
+                    pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
+                        message: data.message.clone(),
+                        filtered_message: data.filtered_message.clone(),
+                    }
+                }),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3766,10 +3769,16 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CCo
 impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CDisconnect {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CDisconnect(crate::pumpkin::plugin::bedrock_packets::CDisconnect {
-            reason: self.reason.0.try_into().unwrap(),
-            skip_message: self.skip_message.try_into().unwrap(),
-            message: self.message.to_string(),
-            filtered_message: self.filtered_message.to_string(),
+            reason: self.reason as i32,
+            skip_message: self.messages.is_none(),
+            message: self
+                .messages
+                .as_ref()
+                .map_or_default(|msgs| msgs.message.to_string()),
+            filtered_message: self
+                .messages
+                .as_ref()
+                .map_or_default(|msgs| msgs.filtered_message.to_string()),
         })
     }
 }

@@ -19,7 +19,9 @@ use std::{
 };
 
 use pumpkin_data::translation;
-use pumpkin_protocol::{BClientPacket, ClientPacket, Property};
+use pumpkin_protocol::{
+    BClientPacket, ClientPacket, Property, bedrock::types::DisconnectFailReason,
+};
 use pumpkin_util::{
     Hand, ProfileAction,
     text::TextComponent,
@@ -731,6 +733,12 @@ pub enum DisconnectReason {
     HostAcceptsNoTypeOfAuth = 145,
     NotAuthenticatedFastFail = 146,
     EditorNotAllowed = 147,
+}
+
+impl Into<DisconnectFailReason> for DisconnectReason {
+    fn into(self) -> DisconnectFailReason {
+        DisconnectFailReason::Unknown
+    }
 }
 
 #[cfg(test)]

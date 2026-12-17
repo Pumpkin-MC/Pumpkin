@@ -1,31 +1,34 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use std::io::{Error, Write};
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{
+    bedrock::types::{DisconnectFailReason, DisconnectPacketMessages},
+    codec::var_uint::VarUInt,
+    serial::PacketWrite,
+};
 
 /// Sent by the server to cleanly disconnect a client with an optional error code and kick message.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/disconnect-packet/
 #[packet(5)]
 pub struct CDisconnect {
     /// Disconnect reason code determining the message shown on the client disconnect screen.
-    pub reason: VarInt,
-    /// Whether to skip showing the disconnect message dialog and return directly to the main menu.
-    pub skip_message: bool,
+    pub reason: DisconnectFailReason,
     /// Disconnect explanation message displayed to the user.
-    pub message: String,
-    /// Profanity-filtered variant of the disconnect message.
-    pub filtered_message: String,
+    pub messages: Option<DisconnectPacketMessages>,
 }
 
 impl CDisconnect {
     #[must_use]
-    pub const fn new(reason: i32, message: String) -> Self {
+    pub fn new(reason: DisconnectFailReason, message: String) -> Self {
         Self {
-            reason: VarInt(reason),
-            skip_message: message.is_empty(),
-            message,
-            filtered_message: String::new(),
+            reason,
+            messages: (!message.is_empty()).then(|| DisconnectPacketMessages {
+                message: message.clone(),
+                filtered_message: message,
+            }),
         }
     }
 }
@@ -33,11 +36,16 @@ impl CDisconnect {
 impl PacketWrite for CDisconnect {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.reason.write(writer)?;
-        self.skip_message.write(writer)?;
-        if !self.skip_message {
-            self.message.write(writer)?;
-            self.filtered_message.write(writer)?;
+
+        // `oneOf<DisconnectPacketMessages, null>` w/ varuint32 discriminator
+        // Essentially optional, but inverted.
+        if let Some(messages) = &self.messages {
+            VarUInt(0).write(writer)?;
+            messages.write(writer)?;
+        } else {
+            VarUInt(1).write(writer)?;
         }
+
         Ok(())
     }
 }
