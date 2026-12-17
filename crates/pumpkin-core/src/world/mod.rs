@@ -286,7 +286,8 @@ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &
     }
 }
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use ringmap::RingSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 impl PumpkinError for GetBlockError {
     fn is_kick(&self) -> bool {
@@ -353,7 +354,9 @@ pub struct World {
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
-    synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
+    /// Vanilla's `ObjectLinkedOpenHashSet<BlockEventData>`: FIFO, and an event equal to one
+    /// still waiting is not queued twice.
+    synced_block_event_queue: std::sync::Mutex<RingSet<BlockEvent, FxBuildHasher>>,
     handling_tick: std::sync::atomic::AtomicBool,
     /// Block ticks drained for the current tick that have not yet run (vanilla `LevelTicks.toRunThisTickSet`).
     pending_block_ticks_this_tick: DashSet<(BlockPos, pumpkin_data::BlockId)>,
@@ -586,7 +589,7 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
-            synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+            synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),
             pending_block_ticks_this_tick: DashSet::new(),
             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
@@ -1687,51 +1690,68 @@ impl World {
         true
     }
 
-    /// Returns true while the world is inside its scheduled-tick / block-event phase,
+    /// Returns true from the end of packet handling through block events,
     /// matching vanilla `ServerLevel.isHandlingTick`.
     #[must_use]
     pub fn is_handling_tick(&self) -> bool {
         self.handling_tick.load(Ordering::Relaxed)
     }
 
-    pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
-        let mut queue = self
-            .synced_block_event_queue
+    pub fn add_synced_block_event(&self, pos: BlockPos, block: &Block, r#type: u8, data: u8) {
+        self.synced_block_event_queue
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queue.push(BlockEvent { pos, r#type, data });
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(BlockEvent {
+                pos,
+                block: block.id,
+                r#type,
+                data,
+            });
     }
 
+    /// Vanilla `ServerLevel.runBlockEvents`.
     pub fn flush_synced_block_events(self: &Arc<Self>) {
-        // THIS IS IMPORTANT
-        // it prevents deadlocks and also removes the need to wait for a lock when adding a new synced block
-        let events = {
-            let mut queue = self
+        let active_chunks = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut to_reschedule = Vec::new();
+        // Events queued by an event run in this same pass. The lock is only held to pop, so
+        // handlers can queue new events.
+        loop {
+            let Some(event) = self
                 .synced_block_event_queue
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *queue)
-        };
-
-        for event in events {
-            let block = self.get_block(&event.pos);
-            if !self.block_registry.on_synced_block_event(
-                block,
-                self,
-                &event.pos,
-                event.r#type,
-                event.data,
-            ) {
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front()
+            else {
+                break;
+            };
+            let chunk_pos = event.pos.chunk_position();
+            if !active_chunks.contains(&chunk_pos) || !self.level.is_chunk_loaded(&chunk_pos) {
+                to_reschedule.push(event);
                 continue;
             }
-            let chunk_pos = event.pos.chunk_position();
+            let block = self.get_block(&event.pos);
+            if block.id != event.block
+                || !self.block_registry.on_synced_block_event(
+                    block,
+                    self,
+                    &event.pos,
+                    event.r#type,
+                    event.data,
+                )
+            {
+                continue;
+            }
             self.broadcast_to_chunk_editioned(
                 chunk_pos,
                 &CBlockEvent::new(
                     event.pos,
                     event.r#type,
                     event.data,
-                    VarInt(block.id.as_u16() as i32),
+                    VarInt(event.block.as_u16() as i32),
                 ),
                 &CBedrockBlockEvent {
                     block_position: event.pos,
@@ -1740,6 +1760,10 @@ impl World {
                 },
             );
         }
+        self.synced_block_event_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(to_reschedule);
     }
 
     pub fn broadcast_java_clients<'a, P: ClientPacket>(
@@ -2508,7 +2532,6 @@ impl World {
         let start = std::time::Instant::now();
 
         self.flush_block_updates();
-        self.flush_synced_block_events();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
@@ -2521,6 +2544,8 @@ impl World {
             player.process_inbound_packets();
         }
         let packet_elapsed = t_packets.elapsed();
+        // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
+        self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
         self.tick_environment();
         {
@@ -2554,10 +2579,13 @@ impl World {
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
         self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
-        self.handling_tick.store(true, Ordering::Relaxed);
         self.tick_chunks();
-        self.handling_tick.store(false, Ordering::Relaxed);
         let chunk_elapsed = t_chunks.elapsed();
+        // After player packets and scheduled ticks, before entities, like vanilla: a block
+        // placed by a packet is already there when an event queued last tick runs.
+        self.flush_block_updates();
+        self.flush_synced_block_events();
+        self.handling_tick.store(false, Ordering::Relaxed);
 
         let players = self.players.load();
         let player_count = players.len();
