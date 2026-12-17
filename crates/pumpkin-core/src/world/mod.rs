@@ -3193,7 +3193,7 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
+        let mut tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
 
         // 1. Ordered Block Ticks (vanilla `LevelTicks.runCollectedTicks` runs in
         // `(TickPriority, sub_tick_order)` order; running chunks in parallel breaks priority
@@ -3240,6 +3240,8 @@ impl World {
                     }
                 }
             });
+
+        tick_data.finish_fluid_ticks(&self.level);
 
         // 3. Parallel Random Ticks via Rayon
         let world = self.clone();
@@ -11943,10 +11945,15 @@ mod tests {
             .insert(home);
         world.update_active_chunks();
         let active = rustc_hash::FxHashSet::from_iter([home]);
-        let ticks = world.level.get_tick_data(&active, 0);
+        let mut ticks = world.level.get_tick_data(&active, 0);
         assert_eq!(ticks.fluid_ticks.len(), 1);
         assert_eq!(ticks.fluid_ticks[0].position, pos);
         assert_eq!(ticks.fluid_ticks[0].value.id, Fluid::WATER.id);
+        // A save can run between collection and the fluid callbacks.
+        restored.mark_dirty(false);
+        let during_dispatch = ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?;
+        assert!(during_dispatch.fluid_ticks.is_scheduled(pos, &Fluid::WATER));
+        ticks.finish_fluid_ticks(&world.level);
         assert!(restored.is_dirty(), "save the removal of the consumed tick");
         assert!(
             !ChunkData::from_bytes(&restored.to_pump_bytes()?, home)?

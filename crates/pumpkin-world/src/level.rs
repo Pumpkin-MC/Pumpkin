@@ -129,9 +129,27 @@ pub struct Level {
 }
 
 pub struct TickData {
+    fluid_sources: Vec<SyncChunk>,
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
+}
+
+impl TickData {
+    /// Acknowledge only the chunk that supplied the ticks. If unload won the
+    /// race, its pending save must still contain the checks for reactivation.
+    pub fn finish_fluid_ticks(&mut self, level: &Level) {
+        for chunk in self.fluid_sources.drain(..) {
+            let pos = Vector2::new(chunk.x, chunk.z);
+            level.read_chunk_sync(&pos, |loaded| {
+                if Arc::ptr_eq(loaded, &chunk) {
+                    chunk.fluid_ticks.finish_dispatch();
+                    // A callback can finish without changing any blocks.
+                    chunk.mark_dirty(true);
+                }
+            });
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -707,6 +725,7 @@ impl Level {
         let samples_per_section = random_tick_speed.max(0);
 
         let mut ticks = TickData {
+            fluid_sources: Vec::new(),
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             random_ticks: Vec::with_capacity(active_chunks.len() * 3),
@@ -775,10 +794,9 @@ impl Level {
                 }
                 let chunk = chunk.value();
                 ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
-                let due_fluids = chunk.fluid_ticks.step_tick();
+                let due_fluids = chunk.fluid_ticks.collect_due(true);
                 if !due_fluids.is_empty() {
-                    // A fluid check can finish without changing any blocks.
-                    chunk.mark_dirty(true);
+                    ticks.fluid_sources.push(chunk.clone());
                     ticks.fluid_ticks.extend(due_fluids);
                 }
 
@@ -1479,9 +1497,28 @@ mod tests {
         assert!(!level.chunks_with_scheduled_ticks.contains(&unloaded));
 
         let active = FxHashSet::from_iter([pos]);
-        let ticks = level.get_tick_data(&active, 0);
+        let mut ticks = level.get_tick_data(&active, 0);
         assert_eq!(ticks.block_ticks.len(), 1);
         assert_eq!(ticks.fluid_ticks.len(), 1);
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        replacement.mark_dirty(false);
+        let old = level
+            .loaded_chunks
+            .insert(pos, replacement.clone())
+            .unwrap();
+        ticks.finish_fluid_ticks(&level);
+        assert_eq!(old.fluid_ticks.to_vec().len(), 1);
+        assert!(!replacement.is_dirty());
+
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 1, TickPriority::Normal);
+        let mut next = level.get_tick_data(&active, 0);
+        assert_eq!(next.fluid_ticks.len(), 1);
+        level.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
+        let snapshot = replacement.fluid_ticks.to_vec();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].delay, 5);
+        next.finish_fluid_ticks(&level);
+        assert_eq!(replacement.fluid_ticks.to_vec()[0].delay, 5);
         level.shutdown().await;
     }
 
