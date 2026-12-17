@@ -543,6 +543,7 @@ impl Generator<'_, '_> {
             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
         }
     }
+    #[allow(clippy::too_many_lines)]
     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
         for functions in functions {
             for (kind, condition, enchantment) in functions.iter() {
@@ -632,6 +633,65 @@ impl Generator<'_, '_> {
                         template.patch = std::mem::take(&mut stack.patch);
                         add_stew_effect(&mut template, effect, duration);
                         stack.patch = template.patch;
+                    }
+                    LootFunctionKind::ExplorationMap {
+                        destination,
+                        decoration,
+                        zoom,
+                        search_radius,
+                        skip_existing_chunks: _,
+                    } => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{DataComponentImpl, MapIdImpl};
+                        use pumpkin_data::map_decoration::MapDecorationType;
+                        use pumpkin_util::math::position::BlockPos;
+
+                        if stack.count <= 0 {
+                            continue;
+                        }
+                        let (Some(world), Some(position)) =
+                            (self.params.world, self.params.position)
+                        else {
+                            continue;
+                        };
+                        let origin = BlockPos::floored_v(position);
+                        let Some(target) =
+                            crate::world::map::find_nearest_structure_for_destination(
+                                world,
+                                origin,
+                                &destination,
+                                search_radius.max(0),
+                            )
+                        else {
+                            continue;
+                        };
+                        let decoration_key =
+                            decoration.strip_prefix("minecraft:").unwrap_or(&decoration);
+                        let decoration_id = MapDecorationType::from_name(decoration_key)
+                            .map_or(MapDecorationType::MANSION.id, |d| d.id)
+                            as i32;
+                        if let Some(map_id) = crate::world::map::create_exploration_map(
+                            world,
+                            target,
+                            zoom,
+                            decoration_id,
+                        ) {
+                            stack.patch.retain(|(id, _)| *id != DataComponent::MapId);
+                            stack.patch.push((
+                                DataComponent::MapId,
+                                Some(MapIdImpl { id: map_id }.to_dyn()),
+                            ));
+                        }
+                    }
+                    LootFunctionKind::DiscardWithoutMapId => {
+                        use pumpkin_data::data_component::DataComponent;
+                        let has_map_id = stack
+                            .patch
+                            .iter()
+                            .any(|(id, val)| *id == DataComponent::MapId && val.is_some());
+                        if !has_map_id {
+                            return;
+                        }
                     }
                 }
             }

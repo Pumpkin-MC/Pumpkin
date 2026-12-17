@@ -256,6 +256,28 @@ impl Generator {
                         });
                         quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
                     }
+                    LootFunctionKind::ExplorationMap {
+                        ref destination,
+                        ref decoration,
+                        zoom,
+                        search_radius,
+                        skip_existing_chunks,
+                    } => {
+                        let destination = destination.as_ref();
+                        let decoration = decoration.as_ref();
+                        quote! {
+                            LootFunctionKind::ExplorationMap {
+                                destination: std::borrow::Cow::Borrowed(#destination),
+                                decoration: std::borrow::Cow::Borrowed(#decoration),
+                                zoom: #zoom,
+                                search_radius: #search_radius,
+                                skip_existing_chunks: #skip_existing_chunks,
+                            }
+                        }
+                    }
+                    LootFunctionKind::DiscardWithoutMapId => {
+                        quote! { LootFunctionKind::DiscardWithoutMapId }
+                    }
                 };
                 let condition = self.condition(&function.condition);
                 let enchantment = function.enchantment.as_ref().map_or_else(|| quote! {None}, |name| quote! {Some(#name)});

@@ -117,6 +117,14 @@ pub enum LootFunctionKind {
     ApplyBonus(LootBonusFormula),
     FurnaceSmelt,
     SetStewEffect(Cow<'static, [LootStewEffect]>),
+    ExplorationMap {
+        destination: Cow<'static, str>,
+        decoration: Cow<'static, str>,
+        zoom: i8,
+        search_radius: i32,
+        skip_existing_chunks: bool,
+    },
+    DiscardWithoutMapId,
 }
 
 #[derive(Clone, Debug)]
