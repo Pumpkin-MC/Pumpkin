@@ -1918,6 +1918,9 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    /// Client-created hitboxes that only participate in spatial queries and interactions.
+    fn collect_sub_entities(&self, _parts: &mut Vec<Weak<dyn EntityBase>>) {}
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
@@ -2588,6 +2591,19 @@ pub trait Mob: EntityBase + Send + Sync {
         Some(input)
     }
 
+    /// Return true when the mob replaces the entire living entity AI step.
+    fn override_ai_step(&self) -> bool {
+        false
+    }
+
+    fn mob_can_hit(&self) -> bool {
+        true
+    }
+
+    fn mob_kill(&self, caller: &dyn EntityBase) {
+        caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
+    }
+
     fn ticks_navigation(&self) -> bool {
         true
     }
@@ -2947,6 +2963,11 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Some bosses advance a separate timer during base tick, before the AI step.
+    fn uses_default_death_timer(&self) -> bool {
+        true
     }
 
     /// Returns true when the mob handles its own death animation and removal.
@@ -3947,8 +3968,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
     }
 
+    fn kill(&self, caller: &dyn EntityBase) {
+        self.mob_kill(caller);
+    }
+
     fn can_hit(&self) -> bool {
-        true
+        self.mob_can_hit()
     }
 
     fn deflection(&self, projectile: &dyn EntityBase) -> ProjectileDeflection {
