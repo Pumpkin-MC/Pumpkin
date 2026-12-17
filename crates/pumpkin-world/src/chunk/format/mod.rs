@@ -273,6 +273,17 @@ fn extract_u8_array(
     }
 }
 
+/// Vanilla `SavedTick.filterTickListForChunk`: a saved tick outside its chunk is dropped.
+fn chunk_ticks<T: std::hash::Hash + Eq + 'static>(
+    ticks: Vec<ScheduledTick<&T>>,
+    chunk: Vector2<i32>,
+) -> ChunkTickScheduler<&T> {
+    ticks
+        .into_iter()
+        .filter(|tick| tick.position.chunk_position() == chunk)
+        .collect()
+}
+
 fn parse_scheduled_tick<T>(nbt: &pumpkin_nbt::compound::NbtCompound) -> Option<ScheduledTick<T>>
 where
     T: FromResourceLocation,
@@ -864,8 +875,8 @@ impl ChunkData {
             z: position.y,
             // Mark dirty when datafixer upgraded an older chunk so it saves at current version.
             dirty: AtomicBool::new(upgraded),
-            block_ticks: ChunkTickScheduler::from_iter(block_ticks),
-            fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_ticks: chunk_ticks(block_ticks, position),
+            fluid_ticks: chunk_ticks(fluid_ticks, position),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
@@ -1418,7 +1429,6 @@ impl ChunkData {
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
-        const MAX_TICKS: usize = 65_536;
         const MAX_BLOCK_ENTITIES: usize = 65_536;
 
         if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
@@ -1651,7 +1661,9 @@ impl ChunkData {
             ));
         }
         let block_tick_count = buf.get_u32() as usize;
-        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * tick_record_bytes {
+        // No count limit, like vanilla: the writer has none, and the remaining bytes bound the
+        // allocation.
+        if buf.remaining() < block_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid block tick count".into(),
             ));
@@ -1697,7 +1709,7 @@ impl ChunkData {
             ));
         }
         let fluid_tick_count = buf.get_u32() as usize;
-        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * tick_record_bytes {
+        if buf.remaining() < fluid_tick_count * tick_record_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid fluid tick count".into(),
             ));
@@ -1830,8 +1842,8 @@ impl ChunkData {
             z: position.y,
             // Mark legacy PCHK v1/v2/v3 or upgraded chunks dirty so they save as current v4.
             dirty: AtomicBool::new(!is_v4 || data_version < WORLD_DATA_VERSION),
-            block_ticks: ChunkTickScheduler::from_iter(block_ticks),
-            fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_ticks: chunk_ticks(block_ticks, position),
+            fluid_ticks: chunk_ticks(fluid_ticks, position),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
@@ -2623,6 +2635,61 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn observer_tick(x: i32, y: i32) -> crate::tick::ScheduledTick<&'static pumpkin_data::Block> {
+        crate::tick::ScheduledTick {
+            delay: 2,
+            priority: crate::tick::TickPriority::Normal,
+            position: BlockPos::new(x, y, 1),
+            value: &pumpkin_data::Block::OBSERVER,
+        }
+    }
+
+    #[test]
+    fn saved_ticks_outside_the_chunk_are_dropped() {
+        // Vanilla `SavedTick.filterTickListForChunk`; x = 32 is chunk (2, 0).
+        let chunk = ChunkData::empty_sync(0, 0);
+        for (order, x) in [(0, 1), (1, 32)] {
+            chunk
+                .block_ticks
+                .schedule_tick(&observer_tick(x, 64), 0, order);
+        }
+        let pump = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let anvil = chunk.internal_to_bytes();
+        for bytes in [&pump[..], &anvil[..]] {
+            let reloaded =
+                ChunkData::internal_from_bytes(bytes, Vector2::new(0, 0)).expect("chunk loads");
+            let kept: Vec<_> = reloaded
+                .block_ticks
+                .to_vec()
+                .iter()
+                .map(|tick| tick.position.0.x)
+                .collect();
+            assert_eq!(kept, [1]);
+        }
+    }
+
+    #[test]
+    fn pump_format_reloads_every_saved_tick() {
+        // The writer has no tick limit, so the reader must not have one either.
+        let chunk = ChunkData::empty_sync(0, 0);
+        let mut order = 0;
+        for y in -64..256 {
+            for x in 0..16 {
+                for z in 0..16 {
+                    let mut tick = observer_tick(x, y);
+                    tick.position = BlockPos::new(x, y, z);
+                    chunk.block_ticks.schedule_tick(&tick, 0, order);
+                    order += 1;
+                }
+            }
+        }
+        assert!(order > 65_536);
+        let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("chunk loads");
+        assert_eq!(reloaded.block_ticks.to_vec().len() as i64, order);
     }
 
     #[test]
