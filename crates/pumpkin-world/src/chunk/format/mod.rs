@@ -423,6 +423,23 @@ fn read_pump_light(
         Ok(LightContainer::Empty(0))
     }
 }
+fn parse_chunk_status(status: &str) -> ChunkStatus {
+    match status {
+        "minecraft:structure_starts" => ChunkStatus::StructureStarts,
+        "minecraft:structure_references" => ChunkStatus::StructureReferences,
+        "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
+        "minecraft:biomes" => ChunkStatus::Biomes,
+        "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
+            ChunkStatus::Terrain
+        }
+        "minecraft:features" => ChunkStatus::Features,
+        "minecraft:initialize_light" => ChunkStatus::InitializeLight,
+        "minecraft:light" => ChunkStatus::Light,
+        "minecraft:spawn" => ChunkStatus::Spawn,
+        "minecraft:full" => ChunkStatus::Full,
+        _ => ChunkStatus::Empty,
+    }
+}
 
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
@@ -685,22 +702,7 @@ impl ChunkData {
             .get_string("Status")
             .or_else(|| root_tag.get_string("status"))
             .unwrap_or("minecraft:empty");
-        let status = match status_str {
-            "minecraft:structure_starts" => ChunkStatus::StructureStarts,
-            "minecraft:structure_references" => ChunkStatus::StructureReferences,
-            "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
-            "minecraft:biomes" => ChunkStatus::Biomes,
-            "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
-                ChunkStatus::Terrain
-            }
-            "minecraft:features" => ChunkStatus::Features,
-            "minecraft:initialize_light" => ChunkStatus::InitializeLight,
-            "minecraft:light" => ChunkStatus::Light,
-            "minecraft:spawn" => ChunkStatus::Spawn,
-            "minecraft:full" => ChunkStatus::Full,
-            _ => ChunkStatus::Empty,
-        };
-
+        let status = parse_chunk_status(status_str);
         let custom_data = root_tag
             .get_compound("PumpkinCustomData")
             .or_else(|| root_tag.get_compound("BukkitValues"))
@@ -1463,6 +1465,16 @@ impl ChunkData {
             NbtCompound::default()
         };
 
+        let status = if status == ChunkStatus::Empty {
+            parse_chunk_status(
+                preserved_tags
+                    .get_string("status")
+                    .unwrap_or("minecraft:empty"),
+            )
+        } else {
+            status
+        };
+
         Ok(Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
@@ -1874,12 +1886,48 @@ mod tests {
         );
         pumpkin_nbt::Nbt::new(String::new(), root)
     }
+
     fn saved_root_tag(bytes: &Bytes) -> NbtCompound {
         let mut cursor = std::io::Cursor::new(bytes.as_ref());
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
         pumpkin_nbt::Nbt::read(&mut reader)
             .expect("saved chunk parses")
             .root_tag
+    }
+    fn pump_chunk_with_leftover_status(stage: ChunkStatus, leftover: &str) -> Bytes {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = stage;
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_string("status", leftover.to_string());
+        chunk.to_pump_bytes().expect("chunk serializes")
+    }
+
+    #[test]
+    fn pump_chunk_recorded_as_empty_recovers_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Empty, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+
+        let converted =
+            ChunkData::pump_to_anvil_bytes(&bytes, Vector2::new(0, 0)).expect("chunk converts");
+        let root = saved_root_tag(&converted);
+        assert_eq!(root.get_string("status"), Some("minecraft:full"));
+        assert_eq!(root.get_string("Status"), Some("minecraft:full"));
+    }
+
+    /// A recorded stage past empty means the server has worked on the chunk since.
+    #[test]
+    fn pump_chunk_with_a_recorded_stage_ignores_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Features, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Features);
     }
 
     /// Vanilla 26.4 only writes the lowercase label.
