@@ -3510,12 +3510,6 @@ impl LivingEntity {
                     direct_entity_type: source
                         .map(|entity| entity.get_entity().entity_type.resource_name),
                 });
-                if resource_name == "phantom" {
-                    credit(AdvancementTrigger::TwoBirdsOneArrow);
-                }
-                if killer_player.inventory().held_item().item.registry_key == "crossbow" {
-                    credit(AdvancementTrigger::Arbalistic);
-                }
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
