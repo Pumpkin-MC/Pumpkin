@@ -2032,7 +2032,10 @@ impl Player {
             self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::DealtOverkillDamage);
         }
 
-        let is_mace_smash_living = is_mace_smash && victim.get_living_entity().is_some();
+        // Item.hurtEnemy targets the parent, while enchantments still target the hit part.
+        let parent = victim_entity.parent_entity();
+        let hurt_target = parent.as_deref().unwrap_or(victim.as_ref());
+        let is_mace_smash_living = is_mace_smash && hurt_target.get_living_entity().is_some();
         if is_mace_smash_living {
             let attacker = &self.living_entity.entity;
             let velocity = attacker.velocity.load();
@@ -2042,7 +2045,7 @@ impl Player {
                 .set_ignore_fall_damage_from_current_impulse(true, impact_pos);
 
             let fall_distance = self.living_entity.entity.fall_distance.load();
-            let sound = if victim_entity.on_ground.load(Ordering::Relaxed) {
+            let sound = if hurt_target.get_entity().on_ground.load(Ordering::Relaxed) {
                 self.spawn_extra_particles_on_fall
                     .store(true, Ordering::Relaxed);
                 if fall_distance > 5.0 {
@@ -2056,7 +2059,7 @@ impl Player {
             if !attacker.is_silent() {
                 world.play_sound(sound, SoundCategory::Players, &attacker.pos.load());
             }
-            mace_smash_knockback(&world, self, victim.as_ref());
+            mace_smash_knockback(&world, self, hurt_target);
         }
 
         crate::enchantment::EnchantmentHelper::on_post_attack(
@@ -3756,11 +3759,7 @@ impl Player {
                 self.camera_target_id.store(None);
             } else {
                 let world = self.world();
-                let target = world
-                    .get_player_by_id(camera_id)
-                    .map(|p| Arc::clone(&p) as Arc<dyn EntityBase>)
-                    .or_else(|| world.get_entity_by_id(camera_id));
-                if let Some(target) = target {
+                if let Some(target) = world.get_entity_or_part(camera_id) {
                     let target_pos = target.get_entity().pos.load();
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {

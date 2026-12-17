@@ -462,7 +462,8 @@ impl AnvilRegion {
         for (&index, chunk) in staged {
             let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
-                write_file_atomically(&path, &chunk.compressed_data, sync)?;
+                // A later region sync only has the .mca handle, not this external payload.
+                write_file_atomically(&path, &chunk.compressed_data, true)?;
                 stale_external.retain(|pending| pending != &path);
                 let mut stub = Vec::with_capacity(SECTOR_BYTES);
                 stub.put_u32(1);
