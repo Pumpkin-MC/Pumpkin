@@ -1,30 +1,16 @@
-use std::io::{Error, Write};
+// Last verified for v2259
 
-use crate::{bedrock::types::ItemStackResponseInfo, codec::var_uint::VarUInt, serial::PacketWrite};
+use crate::{bedrock::types::ItemStackResponseInfo, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Sent by the server to approve or reject item stack requests and sync modified slots.
-#[derive(Debug, Clone)]
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/item-stack-response-packet/
+#[derive(Debug, Clone, PacketWrite)]
 #[packet(148)]
 pub struct CItemStackResponse {
     /// List of response statuses corresponding to client requests.
     pub responses: Vec<ItemStackResponseInfo>,
-}
-
-impl PacketWrite for CItemStackResponse {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        if self.responses.len() > 4096 {
-            return Err(Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "item stack response count exceeds 4096",
-            ));
-        }
-        VarUInt(self.responses.len() as u32).write(writer)?;
-        for response in &self.responses {
-            response.write(writer)?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
