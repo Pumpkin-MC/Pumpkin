@@ -7,11 +7,17 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
+
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 use tracing::error;
 
+use crate::plugin::{
+    HandlerMap,
+    api::events::{Payload, block::block_physics::BlockPhysicsEvent},
+};
 use crate::world::World;
 
 /// Default limit for Vanilla for updating neighbors
@@ -159,8 +165,17 @@ thread_local! {
         const { RefCell::new(UpdateStack::new(MAX_CHAINED_UPDATES)) };
     /// Shape update limit of the update running on this thread.
     static SHAPE_LIMIT: Cell<u16> = const { Cell::new(SHAPE_UPDATE_LIMIT) };
-    /// Whether a plugin listens for block physics, read once per cascade.
-    static PHYSICS_LISTENERS: Cell<bool> = const { Cell::new(false) };
+    /// The cascade's view of the plugin handlers, for `physics_listeners`.
+    static PHYSICS_LISTENERS: RefCell<Option<PhysicsListeners>> = const { RefCell::new(None) };
+}
+
+/// Caches whether `BlockPhysicsEvent` has listeners until the handler map changes, so each
+/// update costs one atomic load instead of a map lookup.
+struct PhysicsListeners {
+    handlers: Arc<ArcSwap<HandlerMap>>,
+    /// The map `listening` was read from; held so its address can't be reused.
+    seen: Option<Arc<HandlerMap>>,
+    listening: bool,
 }
 
 struct CascadeGuard;
@@ -173,15 +188,31 @@ impl Drop for CascadeGuard {
             .is_ok()
         {
             SHAPE_LIMIT.set(SHAPE_UPDATE_LIMIT);
+            PHYSICS_LISTENERS.set(None);
         }
     }
 }
 
-/// Whether the running cascade fires `BlockPhysicsEvent`. Read once per cascade: a first
-/// listener registered by another thread mid-cascade takes effect with the next cascade, as if
-/// it had registered just after this one. Vanilla has no such event.
+/// Whether a plugin listens for `BlockPhysicsEvent` right now. A listener registered during
+/// the cascade counts from the next update on. Vanilla has no such event.
 pub(super) fn physics_listeners() -> bool {
-    PHYSICS_LISTENERS.get()
+    PHYSICS_LISTENERS.with_borrow_mut(|cache| {
+        let Some(cache) = cache else {
+            return false;
+        };
+        let current = cache.handlers.load();
+        if !cache
+            .seen
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &current))
+        {
+            cache.listening = current
+                .get(BlockPhysicsEvent::get_name_static())
+                .is_some_and(|handlers| !handlers.is_empty());
+            cache.seen = Some(Arc::clone(&current));
+        }
+        cache.listening
+    })
 }
 
 /// Shape update limit of the block set running now; 0 means no further shape updates.
@@ -257,10 +288,10 @@ fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
     });
     if start {
         let _guard = CascadeGuard;
-        PHYSICS_LISTENERS.set(world.server.upgrade().is_some_and(|server| {
-            server
-                .plugin_manager
-                .has_handlers::<crate::plugin::api::events::block::block_physics::BlockPhysicsEvent>()
+        PHYSICS_LISTENERS.set(world.server.upgrade().map(|server| PhysicsListeners {
+            handlers: server.plugin_manager.handlers.clone(),
+            seen: None,
+            listening: false,
         }));
         run_cascade(world);
     }
@@ -421,6 +452,41 @@ mod tests {
         assert_eq!(remaining_worlds(&stack), vec![OVERWORLD, OVERWORLD, NETHER]);
         // One handle per world, not per update.
         assert_eq!(stack.worlds, vec![OVERWORLD, NETHER]);
+    }
+
+    #[test]
+    fn a_physics_listener_registered_mid_cascade_counts_at_once() {
+        use super::{BlockPhysicsEvent, PHYSICS_LISTENERS, PhysicsListeners, physics_listeners};
+        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler, PluginManager};
+        use crate::server::Server;
+        use std::sync::Arc;
+
+        struct Veto;
+        impl EventRwHandler<BlockPhysicsEvent> for Veto {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { event.cancelled = true })
+            }
+        }
+
+        let manager = PluginManager::new(Vec::new());
+        PHYSICS_LISTENERS.set(Some(PhysicsListeners {
+            handlers: manager.handlers.clone(),
+            seen: None,
+            listening: false,
+        }));
+        assert!(!physics_listeners());
+        manager.register_blocking::<BlockPhysicsEvent, _>(
+            Arc::new(Veto),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(physics_listeners());
+        PHYSICS_LISTENERS.set(None);
+        assert!(!physics_listeners());
     }
 
     #[test]

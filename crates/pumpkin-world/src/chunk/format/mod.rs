@@ -357,6 +357,8 @@ const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 ///
 /// Every save writes this version, and legacy v1-v3 chunks are upgraded to it on startup.
 /// Builds before PUMP 1.1 can't read v4, so rolling back needs a backup made before the upgrade.
+/// Builds before signed tick delays misread a saved `t` outside 0..=255 (Pump clamps it, Anvil
+/// wraps it), so the same applies to them.
 /// A newer version is refused, so the stored chunk is not regenerated.
 pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
 
