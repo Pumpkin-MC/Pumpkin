@@ -1926,23 +1926,28 @@ mod tests {
 
     #[tokio::test]
     async fn dragon_fight_keeps_failed_save_intact() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
+        use crate::entity::ai::test_support::server;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::{level::Level, world_info::data_files::minecraft_data_dir};
 
         let folder = tempfile::tempdir()?;
-        let end = Level::dimension_folder(folder.path(), &Dimension::THE_END);
+        let server = server(&folder).await?;
+        let end = Level::dimension_folder(&folder.path().join("arena"), &Dimension::THE_END);
         let mut data = NbtCompound::new();
         data.put_string("respawn_stage", "unknown".into());
         write_saved_data(&end, SAVE_FILE, data)?;
         let path = minecraft_data_dir(&end).join(SAVE_FILE);
         let original = std::fs::read(&path)?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
+        let world = server.try_create_world_with_seed("arena".into(), Dimension::THE_END, None)?;
+        assert!(world.dragon_fight.is_none());
         assert!(world.save_dimension_data(false).await.is_err());
+        server.unload_world("arena").await?;
+        assert!(world.level.cancel_token.is_cancelled());
         assert_eq!(std::fs::read(&path)?, original);
 
         std::fs::write(&path, b"corrupt")?;
         assert!(DragonFight::load(&end, 42).is_err());
+        server.shutdown().await;
         Ok(())
     }
 

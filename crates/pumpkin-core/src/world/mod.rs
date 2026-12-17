@@ -1183,7 +1183,8 @@ impl World {
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
-        self.save_dimension_data(true).await
+        // A disabled fight has no state to flush. Preserve its unreadable file on unload.
+        self.write_dimension_data(true).await
     }
 
     pub(crate) async fn close_storage(&self) {
@@ -10160,9 +10161,6 @@ impl World {
     ) -> Result<Option<NbtCompound>, String> {
         let Some(mutex) = &self.dragon_fight else {
             self.snapshot_entities(save_all_entities, &[]).await?;
-            if self.dimension.minecraft_name == Dimension::THE_END.minecraft_name {
-                return Err("Dragon fight disabled because its save could not be loaded".into());
-            }
             return Ok(None);
         };
         let lock = || {
@@ -10205,6 +10203,16 @@ impl World {
     }
 
     async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+        self.write_dimension_data(save_all_entities).await?;
+        if self.dragon_fight.is_none()
+            && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
+        {
+            return Err("Dragon fight disabled because its save could not be loaded".into());
+        }
+        Ok(())
+    }
+
+    async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
