@@ -5602,7 +5602,7 @@ impl World {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5737,7 +5737,7 @@ impl World {
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
                         if !destination.can_enter_chunk(player, position).await {
-                            return;
+                            return false;
                         }
                         debug!(
                             "Cross-dimension respawn: {} -> {}",
@@ -5781,7 +5781,7 @@ impl World {
         );
 
         if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
-            return;
+            return false;
         }
 
         // Notify plugins that the player has respawned (non-cancellable).
@@ -5891,13 +5891,14 @@ impl World {
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
         if !target_world.send_center_chunk(player).await {
-            return;
+            return false;
         }
 
         // Send teleport packet after at least the center chunk was delivered
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+        true
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.

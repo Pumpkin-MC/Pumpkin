@@ -27,6 +27,7 @@ impl Drop for RespawnGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_progress = false;
         state.pending = false;
+        state.incomplete = true;
     }
 }
 
@@ -36,9 +37,6 @@ impl JavaClient {
         match client_status.action_id.0 {
             SClientCommand::PERFORM_RESPAWN => {
                 // Perform respawn
-                if player.living_entity.health.load() > 0.0 {
-                    return;
-                }
                 let mut state = player
                     .respawn_state
                     .lock()
@@ -48,7 +46,12 @@ impl JavaClient {
                     drop(state);
                     return;
                 }
+                if player.living_entity.health.load() > 0.0 && !state.incomplete {
+                    drop(state);
+                    return;
+                }
                 state.in_progress = true;
+                state.incomplete = false;
                 drop(state);
                 let player_c = player.clone();
                 let mut guard = RespawnGuard {
@@ -60,8 +63,8 @@ impl JavaClient {
                 };
                 let hardcore = server.basic_config.hardcore;
                 server.spawn_task(async move {
-                    loop {
-                        player_c
+                    let completed = loop {
+                        let completed = player_c
                             .world()
                             .clone()
                             .respawn_player(&player_c, false)
@@ -72,15 +75,19 @@ impl JavaClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if state.pending {
                             state.pending = false;
-                            if player_c.living_entity.health.load() <= 0.0 {
+                            if !completed || player_c.living_entity.health.load() <= 0.0 {
                                 continue;
                             }
                         }
                         state.in_progress = false;
+                        state.incomplete = !completed;
                         guard.disarm();
-                        break;
-                    }
+                        break completed;
+                    };
                     drop(guard);
+                    if !completed {
+                        return;
+                    }
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }

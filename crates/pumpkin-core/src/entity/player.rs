@@ -657,6 +657,8 @@ pub struct RespawnRequestState {
     pub in_progress: bool,
     /// Whether another respawn request arrived while one was running.
     pub pending: bool,
+    /// Whether the last respawn stopped before finishing client setup.
+    pub incomplete: bool,
 }
 
 /// The result of queueing a player transfer.
