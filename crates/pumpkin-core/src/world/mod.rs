@@ -1361,7 +1361,7 @@ impl World {
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
-                self.level.close_entity_ticks(&chunk);
+                self.level.queue_entity_tick_update(pos);
             }
         }
     }
@@ -6122,7 +6122,7 @@ impl World {
     /// Makes saved entities in a loaded chunk live once.
     // TODO: vanilla adds loaded entities between ticks (`processPendingLoads`). Here a task
     // adds them at once, so code running mid-tick, like entity ticks or block ticks in a
-    // neighboring chunk, can see them a tick early. Scheduled ticks wait (`EntityTickWindow`).
+    // neighboring chunk, can see them a tick early. Scheduled ticks wait for the next tick.
     pub(crate) fn activate_entity_chunk(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
@@ -6169,7 +6169,8 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
-        self.level.open_entity_ticks(chunk);
+        self.level
+            .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
         // An in-flight save may still need the dormant records or be flushing them.
         if self.dimension_data_save_lock.try_lock().is_err() {
             *data = entity_nbts;
