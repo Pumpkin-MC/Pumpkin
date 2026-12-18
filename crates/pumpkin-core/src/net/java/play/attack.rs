@@ -67,6 +67,10 @@ impl JavaClient {
         server: &Arc<Server>,
         regions: &mut crate::world::PacketRegions<'_>,
     ) {
+        // The target's region may have been busy when the plugin returned.
+        if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
         let Some(target) = regions.attack_target(target) else {
             return;
         };

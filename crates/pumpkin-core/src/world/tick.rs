@@ -930,7 +930,10 @@ impl World {
         while !pending.is_empty() {
             let items = pending
                 .into_iter()
-                .map(|item| (self.player_interaction_regions(&item.1), item))
+                .filter_map(|item| {
+                    let regions = self.player_interaction_regions(&item.1);
+                    (!regions.is_empty()).then_some((regions, item))
+                })
                 .collect();
             let work = work.clone();
             pending = self
@@ -957,7 +960,12 @@ impl World {
         work: &impl Fn(&Self, &Arc<crate::entity::player::Player>),
     ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
         while Arc::ptr_eq(&player.world(), self) && !player.get_entity().is_removed() {
-            let route = self.published_member_route(player.get_entity().region_member())?;
+            let Some(route) = self
+                .regions()
+                .published_region_for_member(player.get_entity().region_member())
+            else {
+                return Ok(true);
+            };
             if !context.contains_route(route)
                 || self
                     .player_pickup_regions(player, Some(route))
@@ -997,13 +1005,15 @@ impl World {
         &self,
         player: &Arc<crate::entity::player::Player>,
     ) -> Vec<pumpkin_scheduler::RegionRoute> {
-        let published = self
+        // Login can publish the player list before the next region map.
+        let Some(route) = self
             .regions()
-            .published_region_for_member(player.get_entity().region_member());
-        let mut routes = self.player_pickup_regions(player, published);
-        if let Some(route) = published
-            && !routes.contains(&route)
-        {
+            .published_region_for_member(player.get_entity().region_member())
+        else {
+            return Vec::new();
+        };
+        let mut routes = self.player_pickup_regions(player, Some(route));
+        if !routes.contains(&route) {
             routes.push(route);
         }
         routes

@@ -253,6 +253,12 @@ async fn player_interactions_recheck_their_regions_after_admission()
     player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
     world.add_player(&player)?;
     world
+        .run_player_interactions(vec![player.clone()], |_, _| {
+            panic!("A joining player cannot pick up items before their region is published");
+        })
+        .await?;
+
+    world
         .level
         .maintain_regions_for([Vector2::new(0, 0), Vector2::new(256, 0)])
         .await?;
@@ -886,7 +892,6 @@ async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
         .regions()
         .region_at(chunks[1])
         .ok_or("Missing target")?;
-    let held = world.regions().owner(target)?.begin(target).await?;
     let redirect = Arc::new(Redirect {
         target: far.clone(),
         calls: AtomicUsize::new(0),
@@ -895,29 +900,40 @@ async fn redirected_attack_waits_for_the_target_without_repeating_the_event()
         .plugin_manager
         .register_blocking(redirect.clone(), EventPriority::Normal, None);
     let health = || far.get_living_entity().unwrap().health.load();
-    let before = health();
-    let mut data = Vec::new();
-    SAttack {
-        entity_id: VarInt(near.get_entity().entity_id),
+    for (attempt, spectator) in [(1, true), (2, false)] {
+        player.gamemode.store(GameMode::Survival);
+        let held = world.regions().owner(target)?.begin(target).await?;
+        let before = health();
+        let mut data = Vec::new();
+        SAttack {
+            entity_id: VarInt(near.get_entity().entity_id),
+        }
+        .write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
+        player.inbound_packets.push(RawPacket {
+            id: SAttack::to_id(CURRENT_MC_VERSION),
+            payload: data.into(),
+        });
+        let (retry, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+        let mut packets =
+            std::pin::pin!(PACKET_RETRY_ROUTE.scope(retry, world.process_player_packets(&server)));
+        let limit = std::time::Duration::from_secs(5);
+        tokio::select! {
+            result = &mut packets => panic!("Attack finished while the target was busy: {result:?}"),
+            route = tokio::time::timeout(limit, waiting.recv()) => assert_eq!(route?, Some(target)),
+        }
+        assert_eq!(health(), before);
+        if spectator {
+            player.gamemode.store(GameMode::Spectator);
+        }
+        drop(held);
+        tokio::time::timeout(limit, packets).await??;
+        assert_eq!(redirect.calls.load(Ordering::Relaxed), attempt);
+        if spectator {
+            assert_eq!(health(), before);
+        } else {
+            assert!(health() < before);
+        }
     }
-    .write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
-    player.inbound_packets.push(RawPacket {
-        id: SAttack::to_id(CURRENT_MC_VERSION),
-        payload: data.into(),
-    });
-    let (retry, mut waiting) = tokio::sync::mpsc::unbounded_channel();
-    let mut packets =
-        std::pin::pin!(PACKET_RETRY_ROUTE.scope(retry, world.process_player_packets(&server)));
-    let limit = std::time::Duration::from_secs(5);
-    tokio::select! {
-        result = &mut packets => panic!("Attack finished while the target was busy: {result:?}"),
-        route = tokio::time::timeout(limit, waiting.recv()) => assert_eq!(route?, Some(target)),
-    }
-    assert_eq!(health(), before);
-    drop(held);
-    tokio::time::timeout(limit, packets).await??;
-    assert_eq!(redirect.calls.load(Ordering::Relaxed), 1);
-    assert!(health() < before);
     server.shutdown().await;
     Ok(())
 }
