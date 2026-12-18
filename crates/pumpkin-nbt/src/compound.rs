@@ -1,6 +1,11 @@
 //! Storage and convenience methods for NBT compound tags.
 
-use std::collections::HashMap;
+#[cfg(not(feature = "btreemap"))]
+pub use std::collections::hash_map::{self as internal_map, HashMap as InternalMap};
+
+#[cfg(feature = "btreemap")]
+pub use std::collections::btree_map::{self as internal_map, BTreeMap as InternalMap};
+
 use std::fmt::{Display, Formatter};
 use uuid::Uuid;
 
@@ -8,7 +13,7 @@ use crate::deserializer::NbtReadHelper;
 use crate::serializer::NbtWriteHelper;
 use crate::tag::NbtTag;
 use crate::{END_ID, Error, Nbt};
-use std::collections::hash_map::IntoIter;
+
 use std::io::ErrorKind;
 
 #[macro_export]
@@ -31,13 +36,14 @@ macro_rules! nbt_compound_tag {
 
 /// Represents a Compound NBT tag, effectively a hash map.
 ///
-/// Internally, this uses a `HashMap<String, NbtTag>`, which does not preserve insertion order,
+/// At runtime, this uses a `HashMap<String, NbtTag>`, which does not preserve insertion order,
 /// just like Minecraft: Java Edition, but it does mean lookups are O(1).
 ///
+/// With the `btreemap` feature (used for codegen), a BTreeMap is used,
+/// so keys are sorted at insert and serialization is determinsitic.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NbtCompound {
-    /// Tags in the compound, indexed by their names.
-    pub child_tags: HashMap<Box<str>, NbtTag>,
+    pub child_tags: InternalMap<Box<str>, NbtTag>,
 }
 
 impl NbtCompound {
@@ -45,7 +51,7 @@ impl NbtCompound {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            child_tags: HashMap::new(),
+            child_tags: InternalMap::new(),
         }
     }
 
@@ -373,7 +379,7 @@ impl FromIterator<(Box<str>, NbtTag)> for NbtCompound {
 
 impl IntoIterator for NbtCompound {
     type Item = (Box<str>, NbtTag);
-    type IntoIter = IntoIter<Box<str>, NbtTag>;
+    type IntoIter = internal_map::IntoIter<Box<str>, NbtTag>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.child_tags.into_iter()
