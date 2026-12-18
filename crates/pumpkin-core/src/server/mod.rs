@@ -1686,27 +1686,33 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) async fn sync_immediate_respawn(
-        &self,
+    pub(crate) fn sync_immediate_respawn(
         storage: &Arc<ArcSwap<LevelData>>,
         player: &Player,
         mut sent: Option<bool>,
     ) {
         loop {
+            let guard = player.lock_world_rule_sync();
             if !Arc::ptr_eq(&player.world().level_info, storage) {
+                break;
+            }
+            if !player
+                .client
+                .java()
+                .is_some_and(|client| client.login_sent.load(Ordering::Relaxed))
+            {
                 break;
             }
             let current = storage.load().game_rules.immediate_respawn;
             if sent == Some(current) {
                 break;
             }
-            player
-                .send_client_packet(&CGameEvent::new(
-                    GameEvent::EnabledRespawnScreen,
-                    if current { 1.0 } else { 0.0 },
-                ))
-                .await;
+            player.try_send_client_packet(&CGameEvent::new(
+                GameEvent::EnabledRespawnScreen,
+                if current { 1.0 } else { 0.0 },
+            ));
             sent = Some(current);
+            drop(guard);
         }
     }
 
@@ -1731,18 +1737,20 @@ impl Server {
             if *immediate_respawn { 1.0 } else { 0.0 },
         );
         let recipients = self.players.load();
-        World::broadcast_java_clients(
-            &packet,
-            recipients.iter().filter_map(|player| {
-                if !Arc::ptr_eq(&player.world().level_info, storage) {
-                    return None;
-                }
-                player
-                    .client
-                    .java()
-                    .filter(|client| client.login_sent.load(Ordering::Relaxed))
-            }),
-        );
+        for player in recipients.iter() {
+            let _guard = player.lock_world_rule_sync();
+            if !Arc::ptr_eq(&player.world().level_info, storage) {
+                continue;
+            }
+            if !player
+                .client
+                .java()
+                .is_some_and(|client| client.login_sent.load(Ordering::Relaxed))
+            {
+                continue;
+            }
+            player.try_send_client_packet(&packet);
+        }
     }
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.

@@ -5213,9 +5213,7 @@ impl World {
 
         // The player is now in the server-wide list, so later rule changes reach
         // them. Catch up on any change that happened while they were joining.
-        server
-            .sync_immediate_respawn(&self.level_info, player, Some(immediate_respawn))
-            .await;
+        Server::sync_immediate_respawn(&self.level_info, player, Some(immediate_respawn));
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
             let level_info_lock = self.level_info.load();
@@ -5841,12 +5839,8 @@ impl World {
                 ))
                 .await;
 
-            if !Arc::ptr_eq(&target_world.level_info, &self.level_info)
-                && let Some(server) = server.as_ref()
-            {
-                server
-                    .sync_immediate_respawn(&target_world.level_info, player, None)
-                    .await;
+            if !Arc::ptr_eq(&target_world.level_info, &self.level_info) {
+                Server::sync_immediate_respawn(&target_world.level_info, player, None);
             }
 
             // Inform the client of the default spawn position so the client doesn't
