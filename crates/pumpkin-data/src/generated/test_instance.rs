@@ -48,6 +48,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/brewing_returns_glass_bottle_from_dragon_breath.json"
         )),
+        "pumpkin:bubble_column_forms_under_existing_water" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_forms_under_existing_water.json"
+        )),
         "pumpkin:bubble_column_upward_and_downward" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_upward_and_downward.json"
         )),
@@ -933,6 +936,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:blast_furnace_smelts_raw_iron",
         "pumpkin:block_tuning_and_invert",
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath",
+        "pumpkin:bubble_column_forms_under_existing_water",
         "pumpkin:bubble_column_upward_and_downward",
         "pumpkin:button_breaks_when_support_removed",
         "pumpkin:button_floor_and_ceiling_power",
