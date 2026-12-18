@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-const MC_VERSION: &str = "26.3";
+const MC_VERSION: &str = "26.4";
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datapack_dir = assets_dir.join("datapack");
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    println!("cargo:rerun-if-changed={}", mc_data_dir.display());
+    // Creating the datapack must not invalidate the build that generated it.
     println!(
         "cargo:rerun-if-changed={}",
         assets_dir.join("conventional_tags").display()
@@ -96,7 +96,7 @@ fn ensure_datapack(assets_dir: &Path, version: &str) -> Result<(), Box<dyn std::
 }
 
 fn download_server_jar(version: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::blocking::Client::builder()
         .user_agent("Pumpkin-Build/0.1.0")
         .build()?;
@@ -149,11 +149,11 @@ fn extract_datapack(
 
     for i in 0..inner_zip.len() {
         let mut file = inner_zip.by_index(i)?;
-        let name = file.name();
+        let name = file.name()?;
         if !name.starts_with("data/") {
             continue;
         }
-        let outpath = datapack_dir.join(name);
+        let outpath = datapack_dir.join(&*name);
         if file.is_dir() {
             fs::create_dir_all(&outpath)?;
         } else {

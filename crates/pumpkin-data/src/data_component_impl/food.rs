@@ -2,9 +2,11 @@ use super::Digest;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_str_hash, put_idor,
+    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
 };
 use crate::effect::StatusEffect;
+use crate::item::Item;
+use crate::item_stack::ItemStack;
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -298,7 +300,7 @@ impl ConsumeEffect {
 pub struct ConsumableImpl {
     pub consume_seconds: f32,
     pub animation: ConsumeAnimation,
-    pub sound_event: IdOr<SoundEvent>,
+    pub sound_event: Option<IdOr<SoundEvent>>,
     pub consume_particles: bool,
     pub effects: Cow<'static, [ConsumeEffect]>,
 }
@@ -306,7 +308,7 @@ impl ConsumableImpl {
     pub const fn new(
         consume_seconds: f32,
         animation: ConsumeAnimation,
-        sound_event: IdOr<SoundEvent>,
+        sound_event: Option<IdOr<SoundEvent>>,
         consume_particles: bool,
         effects: Cow<'static, [ConsumeEffect]>,
     ) -> Self {
@@ -322,6 +324,13 @@ impl ConsumableImpl {
     pub fn consume_ticks(&self) -> i32 {
         (self.consume_seconds * 20.0) as i32
     }
+
+    #[must_use]
+    pub fn should_emit_particles_and_sounds(&self, use_item_remaining_ticks: i32) -> bool {
+        let item_used_for_ticks = self.consume_ticks() - use_item_remaining_ticks;
+        let wait_ticks_before_use_effects = (self.consume_ticks() as f32 * 0.218_75) as i32;
+        item_used_for_ticks > wait_ticks_before_use_effects && use_item_remaining_ticks % 4 == 0
+    }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let consume_seconds = compound.get_float("consume_seconds")?;
@@ -329,7 +338,7 @@ impl ConsumableImpl {
             .get_string("animation")?
             .parse::<ConsumeAnimation>()
             .ok()?;
-        let sound_event = get_idor(compound, "sound", Sound::EntityGenericEat);
+        let sound_event = get_optional_idor(compound, "sound");
         let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
         let opt_list = compound.get_list("on_consume_effects");
         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
@@ -354,7 +363,9 @@ impl DataComponentImpl for ConsumableImpl {
         let mut compound = NbtCompound::new();
         compound.put_float("consume_seconds", self.consume_seconds);
         compound.put_string("animation", self.animation.to_str().to_string());
-        put_idor(&mut compound, "sound", &self.sound_event);
+        if let Some(sound_event) = &self.sound_event {
+            put_idor(&mut compound, "sound", sound_event);
+        }
         compound.put_bool("has_consume_particles", self.consume_particles);
         let nbt_vec = self.effects.iter().map(|x| x.as_nbt()).collect();
         compound.put_list("on_consume_effects", nbt_vec);
@@ -365,7 +376,9 @@ impl DataComponentImpl for ConsumableImpl {
         digest.update(&[2u8]);
         digest.update(&get_f32_hash(self.consume_seconds).to_le_bytes());
         digest.update(&get_i32_hash(self.animation as i32).to_le_bytes());
-        digest.update(&get_idor_hash(&self.sound_event).to_be_bytes());
+        if let Some(sound_event) = &self.sound_event {
+            digest.update(&get_idor_hash(sound_event).to_be_bytes());
+        }
         digest.update(&[self.consume_particles as u8]);
         for effect in self.effects.iter() {
             digest.update(&effect.get_hash().to_le_bytes());
@@ -381,28 +394,148 @@ impl Hash for ConsumableImpl {
     }
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct UseEffectsImpl;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UseEffectsImpl {
+    pub can_sprint: bool,
+    pub interact_vibrations: bool,
+    pub speed_multiplier: f32,
+}
+impl Default for UseEffectsImpl {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+impl Eq for UseEffectsImpl {}
+impl Hash for UseEffectsImpl {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.can_sprint.hash(state);
+        self.interact_vibrations.hash(state);
+        self.speed_multiplier.to_bits().hash(state);
+    }
+}
 impl UseEffectsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub const DEFAULT: Self = Self {
+        can_sprint: false,
+        interact_vibrations: true,
+        speed_multiplier: 0.2,
+    };
+
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let Some(compound) = data.extract_compound() else {
+            return Some(Self::DEFAULT);
+        };
+        Some(Self {
+            can_sprint: compound.get_bool("can_sprint").unwrap_or(false),
+            interact_vibrations: compound.get_bool("interact_vibrations").unwrap_or(true),
+            speed_multiplier: compound.get_float("speed_multiplier").unwrap_or(0.2),
+        })
     }
 }
 impl DataComponentImpl for UseEffectsImpl {
+    fn write_data(&self) -> NbtTag {
+        let mut compound = NbtCompound::new();
+        compound.put_bool("can_sprint", self.can_sprint);
+        compound.put_bool("interact_vibrations", self.interact_vibrations);
+        compound.put_float("speed_multiplier", self.speed_multiplier);
+        NbtTag::Compound(compound)
+    }
+    fn get_hash(&self) -> i32 {
+        let mut digest = Digest::new();
+        digest.update(&[self.can_sprint as u8, self.interact_vibrations as u8]);
+        digest.update(&get_f32_hash(self.speed_multiplier).to_le_bytes());
+        digest.finalize() as i32
+    }
     default_impl!(UseEffects);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct UseRemainderImpl {
-    pub remainder: Option<Cow<'static, str>>,
+    pub remainder: Option<ItemStack>,
 }
+impl std::fmt::Debug for UseRemainderImpl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UseRemainderImpl")
+            .field(
+                "remainder",
+                &self.remainder.as_ref().map(|s| s.item.registry_key),
+            )
+            .finish()
+    }
+}
+impl PartialEq for UseRemainderImpl {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.remainder, &other.remainder) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.item_count == b.item_count && a.are_items_and_components_equal(b)
+            }
+            _ => false,
+        }
+    }
+}
+impl Eq for UseRemainderImpl {}
 impl UseRemainderImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self { remainder: None })
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        Some(Self {
+            remainder: Some(ItemStack::read_item_stack_template(data)?),
+        })
+    }
+
+    /// Mirrors vanilla's `UseRemainder.convertIntoRemainder`.
+    pub fn convert_into_remainder(
+        &self,
+        used_stack: ItemStack,
+        stack_count_before_using: u8,
+        has_infinite_materials: bool,
+        on_extra_created_remainder: impl FnOnce(ItemStack),
+    ) -> ItemStack {
+        if has_infinite_materials || used_stack.item_count >= stack_count_before_using {
+            return used_stack;
+        }
+        let Some(remainder_stack) = self.remainder.clone() else {
+            return used_stack;
+        };
+        if used_stack.is_empty() {
+            return remainder_stack;
+        }
+        on_extra_created_remainder(remainder_stack);
+        used_stack
     }
 }
 impl DataComponentImpl for UseRemainderImpl {
+    fn write_data(&self) -> NbtTag {
+        self.remainder.as_ref().map_or_else(
+            || NbtTag::Compound(NbtCompound::new()),
+            ItemStack::write_item_stack_template,
+        )
+    }
     default_impl!(UseRemainder);
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct VillagerFoodImpl {
+    pub nutrition: i32,
+}
+impl VillagerFoodImpl {
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let nutrition = match data {
+            NbtTag::Int(n) => *n,
+            NbtTag::Compound(c) => c.get_int("nutrition")?,
+            _ => return None,
+        };
+        Some(Self { nutrition })
+    }
+}
+impl DataComponentImpl for VillagerFoodImpl {
+    fn write_data(&self) -> NbtTag {
+        let mut compound = NbtCompound::new();
+        compound.put_int("nutrition", self.nutrition);
+        NbtTag::Compound(compound)
+    }
+    fn get_hash(&self) -> i32 {
+        get_i32_hash(self.nutrition) as i32
+    }
+    default_impl!(VillagerFood);
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

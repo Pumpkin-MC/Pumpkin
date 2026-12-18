@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
             encoder.set_compression((compression_threshold, compression_level));
         }
         if use_encryption {
-            let _ = encoder.set_encryption(&encryption_key);
+            let _ = encoder.set_encryption(&encryption_key, &encryption_key);
         }
 
         // 1. Fuzz with raw bytes (simulating various packet payloads)

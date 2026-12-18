@@ -1,31 +1,42 @@
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
+use std::sync::Arc;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::core::bool::BoolArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
-use crate::command::argument_types::resource::{MOB_EFFECT_ARGUMENT, ResourceArgument};
+use crate::command::argument_types::resource_or_tag::{
+    MOB_EFFECT_REGISTRY, ResourceOrTag, ResourceOrTagArgument,
+};
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
+use crate::entity::living::{INFINITE_DURATION, LivingEntity};
 
 const DESCRIPTION: &str = "Adds or removes the status effects of players and other entities.";
 const PERMISSION: &str = "minecraft:command.effect";
 
-const ERROR_NOT_PLAYER: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::PERMISSIONS_REQUIRES_PLAYER,
-    translation::java::PERMISSIONS_REQUIRES_PLAYER,
+const ERROR_NO_EFFECTS: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_EFFECT_NO_EFFECTS,
+    translation::java::COMMANDS_EFFECT_NO_EFFECTS,
 );
 
-const ERROR_GIVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::COMMANDS_EFFECT_GIVE_FAILED,
-    translation::java::COMMANDS_EFFECT_GIVE_FAILED,
+const ERROR_GIVE_FAILED: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::COMMANDS_EFFECT_GIVE_FAILED_SINGLE,
+    translation::java::COMMANDS_EFFECT_GIVE_FAILED_SINGLE,
+);
+
+const ERROR_GIVE_FAILED_MULTIPLE: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::COMMANDS_EFFECT_GIVE_FAILED_MULTIPLE,
+    translation::java::COMMANDS_EFFECT_GIVE_FAILED_MULTIPLE,
 );
 
 const ERROR_CLEAR_EVERYTHING_FAILED: CommandErrorType<0> = CommandErrorType::new(
@@ -33,10 +44,62 @@ const ERROR_CLEAR_EVERYTHING_FAILED: CommandErrorType<0> = CommandErrorType::new
     translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_FAILED,
 );
 
-const ERROR_CLEAR_SPECIFIC_FAILED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED,
-    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED,
+const ERROR_CLEAR_SPECIFIC_FAILED: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED_SINGLE,
+    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED_SINGLE,
 );
+
+const ERROR_CLEAR_SPECIFIC_FAILED_MULTIPLE: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED_MULTIPLE,
+    translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_FAILED_MULTIPLE,
+);
+
+fn get_mob_effect(context: &CommandContext) -> Result<&'static StatusEffect, CommandSyntaxError> {
+    let effect = context.get_argument::<ResourceOrTag>("effect")?;
+    effect
+        .mob_effect()
+        .ok_or_else(|| ERROR_NO_EFFECTS.create_without_context())
+}
+
+const fn compute_duration_in_ticks(seconds: Option<i32>, instantaneous: bool) -> i32 {
+    match seconds {
+        Some(seconds) if instantaneous || seconds == INFINITE_DURATION => seconds,
+        Some(seconds) => seconds * 20,
+        None if instantaneous => 1,
+        None => 600,
+    }
+}
+
+struct EffectResponse<'a> {
+    only_target: Option<&'a Arc<dyn EntityBase>>,
+    target_count: usize,
+    total: i32,
+}
+
+impl<'a> EffectResponse<'a> {
+    fn non_zero(results: &[(&'a Arc<dyn EntityBase>, i32)]) -> Self {
+        let applied: Vec<_> = results.iter().filter(|(_, value)| *value != 0).collect();
+        Self {
+            only_target: match applied.as_slice() {
+                [(target, _)] => Some(*target),
+                _ => None,
+            },
+            target_count: applied.len(),
+            total: results.iter().map(|(_, value)| value).sum(),
+        }
+    }
+
+    fn any(results: &[(&'a Arc<dyn EntityBase>, i32)]) -> Self {
+        Self {
+            only_target: match results {
+                [(target, _)] => Some(*target),
+                _ => None,
+            },
+            target_count: results.len(),
+            total: results.iter().map(|(_, value)| value).sum(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Duration {
@@ -53,14 +116,15 @@ struct GiveExecutor {
 
 impl CommandExecutor for GiveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_players(context, "targets")?;
-        let effect = ResourceArgument::get_mob_effect(context, "effect")?;
+        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let effect = get_mob_effect(context)?;
 
-        let duration_ticks = match self.duration {
-            Duration::Default => 30 * 20,
-            Duration::Specified => IntegerArgumentType::get(context, "seconds")? * 20,
-            Duration::Infinite => -1,
+        let seconds = match self.duration {
+            Duration::Default => None,
+            Duration::Specified => Some(IntegerArgumentType::get(context, "seconds")?),
+            Duration::Infinite => Some(INFINITE_DURATION),
         };
+        let duration_ticks = compute_duration_in_ticks(seconds, effect.instantaneous);
 
         let amplifier = if self.has_amplifier {
             IntegerArgumentType::get(context, "amplifier")? as u8
@@ -74,62 +138,61 @@ impl CommandExecutor for GiveExecutor {
             false
         };
 
-        let mut successes = 0;
+        let mut results = Vec::with_capacity(targets.len());
 
         for target in &targets {
-            let should_skip = target
-                .living_entity
-                .get_effect(effect)
-                .is_some_and(|existing| existing.amplifier >= amplifier);
-
-            if !should_skip {
-                target.add_effect(Effect {
-                    effect_type: effect,
-                    duration: duration_ticks,
-                    amplifier,
-                    ambient: false,
-                    show_particles: !hide_particles,
-                    show_icon: true,
-                    blend: false,
-                });
-                successes += 1;
-            }
+            let added = target.get_living_entity().is_some_and(|living| {
+                living.add_effect_with_source(
+                    Effect {
+                        effect_type: effect,
+                        duration: duration_ticks,
+                        amplifier,
+                        ambient: false,
+                        show_particles: !hide_particles,
+                        show_icon: !hide_particles,
+                        blend: false,
+                    },
+                    context.source.entity.as_deref(),
+                )
+            });
+            results.push((target, i32::from(added)));
         }
 
-        let translation_name = TextComponent::translate_cross(
-            effect.translation_key.to_string(),
-            effect.translation_key.to_string(),
-            [],
-        );
-
-        if successes == 0 {
-            return Err(ERROR_GIVE_FAILED.create_without_context());
+        let any = EffectResponse::any(&results);
+        if any.total == 0 {
+            let effect_count = TextComponent::text("1");
+            return Err(if let Some(target) = any.only_target {
+                ERROR_GIVE_FAILED
+                    .create_without_context(effect_count, target.as_ref().get_display_name())
+            } else {
+                ERROR_GIVE_FAILED_MULTIPLE.create_without_context(
+                    effect_count,
+                    TextComponent::text(any.target_count.to_string()),
+                )
+            });
         }
 
-        if targets.len() == 1 {
-            context.source.send_feedback(
-                TextComponent::translate_cross(
-                    translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
-                    translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
-                    [translation_name, targets[0].as_ref().get_display_name()],
-                ),
-                true,
-            );
+        let response = EffectResponse::non_zero(&results);
+        let effect_count = TextComponent::text(response.total.to_string());
+        let message = if let Some(target) = response.only_target {
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
+                translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
+                [effect_count, target.as_ref().get_display_name()],
+            )
         } else {
-            context.source.send_feedback(
-                TextComponent::translate_cross(
-                    translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
-                    translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
-                    [
-                        translation_name,
-                        TextComponent::text(targets.len().to_string()),
-                    ],
-                ),
-                true,
-            );
-        }
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
+                translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
+                [
+                    effect_count,
+                    TextComponent::text(response.target_count.to_string()),
+                ],
+            )
+        };
+        context.source.send_feedback(message, true);
 
-        Ok(successes)
+        Ok(response.total)
     }
 }
 
@@ -144,108 +207,93 @@ struct ClearExecutor(ClearMode);
 impl CommandExecutor for ClearExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = match self.0 {
-            ClearMode::SelfAll => {
-                let player = context
-                    .source
-                    .output
-                    .as_player()
-                    .ok_or_else(|| ERROR_NOT_PLAYER.create_without_context())?;
-                vec![player]
-            }
+            ClearMode::SelfAll => vec![context.source.entity_or_err()?],
             ClearMode::TargetsAll | ClearMode::TargetsSpecific => {
-                EntityArgumentType::get_players(context, "targets")?
+                EntityArgumentType::get_entities(context, "targets")?
             }
         };
 
         match self.0 {
             ClearMode::SelfAll | ClearMode::TargetsAll => {
-                let mut succeeded_clears = 0;
-                for target in &targets {
-                    let has_effects = !target
-                        .living_entity
-                        .active_effects
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_empty();
-                    if has_effects {
-                        target.remove_all_effects();
-                        succeeded_clears += 1;
-                    }
-                }
+                let results: Vec<_> = targets
+                    .iter()
+                    .map(|target| {
+                        let removed = target
+                            .get_living_entity()
+                            .is_some_and(LivingEntity::remove_all_effects);
+                        (target, i32::from(removed))
+                    })
+                    .collect();
 
-                if succeeded_clears == 0 {
+                let response = EffectResponse::non_zero(&results);
+                if response.total == 0 {
                     return Err(ERROR_CLEAR_EVERYTHING_FAILED.create_without_context());
                 }
-
-                if targets.len() == 1 {
-                    context.source.send_feedback(
-                        TextComponent::translate_cross(
-                            translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_SINGLE,
-                            translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_SINGLE,
-                            [targets[0].as_ref().get_display_name()],
-                        ),
-                        true,
-                    );
-                } else {
-                    context.source.send_feedback(
+                let message = response.only_target.map_or_else(
+                    || {
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_MULTIPLE,
                             translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_MULTIPLE,
-                            [TextComponent::text(targets.len().to_string())],
-                        ),
-                        true,
-                    );
-                }
-                Ok(succeeded_clears)
+                            [TextComponent::text(response.target_count.to_string())],
+                        )
+                    },
+                    |target| {
+                        TextComponent::translate_cross(
+                            translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_SINGLE,
+                            translation::java::COMMANDS_EFFECT_CLEAR_EVERYTHING_SUCCESS_SINGLE,
+                            [target.as_ref().get_display_name()],
+                        )
+                    },
+                );
+                context.source.send_feedback(message, true);
+                Ok(response.total)
             }
             ClearMode::TargetsSpecific => {
-                let effect = ResourceArgument::get_mob_effect(context, "effect")?;
-                let mut succeeded_clears = 0;
+                let effect = get_mob_effect(context)?;
+                let mut results = Vec::with_capacity(targets.len());
                 for target in &targets {
-                    if target.living_entity.has_effect(effect) {
-                        target.remove_effect(effect);
-                        succeeded_clears += 1;
-                    }
+                    let removed = target
+                        .get_living_entity()
+                        .is_some_and(|living| living.remove_effect(effect));
+                    results.push((target, i32::from(removed)));
                 }
 
-                if succeeded_clears == 0 {
-                    return Err(ERROR_CLEAR_SPECIFIC_FAILED.create_without_context());
+                let any = EffectResponse::any(&results);
+                if any.total == 0 {
+                    return Err(any.only_target.map_or_else(
+                        || {
+                            ERROR_CLEAR_SPECIFIC_FAILED_MULTIPLE.create_without_context(
+                                TextComponent::text(any.target_count.to_string()),
+                            )
+                        },
+                        |target| {
+                            ERROR_CLEAR_SPECIFIC_FAILED
+                                .create_without_context(target.as_ref().get_display_name())
+                        },
+                    ));
                 }
 
-                if targets.len() == 1 {
-                    context.source.send_feedback(
-                        TextComponent::translate_cross(
-                            translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
-                            translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
-                            [
-                                TextComponent::translate_cross(
-                                    effect.translation_key,
-                                    effect.translation_key,
-                                    [],
-                                ),
-                                targets[0].as_ref().get_display_name(),
-                            ],
-                        ),
-                        true,
-                    );
+                let response = EffectResponse::non_zero(&results);
+                let effect_count = TextComponent::text(response.total.to_string());
+                let message = if let Some(target) = response.only_target {
+                    TextComponent::translate_cross(
+                        translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
+                        translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_SINGLE,
+                        [effect_count, target.as_ref().get_display_name()],
+                    )
                 } else {
-                    context.source.send_feedback(
-                        TextComponent::translate_cross(
-                            translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
-                            translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
-                            [
-                                TextComponent::translate_cross(
-                                    effect.translation_key,
-                                    effect.translation_key,
-                                    [],
-                                ),
-                                TextComponent::text(targets.len().to_string()),
-                            ],
-                        ),
-                        true,
-                    );
-                }
-                Ok(succeeded_clears)
+                    TextComponent::translate_cross(
+                        translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
+                        translation::java::COMMANDS_EFFECT_CLEAR_SPECIFIC_SUCCESS_MULTIPLE,
+                        [
+                            effect_count,
+                            TextComponent::text(response.target_count.to_string()),
+                        ],
+                    )
+                };
+                context.source.send_feedback(message, true);
+
+                Ok(response.total)
             }
         }
     }
@@ -258,7 +306,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         PermissionDefault::Op(PermissionLvl::Two),
     ));
 
-    let seconds_node = argument("seconds", IntegerArgumentType::new(0, 1_000_000))
+    let seconds_node = argument("seconds", IntegerArgumentType::new(1, 1_000_000))
         .executes(GiveExecutor {
             duration: Duration::Specified,
             has_amplifier: false,
@@ -303,8 +351,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         );
 
     let give_node = literal("give").then(
-        argument("targets", EntityArgumentType::Players).then(
-            argument("effect", MOB_EFFECT_ARGUMENT.clone())
+        argument("targets", EntityArgumentType::Entities).then(
+            argument("effect", ResourceOrTagArgument(MOB_EFFECT_REGISTRY.clone()))
                 .executes(GiveExecutor {
                     duration: Duration::Default,
                     has_amplifier: false,
@@ -318,10 +366,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     let clear_node = literal("clear")
         .executes(ClearExecutor(ClearMode::SelfAll))
         .then(
-            argument("targets", EntityArgumentType::Players)
+            argument("targets", EntityArgumentType::Entities)
                 .executes(ClearExecutor(ClearMode::TargetsAll))
                 .then(
-                    argument("effect", MOB_EFFECT_ARGUMENT.clone())
+                    argument("effect", ResourceOrTagArgument(MOB_EFFECT_REGISTRY.clone()))
                         .executes(ClearExecutor(ClearMode::TargetsSpecific)),
                 ),
         );

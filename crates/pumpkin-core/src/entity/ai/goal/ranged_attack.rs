@@ -3,7 +3,23 @@ use std::sync::{Arc, Weak};
 use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::{Mob, RangedAttackMob};
+
+#[derive(Clone, Copy)]
+pub enum AttackInterval {
+    Fixed(i32),
+    Dynamic(fn(&dyn Mob) -> i32),
+}
+
+impl AttackInterval {
+    fn get(self, mob: &dyn Mob) -> i32 {
+        match self {
+            Self::Fixed(ticks) => ticks,
+            Self::Dynamic(supplier) => supplier(mob),
+        }
+    }
+}
 
 /// Generic ranged attack goal for mobs implementing [`RangedAttackMob`].
 ///
@@ -12,13 +28,14 @@ use crate::entity::mob::{Mob, RangedAttackMob};
 pub struct RangedAttackGoal {
     mob: Weak<dyn RangedAttackMob>,
     speed_modifier: f64,
-    attack_interval_min: i32,
-    attack_interval_max: i32,
+    attack_interval_min: AttackInterval,
+    attack_interval_max: AttackInterval,
     attack_radius: f32,
     attack_radius_sqr: f64,
+    stop_when_in_range: bool,
     see_time: i32,
     attack_time: i32,
-    target: Option<Arc<dyn EntityBase>>,
+    target: Option<Weak<dyn EntityBase>>,
 }
 
 impl RangedAttackGoal {
@@ -46,6 +63,23 @@ impl RangedAttackGoal {
         attack_interval_max: i32,
         attack_radius: f32,
     ) -> Self {
+        Self::new_with_intervals(
+            mob,
+            speed_modifier,
+            AttackInterval::Fixed(attack_interval_min),
+            AttackInterval::Fixed(attack_interval_max),
+            attack_radius,
+        )
+    }
+
+    #[must_use]
+    pub const fn new_with_intervals(
+        mob: Weak<dyn RangedAttackMob>,
+        speed_modifier: f64,
+        attack_interval_min: AttackInterval,
+        attack_interval_max: AttackInterval,
+        attack_radius: f32,
+    ) -> Self {
         Self {
             mob,
             speed_modifier,
@@ -53,20 +87,44 @@ impl RangedAttackGoal {
             attack_interval_max,
             attack_radius,
             attack_radius_sqr: (attack_radius * attack_radius) as f64,
+            stop_when_in_range: true,
             see_time: 0,
             attack_time: -1,
             target: None,
         }
     }
+
+    #[must_use]
+    pub const fn not_stopping_when_in_range(mut self) -> Self {
+        self.stop_when_in_range = false;
+        self
+    }
+}
+
+impl RangedAttackGoal {
+    /// The target picked when the goal started is still alive.
+    #[must_use]
+    pub fn target_alive(&self) -> bool {
+        self.target
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|target| {
+                target
+                    .get_living_entity()
+                    .is_some_and(LivingEntity::is_alive)
+            })
+    }
 }
 
 impl Goal for RangedAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let target = mob.get_mob_entity().get_target().clone();
+        let target = mob.get_mob_entity().get_target();
         if let Some(target) = target
-            && target.get_entity().is_alive()
+            && target
+                .get_living_entity()
+                .is_some_and(LivingEntity::is_alive)
         {
-            self.target = Some(target);
+            self.target = Some(Arc::downgrade(&target));
             true
         } else {
             false
@@ -74,26 +132,15 @@ impl Goal for RangedAttackGoal {
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        if let Some(target) = &self.target {
-            if !target.get_entity().is_alive() {
-                return false;
-            }
-            let current_target = mob.get_mob_entity().get_target().clone();
-            current_target.is_some()
-        } else {
-            false
-        }
+        self.can_start(mob)
+            || (self.target_alive() && !mob.get_mob_entity().steered().navigator().is_done())
     }
 
-    fn stop(&mut self, mob: &dyn Mob) {
+    // Vanilla leaves the navigation running.
+    fn stop(&mut self, _mob: &dyn Mob) {
         self.target = None;
         self.see_time = 0;
         self.attack_time = -1;
-        mob.get_mob_entity()
-            .navigator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop();
     }
 
     fn should_run_every_tick(&self) -> bool {
@@ -105,7 +152,7 @@ impl Goal for RangedAttackGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let Some(target) = self.target.clone() else {
+        let Some(target) = self.target.as_ref().and_then(Weak::upgrade) else {
             return;
         };
 
@@ -125,12 +172,12 @@ impl Goal for RangedAttackGoal {
         }
 
         {
-            let mut navigator = mob
-                .get_mob_entity()
-                .navigator
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if target_dist_sq <= self.attack_radius_sqr && self.see_time >= 5 {
+            let steered = mob.get_mob_entity().steered();
+            let mut navigator = steered.navigator();
+            if target_dist_sq <= self.attack_radius_sqr
+                && self.see_time >= 5
+                && self.stop_when_in_range
+            {
                 navigator.stop();
             } else {
                 navigator.set_progress(NavigatorGoal {
@@ -159,14 +206,87 @@ impl Goal for RangedAttackGoal {
                 ranged.perform_ranged_attack(&target, power);
             }
 
-            let min = self.attack_interval_min as f32;
-            let max = self.attack_interval_max as f32;
-            self.attack_time = (dist.mul_add(max - min, min)).floor() as i32;
+            let min = self.attack_interval_min.get(mob) as f32;
+            let max = self.attack_interval_max.get(mob) as f32;
+            self.attack_time = (dist * (max - min) + min).floor() as i32;
         } else if self.attack_time < 0 {
-            let ratio = (target_dist_sq.sqrt() as f32) / self.attack_radius;
-            let min = self.attack_interval_min as f32;
-            let max = self.attack_interval_max as f32;
-            self.attack_time = (ratio.mul_add(max - min, min)).floor() as i32;
+            // `Mth.lerp` in double precision, unlike the float interval above.
+            let ratio = target_dist_sq.sqrt() / f64::from(self.attack_radius);
+            let min = f64::from(self.attack_interval_min.get(mob));
+            let max = f64::from(self.attack_interval_max.get(mob));
+            self.attack_time = ratio.mul_add(max - min, min).floor() as i32;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{
+        Entity,
+        ai::{
+            pathfinder::{node::Node, path::Path},
+            test_support::world,
+        },
+        passive::snow_golem::SnowGolemEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+    #[tokio::test]
+    async fn ranged_goal_refreshes_targets_and_retains_navigation_after_target_loss()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mob = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let target: Arc<dyn EntityBase> = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let replacement: Arc<dyn EntityBase> = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let ranged: Arc<dyn RangedAttackMob> = mob.clone();
+        let mut goal = RangedAttackGoal::new(Arc::downgrade(&ranged), 1.25, 20, 10.0);
+        mob.mob_entity.set_target(Some(target.clone()));
+        assert!(goal.can_start(mob.as_ref()));
+        mob.mob_entity.set_target(Some(replacement.clone()));
+        assert!(goal.should_continue(mob.as_ref()));
+        drop(target);
+        assert_eq!(
+            goal.target
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .map(|target| target.get_entity().entity_id),
+            Some(replacement.get_entity().entity_id)
+        );
+
+        let mut path = Path::new(
+            vec![
+                Node::new(BlockPos::new(0, 64, 0)),
+                Node::new(BlockPos::new(8, 64, 0)),
+            ],
+            BlockPos::new(8, 64, 0),
+            true,
+        );
+        path.set_next_node_index(1);
+        mob.mob_entity.steered().navigator().move_to_path(
+            Some(path),
+            1.25,
+            &mob.mob_entity.living_entity,
+        );
+        mob.mob_entity.set_target(None);
+        assert!(goal.should_continue(mob.as_ref()));
+        goal.stop(mob.as_ref());
+        assert!(!mob.mob_entity.steered().navigator().is_done());
+        world.level.shutdown().await;
+        Ok(())
     }
 }

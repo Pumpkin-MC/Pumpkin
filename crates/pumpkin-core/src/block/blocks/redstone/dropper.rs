@@ -128,24 +128,44 @@ impl BlockBehaviour for DropperBlock {
         let powered = block_receives_redstone_power(args.world, args.position)
             || block_receives_redstone_power(args.world, &args.position.up());
 
-        let mut props =
-            DispenserLikeProperties::from_state_id(args.world.get_block_state(args.position).id);
+        let state_id = args.world.get_block_state(args.position).id;
+        let mut props = DispenserLikeProperties::from_state_id(state_id);
+
+        if powered == props.triggered {
+            return;
+        }
+        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            args.world,
+            *args.position,
+            state_id,
+            props.triggered,
+            powered,
+        ) else {
+            return;
+        };
 
         if powered && !props.triggered {
-            args.world
-                .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
             props.triggered = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == state_id,
+                )
+                .is_some()
+            {
+                args.world
+                    .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
+            }
         } else if !powered && props.triggered {
             props.triggered = false;
-            args.world.set_block_state(
+            args.world.set_block_state_if(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
             );
         }
     }
@@ -157,31 +177,39 @@ impl BlockBehaviour for DropperBlock {
                 return;
             };
 
-            if let Some((slot_index, mut item)) = dropper.get_random_slot() {
+            if let Some((slot_index, item)) = dropper.get_random_slot() {
                 let props = DispenserLikeProperties::from_state_id(state.id);
+                let direction = props.facing.to_block_direction();
+                let target_pos = args.position.offset(direction.to_offset());
 
-                let target_pos = args
-                    .position
-                    .offset(props.facing.to_block_direction().to_offset());
-
-                if let Some(entity) = args.world.get_block_entity(&target_pos)
-                    && let Some(container) = entity.get_inventory()
+                if let Some(container) =
+                    HopperBlockEntity::get_container_at(args.world, &target_pos)
                 {
-                    let backup = item.clone();
-                    let one_item = item.split(1);
-
-                    if HopperBlockEntity::add_one_item(dropper, container.as_ref(), &one_item) {
-                        dropper.set_stack(slot_index, item);
+                    // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
+                    let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
+                    else {
                         return;
+                    };
+                    if !HopperBlockEntity::add_item(
+                        Some(dropper),
+                        container.as_ref(),
+                        one_item.clone(),
+                        Some(direction.opposite()),
+                    )
+                    .is_empty()
+                        && let Some(leftover) =
+                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
+                    {
+                        args.world.drop_stack(args.position, leftover);
                     }
-
-                    dropper.set_stack(slot_index, backup);
                     return;
                 }
 
                 // No container found, dispense item into the world
-                let drop_item = item.split(1);
-                dropper.set_stack(slot_index, item);
+                let Some(drop_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
+                else {
+                    return;
+                };
                 let facing = to_normal(props.facing);
                 let mut pos = args.position.to_centered_f64().add(&(facing * 0.7));
 
@@ -214,7 +242,7 @@ impl BlockBehaviour for DropperBlock {
                 );
             } else {
                 args.world
-                    .sync_world_event(WorldEvent::SoundDispenserDispense, *args.position, 0);
+                    .sync_world_event(WorldEvent::SoundDispenserFail, *args.position, 0);
             }
         }
     }

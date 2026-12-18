@@ -1,13 +1,9 @@
-use super::server_test_manager::drain_game_test_queue;
-
 use crate::{
-    STOP_INTERRUPT,
     plugin::server::{
         server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
     },
     server::Server,
 };
-use pumpkin_gametest::GameTestRunner;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -46,16 +42,27 @@ impl TickSchedule {
 pub struct Ticker;
 
 impl Ticker {
+    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
+        // Register before spawning so shutdown cannot miss the last tick.
+        let token = server.tasks.token();
+        std::thread::Builder::new()
+            .name("Server-Ticker".into())
+            .spawn(move || {
+                let _token = token;
+                Self::run(&server);
+            })?;
+        Ok(())
+    }
+
     /// Runs the main server tick loop on a dedicated thread.
     pub fn run(server: &Arc<Server>) {
-        let _guard = server.runtime.enter();
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
-        let mut game_test_runner = GameTestRunner::new();
+        server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
-        let stop = STOP_INTERRUPT.clone();
+        let stop = server.stop_token.clone();
         server.runtime.spawn(async move {
             stop.cancelled().await;
             park_thread.unpark();
@@ -91,14 +98,12 @@ impl Ticker {
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
             if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
-                server.runtime.block_on(
-                    server
-                        .plugin_manager
-                        .fire(server, &mut ServerTickStartEvent::new(tick_number)),
-                );
+                server
+                    .plugin_manager
+                    .fire_blocking(server, ServerTickStartEvent::new(tick_number));
             }
 
-            let should_tick_game_tests = manager.runs_normally() || sprinting;
+            let should_tick_game_tests = server.game_test_driver.has_work(server);
 
             if sprinting {
                 manager.start_sprint_tick_work();
@@ -112,35 +117,35 @@ impl Ticker {
             }
 
             if should_tick_game_tests {
-                server.runtime.block_on(async {
-                    drain_game_test_queue(server, &mut game_test_runner).await;
-                    game_test_runner.tick().await;
-                });
+                server
+                    .runtime
+                    .block_on(server.game_test_driver.tick(server));
             }
 
             let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
             if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
-                server.runtime.block_on(server.plugin_manager.fire(
+                server.plugin_manager.fire_blocking(
                     server,
-                    &mut ServerTickEndEvent::new(tick_number, tick_duration_nanos),
-                ));
+                    ServerTickEndEvent::new(tick_number, tick_duration_nanos),
+                );
             }
 
             server.update_tick_times(tick_duration_nanos);
 
-            if STOP_INTERRUPT.is_cancelled() {
+            if server.stop_token.is_cancelled() {
                 break 'ticker;
             }
 
-            wait_until_next_tick(base, schedule.next_tick_nanos);
+            wait_until_next_tick(server, base, schedule.next_tick_nanos);
 
-            if STOP_INTERRUPT.is_cancelled() {
+            if server.stop_token.is_cancelled() {
                 break 'ticker;
             }
         }
 
+        server.game_test_driver.set_ticker_running(false);
         debug!("Ticker stopped");
     }
 }
@@ -196,9 +201,9 @@ const fn apply_overload_skip(
 ///
 /// Vanilla drains its server-thread queue here (`pollTask`). there is no such queue:
 /// that work runs on the runtime and keeps going while this thread parks.
-fn wait_until_next_tick(base: Instant, next_tick_nanos: i64) {
+fn wait_until_next_tick(server: &Server, base: Instant, next_tick_nanos: i64) {
     loop {
-        if STOP_INTERRUPT.is_cancelled() {
+        if server.stop_token.is_cancelled() {
             return;
         }
 

@@ -32,6 +32,7 @@ macro_rules! impl_block_entity_for_chest {
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
+                    metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
                 // Only read saved items when there is no pending loot table.
@@ -74,6 +75,7 @@ macro_rules! impl_block_entity_for_chest {
                     // Loot has already been generated, so persist the actual items.
                     self.write_inventory_nbt(nbt, true);
                 }
+                self.metadata.write_nbt(nbt);
             }
 
             fn tick(&self, world: &Arc<$crate::world::World>) {
@@ -123,16 +125,42 @@ macro_rules! impl_block_entity_for_chest {
                 Some(nbt)
             }
 
+            fn bedrock_block_actor_data(
+                &self,
+                state_id: pumpkin_data::BlockStateId,
+            ) -> Option<pumpkin_nbt::compound::NbtCompound> {
+                $crate::block::entities::chest_like_block_entity::build_chest_actor(
+                    self.position,
+                    state_id,
+                    None,
+                )
+            }
+
             fn as_any(&self) -> &dyn std::any::Any {
                 self
             }
 
-            fn take_loot_table(&self) -> Option<(String, i64)> {
-                let mut guard = self
-                    .loot_table
+            fn unpack_loot_table_with(
+                &self,
+                generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
+            ) {
+                if $crate::world::loot::unpack_loot_into_slots(
+                    &self.loot_table,
+                    self.loot_table_seed,
+                    &self.items,
+                    |key, seed| generate(key, seed),
+                )
+                .is_some()
+                {
+                    pumpkin_inventory::Inventory::mark_dirty(self);
+                }
+            }
+
+            fn loot_table_key(&self) -> Option<String> {
+                self.loot_table
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.take().map(|key| (key, self.loot_table_seed))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
             }
 
             fn has_loot_table(&self) -> bool {
@@ -140,6 +168,45 @@ macro_rules! impl_block_entity_for_chest {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .is_some()
+            }
+
+            fn apply_item_components(&self, stack: &ItemStack) {
+                self.metadata.apply_item_components(stack);
+                if let Some(loot) = stack
+                    .get_data_component::<pumpkin_data::data_component_impl::ContainerLootImpl>()
+                {
+                    *self
+                        .loot_table
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(loot.loot_table.clone());
+                }
+                let mut items = self
+                    .items
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                $crate::block::entities::apply_container_items_to_slice(stack, &mut *items);
+            }
+
+            fn collect_item_components(&self, stack: &mut ItemStack) {
+                self.metadata.collect_name_only(stack);
+            }
+
+            fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+                self.metadata.collect_item_components(stack);
+                let items = self
+                    .items
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                $crate::block::entities::collect_container_items_from_slice(&*items, stack);
+            }
+
+            fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
+                self.metadata.get_lock()
+            }
+
+            fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
+                self.metadata.get_custom_name()
             }
         }
     };
@@ -203,6 +270,14 @@ macro_rules! impl_inventory_for_chest {
                 self.mark_dirty();
             }
 
+            fn update_stack(
+                &self,
+                slot: usize,
+                update: &mut dyn FnMut(&mut ItemStack) -> bool,
+            ) -> bool {
+                pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+            }
+
             fn on_open(&self) {
                 self.viewers.open_container();
             }
@@ -254,7 +329,7 @@ macro_rules! impl_viewer_count_listener_for_chest {
                 world: &Arc<$crate::world::World>,
                 _position: &pumpkin_util::math::position::BlockPos,
             ) {
-                self.play_sound(world, pumpkin_data::sound::Sound::BlockChestOpen);
+                self.play_sound(world, true);
             }
 
             fn on_container_close(
@@ -262,7 +337,7 @@ macro_rules! impl_viewer_count_listener_for_chest {
                 world: &Arc<$crate::world::World>,
                 _position: &pumpkin_util::math::position::BlockPos,
             ) {
-                self.play_sound(world, pumpkin_data::sound::Sound::BlockChestClose);
+                self.play_sound(world, false);
             }
 
             fn on_viewer_count_update(
@@ -297,7 +372,7 @@ macro_rules! impl_viewer_count_listener_for_chest {
 /// as well as `new()` and `get_viewer_count()` methods.
 #[macro_export]
 macro_rules! impl_chest_helper_methods {
-    ($struct_name:ty) => {
+    ($struct_name:ty, $block:expr) => {
         impl $struct_name {
             /// Returns the number of players currently viewing this chest
             pub fn get_viewer_count(&self) -> u16 {
@@ -319,19 +394,21 @@ macro_rules! impl_chest_helper_methods {
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,
+                    metadata: $crate::block::entities::ContainerMetadata::default(),
                 }
             }
 
-            fn play_sound(
-                &self,
-                world: &Arc<$crate::world::World>,
-                sound: pumpkin_data::sound::Sound,
-            ) {
+            fn play_sound(&self, world: &Arc<$crate::world::World>, open: bool) {
                 let mut rng = pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
                     pumpkin_util::random::get_seed(),
                 );
 
-                let state = world.get_block_state(&self.position);
+                let (block, state) = world.get_block_and_state(&self.position);
+                // `ChestLikeProperties` also covers the copper chest variants, which this entity
+                // does not represent, so compare against the exact block this entity belongs to.
+                if block.id != $block.id {
+                    return;
+                }
                 let properties =
                     pumpkin_data::block_properties::ChestLikeProperties::from_state_id(state.id);
                 let position = match properties.r#type {
@@ -345,7 +422,7 @@ macro_rules! impl_chest_helper_methods {
                     }
                     pumpkin_data::block_properties::ChestType::Right => {
                         let direction = pumpkin_data::HorizontalFacingExt::to_block_direction(
-                            &properties.facing,
+                            &properties.facing.rotate_counter_clockwise(),
                         )
                         .to_offset();
                         pumpkin_util::math::vector3::Vector3::new(
@@ -356,6 +433,17 @@ macro_rules! impl_chest_helper_methods {
                     }
                 };
 
+                let sound = if block
+                    .id
+                    .has_tag(pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+                {
+                    $crate::block::blocks::chests::CopperChestBlock::get_hinge_sound(block, open)
+                } else if open {
+                    pumpkin_data::sound::Sound::BlockChestOpen
+                } else {
+                    pumpkin_data::sound::Sound::BlockChestClose
+                };
+
                 world.play_sound_fine(
                     sound,
                     pumpkin_data::sound::SoundCategory::Blocks,
@@ -363,13 +451,117 @@ macro_rules! impl_chest_helper_methods {
                     0.5,
                     pumpkin_util::random::RandomImpl::next_f32(&mut rng) * 0.1 + 0.9,
                 );
-                let bedrock_sound = match sound {
-                    pumpkin_data::sound::Sound::BlockChestOpen => "chest.open",
-                    pumpkin_data::sound::Sound::BlockChestClose => "chest.closed",
-                    _ => return,
-                };
+                let bedrock_sound = if open { "chest.open" } else { "chest.closed" };
                 world.play_bedrock_level_sound(bedrock_sound, &position, 0);
             }
         }
     };
+}
+
+/// Builds the Bedrock block-actor NBT for chests and trapped chests with double-chest pairing.
+#[must_use]
+pub fn build_chest_actor(
+    position: pumpkin_util::math::position::BlockPos,
+    state_id: pumpkin_data::BlockStateId,
+    custom_name: Option<&str>,
+) -> Option<pumpkin_nbt::compound::NbtCompound> {
+    use pumpkin_data::{
+        BlockState,
+        block_properties::{ChestLikeProperties, ChestType},
+        tag::Taggable,
+    };
+
+    let (block, _) = BlockState::from_id_with_block(state_id);
+    if !block.has_tag(&pumpkin_data::tag::Block::C_CHESTS_WOODEN)
+        && !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+    {
+        return None;
+    }
+
+    let mut builder =
+        super::bedrock::BedrockBlockActorBuilder::new("Chest", position).custom_name(custom_name);
+
+    let properties = ChestLikeProperties::from_state_id(state_id);
+    if properties.r#type != ChestType::Single {
+        let direction = if properties.r#type == ChestType::Left {
+            properties.facing.rotate_clockwise()
+        } else {
+            properties.facing.rotate_counter_clockwise()
+        };
+        let pair = position.offset(direction.to_offset());
+        builder = builder
+            .put_int("pairx", pair.0.x)
+            .put_int("pairz", pair.0.z);
+        if properties.r#type == ChestType::Right {
+            builder = builder.put_bool("pairlead", true);
+        }
+    }
+
+    Some(builder.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::Block;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn chest_actor_builder() {
+        let pos = BlockPos::new(7, 64, 7);
+        let single = build_chest_actor(pos, Block::CHEST.default_state.id, None).expect("chest");
+        assert_eq!(single.get_string("id"), Some("Chest"));
+        assert_eq!(single.get_bool("isMovable"), Some(true));
+        assert!(single.get_int("pairx").is_none());
+    }
+
+    #[test]
+    fn unpack_preserves_items_inserted_during_generation() {
+        use crate::block::entities::BlockEntity;
+        use crate::block::entities::chest::ChestBlockEntity;
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+        use pumpkin_inventory::Inventory;
+
+        let chest = ChestBlockEntity::new(BlockPos::new(0, 64, 0));
+        *chest
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some("minecraft:chests/simple_dungeon".into());
+        chest.unpack_loot_table_with(&mut |_key, _seed| {
+            // Generation runs with neither lock held, so a concurrent insert can happen here.
+            assert!(chest.items.try_write().is_ok());
+            assert!(chest.loot_table.try_lock().is_ok());
+            chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+            vec![
+                ItemStack::new(1, &Item::STONE),
+                ItemStack::new(1, &Item::DIRT),
+            ]
+        });
+        assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+        let placed: Vec<_> = (1..ChestBlockEntity::INVENTORY_SIZE)
+            .filter_map(|slot| {
+                let stack = chest.get_stack(slot);
+                (!stack.is_empty()).then_some(stack.item.id)
+            })
+            .collect();
+        assert_eq!(placed.len(), 2);
+        assert!(placed.contains(&Item::STONE.id));
+        assert!(placed.contains(&Item::DIRT.id));
+        assert!(
+            chest
+                .loot_table
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
+
+        chest.unpack_loot_table_with(&mut |_key, _seed| vec![ItemStack::new(1, &Item::GOLD_INGOT)]);
+        assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+        assert!(
+            (0..ChestBlockEntity::INVENTORY_SIZE)
+                .all(|slot| chest.get_stack(slot).item.id != Item::GOLD_INGOT.id)
+        );
+    }
 }

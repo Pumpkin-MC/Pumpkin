@@ -70,11 +70,21 @@ impl WorldGenerationCache {
     }
 
     pub fn apply(self) {
+        self.apply_while(|| true);
+    }
+
+    pub(super) fn apply_while(self, current: impl Fn() -> bool) {
         for (pos, state_id) in self.pending {
+            if !current() {
+                return;
+            }
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
         for nbt in self.block_entities {
+            if !current() {
+                return;
+            }
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
                 self.world.add_block_entity(block_entity);
             }
@@ -115,6 +125,14 @@ impl GenerationCache for WorldGenerationCache {
         &mut self.center
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_block_light_level(pos).unwrap_or(0)
+    }
+
     fn get_center_chunk(&self) -> &ProtoChunk {
         &self.center
     }
@@ -135,9 +153,8 @@ impl GenerationCache for WorldGenerationCache {
         self.read(&BlockPos(*pos))
     }
 
-    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (Fluid, FluidState) {
-        let (fluid, state) = self.world.get_fluid_and_fluid_state(&BlockPos(*position));
-        (fluid.clone(), state)
+    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState) {
+        Fluid::fluid_state_of(self.read(&BlockPos(*position)))
     }
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {

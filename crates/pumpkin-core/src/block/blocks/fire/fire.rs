@@ -1,7 +1,7 @@
 use pumpkin_data::BlockStateId;
-use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::HorizontalAxis;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection};
@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::{
-    BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    OnEntityCollisionArgs, OnScheduledTickArgs, PlacedArgs,
+    BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
+    OnScheduledTickArgs, PlacedArgs,
 };
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
@@ -119,43 +119,28 @@ impl FireBlock {
     }
 
     fn is_increased_burnout_biome(world: &World, pos: &BlockPos) -> bool {
-        // Fire burnout increases in the Nether
-        if world.dimension == Dimension::THE_NETHER {
-            return true;
-        }
-
-        // Fire burnout increases in specific biomes
-        // TODO: Use proper tag or bool for this when available
-        let biome_id = world.level.get_rough_biome(pos).id;
-        matches!(
-            biome_id,
-            id if id == Biome::BAMBOO_JUNGLE.id
-                || id == Biome::MUSHROOM_FIELDS.id
-                || id == Biome::MANGROVE_SWAMP.id
-                || id == Biome::SNOWY_SLOPES.id
-                || id == Biome::FROZEN_PEAKS.id
-                || id == Biome::JAGGED_PEAKS.id
-                || id == Biome::SWAMP.id
-                || id == Biome::JUNGLE.id
-        )
+        world
+            .environment_attributes()
+            .get_value_bool(EnvironmentAttribute::GameplayIncreasedFireBurnout, pos)
     }
 
     fn try_spreading_fire(&self, world: &Arc<World>, pos: &BlockPos, chance: i32, age: u8) {
-        let block = world.get_block(pos);
+        let state_id = world.get_block_state_id(pos);
+        let block = state_id.to_block();
+        if block.is_waterlogged(state_id) {
+            return;
+        }
         let odds = Self::get_burn_odds(block);
         if rand::rng().random_range(0..chance) < odds {
-            if let Some(server) = world.server.upgrade() {
-                let mut event = crate::plugin::api::events::block::block_burn::BlockBurnEvent {
-                    world: world.clone(),
-                    igniting_block: &Block::FIRE,
-                    block,
-                    block_pos: *pos,
-                    cancelled: false,
-                };
-                server.plugin_manager.fire_blocking(&server, &mut event);
-                if event.cancelled {
-                    return;
-                }
+            let event = crate::plugin::api::events::block::block_burn::BlockBurnEvent {
+                world: world.clone(),
+                igniting_block: &Block::FIRE,
+                block,
+                block_pos: *pos,
+                cancelled: false,
+            };
+            if world.fire_block_event(pos, block, event).is_none() {
+                return;
             }
             let old_block = block;
             if rand::rng().random_range(0..(age + 10) as i32) < 5
@@ -173,7 +158,7 @@ impl FireBlock {
 
             // The TNT was already replaced above, so `prime` would find no TNT here.
             if old_block == &Block::TNT {
-                TNTBlock::spawn_primed(world, pos);
+                TNTBlock::spawn_primed(world, pos, None);
             }
         }
     }
@@ -223,7 +208,11 @@ impl BlockBehaviour for FireBlock {
             player: None,
             use_item_on: None,
         }) {
-            self.get_state_for_position(args.world, args.block, args.position)
+            let age = FireProperties::from_state_id(args.state_id).age;
+            let state_id = self.get_state_for_position(args.world, args.block, args.position);
+            let mut props = FireProperties::from_state_id(state_id);
+            props.age = age;
+            props.to_state_id(args.block)
         } else {
             Block::AIR.default_state.id
         }
@@ -331,6 +320,24 @@ impl BlockBehaviour for FireBlock {
             }
         }
 
+        // Respect the `fire_spread_radius_around_player` gamerule before burning or spreading.
+        // -1 = unlimited spread, 0 = disabled (no burn/spread), >0 = radius in blocks
+        let spread_radius = world
+            .level_info
+            .load()
+            .game_rules
+            .fire_spread_radius_around_player;
+        if spread_radius == 0 {
+            return;
+        }
+        if spread_radius > 0
+            && world
+                .get_closest_player(pos.to_centered_f64(), spread_radius as f64)
+                .is_none()
+        {
+            return;
+        }
+
         // Burn adjacent blocks
         let extra = if Self::is_increased_burnout_biome(world, pos) {
             -50 // Increases chance of block being destroyed
@@ -375,14 +382,6 @@ impl BlockBehaviour for FireBlock {
             new_age,
         );
 
-        // Respect the `fire_spread_radius_around_player` gamerule.
-        // -1 = disabled (allow unlimited spread), 0 = disabled (no spread), >0 = radius in blocks
-        let spread_radius = world
-            .level_info
-            .load()
-            .game_rules
-            .fire_spread_radius_around_player;
-
         // Try to spread fire to nearby air blocks
         let difficulty = world.level_info.load().difficulty as i32;
         for xx in -1..=1 {
@@ -393,10 +392,6 @@ impl BlockBehaviour for FireBlock {
                         let ignite_odds = self.get_burn_chance(world, &offset_pos);
 
                         if ignite_odds > 0 {
-                            // Skip if spreding is disabled or if there are no players nearby
-                            if spread_radius == 0 {
-                                continue;
-                            }
                             if spread_radius != -1 {
                                 let center = offset_pos.to_centered_f64();
                                 if world
@@ -432,35 +427,35 @@ impl BlockBehaviour for FireBlock {
                                 new_fire_props.age = spread_age;
                                 let new_state_id = new_fire_props.to_state_id(&Block::FIRE);
 
-                                if let Some(server) = world.server.upgrade() {
-                                    let mut event = crate::plugin::api::events::block::block_spread::BlockSpreadEvent::new(
-                                        *pos,
-                                        offset_pos,
-                                        world.clone(),
-                                        new_state_id,
-                                    );
-                                    server.plugin_manager.fire_blocking(&server, &mut event);
-                                    if event.cancelled {
-                                        continue;
-                                    }
+                                let target_state_id = world.get_block_state_id(&offset_pos);
+                                let event = crate::plugin::api::events::block::block_spread::BlockSpreadEvent::new(
+                                    *pos,
+                                    offset_pos,
+                                    world.clone(),
+                                    new_state_id,
+                                );
+                                if world
+                                    .fire_block_event(
+                                        &offset_pos,
+                                        Block::from_state_id(target_state_id),
+                                        event,
+                                    )
+                                    .is_none()
+                                {
+                                    continue;
                                 }
 
-                                world.set_block_state(
+                                world.set_block_state_if(
                                     &offset_pos,
                                     new_state_id,
                                     BlockFlags::NOTIFY_NEIGHBORS,
+                                    |id| id == target_state_id,
                                 );
                             }
                         }
                     }
                 }
             }
-        }
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        {
-            FireBlockBase::broken(args.world, *args.position);
         }
     }
 }

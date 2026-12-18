@@ -4,6 +4,7 @@ use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::text::TextComponent;
 
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 
 use super::container::{self, MinecartInventory};
@@ -24,13 +25,9 @@ impl ChestMinecart {
         &self.inventory
     }
 
-    pub(super) fn interact(
-        &self,
-        custom_name: Option<TextComponent>,
-        player: &Arc<Player>,
-    ) -> bool {
-        container::open(
-            custom_name,
+    pub(super) fn interact(&self, entity: &crate::entity::Entity, player: &Arc<Player>) -> bool {
+        let opened = container::open(
+            entity,
             player,
             &self.inventory,
             TextComponent::translate_cross(
@@ -39,7 +36,11 @@ impl ChestMinecart {
                 [],
             ),
             false,
-        )
+        );
+        if opened {
+            PiglinAi::anger_nearby_piglins(&entity.world.load(), player, true);
+        }
+        opened
     }
 
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {

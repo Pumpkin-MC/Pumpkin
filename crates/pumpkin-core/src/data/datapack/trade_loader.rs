@@ -18,7 +18,7 @@ pub enum DynamicTradeModifier {
     ExplorationMap { destination: String },
     RandomDyes,
     RandomPotion,
-    SuspiciousStew,
+    SuspiciousStew(Vec<(String, i32)>),
     Potion(String),
 }
 
@@ -71,7 +71,14 @@ impl From<&VillagerTrade> for DynamicVillagerTrade {
                 }
                 VillagerTradeModifier::RandomDyes => DynamicTradeModifier::RandomDyes,
                 VillagerTradeModifier::RandomPotion => DynamicTradeModifier::RandomPotion,
-                VillagerTradeModifier::SuspiciousStew => DynamicTradeModifier::SuspiciousStew,
+                VillagerTradeModifier::SuspiciousStew(effects) => {
+                    DynamicTradeModifier::SuspiciousStew(
+                        effects
+                            .iter()
+                            .map(|(effect, duration)| ((*effect).to_string(), *duration))
+                            .collect(),
+                    )
+                }
                 VillagerTradeModifier::Potion(potion) => {
                     DynamicTradeModifier::Potion(potion.to_string())
                 }
@@ -188,7 +195,24 @@ pub fn parse_trade_modifier(modifiers: &[Value]) -> DynamicTradeModifier {
             }
             "minecraft:set_random_dyes" => return DynamicTradeModifier::RandomDyes,
             "minecraft:set_random_potion" => return DynamicTradeModifier::RandomPotion,
-            "minecraft:set_stew_effect" => return DynamicTradeModifier::SuspiciousStew,
+            "minecraft:set_stew_effect" => {
+                let effects = modifier
+                    .get("effects")
+                    .and_then(Value::as_array)
+                    .map(|effects| {
+                        effects
+                            .iter()
+                            .filter_map(|effect| {
+                                Some((
+                                    effect.get("type")?.as_str()?.to_string(),
+                                    i32::try_from(effect.get("duration")?.as_i64()?).ok()?,
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return DynamicTradeModifier::SuspiciousStew(effects);
+            }
             "minecraft:set_potion" => {
                 if let Some(potion) = modifier.get("id").and_then(Value::as_str) {
                     return DynamicTradeModifier::Potion(potion.to_string());
@@ -343,9 +367,9 @@ impl TradeRegistry {
                 item: gives_item,
                 count: gives_count,
             },
-            max_uses: def.max_uses.unwrap_or(16.0) as i32,
-            xp: def.xp.unwrap_or(2.0) as i32,
-            price_multiplier: def.reputation_discount.unwrap_or(0.05),
+            max_uses: def.max_uses.unwrap_or(4.0) as i32,
+            xp: def.xp.unwrap_or(1.0) as i32,
+            price_multiplier: def.reputation_discount.unwrap_or(0.0),
             modifier,
             allowed_types,
         })
@@ -474,7 +498,7 @@ fn load_trades_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let full_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(content) = super::read_json_file(&path) {
                 match serde_json::from_str::<VillagerTradeDefinition>(&content) {
                     Ok(def) => {
                         registry.insert(full_id, def.clone());
@@ -524,7 +548,7 @@ fn load_trade_sets_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let full_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(content) = super::read_json_file(&path) {
                 match serde_json::from_str::<TradeSetDefinition>(&content) {
                     Ok(def) => {
                         registry.insert(full_id, def.clone());
@@ -574,7 +598,7 @@ fn load_trade_tags_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let full_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = fs::read_to_string(&path)
+            if let Ok(content) = super::read_json_file(&path)
                 && let Ok(tag_file) = serde_json::from_str::<TradeTagDefinition>(&content)
             {
                 let values = tag_file
@@ -796,5 +820,22 @@ mod tests {
             trade.allowed_types,
             vec![VillagerType::Desert, VillagerType::Taiga]
         );
+    }
+
+    #[test]
+    fn missing_trade_fields_use_the_vanilla_codec_defaults() {
+        let json = r#"{
+            "wants": { "id": "minecraft:emerald" },
+            "gives": { "id": "minecraft:bread" }
+        }"#;
+        let def: VillagerTradeDefinition = serde_json::from_str(json).unwrap();
+        let mut reg = TradeRegistry::new();
+        reg.trades.insert("test:defaults".to_string(), def);
+
+        let trade = reg.resolve_trade_definition("test:defaults").unwrap();
+        assert_eq!(trade.wants.count, 1);
+        assert_eq!(trade.max_uses, 4);
+        assert_eq!(trade.xp, 1);
+        assert_eq!(trade.price_multiplier, 0.0);
     }
 }

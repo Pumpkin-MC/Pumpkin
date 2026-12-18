@@ -65,13 +65,11 @@ impl JavaClient {
                     &message,
                 );
 
-                let entity = &player.get_entity();
-                let world = entity.world.load_full();
                 if server.basic_config.allow_chat_reports {
-                    world.broadcast_secure_player_chat(player, &chat_message, &decorated_message);
+                    player.world().broadcast_secure_player_chat(player, &chat_message, &decorated_message);
                 } else {
                     let outgoing = crate::net::chat::PlayerChatMessage::system(message).with_unsigned_content(decorated_message);
-                    world.broadcast_chat_message(
+                    server.broadcast_chat_message(
                         &outgoing,
                         Player::is_text_filtering_enabled,
                         Some(player),
@@ -214,18 +212,24 @@ impl JavaClient {
             return;
         }
 
-        // Update the chat session fields
-        *player
-            .chat_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ChatSession::new(
-            session.session_id,
-            session.expires_at,
-            session.public_key.clone(),
-            session.key_signature.clone(),
-        );
+        {
+            let mut chat_session = player
+                .chat_session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The recipient's packet index belongs to the connection, not the signing key.
+            *chat_session = ChatSession {
+                messages_received: chat_session.messages_received,
+                ..ChatSession::new(
+                    session.session_id,
+                    session.expires_at,
+                    session.public_key.clone(),
+                    session.key_signature.clone(),
+                )
+            }
+        };
 
-        server.broadcast_packet_all(&CPlayerInfoUpdate::new(
+        server.broadcast_player_info(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::INITIALIZE_CHAT.bits(),
             &[pumpkin_protocol::java::client::play::Player {
                 uuid: player.gameprofile.id,
@@ -266,7 +270,7 @@ impl JavaClient {
         let public_keys = server.mojang_public_keys.load_full();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        rayon::spawn(move || {
+        server.compute_pool.spawn(move || {
             let is_valid = public_keys.iter().any(|key| {
                 let verifying_key = VerifyingKey::<Sha1>::new(key.clone());
                 verifying_key.verify(&signable, &key_signature).is_ok()

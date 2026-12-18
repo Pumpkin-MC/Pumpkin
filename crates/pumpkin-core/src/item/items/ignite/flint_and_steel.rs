@@ -3,15 +3,12 @@ use crate::entity::player::Player;
 use crate::item::ItemBehaviour;
 use crate::item::ItemMetadata;
 use crate::server::Server;
-use crate::world::World;
+use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::{Block, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 use crate::item::items::ignite::ignition::Ignition;
 
@@ -45,37 +42,48 @@ impl ItemBehaviour for FlintAndSteelItem {
                 &pumpkin_data::Block::FIRE,
                 player_arc,
             );
-            server_ref
-                .plugin_manager
-                .fire_blocking(&server_ref, &mut event);
+            event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
             let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
-            server_ref
+            portal_event = server_ref
                 .plugin_manager
-                .fire_blocking(&server_ref, &mut portal_event);
+                .fire_blocking(&server_ref, portal_event);
             if event.cancelled || portal_event.cancelled {
                 return BlockActionResult::Fail;
             }
         }
 
-        let ignited = Ignition::ignite_block(
-            |world: Arc<World>, pos: BlockPos, new_state_id: BlockStateId| {
-                world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
-            },
+        let play_sound = |pos: BlockPos| {
+            let pitch = rand::RngExt::random::<f32>(&mut rand::rng()).mul_add(0.4, 0.8);
+            world.play_sound_raw(
+                pumpkin_data::sound::Sound::ItemFlintandsteelUse as u16,
+                pumpkin_data::sound::SoundCategory::Players,
+                &pos.to_centered_f64(),
+                1.0,
+                pitch,
+            );
+        };
+        let Some(pos) = Ignition::ignite_by_player(
             &world,
+            player,
             location,
             location.offset(face.to_offset()),
             block,
-        );
-
-        if ignited && player.gamemode.load() != pumpkin_util::GameMode::Creative {
+            location,
+            |target| {
+                if target == location {
+                    play_sound(target);
+                }
+            },
+        ) else {
+            return BlockActionResult::Fail;
+        };
+        if pos != location {
+            play_sound(pos);
+        }
+        if player.gamemode.load() != pumpkin_util::GameMode::Creative {
             let _ = item.damage_item(1);
         }
-
-        if ignited {
-            BlockActionResult::Success
-        } else {
-            BlockActionResult::Fail
-        }
+        BlockActionResult::Success
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

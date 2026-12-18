@@ -1,8 +1,7 @@
-use semver::Version;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use wit_encoder::{Enum, Interface, Package, PackageName, Record, TypeDef, TypeDefKind};
+use wit_encoder::{Enum, Interface, Record, TypeDef, TypeDefKind};
 
 #[derive(Deserialize)]
 struct AttributeEntry {
@@ -15,11 +14,6 @@ pub fn build() -> String {
         serde_json::from_str(&fs::read_to_string("../../assets/attributes.json").unwrap())
             .expect("Failed to parse attributes.json");
 
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("attributes");
 
     let mut sorted_attributes: Vec<(String, AttributeEntry)> = attributes.into_iter().collect();
@@ -60,7 +54,5 @@ pub fn build() -> String {
         TypeDefKind::Record(modifier_record),
     ));
 
-    package.interface(interface);
-
-    package.to_string()
+    super::render_interface(interface)
 }

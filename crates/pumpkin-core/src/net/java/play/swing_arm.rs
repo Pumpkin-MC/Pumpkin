@@ -21,7 +21,7 @@ impl JavaClient {
                 Hand::Right => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingMain,
             },
         );
-        server.plugin_manager.fire_blocking(server, &mut anim_event);
+        anim_event = server.plugin_manager.fire_blocking(server, anim_event);
         if anim_event.cancelled {
             return;
         }
@@ -36,24 +36,24 @@ impl JavaClient {
             pumpkin_world::clip::ClipFluid::None,
         ));
 
-        let event = if hit.is_miss {
-            PlayerInteractEvent::new(player, InteractAction::LeftClickAir, &Block::AIR, None)
-        } else {
-            let hit_pos = hit.block_pos;
-            PlayerInteractEvent::new(
+        if hit.is_miss {
+            let event = PlayerInteractEvent::new(
                 player,
-                InteractAction::LeftClickBlock,
-                player.world().get_block(&hit_pos),
-                Some(hit_pos),
-            )
-        };
-
-        send_cancellable_blocking! {{
-            &server;
-            event;
-            'after: {
-                player.swing_hand(hand, false);
-            }
-        }}
+                InteractAction::LeftClickAir,
+                &Block::AIR,
+                None,
+                None,
+                hand,
+            );
+            send_cancellable_blocking! {{
+                &server;
+                event;
+                'after: {
+                    player.swing_hand(hand, false);
+                }
+            }}
+        } else {
+            player.swing_hand(hand, false);
+        }
     }
 }

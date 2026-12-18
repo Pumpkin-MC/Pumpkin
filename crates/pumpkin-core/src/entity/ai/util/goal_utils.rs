@@ -2,6 +2,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
@@ -34,10 +35,10 @@ pub fn is_restricted(restrict: bool, mob: &dyn Mob, pos: &BlockPos) -> bool {
     restrict && !mob.get_mob_entity().is_in_position_target_range_pos(pos)
 }
 
-/// Nothing solid to stand on.
+/// Takes the navigation lock, so callers must not already hold it.
 #[must_use]
-pub fn is_not_stable(world: &World, pos: &BlockPos) -> bool {
-    !world.get_block_state(&pos.down()).is_solid()
+pub fn is_not_stable(mob: &dyn Mob, world: &World, pos: &BlockPos) -> bool {
+    !mob.is_stable_destination(world, pos)
 }
 
 #[must_use]
@@ -53,7 +54,7 @@ pub fn is_water(world: &World, pos: &BlockPos) -> bool {
 /// Takes the navigation lock, so callers must not already hold it.
 #[must_use]
 pub fn has_malus(mob: &dyn Mob, context: &mut PathfindingContext, pos: &BlockPos) -> bool {
-    let path_type = context.get_path_type_from_state(Vector3::new(pos.0.x, pos.0.y, pos.0.z));
+    let path_type = context.get_land_node_type(Vector3::new(pos.0.x, pos.0.y, pos.0.z));
     let malus = mob
         .get_mob_entity()
         .navigator
@@ -98,4 +99,10 @@ pub fn nearby_same_type(mob: &dyn Mob) -> Vec<std::sync::Arc<dyn crate::entity::
                 && EntityPredicate::ExceptSpectator.test(other_entity)
         })
         .collect()
+}
+
+#[must_use]
+pub fn walk_target_value(mob: &dyn Mob, pos: &BlockPos, brain: Option<&BrainState>) -> f64 {
+    let world = mob.get_entity().world.load();
+    f64::from(mob.get_walk_target_value_with_brain(pos, world.as_ref(), brain))
 }

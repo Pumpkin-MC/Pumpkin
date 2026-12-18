@@ -1,20 +1,22 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::block::entities::sculk_shrieker::SculkShriekerBlockEntity;
 use crate::block::{
-    BlockBehaviour, BlockMetadata, OnEntityStepArgs, OnPlaceArgs, OnScheduledTickArgs,
+    BlockBehaviour, BlockIsReplacing, BlockMetadata, GetStateForNeighborUpdateArgs,
+    OnEntityStepArgs, OnPlaceArgs, OnScheduledTickArgs,
 };
-use crate::entity::Entity;
+use crate::entity::EntityBase;
 use crate::entity::mob::warden::WardenEntity;
 use crate::entity::mob::warden_spawn_tracker::{MAX_WARNING_LEVEL, WardenSpawnTracker};
 use crate::entity::player::Player;
 use crate::entity::spawn_util::{SpawnStrategy, try_spawn_mob};
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::{
     BlockId, BlockStateId,
     block_properties::SculkShriekerLikeProperties,
     entity::EntityType,
+    fluid::Fluid,
     game_event::GameEvent,
     sound::{Sound, SoundCategory},
     world::WorldEvent,
@@ -41,16 +43,44 @@ impl BlockMetadata for SculkShriekerBlock {
 }
 
 impl SculkShriekerBlock {
-    fn try_get_player(world: &World, entity: &Entity) -> Option<Arc<Player>> {
-        if let Some(player) = world.get_player_by_id(entity.entity_id) {
+    pub(crate) fn player_from_source(source: &Arc<dyn EntityBase>) -> Option<Arc<Player>> {
+        if let Ok(player) = Arc::downcast::<Player>(source.clone()) {
             return Some(player);
         }
-        let passengers = entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let rider = passengers.first()?;
-        world.get_player_by_id(rider.get_entity().entity_id)
+        if let Some(controller) = source.get_controlling_passenger()
+            && let Ok(player) = Arc::downcast::<Player>(controller)
+        {
+            return Some(player);
+        }
+        if (source.get_projectile_owner().is_some()
+            || source.get_entity().entity_type == &EntityType::ITEM)
+            && let Some(owner) = source.get_owner_entity()
+            && let Ok(player) = Arc::downcast::<Player>(owner)
+        {
+            return Some(player);
+        }
+        Arc::downcast::<Player>(crate::world::vibration::last_damaging_entity(source)?).ok()
+    }
+
+    pub(crate) fn try_get_player(world: &World, entity: &dyn EntityBase) -> Option<Arc<Player>> {
+        if let Some(source) = GameEventContext::new(Some(entity), None).captured_source {
+            return Self::player_from_source(&source);
+        }
+        if let Some(player) = world.get_player_by_id(entity.get_entity().entity_id) {
+            return Some(player);
+        }
+        if let Some(controller) = entity.get_controlling_passenger()
+            && let Some(player) = world.get_player_by_id(controller.get_entity().entity_id)
+        {
+            return Some(player);
+        }
+        if entity.get_projectile_owner().is_some()
+            || entity.get_entity().entity_type == &EntityType::ITEM
+        {
+            let owner = entity.get_owner_entity()?;
+            return world.get_player_by_id(owner.get_entity().entity_id);
+        }
+        None
     }
 
     fn with_shrieker<R>(
@@ -84,21 +114,19 @@ impl SculkShriekerBlock {
         }
 
         let can_respond = Self::can_respond(world, props.can_summon);
-        let warning_level = if can_respond {
-            WardenSpawnTracker::try_warn(world, pos, player)
-        } else {
-            Some(0)
-        };
-        Self::with_shrieker(world, pos, |shrieker| {
+        let warning_level = Self::with_shrieker(world, pos, |shrieker| {
+            let warning_level = if can_respond {
+                WardenSpawnTracker::try_warn(world, pos, player)
+            } else {
+                Some(0)
+            };
             *shrieker
                 .warning_level
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = warning_level.unwrap_or(0);
-            shrieker.shrieking_can_summon.store(
-                warning_level.is_some() && props.can_summon,
-                Ordering::Relaxed,
-            );
-        });
+            warning_level
+        })
+        .flatten();
         if warning_level.is_none() {
             return;
         }
@@ -107,14 +135,15 @@ impl SculkShriekerBlock {
         world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
         world.schedule_block_tick(block, *pos, SHRIEKING_TICKS, TickPriority::Normal);
         world.sync_world_event(WorldEvent::ParticlesSculkShriek, *pos, 0);
-        world.emit_game_event(GameEvent::Shriek.name(), pos.to_centered_f64());
+        world.emit_game_event_with_context(
+            GameEvent::Shriek.name(),
+            pos.to_centered_f64(),
+            &GameEventContext::new(Some(player.as_ref()), None),
+        );
     }
 
     fn try_respond(world: &Arc<World>, pos: &BlockPos, can_summon: bool) {
         let warning_level = Self::with_shrieker(world, pos, |shrieker| {
-            shrieker
-                .shrieking_can_summon
-                .store(false, Ordering::Relaxed);
             *shrieker
                 .warning_level
                 .lock()
@@ -135,16 +164,20 @@ impl SculkShriekerBlock {
         if !Self::try_summon_warden(world, pos, warning_level) {
             Self::play_warden_reply_sound(world, pos, warning_level);
         }
-        WardenEntity::apply_darkness_around(world, pos.to_centered_f64(), DARKNESS_RADIUS);
+        WardenEntity::apply_darkness_around(world, pos.to_centered_f64(), None, DARKNESS_RADIUS);
     }
 
     fn try_summon_warden(world: &Arc<World>, pos: &BlockPos, warning_level: i32) -> bool {
         if warning_level < MAX_WARNING_LEVEL {
             return false;
         }
-        let Some(warden) = try_spawn_mob(
+        try_spawn_mob(
             &EntityType::WARDEN,
-            WardenEntity::new,
+            |entity| {
+                let warden = WardenEntity::new(entity);
+                warden.emerge();
+                warden
+            },
             world,
             pos,
             WARDEN_SPAWN_ATTEMPTS,
@@ -152,11 +185,8 @@ impl SculkShriekerBlock {
             WARDEN_SPAWN_RANGE_Y,
             SpawnStrategy::OnTopOfCollider,
             false,
-        ) else {
-            return false;
-        };
-        warden.emerge();
-        true
+        )
+        .is_some()
     }
 
     fn play_warden_reply_sound(world: &World, pos: &BlockPos, warning_level: i32) {
@@ -184,12 +214,28 @@ impl BlockBehaviour for SculkShriekerBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = SculkShriekerLikeProperties::default(args.block);
         props.shrieking = false;
-        props.waterlogged = args.replacing.water_source();
+        props.waterlogged = matches!(args.replacing, BlockIsReplacing::Water(_));
         props.to_state_id(args.block)
     }
 
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        let props = SculkShriekerLikeProperties::from_state_id(args.state_id);
+        if props.waterlogged {
+            args.world.schedule_fluid_tick(
+                &Fluid::WATER,
+                *args.position,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
+    }
+
     fn on_entity_step(&self, args: OnEntityStepArgs<'_>) {
-        if let Some(player) = Self::try_get_player(args.world, args.entity.get_entity()) {
+        if let Some(player) = Self::try_get_player(args.world, args.entity) {
             Self::try_shriek(args.world, args.position, &player);
         }
     }

@@ -433,7 +433,7 @@ fn write_entry(
             }
             // Skip special/decorated_pot recipes as they have no useful display
             CraftingRecipeTypes::CraftingDecoratedPot { .. }
-            | CraftingRecipeTypes::CraftingSpecial => {
+            | CraftingRecipeTypes::CraftingSpecial(_) => {
                 return Ok(false);
             }
         }
@@ -503,12 +503,16 @@ impl ClientPacket for CRecipeBookAdd<'_> {
             .filter(|r| {
                 !matches!(
                     r,
-                    CraftingRecipeTypes::CraftingSpecial
+                    CraftingRecipeTypes::CraftingSpecial(_)
                         | CraftingRecipeTypes::CraftingDecoratedPot { .. }
                 )
             })
             .count();
-        let dynamic_count = self.dynamic_recipes.len();
+        let dynamic_count = self
+            .dynamic_recipes
+            .iter()
+            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
+            .count();
         let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
 
         // Entry count (VarInt)
@@ -532,7 +536,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                     (group.map(Cow::Borrowed), true)
                 }
                 CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                | CraftingRecipeTypes::CraftingSpecial => (None, true),
+                | CraftingRecipeTypes::CraftingSpecial(_) => (None, true),
             };
             let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
             let flags = entry_flags(self.replace, notification, highlight);
@@ -680,8 +684,12 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                         book_category,
                     )?;
                 }
-                DynamicRecipe::Brewing(_) => {
-                    // Brewing recipes are not displayed in the recipe book
+                DynamicRecipe::Brewing(_)
+                | DynamicRecipe::Stonecutting(_)
+                | DynamicRecipe::SmithingTransform(_)
+                | DynamicRecipe::SmithingTrim(_)
+                | DynamicRecipe::SpecialCrafting(_) => {
+                    // Non-crafting/cooking recipes are not displayed in the recipe book
                     continue;
                 }
             }
@@ -955,8 +963,9 @@ mod tests {
         let result = RecipeResultStruct {
             id: "minecraft:air",
             count: 1,
+            components: &[],
         };
-        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             let mut bytes = Vec::new();
             write_result_slot_display(&mut bytes, &result, version).unwrap();
             assert_eq!(bytes, [SLOT_DISPLAY_EMPTY as u8]);
@@ -966,7 +975,7 @@ mod tests {
     #[test]
     fn vanilla_recipes_serialize_for_every_recipe_book_version() {
         let packet = CRecipeBookAdd::new(true, &[]);
-        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             packet.write_packet_data(Vec::new(), &version).unwrap();
         }
     }

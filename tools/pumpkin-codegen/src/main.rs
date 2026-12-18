@@ -30,6 +30,9 @@ mod attributes;
 mod banner_pattern;
 mod bedrock_biome;
 mod bedrock_creative;
+mod bedrock_jigsaw;
+mod bedrock_recipe;
+mod bedrock_voxel_shape;
 mod biome;
 mod bitsets;
 mod block;
@@ -39,12 +42,14 @@ mod cat_variant;
 mod chat_type;
 mod chunk_status;
 mod chunk_view_lut;
+mod command_registry;
 mod configured_feature;
 mod context_provider;
 mod damage_type;
 pub mod data_component;
 mod decorated_pot_pattern;
 mod dimension;
+mod dispense_behavior;
 mod dye_color;
 mod effect;
 mod enchantment_provider;
@@ -52,12 +57,15 @@ mod enchantments;
 mod entity_pose;
 mod entity_status;
 mod entity_type;
+mod entity_variant;
 mod environment_attribute;
 mod flower_pot_transformations;
 mod fluid;
 mod frog_variant;
 mod game_event;
 mod game_rules;
+mod game_version;
+mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
@@ -75,6 +83,7 @@ mod packet;
 mod painting_variant;
 mod particle;
 mod placed_feature;
+mod poi_type;
 mod potion;
 mod potion_brewing;
 mod processor_list;
@@ -82,7 +91,6 @@ mod recipes;
 mod registry;
 mod scoreboard_slot;
 mod screen;
-mod sdk;
 mod sound;
 mod sound_category;
 mod spawn_egg;
@@ -90,6 +98,8 @@ mod statistic;
 mod structure_metadata;
 mod structure_template;
 mod structures;
+mod sulfur_cube_archetype;
+mod suspicious_effects;
 mod tag;
 mod template_pool;
 mod test_instance;
@@ -106,6 +116,19 @@ mod world_event;
 
 /// Output directory where all generated Rust source files are written.
 pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
+
+/// Finds assets beside the executable, falling back to the source checkout.
+fn asset_path(path: &str) -> std::path::PathBuf {
+    let assets = std::env::current_exe()
+        .expect("Failed to locate codegen executable")
+        .with_file_name("assets");
+    let assets = if assets.is_dir() {
+        assets
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    };
+    assets.join(path)
+}
 
 /// Entry point for the code generator. Runs all registered builder functions in parallel
 /// and writes their output to [`OUT_DIR`].
@@ -137,6 +160,9 @@ pub fn main() {
         (advancement::build, "advancement.rs"),
         (bedrock_biome::build, "bedrock_biome.rs"),
         (bedrock_creative::build, "bedrock_creative.rs"),
+        (bedrock_jigsaw::build, "bedrock_jigsaw.rs"),
+        (bedrock_recipe::build, "bedrock_recipe.rs"),
+        (bedrock_voxel_shape::build, "bedrock_voxel_shape.rs"),
         (packet::build, "packet.rs"),
         (screen::build, "screen.rs"),
         (particle::build, "particle.rs"),
@@ -146,6 +172,7 @@ pub fn main() {
         (chunk_status::build, "chunk_status.rs"),
         (chunk_view_lut::build, "chunk_view_lut.rs"),
         (game_event::build, "game_event.rs"),
+        (game_version::build, "game_version.rs"),
         (game_rules::build, "game_rules.rs"),
         (registry::build, "registry.rs"),
         (dimension::build, "dimension.rs"),
@@ -155,6 +182,7 @@ pub fn main() {
         (entity_pose::build, "entity_pose.rs"),
         (scoreboard_slot::build, "scoreboard_slot.rs"),
         (world_event::build, "world_event.rs"),
+        (command_registry::build, "command_registry.rs"),
         (entity_type::build, "entity_type.rs"),
         (statistic::build, "statistic.rs"),
         (noise_parameter::build, "noise_parameter.rs"),
@@ -163,6 +191,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (infested_blocks::build, "infested_blocks.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
@@ -170,7 +199,10 @@ pub fn main() {
         (structure_metadata::build, "structure_metadata.rs"),
         (structure_template::build, "structure_template.rs"),
         (test_instance::build, "test_instance.rs"),
+        (test_instance::build_environment, "test_environment.rs"),
+        (test_instance::build_function, "test_function.rs"),
         (painting_variant::build, "painting_variant.rs"),
+        (poi_type::build, "poi_type.rs"),
         (context_provider::build, "context_provider.rs"),
         (material_rule::build, "material_rule.rs"),
         (noise_settings::build, "noise_settings.rs"),
@@ -183,6 +215,7 @@ pub fn main() {
             flower_pot_transformations::build,
             "flower_pot_transformations.rs",
         ),
+        (suspicious_effects::build, "suspicious_effects.rs"),
         (recipes::build, "recipes.rs"),
         (enchantments::build, "enchantment.rs"),
         (data_component::build, "data_component.rs"),
@@ -203,13 +236,16 @@ pub fn main() {
         (map_color::build, "map_color.rs"),
         (map_decoration::build, "map_decoration.rs"),
         (dye_color::build, "dye_color.rs"),
+        (entity_variant::build, "entity_variant.rs"),
         (block_transformer::build, "block_transformer.rs"),
+        (dispense_behavior::build, "dispense_behavior.rs"),
         (trial_spawner::build, "trial_spawner.rs"),
         (banner_pattern::build, "banner_pattern.rs"),
         (cat_variant::build, "cat_variant.rs"),
         (chat_type::build, "chat_type.rs"),
         (decorated_pot_pattern::build, "decorated_pot_pattern.rs"),
         (frog_variant::build, "frog_variant.rs"),
+        (sulfur_cube_archetype::build, "sulfur_cube_archetype.rs"),
         (instrument::build, "instrument.rs"),
         (trim_material::build, "trim_material.rs"),
         (trim_pattern::build, "trim_pattern.rs"),
@@ -238,7 +274,6 @@ pub fn main() {
     }
     let build_functions: Vec<_> = if filters.is_empty() {
         wit::v0_2::main();
-        sdk::main();
         build_functions
     } else {
         build_functions

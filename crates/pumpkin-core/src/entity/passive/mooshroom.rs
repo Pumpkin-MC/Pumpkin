@@ -1,20 +1,32 @@
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicI32, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::BlockState;
+use pumpkin_data::cow_sound_variant::CowSoundVariant;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{
+    DataComponentImpl, MooshroomVariantImpl, SuspiciousStewEffect, SuspiciousStewEffectsImpl,
+};
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::entity_variant::MooshroomVariant;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::suspicious_effects::get_suspicious_effects;
+use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::java::client::play::CParticle;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use rand::RngExt;
 use uuid::Uuid;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -23,70 +35,44 @@ use crate::entity::{
         look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal, swim::SwimGoal,
         tempt::TemptGoal, wander_around::WanderAroundGoal,
     },
+    custom_sound::CustomSound,
     item::ItemEntity,
+    lightning::LightningBoltEntity,
+    mob::conversion::{ConversionParams, convert_to},
     mob::{Mob, MobEntity},
     passive::animal::Animal,
     player::Player,
+    shearable::{Shearable, shear_by_player},
 };
+use crate::item::items::bucket::{create_filled_result, fill_bucket_stack};
+use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
-const TEMPT_ITEMS: &[&Item] = &[&Item::WHEAT];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[repr(i32)]
-pub enum MooshroomVariant {
-    #[default]
-    Red = 0,
-    Brown = 1,
-}
-
-impl MooshroomVariant {
-    #[must_use]
-    pub const fn from_id(id: i32) -> Self {
-        match id {
-            1 => Self::Brown,
-            _ => Self::Red,
-        }
-    }
-
-    #[must_use]
-    pub const fn id(self) -> i32 {
-        self as i32
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Red => "red",
-            Self::Brown => "brown",
-        }
-    }
-
-    #[must_use]
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "brown" => Self::Brown,
-            _ => Self::Red,
-        }
-    }
-}
+const MUTATE_CHANCE: i32 = 1024;
+const SOUND_VOLUME: f32 = 0.4;
+const SHEAR_MOOSHROOM_LOOT_TABLE: &str = "minecraft:shearing/mooshroom";
+/// Vanilla `SpellParticleOption.create(ParticleTypes.EFFECT, -1, 1.0F)`.
+const SPELL_PARTICLE_COLOR: i32 = -1;
+const SPELL_PARTICLE_POWER: f32 = 1.0;
 
 pub struct MooshroomEntity {
     pub mob_entity: MobEntity,
     pub ageable_data: AgeableData,
-    pub variant: AtomicI32,
-    pub stew_effect: AtomicCell<Option<u32>>,
-    pub last_lightning_bolt_uuid: AtomicCell<Option<Uuid>>,
+    variant: AtomicI32,
+    stew_effects: std::sync::Mutex<Option<SuspiciousStewEffectsImpl>>,
+    last_lightning_bolt_uuid: AtomicCell<Option<Uuid>>,
+    /// Claimed by the first shear, so two shears landing at once convert it only once.
+    sheared: AtomicBool,
 }
 
 impl MooshroomEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
-        let mob_entity = MobEntity::new(entity);
         let mooshroom = Self {
-            mob_entity,
+            mob_entity: MobEntity::new(entity),
             ageable_data: AgeableData::default(),
-            variant: AtomicI32::new(MooshroomVariant::Red.id()),
-            stew_effect: AtomicCell::new(None),
+            variant: AtomicI32::new(MooshroomVariant::DEFAULT.id()),
+            stew_effects: std::sync::Mutex::new(None),
             last_lightning_bolt_uuid: AtomicCell::new(None),
+            sheared: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(mooshroom);
         let mob_weak: Weak<dyn Mob> = {
@@ -95,18 +81,21 @@ impl MooshroomEntity {
         };
 
         {
-            let mut goal_selector = mob_arc
-                .mob_entity
-                .goals_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let goal_selector = &mob_arc.mob_entity.goals_selector;
 
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
             goal_selector.add_goal(1, EscapeDangerGoal::new(2.0));
             goal_selector.add_goal(2, BreedGoal::new(1.0));
-            goal_selector.add_goal(3, Box::new(TemptGoal::new(1.25, TEMPT_ITEMS, false)));
+            goal_selector.add_goal(
+                3,
+                Box::new(TemptGoal::with_tag(
+                    1.25,
+                    &pumpkin_data::tag::Item::MINECRAFT_COW_FOOD,
+                    false,
+                )),
+            );
             goal_selector.add_goal(4, Box::new(FollowParentGoal::new(1.25)));
-            goal_selector.add_goal(5, Box::new(WanderAroundGoal::new(1.0)));
+            goal_selector.add_goal(5, Box::new(WanderAroundGoal::water_avoiding(1.0)));
             goal_selector.add_goal(
                 6,
                 LookAtEntityGoal::with_default(mob_weak, &EntityType::PLAYER, 6.0),
@@ -119,16 +108,190 @@ impl MooshroomEntity {
 
     #[must_use]
     pub fn get_variant(&self) -> MooshroomVariant {
-        MooshroomVariant::from_id(self.variant.load(Ordering::Relaxed))
+        MooshroomVariant::by_id(self.variant.load(Ordering::Relaxed))
     }
 
     pub fn set_variant(&self, variant: MooshroomVariant) {
         self.variant.store(variant.id(), Ordering::Relaxed);
-        let entity = self.get_entity();
-        entity.set_synced_data(
+        self.get_entity().set_synced_data(
             pumpkin_data::tracked_data::mooshroom::DATA_TYPE,
             VarInt(variant.id()),
         );
+    }
+
+    fn take_stew_effects(&self) -> Option<SuspiciousStewEffectsImpl> {
+        self.stew_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn has_stew_effects(&self) -> bool {
+        self.stew_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn get_effects_from_item_stack(item_stack: &ItemStack) -> Option<SuspiciousStewEffectsImpl> {
+        get_suspicious_effects(item_stack.item.id).map(|effects| SuspiciousStewEffectsImpl {
+            effects: effects
+                .iter()
+                .map(|effect| SuspiciousStewEffect {
+                    effect: effect.effect.minecraft_name.into(),
+                    duration: effect.duration,
+                })
+                .collect(),
+        })
+    }
+
+    fn offspring_variant(&self, mate: &Self) -> MooshroomVariant {
+        let variant = self.get_variant();
+        let mate_variant = mate.get_variant();
+        let mut rng = self.get_random();
+        if variant == mate_variant && rng.random_range(0..MUTATE_CHANCE) == 0 {
+            if variant == MooshroomVariant::Brown {
+                MooshroomVariant::Red
+            } else {
+                MooshroomVariant::Brown
+            }
+        } else if rng.random::<bool>() {
+            variant
+        } else {
+            mate_variant
+        }
+    }
+
+    fn spawn_feeding_particles(&self, particle: Particle, data: &[u8], count: usize) {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let pos = entity.pos.load();
+        let y = entity.get_y(0.5);
+        let mut rng = self.get_random();
+        for _ in 0..count {
+            let packet = CParticle::new(
+                false,
+                false,
+                Vector3::new(
+                    pos.x + rng.random::<f64>() / 2.0,
+                    y,
+                    pos.z + rng.random::<f64>() / 2.0,
+                ),
+                Vector3::new(0.0, (rng.random::<f64>() / 5.0) as f32, 0.0),
+                1.0,
+                0,
+                VarInt(i32::from(particle.to_id())),
+                data,
+            );
+            world.broadcast_packet_all(&packet);
+        }
+    }
+
+    fn milk_stew(&self, player: &Player, item_stack: &mut ItemStack) {
+        let (stew, sound) = self.take_stew_effects().map_or_else(
+            || {
+                (
+                    ItemStack::new(1, &Item::MUSHROOM_STEW),
+                    Sound::EntityMooshroomMilk,
+                )
+            },
+            |effects| {
+                let mut stew = ItemStack::new(1, &Item::SUSPICIOUS_STEW);
+                stew.patch
+                    .push((DataComponent::SuspiciousStewEffects, Some(effects.to_dyn())));
+                (stew, Sound::EntityMooshroomSuspiciousMilk)
+            },
+        );
+        create_filled_result(item_stack, player, stew, false);
+        self.play_entity_sound(sound, 1.0, 1.0);
+    }
+
+    fn feed_flower(&self, player: &Player, item_stack: &mut ItemStack) -> bool {
+        let Some(effects) = Self::get_effects_from_item_stack(item_stack) else {
+            return false;
+        };
+        if self.has_stew_effects() {
+            self.spawn_feeding_particles(Particle::Smoke, &[], 2);
+        } else {
+            item_stack.decrement_unless_creative(player.gamemode.load(), 1);
+            let mut effect_data = Vec::with_capacity(8);
+            effect_data.extend_from_slice(&SPELL_PARTICLE_COLOR.to_be_bytes());
+            effect_data.extend_from_slice(&SPELL_PARTICLE_POWER.to_be_bytes());
+            self.spawn_feeding_particles(Particle::Effect, &effect_data, 4);
+            *self
+                .stew_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(effects);
+            self.play_entity_sound(Sound::EntityMooshroomEat, 2.0, 1.0);
+        }
+        true
+    }
+}
+
+impl Shearable for MooshroomEntity {
+    fn shear(&self, category: SoundCategory, tool: &ItemStack) -> bool {
+        if self.sheared.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        world.play_sound(Sound::EntityMooshroomShear, category, &entity.pos.load());
+        convert_to(
+            self,
+            &EntityType::COW,
+            ConversionParams::single(false, false),
+            |_| {
+                let pos = entity.pos.load();
+                world.spawn_particle(
+                    Vector3::new(pos.x, entity.get_y(0.5), pos.z),
+                    Vector3::new(0.0, 0.0, 0.0),
+                    0.0,
+                    1,
+                    Particle::Explosion,
+                );
+                let Some(table) = world.get_loot_table(SHEAR_MOOSHROOM_LOOT_TABLE) else {
+                    return;
+                };
+                let params = LootContextParameters {
+                    world: Some(&world),
+                    position: Some(pos),
+                    this_entity: Some(self),
+                    tool: Some(tool.clone()),
+                    ..Default::default()
+                };
+                let drop_pos = Vector3::new(pos.x, entity.get_y(1.0), pos.z);
+                for stack in generate_loot_from_handle(&table, self.get_random().random(), &params)
+                {
+                    for _ in 0..stack.item_count {
+                        let item_entity = ItemEntity::new(
+                            Entity::new(world.clone(), drop_pos, &EntityType::ITEM),
+                            stack.copy_with_count(1),
+                        );
+                        item_entity.set_pickup_delay(0);
+                        world.spawn_entity(Arc::new(item_entity));
+                    }
+                }
+            },
+        );
+        true
+    }
+
+    fn ready_for_shearing(&self) -> bool {
+        !self.is_baby()
+    }
+}
+
+impl CustomSound for MooshroomEntity {
+    fn death_sound(&self) -> Option<Sound> {
+        Some(CowSoundVariant::Classic.death_sound(self.is_baby()))
+    }
+
+    fn hurt_sound(&self) -> Option<Sound> {
+        Some(CowSoundVariant::Classic.hurt_sound(self.is_baby()))
+    }
+
+    fn sound_volume(&self) -> f32 {
+        SOUND_VOLUME
     }
 }
 
@@ -140,13 +303,83 @@ impl AgeableMob for MooshroomEntity {
 
 impl Animal for MooshroomEntity {
     fn is_food(&self, item_stack: &ItemStack) -> bool {
-        item_stack.item.has_tag(&tag::Item::MINECRAFT_COW_FOOD)
-            || TEMPT_ITEMS.iter().any(|i| i.id == item_stack.item.id)
+        item_stack
+            .item
+            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_COW_FOOD)
+    }
+
+    fn get_breed_offspring(&self, partner: &dyn EntityBase) -> Arc<dyn EntityBase> {
+        let entity = self.get_entity();
+        let baby = Self::new(Entity::new(
+            entity.world.load_full(),
+            entity.pos.load(),
+            &EntityType::MOOSHROOM,
+        ));
+        if let Some(partner) = partner.cast_any().downcast_ref::<Self>() {
+            baby.set_variant(self.offspring_variant(partner));
+        }
+        baby
+    }
+
+    fn animal_walk_target_value(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if level.get_block(&pos.down()) == &pumpkin_data::Block::MYCELIUM {
+            10.0
+        } else {
+            level.get_pathfinding_cost_from_light_levels(pos)
+        }
     }
 }
 
 impl Mob for MooshroomEntity {
+    fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
+        self.play_entity_sound(
+            CowSoundVariant::Classic.step_sound(self.is_baby()),
+            0.15,
+            1.0,
+        );
+    }
+
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        Some(CowSoundVariant::Classic.ambient_sound(self.is_baby()))
+    }
+
+    fn mob_on_lightning_strike(&self, _caller: &dyn EntityBase, lightning: &LightningBoltEntity) {
+        let lightning_uuid = lightning.get_entity().entity_uuid;
+        if self.last_lightning_bolt_uuid.load() != Some(lightning_uuid) {
+            self.set_variant(if self.get_variant() == MooshroomVariant::Red {
+                MooshroomVariant::Brown
+            } else {
+                MooshroomVariant::Red
+            });
+            self.last_lightning_bolt_uuid.store(Some(lightning_uuid));
+            self.play_entity_sound(Sound::EntityMooshroomConvert, 2.0, 1.0);
+        }
+    }
+
+    fn mob_get_component(&self, component: DataComponent) -> Option<Box<dyn DataComponentImpl>> {
+        match component {
+            DataComponent::MooshroomVariant => Some(Box::new(MooshroomVariantImpl {
+                value: self.get_variant().name().into(),
+            })),
+            _ => None,
+        }
+    }
+
+    fn mob_set_variant_name(&self, name: &str) {
+        if let Some(variant) = MooshroomVariant::from_name(name) {
+            self.set_variant(variant);
+        }
+    }
+
     fn as_ageable(&self) -> Option<&dyn AgeableMob> {
+        Some(self)
+    }
+
+    fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
+        Some(self)
+    }
+
+    fn as_shearable(&self) -> Option<&dyn Shearable> {
         Some(self)
     }
 
@@ -155,27 +388,37 @@ impl Mob for MooshroomEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_string("Type", self.get_variant().as_str().to_string());
+        nbt.put_string("Type", self.get_variant().name().to_string());
+        if let Some(effects) = &*self
+            .stew_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            nbt.put("stew_effects", effects.write_data());
+        }
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(variant_str) = nbt.get_string("Type") {
-            self.set_variant(MooshroomVariant::from_name(variant_str));
-        }
+        self.set_variant(
+            nbt.get_string("Type")
+                .and_then(MooshroomVariant::from_name)
+                .unwrap_or(MooshroomVariant::DEFAULT),
+        );
+        *self
+            .stew_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get("stew_effects")
+            .and_then(SuspiciousStewEffectsImpl::read_data);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
 
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
-        self.ageable_ai_step();
-    }
-
     fn mob_init_data_tracker(&self) {
         let entity = self.get_entity();
-        let is_baby = entity.age.load(Ordering::Relaxed) < 0;
-        if is_baby {
+        if self.is_baby() {
             entity.set_synced_data(pumpkin_data::tracked_data::mooshroom::DATA_BABY_ID, true);
         }
         entity.set_synced_data(
@@ -186,86 +429,33 @@ impl Mob for MooshroomEntity {
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         let item = item_stack.get_item();
-
         if item == &Item::BOWL && !self.is_baby() {
-            item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-            let entity = self.get_entity();
-            let world = entity.world.load();
-            let pos = entity.pos.load();
-            let is_suspicious = self.stew_effect.swap(None).is_some();
-            let sound = if is_suspicious {
-                Sound::EntityMooshroomSuspiciousMilk
-            } else {
-                Sound::EntityMooshroomMilk
-            };
-            world.play_sound(sound, SoundCategory::Neutral, &pos);
+            self.milk_stew(player, item_stack);
             return true;
         }
 
-        if item == &Item::BUCKET && !self.is_baby() {
-            item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-            let entity = self.get_entity();
-            let world = entity.world.load();
-            world.play_sound(
-                Sound::EntityCowMilk,
-                SoundCategory::Neutral,
-                &entity.pos.load(),
-            );
-            return true;
-        }
-
-        if item == &Item::SHEARS && !self.is_baby() {
-            let entity = self.get_entity();
-            let world = entity.world.load();
-            let pos = entity.pos.load();
-            world.play_sound(Sound::EntityMooshroomShear, SoundCategory::Players, &pos);
-
-            let mushroom_item = if self.get_variant() == MooshroomVariant::Brown {
-                &Item::BROWN_MUSHROOM
-            } else {
-                &Item::RED_MUSHROOM
-            };
-
-            for _ in 0..5 {
-                let item_entity = Arc::new(ItemEntity::new(
-                    Entity::new(world.clone(), pos, &EntityType::ITEM),
-                    ItemStack::new(1, mushroom_item),
-                ));
-                world.spawn_entity(item_entity);
-            }
-
-            world.spawn_particle(
-                pos + Vector3::new(0.0, 0.5, 0.0),
-                Vector3::new(0.5, 0.5, 0.5),
-                0.0,
-                1,
-                Particle::Explosion,
-            );
-
-            player.damage_held_item(1);
-            return true;
+        if item == &Item::SHEARS && self.ready_for_shearing() {
+            return shear_by_player(self, player, item_stack);
         }
 
         if self.get_variant() == MooshroomVariant::Brown
             && !self.is_baby()
-            && item.has_tag(&tag::Item::MINECRAFT_SMALL_FLOWERS)
+            && self.feed_flower(player, item_stack)
         {
-            item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-            let entity = self.get_entity();
-            let world = entity.world.load();
-            let pos = entity.pos.load();
-            self.stew_effect.store(Some(1));
-            world.play_sound(Sound::EntityMooshroomEat, SoundCategory::Neutral, &pos);
-            world.spawn_particle(
-                pos + Vector3::new(0.0, 0.5, 0.0),
-                Vector3::new(0.5, 0.5, 0.5),
-                0.0,
-                4,
-                Particle::Effect,
-            );
             return true;
         }
 
-        self.animal_interact(player, item_stack, Sound::EntityCowAmbient)
+        if item == &Item::BUCKET && !self.is_baby() {
+            self.get_entity().world.load().play_sound_expect(
+                player,
+                Sound::EntityCowMilk,
+                SoundCategory::Players,
+                &player.position(),
+            );
+            fill_bucket_stack(item_stack, player, &Item::MILK_BUCKET);
+            return true;
+        }
+
+        self.animal_interact(player, item_stack)
     }
 }

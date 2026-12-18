@@ -1,33 +1,24 @@
-use super::EnderDragonPhase;
-use crate::entity::boss::ender_dragon::{EnderDragonEntity, NODE_Y, Vector3Ext};
-use pumpkin_util::math::vector3::Vector3;
+use super::super::path::Flight;
+use super::{EnderDragonEntity, EnderDragonPhase, Phase};
+use crate::entity::EntityBase;
 
-pub struct TakingOffPhase;
-
-impl super::Phase for TakingOffPhase {
-    fn get_type(&self) -> EnderDragonPhase {
-        EnderDragonPhase::TakingOff
-    }
-
-    fn tick(&self, dragon: &EnderDragonEntity) {
-        let origin = {
-            let guard = dragon
-                .fight_origin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.0
-        };
-        let target = Vector3::new(origin.x as f64, NODE_Y as f64, origin.z as f64);
-        let pos = dragon.mob_entity.living_entity.entity.pos.load();
-
-        if pos.distance_squared(target) < 16.0 {
-            dragon.set_phase(EnderDragonPhase::Circling);
+impl Phase {
+    pub(super) fn take_off(&self, dragon: &EnderDragonEntity) {
+        let pos = dragon.get_entity().pos.load();
+        if self.flight().path.is_some() {
+            if dragon.egg().to_centered_f64().squared_distance_to_vec(&pos) >= 100.0 {
+                dragon.set_phase(EnderDragonPhase::Circling);
+            }
             return;
         }
-
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
+        let start = dragon.closest_node(pos);
+        let opposite = dragon.opposite_node(dragon.head_look_vector());
+        let end = Flight::ring_index(
+            opposite as i32,
+            dragon.crystals_alive().is_some_and(|n| n > 0),
+        );
+        let mut flight = self.flight();
+        flight.path = dragon.find_path(start, end, None);
+        flight.navigate(dragon);
     }
 }

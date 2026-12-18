@@ -34,8 +34,6 @@ tokio = { workspace = true, features = [
     "net",
     "rt-multi-thread",
     "sync",
-    "io-std",
-    "signal",
     "fs",
     "io-util",
     "time",
@@ -55,14 +53,15 @@ bytes.workspace = true
 
 rand.workspace = true
 
-num-bigint.workspace = true
-
 # Console line reading
 rustyline.workspace = true
 
 # encryption
 aes.workspace = true
 rsa.workspace = true
+x25519-dalek.workspace = true
+hkdf.workspace = true
+data-encoding.workspace = true
 
 # verification & WASM parsing
 ed25519-dalek.workspace = true
@@ -73,6 +72,7 @@ reqwest = { workspace = true, features = ["json"] }
 rustls.workspace = true
 
 sha1.workspace = true
+md5.workspace = true
 
 # velocity en
 hmac.workspace = true
@@ -94,9 +94,7 @@ rustc-hash.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 
 # System details & Rustc version
-libc = { workspace = true }
 sysinfo.workspace = true
-rustc_version_runtime.workspace = true
 
 flate2.workspace = true
 
@@ -105,15 +103,15 @@ subtle.workspace = true
 webrtc.workspace = true
 async-trait.workspace = true
 
-ordered-float.workspace = true
-
 
 bitflags = { workspace = true }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+png = { version = "0.18.1", default-features = false }
 
 indexmap.workspace = true
 xxhash-rust.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

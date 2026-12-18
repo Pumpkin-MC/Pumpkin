@@ -37,29 +37,11 @@ impl PortalSearchResult {
         }
     }
 
-    /// Calculates the yaw adjustment when teleporting between portals with different axes.
-    /// Returns the new yaw value for the entity.
+    /// The yaw turn when teleporting from a portal on `source_axis` to this one.
+    /// Vanilla `createDimensionTransition` turns by 90 for either change of axis.
     #[must_use]
-    pub fn calculate_teleport_yaw(
-        &self,
-        current_yaw: f32,
-        source_axis: Option<HorizontalAxis>,
-    ) -> f32 {
-        let Some(src_axis) = source_axis else {
-            return current_yaw;
-        };
-
-        if src_axis == self.axis {
-            return current_yaw;
-        }
-
-        // Axis changed, rotate yaw by 90 degrees
-        // X axis portal faces East/West, Z axis portal faces North/South
-        match (src_axis, self.axis) {
-            (HorizontalAxis::X, HorizontalAxis::Z) => current_yaw + 90.0,
-            (HorizontalAxis::Z, HorizontalAxis::X) => current_yaw - 90.0,
-            _ => current_yaw,
-        }
+    pub fn teleport_yaw_turn(&self, source_axis: HorizontalAxis) -> f32 {
+        if source_axis == self.axis { 0.0 } else { 90.0 }
     }
 
     #[must_use]
@@ -492,7 +474,7 @@ impl NetherPortal {
         }
     }
 
-    pub fn search_for_portal(
+    pub async fn search_for_portal(
         world: &Arc<World>,
         target_pos: BlockPos,
     ) -> Option<PortalSearchResult> {
@@ -525,26 +507,15 @@ impl NetherPortal {
                 candidate_chunks.push(chunk);
             }
         }
-        if !candidate_chunks.is_empty()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            tokio::task::block_in_place(|| {
-                handle.block_on(async {
-                    for chunk in &candidate_chunks {
-                        for dx in -1..=1 {
-                            for dz in -1..=1 {
-                                world
-                                    .level
-                                    .get_or_fetch_chunk(
-                                        Vector2::new(chunk.x + dx, chunk.y + dz),
-                                        |_| (),
-                                    )
-                                    .await;
-                            }
-                        }
-                    }
-                });
-            });
+        for chunk in &candidate_chunks {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    world
+                        .level
+                        .get_or_fetch_chunk(Vector2::new(chunk.x + dx, chunk.y + dz), |_| ())
+                        .await;
+                }
+            }
         }
 
         let worldborder = world
@@ -965,23 +936,11 @@ mod tests {
         };
 
         // Same axis -> no rotation
-        assert_eq!(
-            x_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::X)),
-            45.0
-        );
-        assert_eq!(
-            z_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::Z)),
-            45.0
-        );
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::X), 0.0);
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::Z), 0.0);
 
-        // Cross axis -> 90 degree rotation
-        assert_eq!(
-            z_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::X)),
-            135.0
-        );
-        assert_eq!(
-            x_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::Z)),
-            -45.0
-        );
+        // Cross axis -> vanilla turns by +90 either way
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::X), 90.0);
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::Z), 90.0);
     }
 }

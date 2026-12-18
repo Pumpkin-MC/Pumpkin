@@ -116,7 +116,7 @@ impl BlockBehaviour for NetherPortalBlock {
             mob.get_entity()
                 .portal_cooldown
                 .store(300, Ordering::Relaxed);
-            args.world.spawn_entity_non_save(mob);
+            args.world.spawn_entity(mob);
         }
     }
 
@@ -139,7 +139,7 @@ impl BlockBehaviour for NetherPortalBlock {
         );
         args.entity
             .get_entity()
-            .try_use_portal(target_world, *args.position);
+            .try_use_portal(args.entity, target_world, *args.position);
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {

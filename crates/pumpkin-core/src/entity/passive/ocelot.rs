@@ -3,34 +3,54 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use pumpkin_data::Block;
 use pumpkin_data::entity::{EntityStatus, EntityType};
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use rand::RngExt;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
-    ai::goal::{
-        active_target::ActiveTargetGoal, avoid_entity::AvoidEntityGoal, breed::BreedGoal,
-        escape_danger::EscapeDangerGoal, follow_parent::FollowParentGoal,
-        look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal, swim::SwimGoal,
-        tempt::TemptGoal, wander_around::WanderAroundGoal,
+    ai::behavior::{
+        feline::{self, TEMPT_SPEED},
+        fleeing::{self, Flee},
+        hunting::{self, Hunt},
     },
+    ai::goal::{Controls, Goal, GoalReach, swim::SwimGoal, tempt::TemptGoal},
+    ai::target_match::TargetMatch,
     mob::{Mob, MobEntity},
     passive::animal::Animal,
     player::Player,
 };
 
-const TEMPT_ITEMS: &[&Item] = &[&Item::COD, &Item::SALMON];
+const AMBIENT_SOUND_INTERVAL: i32 = 900;
+/// How far away a player can be and still feed it.
+const FEED_DISTANCE_SQ: f64 = 9.0;
+const DESPAWN_MIN_AGE_TICKS: i32 = 2400;
+
+const OCELOT_FLEES: &[Flee] = &[feline::flee_players(4, is_wary)];
+
+const OCELOT_HUNTS: &[Hunt] = &[
+    Hunt::new(1, TargetMatch::Type(&EntityType::CHICKEN), false),
+    hunting::baby_turtles(1, false),
+];
+
+fn is_wary(mob: &dyn Mob) -> bool {
+    mob.cast_any()
+        .downcast_ref::<OcelotEntity>()
+        .is_some_and(|ocelot| !ocelot.is_trusting())
+}
 
 /// Represents an Ocelot, a shy passive mob found in jungles.
 ///
 /// Wiki: <https://minecraft.wiki/w/Ocelot>
 pub struct OcelotEntity {
     pub mob_entity: MobEntity,
+    pub ageable_data: crate::entity::ageable::AgeableData,
     pub is_trusting: AtomicBool,
 }
 
@@ -39,63 +59,28 @@ impl OcelotEntity {
         let mob_entity = MobEntity::new(entity);
         let ocelot = Self {
             mob_entity,
+            ageable_data: crate::entity::ageable::AgeableData::default(),
             is_trusting: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(ocelot);
+        let ocelot_weak = Arc::downgrade(&mob_arc);
         let mob_weak: Weak<dyn Mob> = {
             let mob_arc: Arc<dyn Mob> = mob_arc.clone();
             Arc::downgrade(&mob_arc)
         };
 
         {
-            let mut goal_selector = mob_arc
-                .mob_entity
-                .goals_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let goal_selector = &mob_arc.mob_entity.goals_selector;
 
-            // Goal 1: FloatGoal (SwimGoal)
             goal_selector.add_goal(1, Box::new(SwimGoal::default()));
-            // Goal 1: PanicGoal (EscapeDangerGoal)
-            goal_selector.add_goal(1, EscapeDangerGoal::new(1.5));
-            // Goal 3: OcelotTemptGoal
-            goal_selector.add_goal(3, Box::new(TemptGoal::new(0.6, TEMPT_ITEMS, true)));
-            // Goal 4: OcelotAvoidEntityGoal (when not trusting)
-            goal_selector.add_goal(
-                4,
-                Box::new(AvoidEntityGoal::new(&EntityType::PLAYER, 16.0, 0.8, 1.33)),
-            );
-            // Goal 9: BreedGoal
-            goal_selector.add_goal(9, BreedGoal::new(0.8));
-            // Goal 9: FollowParentGoal
-            goal_selector.add_goal(9, Box::new(FollowParentGoal::new(0.8)));
-            // Goal 10: WaterAvoidingRandomStrollGoal (WanderAroundGoal)
-            goal_selector.add_goal(10, Box::new(WanderAroundGoal::new(0.8)));
-            // Goal 11: LookAtPlayerGoal
-            goal_selector.add_goal(
-                11,
-                LookAtEntityGoal::with_default(mob_weak, &EntityType::PLAYER, 10.0),
-            );
-            // Goal 11: RandomLookAroundGoal
-            goal_selector.add_goal(11, Box::new(RandomLookAroundGoal::default()));
+            goal_selector.add_goal(3, Box::new(OcelotTemptGoal::new(ocelot_weak)));
+            fleeing::apply(goal_selector, OCELOT_FLEES);
+            feline::apply_tail(goal_selector, mob_weak, 7);
         };
 
         {
-            let mut target_selector = mob_arc
-                .mob_entity
-                .target_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            // Target Goal 1: NearestAttackableTargetGoal for Chicken and Turtle
-            target_selector.add_goal(
-                1,
-                ActiveTargetGoal::with_default(&mob_arc.mob_entity, &EntityType::CHICKEN, false),
-            );
-            target_selector.add_goal(
-                1,
-                ActiveTargetGoal::with_default(&mob_arc.mob_entity, &EntityType::TURTLE, false),
-            );
+            let target_selector = &mob_arc.mob_entity.target_selector;
+            hunting::apply(target_selector, &mob_arc.mob_entity, OCELOT_HUNTS);
         };
 
         mob_arc
@@ -114,14 +99,27 @@ impl OcelotEntity {
 
 impl Animal for OcelotEntity {
     fn is_food(&self, item_stack: &ItemStack) -> bool {
-        let item = item_stack.get_item();
-        item.has_tag(&tag::Item::MINECRAFT_OCELOT_FOOD)
-            || item == &Item::COD
-            || item == &Item::SALMON
+        item_stack
+            .get_item()
+            .has_tag(&tag::Item::MINECRAFT_OCELOT_FOOD)
+    }
+}
+
+impl crate::entity::ageable::AgeableMob for OcelotEntity {
+    fn get_ageable_data(&self) -> &crate::entity::ageable::AgeableData {
+        &self.ageable_data
+    }
+
+    fn default_baby_spawn_chance(&self) -> f32 {
+        crate::entity::ageable::OCELOT_BABY_SPAWN_CHANCE
     }
 }
 
 impl Mob for OcelotEntity {
+    fn as_ageable(&self) -> Option<&dyn crate::entity::ageable::AgeableMob> {
+        Some(self)
+    }
+
     fn as_animal(&self) -> Option<&dyn Animal> {
         Some(self)
     }
@@ -152,40 +150,127 @@ impl Mob for OcelotEntity {
         );
     }
 
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.ambient_sound
+    }
+
+    fn get_ambient_sound_interval(&self) -> i32 {
+        AMBIENT_SOUND_INTERVAL
+    }
+
+    fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        feline::update_pose_from_speed(self);
+    }
+
+    fn mob_is_stepping_carefully(&self) -> bool {
+        feline::is_stepping_carefully(self)
+    }
+
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        let entity = self.get_entity();
+        if !level.world().is_unobstructed(entity)
+            || level.contains_any_liquid(entity.bounding_box.load())
+        {
+            return false;
+        }
+        let pos = entity.block_pos.load();
+        if pos.0.y < level.world().sea_level {
+            return false;
+        }
+        let below = level.get_block(&pos.down());
+        below == &Block::GRASS_BLOCK || below.has_tag(&tag::Block::MINECRAFT_LEAVES)
+    }
+
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        !self.is_trusting()
+            && self.get_entity().tick_count.load(Ordering::Relaxed) > DESPAWN_MIN_AGE_TICKS
+    }
+
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
-        let is_food = self.is_food(item_stack);
-        let dist_sqr = self
-            .get_entity()
-            .pos
-            .load()
-            .squared_distance_to_vec(&player.get_entity().pos.load());
+        // Only an ocelot that is following the food can be fed.
+        if self
+            .mob_entity
+            .goals_selector
+            .is_running::<OcelotTemptGoal>()
+            && !self.is_trusting()
+            && self.is_food(item_stack)
+            && player
+                .get_entity()
+                .pos
+                .load()
+                .squared_distance_to_vec(&self.get_entity().pos.load())
+                < FEED_DISTANCE_SQ
+        {
+            self.use_player_item(player, item_stack);
 
-        if !self.is_trusting() && is_food && dist_sqr < 9.0 {
-            item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-
-            let mut rng = rand::rng();
-            if rng.random_range(0..3) == 0 {
+            if self.get_random().random_range(0..3) == 0 {
                 self.set_trusting(true);
                 self.get_entity().world.load().send_entity_status(
                     self.get_entity(),
                     EntityStatus::TrustingSucceeded,
-                    Some(ActorEventID::TamingSucceeded),
+                    ActorEventID::TamingSucceeded,
                 );
             } else {
                 self.get_entity().world.load().send_entity_status(
                     self.get_entity(),
                     EntityStatus::TrustingFailed,
-                    Some(ActorEventID::TamingFailed),
+                    ActorEventID::TamingFailed,
                 );
             }
 
             return true;
         }
 
-        self.animal_interact(
-            player,
-            item_stack,
-            pumpkin_data::sound::Sound::EntityOcelotAmbient,
-        )
+        self.animal_interact(player, item_stack)
+    }
+}
+
+/// Tempted by fish, but only a wary ocelot is scared off by a player moving too fast.
+struct OcelotTemptGoal {
+    ocelot: Weak<OcelotEntity>,
+    tempt_goal: TemptGoal,
+}
+
+impl OcelotTemptGoal {
+    fn new(ocelot: Weak<OcelotEntity>) -> Self {
+        Self {
+            ocelot,
+            tempt_goal: TemptGoal::with_tag(TEMPT_SPEED, &tag::Item::MINECRAFT_OCELOT_FOOD, true),
+        }
+    }
+}
+
+impl Goal for OcelotTemptGoal {
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        self.tempt_goal.can_start(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        let trusting = self
+            .ocelot
+            .upgrade()
+            .is_some_and(|ocelot| ocelot.is_trusting());
+        self.tempt_goal.set_can_scare(!trusting);
+        self.tempt_goal.should_continue(mob)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        self.tempt_goal.start(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        self.tempt_goal.stop(mob);
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        self.tempt_goal.tick(mob);
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.tempt_goal.tick_reach(mob, running)
+    }
+
+    fn controls(&self) -> Controls {
+        self.tempt_goal.controls()
     }
 }

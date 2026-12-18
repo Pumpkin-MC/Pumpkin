@@ -4,7 +4,7 @@
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please send email to lilalexmed@proton.me
+Instead, please send email to security@pumpkinmc.org
 
 You should receive a response within 48 hours.
 

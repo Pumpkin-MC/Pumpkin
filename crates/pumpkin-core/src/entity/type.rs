@@ -1,3 +1,5 @@
+use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel};
+use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::Arc;
 
 use pumpkin_data::entity::EntityType;
@@ -6,7 +8,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
-use crate::entity::boss::ender_dragon::EnderDragonEntity;
+use crate::entity::boss::ender_dragon::{EnderDragonEntity, EnderDragonPart};
 use crate::entity::boss::wither::WitherEntity;
 use crate::entity::decoration::{
     armor_stand::ArmorStandEntity,
@@ -14,6 +16,8 @@ use crate::entity::decoration::{
     display::{BlockDisplayEntity, ItemDisplayEntity, TextDisplayEntity},
     end_crystal::EndCrystalEntity,
     item_frame::ItemFrameEntity,
+    leash_knot::LeashKnotEntity,
+    mannequin::MannequinEntity,
     painting::PaintingEntity,
 };
 use crate::entity::experience_orb::ExperienceOrbEntity;
@@ -29,7 +33,6 @@ use crate::entity::mob::breeze::BreezeEntity;
 use crate::entity::mob::cave_spider::CaveSpiderEntity;
 use crate::entity::mob::creaking::CreakingEntity;
 use crate::entity::mob::creeper::CreeperEntity;
-use crate::entity::mob::elder_guardian::ElderGuardianEntity;
 use crate::entity::mob::enderman::EndermanEntity;
 use crate::entity::mob::endermite::EndermiteEntity;
 use crate::entity::mob::evoker::EvokerEntity;
@@ -52,14 +55,18 @@ use crate::entity::mob::skeleton::{
 };
 use crate::entity::mob::slime::SlimeEntity;
 use crate::entity::mob::spider::SpiderEntity;
+use crate::entity::mob::sulfur_cube::SulfurCubeEntity;
 use crate::entity::mob::vex::VexEntity;
 use crate::entity::mob::vindicator::VindicatorEntity;
 use crate::entity::mob::warden::WardenEntity;
 use crate::entity::mob::witch::WitchEntity;
 use crate::entity::mob::zoglin::ZoglinEntity;
 use crate::entity::mob::zombie::zombie_villager::ZombieVillagerEntity;
-use crate::entity::mob::zombie::{drowned::DrownedEntity, husk::HuskEntity, zombie::ZombieEntity};
+use crate::entity::mob::zombie::{
+    drowned::DrownedEntity, frostbite::FrostbiteEntity, husk::HuskEntity, zombie::ZombieEntity,
+};
 use crate::entity::mob::zombified_piglin::ZombifiedPiglinEntity;
+use crate::entity::ominous_item_spawner::OminousItemSpawnerEntity;
 use crate::entity::passive::allay::AllayEntity;
 use crate::entity::passive::armadillo::ArmadilloEntity;
 use crate::entity::passive::axolotl::AxolotlEntity;
@@ -105,13 +112,17 @@ use crate::entity::passive::villager::VillagerEntity;
 use crate::entity::passive::wandering_trader::WanderingTraderEntity;
 use crate::entity::passive::wolf::WolfEntity;
 use crate::entity::passive::zombie_horse::ZombieHorseEntity;
+use crate::entity::passive::zombie_nautilus::ZombieNautilusEntity;
 use crate::entity::projectile::ThrownItemEntity;
 use crate::entity::projectile::arrow::ArrowEntity;
+use crate::entity::projectile::dragon_fireball::DragonFireballEntity;
 use crate::entity::projectile::egg::EggEntity;
 use crate::entity::projectile::ender_pearl::EnderPearlEntity;
+use crate::entity::projectile::experience_bottle::ExperienceBottleEntity;
 use crate::entity::projectile::eye_of_ender::EyeOfEnder;
 use crate::entity::projectile::fireball::FireballEntity;
 use crate::entity::projectile::firework_rocket::FireworkRocketEntity;
+use crate::entity::projectile::ice_ball::IceBallEntity;
 use crate::entity::projectile::lingering_potion::LingeringPotionEntity;
 use crate::entity::projectile::llama_spit::LlamaSpitEntity;
 use crate::entity::projectile::shulker_bullet::ShulkerBulletEntity;
@@ -123,11 +134,21 @@ use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEnti
 use crate::entity::projectile::wither_skull::WitherSkullEntity;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::vehicle::boat::BoatEntity;
-use crate::entity::vehicle::minecart::MinecartEntity;
+use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase, mob};
 use crate::world::World;
 use pumpkin_data::Block;
-use std::sync::atomic::AtomicBool;
+use pumpkin_nbt::compound::NbtCompound;
+use tracing::{debug, warn};
+
+/// Reserve the parent and all client-assigned part IDs in one atomic operation.
+pub(super) const fn entity_id_count(entity_type: &EntityType) -> i32 {
+    if entity_type.id == EntityType::ENDER_DRAGON.id {
+        1 + EnderDragonPart::COUNT
+    } else {
+        1
+    }
+}
 
 #[expect(clippy::too_many_lines)]
 pub fn from_type(
@@ -136,6 +157,14 @@ pub fn from_type(
     world: &Arc<World>,
     uuid: Uuid,
 ) -> Arc<dyn EntityBase> {
+    if let Some(kind) = MinecartType::of(entity_type) {
+        return Arc::new(AbstractMinecart::from_uuid(
+            uuid,
+            world.clone(),
+            position,
+            kind,
+        ));
+    }
     let entity = Entity::from_uuid(uuid, world.clone(), position, entity_type);
 
     let mob: Arc<dyn EntityBase> = match entity_type.id {
@@ -143,6 +172,7 @@ pub fn from_type(
         id if id == EntityType::ZOMBIE.id => ZombieEntity::new(entity),
         id if id == EntityType::DROWNED.id => DrownedEntity::new(entity),
         id if id == EntityType::HUSK.id => HuskEntity::new(entity),
+        id if id == EntityType::FROSTBITE.id => FrostbiteEntity::new(entity),
         id if id == EntityType::ZOMBIE_VILLAGER.id => ZombieVillagerEntity::new(entity),
         id if id == EntityType::ZOMBIFIED_PIGLIN.id => ZombifiedPiglinEntity::new(entity),
 
@@ -170,8 +200,9 @@ pub fn from_type(
         id if id == EntityType::VINDICATOR.id => VindicatorEntity::new(entity),
         id if id == EntityType::EVOKER.id => EvokerEntity::new(entity),
         id if id == EntityType::RAVAGER.id => RavagerEntity::new(entity),
-        id if id == EntityType::GUARDIAN.id => GuardianEntity::new(entity),
-        id if id == EntityType::ELDER_GUARDIAN.id => ElderGuardianEntity::new(entity),
+        id if id == EntityType::GUARDIAN.id || id == EntityType::ELDER_GUARDIAN.id => {
+            GuardianEntity::new(entity)
+        }
         id if id == EntityType::WARDEN.id => WardenEntity::new(entity),
         id if id == EntityType::HOGLIN.id => HoglinEntity::new(entity),
         id if id == EntityType::ZOGLIN.id => ZoglinEntity::new(entity),
@@ -206,6 +237,7 @@ pub fn from_type(
         id if id == EntityType::AXOLOTL.id => AxolotlEntity::new(entity),
         id if id == EntityType::BEE.id => BeeEntity::new(entity),
         id if id == EntityType::CAMEL.id => CamelEntity::new(entity),
+        id if id == EntityType::CAMEL_HUSK.id => CamelEntity::new(entity),
         id if id == EntityType::COPPER_GOLEM.id => CopperGolemEntity::new(entity),
         id if id == EntityType::FROG.id => FrogEntity::new(entity),
         id if id == EntityType::GOAT.id => GoatEntity::new(entity),
@@ -225,6 +257,7 @@ pub fn from_type(
         id if id == EntityType::TADPOLE.id => TadpoleEntity::new(entity),
         id if id == EntityType::DOLPHIN.id => DolphinEntity::new(entity),
         id if id == EntityType::NAUTILUS.id => NautilusEntity::new(entity),
+        id if id == EntityType::ZOMBIE_NAUTILUS.id => ZombieNautilusEntity::new(entity),
 
         id if id == EntityType::SNOW_GOLEM.id => SnowGolemEntity::new(entity),
         id if id == EntityType::IRON_GOLEM.id => IronGolemEntity::new(entity),
@@ -236,11 +269,13 @@ pub fn from_type(
             crate::entity::area_effect_cloud::AreaEffectCloudEntity::new(entity)
         }
         id if id == EntityType::ARMOR_STAND.id => Arc::new(ArmorStandEntity::new(entity)),
+        id if id == EntityType::MANNEQUIN.id => MannequinEntity::new(entity),
         id if id == EntityType::CUSHION.id => Arc::new(CushionEntity::new(entity, 0)),
         id if id == EntityType::BLOCK_DISPLAY.id => BlockDisplayEntity::new(entity),
         id if id == EntityType::ITEM_DISPLAY.id => ItemDisplayEntity::new(entity),
         id if id == EntityType::TEXT_DISPLAY.id => TextDisplayEntity::new(entity),
         id if id == EntityType::PAINTING.id => Arc::new(PaintingEntity::new(entity)),
+        id if id == EntityType::LEASH_KNOT.id => Arc::new(LeashKnotEntity::new(entity)),
         id if id == EntityType::ITEM_FRAME.id || id == EntityType::GLOW_ITEM_FRAME.id => {
             Arc::new(ItemFrameEntity::new(entity))
         }
@@ -250,9 +285,11 @@ pub fn from_type(
         id if id == EntityType::END_CRYSTAL.id => Arc::new(EndCrystalEntity::new(entity)),
         id if id == EntityType::ENDER_PEARL.id => Arc::new(EnderPearlEntity::new(entity)),
         id if id == EntityType::SNOWBALL.id => Arc::new(SnowballEntity::new(entity)),
+        id if id == EntityType::ICE_BALL.id => Arc::new(IceBallEntity::new(entity)),
         id if id == EntityType::EGG.id => Arc::new(EggEntity::new(entity)),
         id if id == EntityType::SILVERFISH.id => SilverfishEntity::new(entity),
         id if id == EntityType::SLIME.id => SlimeEntity::new(entity),
+        id if id == EntityType::SULFUR_CUBE.id => SulfurCubeEntity::new(entity),
         id if id == EntityType::SHULKER.id => ShulkerEntity::new(entity),
         id if id == EntityType::SHULKER_BULLET.id => {
             // Shulker bullets are normally spawned by ShulkerEntity directly;
@@ -272,25 +309,14 @@ pub fn from_type(
         id if id == EntityType::ARROW.id => Arc::new(ArrowEntity::new(entity, None)),
         id if id == EntityType::SPECTRAL_ARROW.id => Arc::new(ArrowEntity::new(entity, None)),
         id if id == EntityType::TRIDENT.id => Arc::new(TridentEntity::new(entity, None)),
-        id if id == EntityType::MINECART.id
-            || id == EntityType::CHEST_MINECART.id
-            || id == EntityType::FURNACE_MINECART.id
-            || id == EntityType::TNT_MINECART.id
-            || id == EntityType::HOPPER_MINECART.id
-            || id == EntityType::COMMAND_BLOCK_MINECART.id
-            || id == EntityType::SPAWNER_MINECART.id =>
-        {
-            Arc::new(MinecartEntity::new(entity))
-        }
         id if id == EntityType::FIREBALL.id => Arc::new(FireballEntity::new(entity)),
+        id if id == EntityType::DRAGON_FIREBALL.id => Arc::new(DragonFireballEntity::new(entity)),
         id if id == EntityType::SMALL_FIREBALL.id => Arc::new(SmallFireballEntity::new(entity)),
         id if id == EntityType::WITHER_SKULL.id => Arc::new(WitherSkullEntity::new(entity)),
         id if id == EntityType::WIND_CHARGE.id => {
             let thrown = ThrownItemEntity {
                 entity,
-                owner_id: None,
-                collides_with_projectiles: false,
-                has_hit: AtomicBool::new(false),
+                owner: ProjectileOwner::none(),
                 gravity: WIND_CHARGE_GRAVITY,
             };
             Arc::new(WindChargeEntity::new_normal(thrown))
@@ -298,18 +324,20 @@ pub fn from_type(
         id if id == EntityType::BREEZE_WIND_CHARGE.id => {
             let thrown = ThrownItemEntity {
                 entity,
-                owner_id: None,
-                collides_with_projectiles: false,
-                has_hit: AtomicBool::new(false),
+                owner: ProjectileOwner::none(),
                 gravity: WIND_CHARGE_GRAVITY,
             };
             Arc::new(WindChargeEntity::new_breeze(thrown))
         }
         id if id == EntityType::LIGHTNING_BOLT.id => Arc::new(LightningBoltEntity::new(entity)),
         id if id == EntityType::MARKER.id => MarkerEntity::new(entity),
+        id if id == EntityType::OMINOUS_ITEM_SPAWNER.id => OminousItemSpawnerEntity::new(entity),
         id if id == EntityType::INTERACTION.id => InteractionEntity::new(entity),
         id if id == EntityType::FIREWORK_ROCKET.id => Arc::new(FireworkRocketEntity::new(entity)),
         id if id == EntityType::SPLASH_POTION.id => Arc::new(SplashPotionEntity::new(entity)),
+        id if id == EntityType::EXPERIENCE_BOTTLE.id => {
+            Arc::new(ExperienceBottleEntity::new(entity))
+        }
         id if id == EntityType::LINGERING_POTION.id => Arc::new(LingeringPotionEntity::new(entity)),
         id if id == EntityType::LLAMA_SPIT.id => Arc::new(LlamaSpitEntity::new(entity)),
         id if id == EntityType::EYE_OF_ENDER.id => Arc::new(EyeOfEnder::new(entity)),
@@ -351,13 +379,104 @@ pub fn from_type(
     mob
 }
 
+fn create_entity(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+) -> Arc<dyn EntityBase> {
+    let uuid = nbt.get_uuid("UUID").unwrap_or_else(Uuid::new_v4);
+    let entity = from_type(entity_type, position, world, uuid);
+    entity.read_nbt_non_mut(nbt);
+    entity
+}
+
+fn entity_type_from_nbt(nbt: &NbtCompound) -> Option<&'static EntityType> {
+    let Some(id) = nbt.get_string("id") else {
+        debug!("Entity has no ID");
+        return None;
+    };
+    let entity_type = EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id));
+    if entity_type.is_none() {
+        warn!("Entity has no valid Entity Type {id}");
+    }
+    entity_type
+}
+
+pub fn load_entity(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+) -> Arc<dyn EntityBase> {
+    let entity = create_entity(entity_type, position, nbt, world);
+    for passenger in nbt.get_list("Passengers").unwrap_or_default() {
+        if let Some(passenger) = passenger.extract_compound().and_then(|passenger| {
+            load_entity_from_nbt(passenger, entity.get_entity().pos.load(), world)
+        }) {
+            entity
+                .get_entity()
+                .add_passenger_silently(entity.clone(), passenger);
+        }
+    }
+    entity
+}
+
+pub fn load_entity_from_nbt(
+    nbt: &NbtCompound,
+    position: Vector3<f64>,
+    world: &Arc<World>,
+) -> Option<Arc<dyn EntityBase>> {
+    Some(load_entity(
+        entity_type_from_nbt(nbt)?,
+        position,
+        nbt,
+        world,
+    ))
+}
+
+pub fn load_static_entity_from_nbt(
+    nbt: &NbtCompound,
+    position: Vector3<f64>,
+    world: &Arc<World>,
+) -> Option<Arc<dyn EntityBase>> {
+    Some(create_entity(
+        entity_type_from_nbt(nbt)?,
+        position,
+        nbt,
+        world,
+    ))
+}
+
+#[must_use]
+pub fn self_and_passengers(entity: &Arc<dyn EntityBase>) -> Vec<Arc<dyn EntityBase>> {
+    let mut stack = vec![entity.clone()];
+    let passengers = entity
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for passenger in &passengers {
+        stack.extend(self_and_passengers(passenger));
+    }
+    stack
+}
+
 #[expect(clippy::too_many_lines)]
 pub fn check_spawn_rules(
     entity_type: &'static EntityType,
-    world: &World,
+    world: &dyn SpawnRuleLevel,
     pos: &BlockPos,
     is_thundering: bool,
+    reason: EntitySpawnReason,
 ) -> bool {
+    if !entity_type.allowed_in_peaceful
+        && world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful
+    {
+        return false;
+    }
+
     let id = entity_type.id;
 
     // Monsters (Standard Darkness + Peaceful check)
@@ -382,67 +501,111 @@ pub fn check_spawn_rules(
         || id == EntityType::VINDICATOR.id
         || id == EntityType::WARDEN.id
     {
-        return mob::MobEntity::check_monster_spawn_rules(world, pos, is_thundering);
+        return mob::MobEntity::check_monster_spawn_rules(
+            entity_type,
+            world,
+            pos,
+            is_thundering,
+            reason,
+        );
     }
 
     // Any-light monsters (Blaze, Breeze, Zoglin)
     if id == EntityType::BLAZE.id || id == EntityType::BREEZE.id || id == EntityType::ZOGLIN.id {
-        return mob::MobEntity::check_any_light_monster_spawn_rules(world, pos);
+        return mob::MobEntity::check_any_light_monster_spawn_rules(
+            entity_type,
+            world,
+            pos,
+            reason,
+        );
     }
 
     // Surface monsters (Husk, Parched, Camel Husk)
     if id == EntityType::HUSK.id || id == EntityType::PARCHED.id || id == EntityType::CAMEL_HUSK.id
     {
-        return mob::MobEntity::check_surface_monsters_spawn_rules(world, pos, is_thundering);
+        return mob::MobEntity::check_surface_monsters_spawn_rules(
+            entity_type,
+            world,
+            pos,
+            is_thundering,
+            reason,
+        );
     }
 
-    // Stray
-    if id == EntityType::STRAY.id {
-        if !mob::MobEntity::check_monster_spawn_rules(world, pos, is_thundering) {
+    // Stray, Frostbite
+    if id == EntityType::STRAY.id || id == EntityType::FROSTBITE.id {
+        if !mob::MobEntity::check_monster_spawn_rules(
+            entity_type,
+            world,
+            pos,
+            is_thundering,
+            reason,
+        ) {
             return false;
         }
-        let mut check_sky_pos = *pos;
+        if world
+            .get_biome(pos)
+            .has_tag(&pumpkin_data::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANTS_UNDERGROUND)
+        {
+            return true;
+        }
+        let mut check_sky_pos = pos.up();
         while world.get_block(&check_sky_pos) == &pumpkin_data::Block::POWDER_SNOW {
             check_sky_pos = check_sky_pos.up();
         }
-        return world.can_see_sky(&check_sky_pos.down());
+        return reason.is_spawner() || world.can_see_sky(&check_sky_pos.down());
     }
 
     // Pillager (Patrolling Monster)
     if id == EntityType::PILLAGER.id {
-        if world.get_block_light_level(pos).unwrap_or(0) > 8 {
+        if world.get_block_light_level(pos) > 8 {
             return false;
         }
-        return mob::MobEntity::check_any_light_monster_spawn_rules(world, pos);
+        return mob::MobEntity::check_any_light_monster_spawn_rules(
+            entity_type,
+            world,
+            pos,
+            reason,
+        );
     }
 
     // Endermite & Silverfish
     if id == EntityType::ENDERMITE.id || id == EntityType::SILVERFISH.id {
-        if !mob::MobEntity::check_any_light_monster_spawn_rules(world, pos) {
+        const PLAYER_RANGE: f64 = 5.0;
+        if !mob::MobEntity::check_any_light_monster_spawn_rules(entity_type, world, pos, reason) {
             return false;
         }
-        return world
-            .get_closest_player(pos.to_centered_f64(), 5.0)
-            .is_none();
+        let center = pos.to_centered_f64();
+        return reason.is_spawner()
+            || world
+                .world()
+                .get_nearest_player(center, PLAYER_RANGE, |player| {
+                    !player.is_spectator()
+                        && !player.is_creative()
+                        && player
+                            .get_entity()
+                            .pos
+                            .load()
+                            .squared_distance_to_vec(&center)
+                            < PLAYER_RANGE * PLAYER_RANGE
+                })
+                .is_none();
     }
 
     // Ghast
     if id == EntityType::GHAST.id {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
             return false;
         }
         if rand::random_range(0..20) != 0 {
             return false;
         }
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
+        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
     }
 
     // Magma Cube
     if id == EntityType::MAGMA_CUBE.id {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
+        return world.world().level_info.load().difficulty != pumpkin_util::Difficulty::Peaceful;
     }
 
     // Sulfur Cube
@@ -452,43 +615,25 @@ pub fn check_spawn_rules(
 
     // Slime
     if id == EntityType::SLIME.id {
-        return SlimeEntity::check_slime_spawn_rules(world, pos);
+        return SlimeEntity::check_slime_spawn_rules(entity_type, world, pos, reason);
     }
 
     // Nether Mobs: Hoglin, Piglin, Zombified Piglin
-    if id == EntityType::HOGLIN.id || id == EntityType::PIGLIN.id {
-        let below = pos.down();
-        if world.get_block(&below) == &pumpkin_data::Block::NETHER_WART_BLOCK {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
-    }
-    if id == EntityType::ZOMBIFIED_PIGLIN.id {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        let below = pos.down();
-        if world.get_block(&below) == &pumpkin_data::Block::NETHER_WART_BLOCK {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
+    if id == EntityType::HOGLIN.id
+        || id == EntityType::PIGLIN.id
+        || id == EntityType::ZOMBIFIED_PIGLIN.id
+    {
+        return world.get_block(&pos.down()) != &pumpkin_data::Block::NETHER_WART_BLOCK;
     }
 
     // Strider
     if id == EntityType::STRIDER.id {
-        let mut check_pos = *pos;
-        while world
-            .get_fluid(&check_pos)
-            .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_LAVA)
-        {
-            check_pos = check_pos.up();
-        }
-        return world.get_block(&check_pos).is_air();
+        return StriderEntity::check_strider_spawn_rules(entity_type, world, pos, reason);
     }
 
     // Bat
     if id == EntityType::BAT.id {
-        return bat::BatEntity::check_bat_spawn_rules(world, pos);
+        return bat::BatEntity::check_bat_spawn_rules(entity_type, world, pos, reason);
     }
 
     // Animals (General)
@@ -505,7 +650,7 @@ pub fn check_spawn_rules(
         || id == EntityType::PANDA.id
         || id == EntityType::TRADER_LLAMA.id
     {
-        return mob::MobEntity::check_animal_spawn_rules(world, pos);
+        return mob::MobEntity::check_animal_spawn_rules(world, pos, reason);
     }
 
     // Tagged Animals: Armadillo, Camel, Frog, Goat, Mooshroom, Parrot, Rabbit, Wolf, Fox
@@ -576,7 +721,7 @@ pub fn check_spawn_rules(
         if rand::random_range(0..3) == 0 {
             return false;
         }
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
+        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
     }
     if id == EntityType::POLAR_BEAR.id {
         let below = pos.down();
@@ -589,10 +734,10 @@ pub fn check_spawn_rules(
                     &pumpkin_data::tag::Block::MINECRAFT_POLAR_BEARS_SPAWNABLE_ON_ALTERNATE,
                 );
         }
-        return mob::MobEntity::check_animal_spawn_rules(world, pos);
+        return mob::MobEntity::check_animal_spawn_rules(world, pos, reason);
     }
     if id == EntityType::TURTLE.id {
-        let sea_level = world.sea_level;
+        let sea_level = world.world().sea_level;
         let below = pos.down();
         return pos.0.y < sea_level + 4
             && world
@@ -601,7 +746,11 @@ pub fn check_spawn_rules(
             && mob::MobEntity::is_bright_enough_to_spawn(world, pos);
     }
     if id == EntityType::SKELETON_HORSE.id {
-        return mob::MobEntity::check_animal_spawn_rules(world, pos);
+        if !reason.is_spawner() {
+            return mob::MobEntity::check_animal_spawn_rules(world, pos, reason);
+        }
+        return reason.ignores_light_requirements()
+            || mob::MobEntity::is_bright_enough_to_spawn(world, pos);
     }
 
     // Water Animals / Creatures
@@ -616,10 +765,7 @@ pub fn check_spawn_rules(
         let valid_water = world
             .get_fluid(&pos.down())
             .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            && (world.get_block(&pos.up()) == &pumpkin_data::Block::WATER
-                || world
-                    .get_fluid(&pos.up())
-                    .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER));
+            && world.get_block(&pos.up()) == &pumpkin_data::Block::WATER;
         if !valid_water {
             return false;
         }
@@ -634,70 +780,64 @@ pub fn check_spawn_rules(
             .has_tag(&pumpkin_data::tag::Block::MINECRAFT_AXOLOTLS_SPAWNABLE_ON);
     }
     if id == EntityType::GLOW_SQUID.id {
-        let sea_level = world.sea_level;
+        let sea_level = world.world().sea_level;
         return pos.0.y <= sea_level - 33
-            && world.get_max_local_raw_brightness(pos) == 0
-            && (world.get_block(pos) == &pumpkin_data::Block::WATER
-                || world
-                    .get_fluid(pos)
-                    .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER));
+            && world.get_raw_brightness(pos, 0) == 0
+            && world.get_block(pos) == &pumpkin_data::Block::WATER;
     }
     if id == EntityType::NAUTILUS.id {
-        let sea_level = world.sea_level;
+        let sea_level = world.world().sea_level;
         let min_spawn_level = sea_level - 25;
         return pos.0.y >= min_spawn_level
             && pos.0.y <= sea_level - 5
             && world
                 .get_fluid(&pos.down())
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            && (world.get_block(&pos.up()) == &pumpkin_data::Block::WATER
-                || world
-                    .get_fluid(&pos.up())
-                    .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER));
+            && world.get_block(&pos.up()) == &pumpkin_data::Block::WATER;
     }
-    if id == EntityType::DROWNED.id {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        if !world
-            .get_fluid(&pos.down())
+    let water = |pos: &BlockPos| {
+        world
+            .get_fluid(pos)
             .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            || !world
-                .get_fluid(pos)
-                .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-        {
+    };
+    if id == EntityType::DROWNED.id {
+        if !water(&pos.down()) && !reason.is_spawner() {
             return false;
         }
-        if !mob::MobEntity::is_dark_enough_to_spawn(world, pos, is_thundering) {
-            return false;
+        let can_monster_spawn = world.world().level_info.load().difficulty
+            != pumpkin_util::Difficulty::Peaceful
+            && (reason.ignores_light_requirements()
+                || mob::MobEntity::is_dark_enough_to_spawn(world, pos, is_thundering))
+            && (reason.is_spawner() || water(pos));
+        if can_monster_spawn && (reason.is_spawner() || reason == EntitySpawnReason::Reinforcement)
+        {
+            return true;
         }
         let biome = world.get_biome(pos);
         if biome.has_tag(&pumpkin_data::tag::WorldgenBiome::MINECRAFT_MORE_FREQUENT_DROWNED_SPAWNS)
         {
-            return rand::random_range(0..15) == 0;
+            return rand::random_range(0..15) == 0 && can_monster_spawn;
         }
-        let sea_level = world.sea_level;
-        return pos.0.y < sea_level - 5 && rand::random_range(0..40) == 0;
+        return rand::random_range(0..40) == 0
+            && pos.0.y < world.world().sea_level - 5
+            && can_monster_spawn;
     }
     if id == EntityType::GUARDIAN.id || id == EntityType::ELDER_GUARDIAN.id {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        if !world
-            .get_fluid(&pos.down())
-            .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            || !world
-                .get_fluid(pos)
-                .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-        {
-            return false;
-        }
-        return rand::random_range(0..20) == 0 || !world.can_see_sky(pos);
+        return (rand::random_range(0..20) == 0 || !world.can_see_sky_from_below_water(pos))
+            && (reason.is_spawner() || water(pos))
+            && water(&pos.down());
     }
 
-    // Generic mob spawn rules (Iron Golem, Snow Golem, Villager, Phantom, Shulker, Wandering Trader, Ender Dragon, etc.)
-    if entity_type.mob {
-        return mob::MobEntity::check_mob_spawn_rules(world, pos);
+    // Mobs registered with `Mob::checkMobSpawnRules` in vanilla `SpawnPlacements`.
+    if id == EntityType::ENDER_DRAGON.id
+        || id == EntityType::IRON_GOLEM.id
+        || id == EntityType::PHANTOM.id
+        || id == EntityType::SHULKER.id
+        || id == EntityType::SNOW_GOLEM.id
+        || id == EntityType::VILLAGER.id
+        || id == EntityType::WANDERING_TRADER.id
+    {
+        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
     }
 
     true

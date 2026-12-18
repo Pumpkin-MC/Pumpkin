@@ -92,6 +92,9 @@ pub(crate) struct SurfaceBiomeNeighborhood {
     center_x: i32,
     center_z: i32,
     palettes: [Option<SurfaceBiomePalette>; 9],
+    present_biomes: [u64; 4],
+    single_biome: Option<u8>,
+    has_multiple_biomes: bool,
 }
 
 impl SurfaceBiomeNeighborhood {
@@ -101,6 +104,9 @@ impl SurfaceBiomeNeighborhood {
             center_x,
             center_z,
             palettes: std::array::from_fn(|_| None),
+            present_biomes: [0; 4],
+            single_biome: None,
+            has_multiple_biomes: false,
         }
     }
 
@@ -117,8 +123,37 @@ impl SurfaceBiomeNeighborhood {
         if slot.is_some() {
             return false;
         }
+        for &b in &palette.biomes {
+            let word = (b >> 6) as usize;
+            let bit = 1u64 << (b & 63);
+            if (self.present_biomes[word] & bit) == 0 {
+                self.present_biomes[word] |= bit;
+                if !self.has_multiple_biomes {
+                    if let Some(existing) = self.single_biome {
+                        if existing != b {
+                            self.single_biome = None;
+                            self.has_multiple_biomes = true;
+                        }
+                    } else {
+                        self.single_biome = Some(b);
+                    }
+                }
+            }
+        }
         *slot = Some(palette);
         true
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn contains_biome(&self, id: u8) -> bool {
+        (self.present_biomes[(id >> 6) as usize] & (1u64 << (id & 63))) != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn single_biome(&self) -> Option<u8> {
+        self.single_biome
     }
 
     #[must_use]
@@ -229,24 +264,8 @@ impl GenerationCache for Cache {
         self.chunks[mid].get_proto_chunk_mut()
     }
 
-    fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (Fluid, FluidState) {
-        let id = GenerationCache::get_block_state(self, pos);
-
-        let Some(fluid) = Fluid::from_state_id(id) else {
-            let fluid = if id.is_waterlogged() {
-                Fluid::FLOWING_WATER
-            } else {
-                Fluid::EMPTY
-            };
-
-            let state = fluid.states[0].clone();
-            return (fluid, state);
-        };
-
-        //let state = fluid.get_state(id);
-        let state = fluid.states[0].clone();
-
-        (fluid.clone(), state)
+    fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
+        Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
@@ -346,7 +365,7 @@ impl GenerationCache for Cache {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
 
-                heightmap.get(ChunkHeightmapType::MotionBlocking, x, z, min_y)
+                heightmap.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_height_exclusive(x, z),
         }
@@ -364,7 +383,7 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y)
+                heightmap.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_no_leaves_height_exclusive(x, z),
         }
@@ -382,7 +401,7 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) // can we return this?
+                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
             }
             Chunk::Proto(data) => data.top_block_height_exclusive(x, z),
         }
@@ -400,7 +419,7 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y)
+                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
             }
             Chunk::Proto(data) => data.top_block_wg_height_exclusive(x, z),
         }
@@ -432,6 +451,12 @@ impl GenerationCache for Cache {
         }
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        crate::lighting::engine::cache_sky_light(self, pos)
+    }
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        crate::lighting::engine::cache_block_light(self, pos)
+    }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);
         let dx = (biome_pos.x >> 2) - self.x;
@@ -526,6 +551,9 @@ impl Cache {
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.set_structure_starts(self.chunks[index].get_proto_chunk_mut());
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_structure_starts(self.chunks[index].get_proto_chunk_mut());
+                }
             },
             StagedChunkEnum::StructureReferences => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
@@ -536,6 +564,9 @@ impl Cache {
                 generator::WorldGenerator::Flat(_) => {}
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.set_structure_references(self.chunks[index].get_proto_chunk_mut());
+                }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_structure_references(self.chunks[index].get_proto_chunk_mut());
                 }
             },
             StagedChunkEnum::Biomes => match generator {
@@ -549,6 +580,9 @@ impl Cache {
                 }
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.step_to_biomes(self.chunks[index].get_proto_chunk_mut());
+                }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_biomes(self.chunks[index].get_proto_chunk_mut());
                 }
             },
             _ => {}
@@ -597,14 +631,14 @@ impl Cache {
         generator: &generator::WorldGenerator,
         block_registry: &dyn WorldPortalExt,
         lighting_config: &LightingEngineConfig,
-    ) {
+    ) -> bool {
         if stage == StagedChunkEnum::Surface {
             self.prepare_surface_biomes();
         }
         let mid = ((self.size * self.size) >> 1) as usize;
         match &self.chunks[mid] {
-            Chunk::Level(_) => return,
-            Chunk::Proto(chunk) if chunk.stage >= stage => return,
+            Chunk::Level(_) => return true,
+            Chunk::Proto(chunk) if chunk.stage >= stage => return true,
             Chunk::Proto(_) => {}
         }
         match stage {
@@ -622,6 +656,11 @@ impl Cache {
                     custom_gen.set_structure_starts(self.chunks[mid].get_proto_chunk_mut());
                     self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::StructureStart;
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    let chunk = self.chunks[mid].get_proto_chunk_mut();
+                    hybrid.run_structure_starts(chunk);
+                    chunk.stage = StagedChunkEnum::StructureStart;
+                }
             },
             StagedChunkEnum::StructureReferences => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
@@ -638,6 +677,11 @@ impl Cache {
                     self.chunks[mid].get_proto_chunk_mut().stage =
                         StagedChunkEnum::StructureReferences;
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    let chunk = self.chunks[mid].get_proto_chunk_mut();
+                    hybrid.run_structure_references(chunk);
+                    chunk.stage = StagedChunkEnum::StructureReferences;
+                }
             },
             StagedChunkEnum::Biomes => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
@@ -651,6 +695,9 @@ impl Cache {
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.step_to_biomes(self.chunks[mid].get_proto_chunk_mut());
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_biomes(self.chunks[mid].get_proto_chunk_mut());
+                }
             },
             StagedChunkEnum::Noise => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
@@ -662,7 +709,14 @@ impl Cache {
                     flat_gen.step_to_noise(self.chunks[mid].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Custom(custom_gen) => {
-                    custom_gen.step_to_noise(self.chunks[mid].get_proto_chunk_mut());
+                    return custom_gen.step_to_noise_with_vanilla(
+                        self.chunks[mid].get_proto_chunk_mut(),
+                        None,
+                        None,
+                    );
+                }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    return hybrid.run_noise(self.chunks[mid].get_proto_chunk_mut());
                 }
             },
             StagedChunkEnum::Surface => match generator {
@@ -681,6 +735,13 @@ impl Cache {
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    let surface_biomes = self
+                        .surface_biomes
+                        .take()
+                        .expect("surface stage requires a complete biome neighborhood");
+                    hybrid.run_surface(self.chunks[mid].get_proto_chunk_mut(), &surface_biomes);
+                }
             },
             StagedChunkEnum::Carvers => match generator {
                 generator::WorldGenerator::Noise(noise_gen) => {
@@ -693,6 +754,9 @@ impl Cache {
                 }
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
+                }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_carvers(self.chunks[mid].get_proto_chunk_mut());
                 }
             },
             StagedChunkEnum::Features => match generator {
@@ -709,20 +773,33 @@ impl Cache {
                 generator::WorldGenerator::Custom(custom_gen) => {
                     custom_gen.step_to_features(self, block_registry);
                 }
+                generator::WorldGenerator::Hybrid(hybrid) => {
+                    hybrid.run_features(self, block_registry);
+                }
             },
             StagedChunkEnum::Lighting => {
-                let mut engine = crate::lighting::LightEngine::new();
-                engine.initialize_light(self, lighting_config);
+                thread_local! {
+                    static LIGHT_ENGINE: std::cell::RefCell<crate::lighting::LightEngine> =
+                        std::cell::RefCell::new(crate::lighting::LightEngine::new());
+                }
+                LIGHT_ENGINE.with(|engine| {
+                    engine.borrow_mut().initialize_light(
+                        self,
+                        lighting_config,
+                        generator.dimension().has_skylight,
+                    );
+                });
                 // Only set stage to Lighting if it wasn't already at Lighting or higher
                 // (initialize_light may short-circuit for already-lit chunks)
                 let chunk = self.chunks[mid].get_proto_chunk_mut();
                 if chunk.stage < StagedChunkEnum::Lighting {
                     chunk.stage = StagedChunkEnum::Lighting;
                 }
-                // Engine's internal state is cleared by initialize_light() and will be dropped here
-                drop(engine);
             }
             StagedChunkEnum::Spawn => {
+                // Neighboring Lighting requires Features two chunks out. Only now
+                // can no later decoration remove a support across the boundary.
+                crate::generation::feature::features::sculk::vein::VeinRules::postprocess(self);
                 ProtoChunk::spawn_mobs(self, block_registry);
             }
             StagedChunkEnum::Full => {
@@ -733,6 +810,7 @@ impl Cache {
             }
             StagedChunkEnum::None => {}
         }
+        true
     }
 }
 

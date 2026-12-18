@@ -55,13 +55,13 @@ impl PathfindingContext {
     }
 
     #[must_use]
-    pub const fn min_y(&self) -> i32 {
-        -64
+    pub fn min_y(&self) -> i32 {
+        self.world.get_bottom_y()
     }
 
     #[must_use]
-    pub const fn sea_level(&self) -> i32 {
-        63
+    pub fn sea_level(&self) -> i32 {
+        self.world.sea_level
     }
 
     pub fn get_path_type_from_state(&mut self, pos: Vector3<i32>) -> PathType {
@@ -266,13 +266,14 @@ impl PathfindingContext {
             return cached;
         }
 
-        let min = bb.min_block_pos();
+        // Expand min Y downward so 1.5-block colliders (fences, walls) below min.y are tested.
+        let min = BlockPos::floored_v(bb.min.add_raw(0.0, -0.50001, 0.0));
         let max = bb.max_block_pos();
         let mut collided = false;
 
         for pos in BlockPos::iterate(min, max) {
             let state = self.world.get_block_state(&pos);
-            if state.is_air() || !state.is_solid() {
+            if state.is_air() {
                 continue;
             }
             for shape in state.get_block_collision_shapes_at(&pos) {
@@ -293,9 +294,9 @@ impl PathfindingContext {
 
     #[must_use]
     pub fn is_water(&self, pos: &BlockPos) -> bool {
-        let state_id = self.world.get_block_state_id(pos);
-        let fluid = Fluid::from_state_id(state_id);
-        fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER))
+        self.world
+            .get_fluid(pos)
+            .has_tag(&tag::Fluid::MINECRAFT_WATER)
     }
 
     #[must_use]

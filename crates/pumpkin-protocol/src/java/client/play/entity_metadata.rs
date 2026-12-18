@@ -514,6 +514,17 @@ impl MetadataSerializer for Option<uuid::Uuid> {
     }
 }
 
+impl MetadataSerializer for pumpkin_data::data_component_impl::ProfileImpl {
+    fn write_metadata(
+        &self,
+        writer: &mut impl std::io::Write,
+        _version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        use crate::codec::data_component::DataComponentCodec;
+        self.serialize(writer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Cursor, Read};
@@ -570,8 +581,8 @@ mod tests {
     }
 
     #[test]
-    fn particle_metadata_id_stays_latest_for_26_3() {
-        let (particle_id, data) = encoded_particle(JavaMinecraftVersion::V_26_3);
+    fn particle_metadata_id_stays_latest_for_26_4() {
+        let (particle_id, data) = encoded_particle(JavaMinecraftVersion::V_26_4);
 
         assert_eq!(particle_id, VarInt(29));
         assert_eq!(data, [0x12, 0x34, 0x56, 0x78]);

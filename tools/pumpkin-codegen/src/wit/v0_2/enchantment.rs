@@ -17,9 +17,11 @@ pub fn build() -> String {
         cases.push_str(&format!("    {name},\n"));
     }
 
+    let package = super::package_name();
     format!(
-        r##"package pumpkin:plugin@0.2.0;
+        r##"package {package};
 
+@since(version = 0.1.0)
 interface enchantments {{
   use text.{{text-component}};
 

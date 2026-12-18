@@ -1,87 +1,89 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, entity::EntityType, world::WorldEvent,
+    Block, BlockId, BlockState, BlockStateId,
+    block_properties::Axis,
+    entity::EntityType,
+    tag::{self, Taggable},
 };
-use pumpkin_macros::pumpkin_block;
-use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::world::BlockFlags;
+use pumpkin_util::{Difficulty, math::position::BlockPos};
 use std::sync::Arc;
 
 use crate::block::entities::skull::SkullBlockEntity;
 use crate::{
     block::{
-        BlockBehaviour, OnPlaceArgs, PathComputationType, PlacedArgs,
-        blocks::skull_block::SkullBlock,
+        BlockBehaviour, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+        PlacedArgs, PlayerPlacedArgs,
+        blocks::{carved_pumpkin::SummonPattern, skull_block::SkullBlock},
     },
     entity::{Entity, boss::wither::WitherEntity},
     world::World,
 };
 
-pub struct WitherPattern {
-    blocks: [BlockPos; 7],
-    center: BlockPos,
-}
+const WITHER_BASE: [&str; 3] = ["   ", "###", "~#~"];
+const WITHER_FULL: [&str; 3] = ["^^^", "###", "~#~"];
 
-#[must_use]
-pub fn find_wither_pattern(world: &Arc<World>, skull_pos: &BlockPos) -> Option<WitherPattern> {
-    let is_soul_block = |block: &Block| block == &Block::SOUL_SAND || block == &Block::SOUL_SOIL;
-    let is_skull =
-        |pos: &BlockPos| pos == skull_pos || world.get_block(pos) == &Block::WITHER_SKELETON_SKULL;
-
-    for dir in [BlockDirection::North, BlockDirection::West] {
-        let opposite = dir.opposite();
-        for center in [
-            *skull_pos,
-            skull_pos.offset(opposite.to_offset()),
-            skull_pos.offset(dir.to_offset()),
-        ] {
-            let top_middle = center.down();
-            let base = top_middle.down();
-            let arm1 = top_middle.offset(dir.to_offset());
-            let arm2 = top_middle.offset(opposite.to_offset());
-            let skull1_pos = arm1.up();
-            let skull2_pos = arm2.up();
-
-            if is_soul_block(world.get_block(&top_middle))
-                && is_soul_block(world.get_block(&base))
-                && is_soul_block(world.get_block(&arm1))
-                && is_soul_block(world.get_block(&arm2))
-                && is_skull(&center)
-                && is_skull(&skull1_pos)
-                && is_skull(&skull2_pos)
-            {
-                return Some(WitherPattern {
-                    blocks: [center, skull1_pos, skull2_pos, top_middle, arm1, arm2, base],
-                    center: top_middle,
-                });
-            }
+fn cell_matches(cell: u8, state: BlockStateId) -> bool {
+    let block = Block::from_state_id(state);
+    match cell {
+        b'^' => {
+            block == &Block::WITHER_SKELETON_SKULL || block == &Block::WITHER_SKELETON_WALL_SKULL
         }
+        b'#' => block.has_tag(&tag::Block::MINECRAFT_WITHER_SUMMON_BASE_BLOCKS),
+        b'~' => BlockState::from_id(state).is_air(),
+        _ => false,
     }
-
-    None
 }
 
-fn spawn_wither(world: &Arc<World>, pattern: &WitherPattern) {
-    for pos in pattern.blocks {
-        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
-        world.sync_world_event(
-            WorldEvent::ParticlesDestroyBlock,
-            pos,
-            Block::SOUL_SAND.default_state.id.as_u16().into(),
-        );
-    }
+fn find_pattern(
+    world: &World,
+    pos: &BlockPos,
+    rows: &'static [&'static str],
+) -> Option<SummonPattern> {
+    SummonPattern::find(world, pos, rows, cell_matches)
+}
 
-    let entity = Entity::new(
-        world.clone(),
-        pattern.center.to_centered_f64(),
-        &EntityType::WITHER,
-    );
+pub(super) fn can_spawn_wither(world: &World, pos: &BlockPos) -> bool {
+    pos.0.y >= world.min_y + 2
+        && world.level_info.load().difficulty != Difficulty::Peaceful
+        && find_pattern(world, pos, &WITHER_BASE).is_some()
+}
+
+pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
+    if pos.0.y < world.min_y
+        || world.level_info.load().difficulty == Difficulty::Peaceful
+        || world.get_block_entity(pos).is_none()
+    {
+        return;
+    }
+    let Some(pattern) = find_pattern(world, pos, &WITHER_FULL) else {
+        return;
+    };
+    let base = pattern.block_pos(1, 2);
+    let mut spawn_pos = base.to_centered_f64();
+    spawn_pos.y = f64::from(base.0.y) + 0.55;
+    let entity = Entity::new(world.clone(), spawn_pos, &EntityType::WITHER);
+    let yaw = if pattern.forwards.to_axis() == Axis::X {
+        0.0
+    } else {
+        90.0
+    };
+    entity.set_rotation(yaw, 0.0);
+    entity.body_yaw.store(yaw);
     let wither = WitherEntity::new(entity);
     wither.make_invulnerable();
-    world.spawn_entity(wither);
+    pattern.spawn(world, wither, 50.0, cell_matches);
 }
 
-#[pumpkin_block("wither_skeleton_skull")]
 pub struct WitherSkeletonSkullBlock;
+
+impl BlockMetadata for WitherSkeletonSkullBlock {
+    fn ids() -> Box<[BlockId]> {
+        [
+            BlockId::WITHER_SKELETON_SKULL,
+            BlockId::WITHER_SKELETON_WALL_SKULL,
+        ]
+        .into()
+    }
+}
 
 impl BlockBehaviour for WitherSkeletonSkullBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
@@ -91,10 +93,14 @@ impl BlockBehaviour for WitherSkeletonSkullBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         args.world
             .add_block_entity(Arc::new(SkullBlockEntity::new(*args.position)));
+    }
 
-        if let Some(pattern) = find_wither_pattern(args.world, args.position) {
-            spawn_wither(args.world, &pattern);
-        }
+    fn player_placed(&self, args: PlayerPlacedArgs<'_>) {
+        check_spawn(args.world, args.position);
+    }
+
+    fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
+        SkullBlock::on_neighbor_update(&SkullBlock, args);
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

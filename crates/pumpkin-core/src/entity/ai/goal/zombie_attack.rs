@@ -11,8 +11,18 @@ pub struct ZombieAttackGoal {
 impl ZombieAttackGoal {
     #[must_use]
     pub fn new(speed: f64, pause_when_mob_idle: bool) -> Box<Self> {
+        Self::with_attack_interval(speed, pause_when_mob_idle, 20)
+    }
+
+    #[must_use]
+    pub fn with_attack_interval(
+        speed: f64,
+        pause_when_mob_idle: bool,
+        attack_interval: i32,
+    ) -> Box<Self> {
         Box::new(Self {
-            melee_attack_goal: MeleeAttackGoal::new(speed, pause_when_mob_idle),
+            melee_attack_goal: MeleeAttackGoal::new(speed, pause_when_mob_idle)
+                .with_attack_interval(attack_interval),
             ticks: 0,
         })
     }
@@ -41,7 +51,8 @@ impl Goal for ZombieAttackGoal {
         self.melee_attack_goal.tick(mob);
         self.ticks += 1;
         if self.ticks >= 5
-            && self.melee_attack_goal.cooldown < self.melee_attack_goal.get_max_cooldown() / 2
+            && self.melee_attack_goal.get_ticks_until_next_attack()
+                < self.melee_attack_goal.get_max_cooldown() / 2
         {
             mob.get_mob_entity().set_attacking(true);
         } else {

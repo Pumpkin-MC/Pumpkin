@@ -5,6 +5,7 @@ use crossbeam::atomic::AtomicCell;
 
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::item::ItemEntity;
+use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{calculate_ray_intersection, is_projectile};
 use crate::entity::util::RandomExt;
 use crate::world::World;
@@ -22,6 +23,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -46,6 +48,7 @@ impl HookState {
 
 pub struct FishingBobberEntity {
     pub entity: Entity,
+    pub owner: ProjectileOwner,
     pub owner_id: i32,
     pub owner_uuid: uuid::Uuid,
     pub state: AtomicCell<HookState>,
@@ -110,6 +113,7 @@ impl FishingBobberEntity {
 
         Self {
             entity,
+            owner: ProjectileOwner::new(Some(owner_entity)),
             owner_id,
             owner_uuid: owner.gameprofile.id,
             state: AtomicCell::new(HookState::Flying),
@@ -157,7 +161,11 @@ impl FishingBobberEntity {
             let delta = player_pos - bobber_pos;
             let motion = delta * 0.1;
             hooked.get_entity().add_velocity(motion);
-            world.send_entity_status(&self.entity, EntityStatus::FishingRodReelIn, None);
+            world.send_entity_status(
+                &self.entity,
+                EntityStatus::FishingRodReelIn,
+                ActorEventID::FishhookHookTime,
+            );
 
             damage = if hooked.get_entity().entity_type == &EntityType::ITEM {
                 3
@@ -172,25 +180,18 @@ impl FishingBobberEntity {
             let params = LootContextParameters {
                 tool: Some(used_item.clone()),
                 position: Some(bobber_pos),
-                this_entity: Some(&EntityType::FISHING_BOBBER),
+                this_entity: Some(self),
+                world: Some(&world),
                 luck: total_luck,
                 ..Default::default()
             };
 
-            let items = world
+            let loot = world
                 .get_loot_table("gameplay/fishing")
                 .map_or_else(Vec::new, |table| {
                     let seed = rand::random::<i64>();
                     table.generate_loot_with_context(seed, &params)
                 });
-
-            // Fallback while the shared loot engine can't resolve the nested
-            // `gameplay/fishing` subtables.
-            let loot = if items.is_empty() {
-                vec![ItemStack::new(1, &Item::COD)]
-            } else {
-                items
-            };
 
             for item_stack in loot {
                 let player_pos = player.position();
@@ -222,9 +223,7 @@ impl FishingBobberEntity {
                         item_stack.item.registry_key.to_string(),
                     );
                 if let Some(server) = world.server.upgrade() {
-                    server
-                        .plugin_manager
-                        .fire_blocking(&server, &mut item_event);
+                    item_event = server.plugin_manager.fire_blocking(&server, item_event);
                 }
                 if !item_event.cancelled {
                     let item_entity = Arc::new(ItemEntity::new_with_velocity(
@@ -332,7 +331,7 @@ impl FishingBobberEntity {
             hand,
             exp_to_drop,
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
 
         if event.cancelled {
             None
@@ -346,6 +345,7 @@ impl FishingBobberEntity {
     pub fn process_tick(&self, caller: &dyn EntityBase) {
         let entity = self.get_entity();
         let world = entity.world.load();
+        self.owner.tick(entity);
 
         // Vanilla `FishingBobberEntity.tick`: drop the hook once the owner stops fishing.
         let Some(owner) = world.get_entity_by_id(self.owner_id) else {
@@ -803,8 +803,26 @@ fn throw_setup(yaw: f32, pitch: f32, triangle: Vector3<f64>) -> (Vector3<f64>, V
 }
 
 impl EntityBase for FishingBobberEntity {
-    fn get_owner_id(&self) -> Option<i32> {
-        Some(self.owner_id)
+    fn should_bounce_on_world_border(&self) -> bool {
+        true
+    }
+
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        Some(&self.owner)
+    }
+
+    fn entity_bedrock_spawn_metadata(
+        &self,
+    ) -> Option<pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList> {
+        let mut meta =
+            pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
+        meta.set(
+            pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::OWNER,
+            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Int64(i64::from(
+                self.owner_id,
+            )),
+        );
+        Some(meta)
     }
 
     fn get_entity(&self) -> &Entity {
@@ -813,6 +831,10 @@ impl EntityBase for FishingBobberEntity {
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
+    }
+
+    fn can_use_portal(&self) -> bool {
+        false
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {
@@ -843,7 +865,8 @@ mod tests {
     /// way; the real list is covered by the in-game check.
     fn test_world() -> Arc<World> {
         let path = tempfile::tempdir().expect("temp dir").keep();
-        let level = into_level(Dimension::OVERWORLD, &LevelConfig::default(), path, 0);
+        let level = into_level(Dimension::OVERWORLD, &LevelConfig::default(), path, 0)
+            .expect("open test level");
         Arc::new(World::load(
             level,
             Arc::new(arc_swap::ArcSwap::from_pointee(LevelData::default(Seed(0)))),
@@ -860,6 +883,7 @@ mod tests {
     ) -> FishingBobberEntity {
         FishingBobberEntity {
             entity: Entity::new(world.clone(), position, &EntityType::FISHING_BOBBER),
+            owner: ProjectileOwner::new(Some(owner)),
             owner_id: owner.entity_id,
             owner_uuid: owner.entity_uuid,
             state: AtomicCell::new(HookState::Flying),

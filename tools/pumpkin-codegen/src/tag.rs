@@ -290,9 +290,9 @@ fn load_datapack_tags(
 /// Generates the `TokenStream` for the `Tag` type, `RegistryKey` enum, tag
 /// modules, and the `Taggable` trait with its lookup helpers.
 pub(crate) fn build() -> TokenStream {
-    let versions = [("26_3", "V_26_3")];
+    let versions = [("26_4", "V_26_4")];
 
-    let version_mapping = [("V_26_3", "V_26_3")];
+    let version_mapping = [("V_26_4", "V_26_4")];
 
     // --- Load Global Assets ---
     let blocks_assets: BlockAssets =
@@ -331,11 +331,12 @@ pub(crate) fn build() -> TokenStream {
         entity_id_map.insert(format!("minecraft:{name}"), entity.id);
     }
 
-    let game_events: Vec<String> =
+    let game_events: Vec<crate::game_event::GameEvent> =
         serde_json::from_str(&fs::read_to_string("../../assets/game_event.json").unwrap())
             .expect("Failed to parse game_event.json");
     let mut game_event_id_map: BTreeMap<String, u16> = BTreeMap::new();
-    for (i, name) in game_events.iter().enumerate() {
+    for (i, event) in game_events.iter().enumerate() {
+        let name = &event.name;
         game_event_id_map.insert(name.clone(), i as u16);
         game_event_id_map.insert(format!("minecraft:{name}"), i as u16);
     }
@@ -353,34 +354,10 @@ pub(crate) fn build() -> TokenStream {
         potion_id_map.insert(format!("minecraft:{name}"), u16::from(potion.id));
     }
 
-    const POI_TYPES: &[&str] = &[
-        "armorer",
-        "butcher",
-        "cartographer",
-        "cleric",
-        "farmer",
-        "fisherman",
-        "fletcher",
-        "leatherworker",
-        "librarian",
-        "mason",
-        "shepherd",
-        "toolsmith",
-        "weaponsmith",
-        "home",
-        "meeting",
-        "beehive",
-        "bee_nest",
-        "nether_portal",
-        "lodestone",
-        "lightning_rod",
-        "trial_spawner",
-        "vault",
-    ];
     let mut poi_id_map: BTreeMap<String, u16> = BTreeMap::new();
-    for (i, &name) in POI_TYPES.iter().enumerate() {
-        poi_id_map.insert(name.to_string(), i as u16);
-        poi_id_map.insert(format!("minecraft:{name}"), i as u16);
+    for (name, definition) in crate::poi_type::read_poi_types() {
+        poi_id_map.insert(name.clone(), u16::from(definition.id()));
+        poi_id_map.insert(format!("minecraft:{name}"), u16::from(definition.id()));
     }
 
     let mut datapack_id_maps: BTreeMap<String, BTreeMap<String, u16>> = BTreeMap::new();
@@ -396,7 +373,7 @@ pub(crate) fn build() -> TokenStream {
         let datapack_base = datapack_data_dir.join("minecraft");
 
         let tags = load_datapack_tags(&datapack_data_dir);
-        let is_latest = ver_folder == "26_3";
+        let is_latest = ver_folder == "26_4";
 
         let mut ver_cat_match_arms = Vec::new();
         let fn_name = format_ident!("get_tags_{}", ver_ident_str);
@@ -491,7 +468,7 @@ pub(crate) fn build() -> TokenStream {
 
     for (ver_variant, ver_ident_str) in version_mapping {
         let ver_ident = format_ident!("{ver_variant}");
-        if ver_ident_str == "V_26_3" {
+        if ver_ident_str == "V_26_4" {
             version_fn_match_arms.push(quote! {
                 JavaMinecraftVersion::#ver_ident => get_latest_map(tag_category)
             });

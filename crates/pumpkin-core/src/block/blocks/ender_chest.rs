@@ -3,11 +3,13 @@ use std::sync::Mutex;
 
 use crate::block::entities::ender_chest::EnderChestBlockEntity;
 use crate::block::{
-    BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs,
-    OnSyncedBlockEventArgs, PathComputationType, PlacedArgs, registry::BlockActionResult,
+    BlockBehaviour, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
+    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
+    registry::BlockActionResult,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LadderLikeProperties;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{BlockState, BlockStateId, translation};
 use pumpkin_inventory::ViewerCountTracker;
 use pumpkin_inventory::{
@@ -19,6 +21,7 @@ use pumpkin_inventory::{
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::tick::TickPriority;
 
 pub struct EnderChestScreenFactory {
     pub inventory: Arc<EnderChestInventory>,
@@ -67,6 +70,22 @@ impl BlockBehaviour for EnderChestBlock {
         props.to_state_id(args.block)
     }
 
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        let props = LadderLikeProperties::from_state_id(args.state_id);
+        if props.waterlogged {
+            args.world.schedule_fluid_tick(
+                &Fluid::WATER,
+                *args.position,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
+    }
+
     fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
         // On the server, we don't need to do more because the client is responsible for that.
         args.r#type == Self::LID_ANIMATION_EVENT_TYPE
@@ -79,15 +98,21 @@ impl BlockBehaviour for EnderChestBlock {
             block: args.block,
             position: args.position,
             player: args.player,
-        }) {
+        }) && args
+            .player
+            .open_handled_screen(factory.as_ref(), Some(*args.position))
+            .is_some()
+        {
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::OpenEnderchest as i32,
                 1,
             );
-            args.player
-                .open_handled_screen(factory.as_ref(), Some(*args.position));
-            // TODO: PiglinBrain.onGuardedBlockInteracted(serverWorld, player, true);
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+                args.world,
+                args.player,
+                true,
+            );
         }
 
         BlockActionResult::Success
@@ -132,7 +157,6 @@ impl BlockBehaviour for EnderChestBlock {
 }
 
 fn is_chest_blocked(world: &World, block_pos: &BlockPos) -> bool {
-    // TODO: Block opening when a cat is sitting on top.
     has_block_on_top(world, block_pos)
 }
 fn has_block_on_top(world: &World, block_pos: &BlockPos) -> bool {

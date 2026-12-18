@@ -233,6 +233,15 @@ pub mod placed_feature;
 #[path = "generated/configured_feature.rs"]
 pub mod configured_feature;
 
+#[rustfmt::skip]
+#[path = "generated/game_version.rs"]
+pub mod game_version;
+
+#[cfg(feature = "packet")]
+#[rustfmt::skip]
+#[path = "generated/command_registry.rs"]
+pub mod command_registry;
+
 #[cfg(feature = "scoreboard")]
 #[rustfmt::skip]
 #[path = "generated/scoreboard_slot.rs"]
@@ -244,15 +253,17 @@ pub mod scoreboard;
 pub mod damage;
 
 #[cfg(feature = "fluid")]
-#[rustfmt::skip]
-#[path = "generated/fluid.rs"]
 pub mod fluid;
 
 #[cfg(feature = "block")]
-#[expect(clippy::unreachable)]
 #[rustfmt::skip]
 #[path = "generated/block.rs"]
 pub mod block_properties;
+
+#[cfg(feature = "block")]
+#[rustfmt::skip]
+#[path = "generated/infested_blocks.rs"]
+mod infested_blocks;
 
 #[cfg(feature = "bedrock_creative")]
 #[rustfmt::skip]
@@ -263,6 +274,21 @@ pub mod bedrock_creative;
 #[rustfmt::skip]
 #[path = "generated/bedrock_biome.rs"]
 pub mod bedrock_biome;
+
+#[cfg(feature = "bedrock_jigsaw")]
+#[rustfmt::skip]
+#[path = "generated/bedrock_jigsaw.rs"]
+pub mod bedrock_jigsaw;
+
+#[cfg(feature = "bedrock_recipe")]
+#[rustfmt::skip]
+#[path = "generated/bedrock_recipe.rs"]
+pub mod bedrock_recipe;
+
+#[cfg(feature = "bedrock_voxel_shape")]
+#[rustfmt::skip]
+#[path = "generated/bedrock_voxel_shape.rs"]
+pub mod bedrock_voxel_shape;
 
 #[cfg(feature = "tag")]
 #[rustfmt::skip]
@@ -279,6 +305,11 @@ pub mod noise_router;
 #[rustfmt::skip]
 #[path = "generated/flower_pot_transformations.rs"]
 pub mod flower_pot_transformations;
+
+#[cfg(feature = "suspicious_effects")]
+#[rustfmt::skip]
+#[path = "generated/suspicious_effects.rs"]
+pub mod suspicious_effects;
 
 #[cfg(feature = "effect")]
 #[rustfmt::skip]
@@ -320,10 +351,25 @@ pub mod structure_template;
 #[path = "generated/test_instance.rs"]
 pub mod test_instance;
 
+#[cfg(feature = "test_environment")]
+#[rustfmt::skip]
+#[path = "generated/test_environment.rs"]
+pub mod test_environment;
+
+#[cfg(feature = "test_function")]
+#[rustfmt::skip]
+#[path = "generated/test_function.rs"]
+pub mod test_function;
+
 #[cfg(feature = "painting_variant")]
 #[rustfmt::skip]
 #[path = "generated/painting_variant.rs"]
 pub mod painting_variant;
+
+#[cfg(feature = "poi_type")]
+#[rustfmt::skip]
+#[path = "generated/poi_type.rs"]
+pub mod poi_type;
 
 #[cfg(feature = "context_provider")]
 #[rustfmt::skip]
@@ -349,6 +395,11 @@ pub mod cat_variant;
 #[rustfmt::skip]
 #[path = "generated/frog_variant.rs"]
 pub mod frog_variant;
+
+#[cfg(feature = "sulfur_cube_archetype")]
+#[rustfmt::skip]
+#[path = "generated/sulfur_cube_archetype.rs"]
+pub mod sulfur_cube_archetype;
 
 #[cfg(feature = "cow_variant")]
 #[rustfmt::skip]
@@ -444,15 +495,19 @@ pub mod block_rotation;
 pub mod block_state;
 #[cfg(feature = "block")]
 mod blocks;
+#[cfg(feature = "block")]
+pub mod speleothem;
 
 #[cfg(feature = "block")]
 pub use block_direction::{BlockDirection, FacingExt, HorizontalFacingExt};
+#[cfg(feature = "block")]
+pub use block_properties::{Property, PropertyKey};
 #[cfg(feature = "block")]
 pub use block_rotation::{Mirror, Rotation, transform_block_properties, transform_rail_shape};
 #[cfg(feature = "block")]
 pub use block_state::{BlockState, BlockStateId};
 #[cfg(feature = "block")]
-pub use blocks::{Block, BlockId, SpawnFloorPredicate};
+pub use blocks::{Block, BlockId, PropertyLookupError, SpawnFloorPredicate};
 
 #[cfg(feature = "material_rule")]
 #[rustfmt::skip]
@@ -497,10 +552,39 @@ pub mod map_decoration;
 #[path = "generated/dye_color.rs"]
 pub mod dye_color;
 
+#[cfg(feature = "entity_variant")]
+#[rustfmt::skip]
+#[path = "generated/entity_variant.rs"]
+pub mod entity_variant;
+
 #[cfg(feature = "block_transformer")]
 #[rustfmt::skip]
 #[path = "generated/block_transformer.rs"]
 pub mod block_transformer;
+
+#[path = "generated/dispense_behavior.rs"]
+pub mod dispense_behavior;
+
+#[cfg(all(test, feature = "block_transformer"))]
+mod block_transformer_tests {
+    use crate::Block;
+    use crate::BlockDirection;
+    use crate::block_transformer::HOE;
+
+    #[test]
+    fn hoe_tills_dirt_with_air_above() {
+        let get_block = |_: i8, dy: i8, _: i8| if dy == 1 { &Block::AIR } else { &Block::DIRT };
+        let result = HOE
+            .transform(
+                &Block::DIRT,
+                Block::DIRT.default_state.id,
+                BlockDirection::Up,
+                &get_block,
+            )
+            .unwrap();
+        assert_eq!(result.target_block.id, Block::FARMLAND.id);
+    }
+}
 
 #[cfg(feature = "trial_spawner")]
 #[rustfmt::skip]

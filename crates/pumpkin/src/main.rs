@@ -6,55 +6,78 @@
 #[cfg(target_os = "wasi")]
 compile_error!("Compiling for WASI targets is not supported!");
 
-use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use std::{
     backtrace::{Backtrace, BacktraceStatus},
-    io::{self},
+    io,
     panic::PanicHookInfo,
     process::exit,
     sync::{OnceLock, atomic::Ordering},
     thread::{self, ThreadId},
 };
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use tokio::signal::ctrl_c;
 #[cfg(unix)]
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows;
 
 use pumpkin_core::{
-    CRASH_REPORT, SERVER_EXIT_CODE, SERVER_IS_STOPPING,
+    CRASH_REPORT, SERVER_IS_STOPPING, SHOULD_STOP,
     crash::{CrashReport, FullBacktrace},
-    data::VanillaData,
-    stop_or_exit_server,
+    stop_or_exit_server, stop_server,
 };
-use pumpkin_core::{PumpkinServer, stop_server};
 
-use pumpkin_config::{LoadConfiguration, PumpkinConfig};
-use pumpkin_core::plugin::loader::PluginLoader;
+use pumpkin::{StartupCommand, parse_startup_command};
 use pumpkin_util::text::{
     TextComponent,
     color::{Color, NamedColor},
 };
-use pumpkin_wasm_host::WasmPluginLoader;
-use std::sync::Arc;
-use std::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::warn;
 
-const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+mod dedicated_server;
+mod game_test_server;
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+#[expect(
+    clippy::print_stderr,
+    reason = "startup arguments are parsed before logging is initialized"
+)]
+fn warn_unknown_startup_arg(arg: &str) {
+    eprintln!("Warning: ignoring unknown startup argument {arg:?}");
+}
 
 // WARNING: All rayon calls from the tokio runtime must be non-blocking! This includes things
 // like `par_iter`. These should be spawned in the the rayon pool and then passed to the tokio
 // runtime with a channel! See `Level::fetch_chunks` as an example!
-#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() {
+    let command = match parse_startup_command(std::env::args().skip(1), warn_unknown_startup_arg) {
+        Ok(command) => command,
+        Err(error) => error.exit(),
+    };
+
+    initialize_runtime();
+    if let Err(err) = setup_sighandler() {
+        tracing::error!("Unable to setup signal handlers: {err}");
+    }
+
+    match command {
+        StartupCommand::DedicatedServer(options) => dedicated_server::run(options).await,
+        StartupCommand::GameTestServer(options) => {
+            if let Err(error) = game_test_server::run(options).await {
+                tracing::error!("{error}");
+                exit(1);
+            }
+        }
+    }
+}
+
+fn initialize_runtime() {
     let _ = MAIN_THREAD.set(thread::current().id());
 
-    // reqwest is built with `rustls-no-provider`, so pick the ring provider (the one
-    // wasmtime-wasi-http/rtc already force) before any client can be constructed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Initialize global Rayon thread pool with named worker threads
     let _ = rayon::ThreadPoolBuilder::new()
@@ -66,180 +89,48 @@ async fn main() {
 
     #[cfg(feature = "console-subscriber")]
     console_subscriber::init();
-    let time = Instant::now();
+}
 
-    let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+#[derive(Clone, Copy)]
+enum SignalAction {
+    Interrupt,
+    #[cfg(any(unix, windows))]
+    Shutdown,
+}
 
-    let config = PumpkinConfig::load(&exec_dir);
+fn handle_signal(action: SignalAction) {
+    let already_stopping =
+        SHOULD_STOP.load(Ordering::Acquire) || SERVER_IS_STOPPING.load(Ordering::Acquire);
 
-    let vanilla_data = VanillaData::load();
-
-    pumpkin_core::init_logger(&config.advanced);
-
-    info!(
-        "{}",
-        TextComponent::text(format!(
-            "Starting {} {} Java Minecraft (Protocol {}) | {} Bedrock (Protocol {})",
-            TextComponent::text("Pumpkin")
-                .color_named(NamedColor::Gold)
-                .to_pretty_console(),
-            TextComponent::text(CARGO_PKG_VERSION.to_string())
-                .color_named(NamedColor::Green)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_MC_VERSION.protocol_version().to_string())
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_BEDROCK_MC_VERSION)
-                .color_named(NamedColor::Gold)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_BEDROCK_MC_PROTOCOL.to_string())
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console()
-        ))
-        .to_pretty_console(),
-    );
-
-    debug!(
-        "Build info: FAMILY: \"{}\", OS: \"{}\", ARCH: \"{}\", BUILD: \"{}\"",
-        std::env::consts::FAMILY,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        if cfg!(debug_assertions) {
-            "Debug"
-        } else {
-            "Release"
-        }
-    );
-    if cfg!(debug_assertions) {
-        warn!(
-            "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
-        );
-    }
-    print_support_links_and_warning();
-
-    tokio::spawn(async {
-        if let Err(err) = setup_sighandler().await {
-            tracing::error!("Unable to setup signal handlers: {err}");
-        }
-    });
-
-    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![Arc::new(WasmPluginLoader::new(
-        config.advanced.plugins.verify_signatures,
-    ))];
-
-    let pumpkin_server = PumpkinServer::new(
-        config.basic,
-        config.advanced,
-        config.telemetry,
-        vanilla_data,
-        plugin_loaders,
-    )
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!("Failed to initialize world storage: {error}");
-        exit(1);
-    });
-    let plugin_wait_time = pumpkin_server.init_plugins().await;
-
-    let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
-
-    info!(
-        "Started server; took {}",
-        TextComponent::text(format!("{}ms", time_elapsed.as_millis()))
-            .color_named(NamedColor::Gold)
-            .to_pretty_console()
-    );
-    let advanced_config = &pumpkin_server.server.advanced_config;
-    info!(
-        "Server is now running. Connect using port: {}{}{}",
-        if advanced_config.networking.java.enabled {
-            format!(
-                "{} {}",
-                TextComponent::text("Java Edition:")
-                    .color_named(NamedColor::Yellow)
-                    .to_pretty_console(),
-                TextComponent::text(format!("{}", advanced_config.networking.java.address))
-                    .color_named(NamedColor::DarkBlue)
+    match action {
+        SignalAction::Interrupt => {
+            let message = if already_stopping {
+                "Received interrupt signal while already stopping; forcing exit..."
+            } else {
+                "Received interrupt signal; stopping server..."
+            };
+            warn!(
+                "{}",
+                TextComponent::text(message)
+                    .color_named(NamedColor::Red)
                     .to_pretty_console()
-            )
-        } else {
-            TextComponent::text(String::new()).to_pretty_console()
-        },
-        if advanced_config.networking.java.enabled && advanced_config.networking.bedrock.enabled {
-            " | " // Separator if both are enabled
-        } else {
-            ""
-        },
-        if advanced_config.networking.bedrock.enabled {
-            format!(
-                "{} {}",
-                TextComponent::text("Bedrock Edition:")
-                    .color_named(NamedColor::Gold)
-                    .to_pretty_console(),
-                TextComponent::text(format!(
-                    "{}",
-                    advanced_config.networking.bedrock.nethernet.address
-                ))
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console()
-            )
-        } else {
-            TextComponent::text(String::new()).to_pretty_console()
+            );
+            stop_or_exit_server();
         }
-    );
-
-    pumpkin_server.start().await;
-
-    info!(
-        "{}",
-        TextComponent::text("The server has stopped.")
-            .color_named(NamedColor::Red)
-            .to_pretty_console()
-    );
-
-    exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
-}
-fn print_support_links_and_warning() {
-    warn!(
-        "{}",
-        TextComponent::text("Pumpkin is currently under heavy development!")
-            .color_named(NamedColor::DarkRed)
-            .to_pretty_console(),
-    );
-    info!(
-        "Report issues on {}",
-        TextComponent::text("https://github.com/Pumpkin-MC/Pumpkin/issues")
-            .color_named(NamedColor::DarkAqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Join our {} for community support: {}",
-        TextComponent::text("Discord")
-            .color_named(NamedColor::DarkBlue)
-            .to_pretty_console(),
-        TextComponent::text("https://discord.gg/wT8XjrjKkf")
-            .color_named(NamedColor::Aqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Consider {} to {}",
-        TextComponent::text("Donating")
-            .color_named(NamedColor::DarkPurple)
-            .to_pretty_console(),
-        TextComponent::text("https://pumpkinmc.org/donate/")
-            .color_named(NamedColor::Gold)
-            .to_pretty_console()
-    );
-}
-
-fn handle_interrupt() {
-    warn!(
-        "{}",
-        TextComponent::text("Received interrupt signal; stopping server...")
-            .color_named(NamedColor::Red)
-            .to_pretty_console()
-    );
-    stop_or_exit_server();
+        #[cfg(any(unix, windows))]
+        SignalAction::Shutdown => {
+            if already_stopping {
+                return;
+            }
+            warn!(
+                "{}",
+                TextComponent::text("Received termination signal; stopping server...")
+                    .color_named(NamedColor::Red)
+                    .to_pretty_console()
+            );
+            stop_server();
+        }
+    }
 }
 
 fn handle_panic(panic_info: &PanicHookInfo<'_>) {
@@ -332,32 +223,78 @@ fn try_set_crash_report(crash_report: CrashReport) -> Option<&'static CrashRepor
     }
 }
 
-// Non-UNIX Ctrl-C handling
-#[cfg(not(unix))]
-async fn setup_sighandler() -> io::Result<()> {
-    if ctrl_c().await.is_ok() {
-        handle_interrupt();
-    }
+// CTRL_LOGOFF_EVENT is intentionally omitted: Windows sends it to background console services
+// whenever any interactive/RDP user logs off.
+#[cfg(windows)]
+fn setup_sighandler() -> io::Result<()> {
+    let mut ctrl_c = windows::ctrl_c()?;
+    let mut ctrl_break = windows::ctrl_break()?;
+    let mut ctrl_close = windows::ctrl_close()?;
+    let mut ctrl_shutdown = windows::ctrl_shutdown()?;
+
+    tokio::spawn(async move {
+        loop {
+            let action = tokio::select! {
+                Some(()) = ctrl_c.recv() => SignalAction::Interrupt,
+                Some(()) = ctrl_break.recv() => SignalAction::Interrupt,
+                Some(()) = ctrl_close.recv() => SignalAction::Shutdown,
+                Some(()) = ctrl_shutdown.recv() => SignalAction::Shutdown,
+                else => break,
+            };
+            handle_signal(action);
+        }
+    });
 
     Ok(())
 }
 
-// Unix signal handling
+#[cfg(not(any(unix, windows)))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches unix and windows setup_sighandler signature"
+)]
+fn setup_sighandler() -> io::Result<()> {
+    tokio::spawn(async {
+        while ctrl_c().await.is_ok() {
+            handle_signal(SignalAction::Interrupt);
+        }
+    });
+
+    Ok(())
+}
+
 #[cfg(unix)]
-async fn setup_sighandler() -> io::Result<()> {
+async fn recv_optional_signal(signal: Option<&mut Signal>) -> Option<()> {
+    if let Some(sig) = signal {
+        sig.recv().await
+    } else {
+        std::future::pending().await
+    }
+}
+
+#[cfg(unix)]
+fn setup_sighandler() -> io::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    // LXC/Proxmox (`pct stop` / `lxc-stop`) and UPS daemons send SIGPWR for graceful shutdown.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let mut power = Some(signal(SignalKind::from_raw(libc::SIGPWR))?);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let mut power: Option<Signal> = None;
 
-    let received = tokio::select! {
-        received = interrupt.recv() => received,
-        received = hangup.recv() => received,
-        received = terminate.recv() => received,
-    };
-
-    if received.is_some() {
-        handle_interrupt();
-    }
+    tokio::spawn(async move {
+        loop {
+            let action = tokio::select! {
+                Some(()) = interrupt.recv() => SignalAction::Interrupt,
+                Some(()) = hangup.recv() => SignalAction::Shutdown,
+                Some(()) = terminate.recv() => SignalAction::Shutdown,
+                Some(()) = recv_optional_signal(power.as_mut()) => SignalAction::Shutdown,
+                else => break,
+            };
+            handle_signal(action);
+        }
+    });
 
     Ok(())
 }

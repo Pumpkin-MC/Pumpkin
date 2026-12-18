@@ -1,5 +1,7 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use crate::entity::projectile::owner::{EntityReference, ProjectileOwner};
+use pumpkin_data::BlockDirection;
+use pumpkin_nbt::compound::NbtCompound;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
@@ -7,32 +9,41 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::sound::Sound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 use uuid::Uuid;
 
-use crate::entity::mob::shulker::Axis;
-use crate::entity::{Entity, EntityBase};
+use crate::entity::projectile::{
+    ProjectileHit, get_hit_result_on_move_vector, hit_target_or_deflect_self,
+    rotate_towards_movement,
+};
+use crate::entity::{Entity, EntityBase, EntityBehavior};
 use crate::server::Server;
+use crate::world::game_event::GameEventContext;
+use pumpkin_data::block_properties::Axis;
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_util::Difficulty;
+use pumpkin_world::clip::ClipBlock;
 
 // Direction ordinal constants
-const DIR_DOWN: u8 = 0;
-const DIR_UP: u8 = 1;
-const DIR_NORTH: u8 = 2;
-const DIR_SOUTH: u8 = 3;
-const DIR_WEST: u8 = 4;
-const DIR_EAST: u8 = 5;
+const DIR_DOWN: u8 = BlockDirection::Down as u8;
+const DIR_UP: u8 = BlockDirection::Up as u8;
+const DIR_NORTH: u8 = BlockDirection::North as u8;
+const DIR_SOUTH: u8 = BlockDirection::South as u8;
+const DIR_WEST: u8 = BlockDirection::West as u8;
+const DIR_EAST: u8 = BlockDirection::East as u8;
 const DIR_NONE: u8 = 255;
 
 const SPEED: f64 = 0.15;
+/// How fast a bullet without a target falls.
+const GRAVITY: f64 = 0.04;
 
 pub struct ShulkerBulletEntity {
     pub entity: Entity,
-    pub owner_id: i32,
-    /// Entity id of the final target; -1 = no target, 0+ = valid target
-    target_id: AtomicI32,
+    pub owner: ProjectileOwner,
+    target: EntityReference,
     /// Current movement direction (direction ordinal, or `DIR_NONE`)
     current_dir: AtomicU8,
     /// How many ticks remain on the current axis segment
@@ -41,73 +52,72 @@ pub struct ShulkerBulletEntity {
     target_delta_x: AtomicCell<f64>,
     target_delta_y: AtomicCell<f64>,
     target_delta_z: AtomicCell<f64>,
-    has_hit: AtomicBool,
-    /// Tick counter; bullet is discarded after ~150 ticks if it never reaches its target
-    age: AtomicI32,
 }
 
 use std::sync::atomic::AtomicU8;
 
+struct ShulkerBulletBehavior;
+
+impl EntityBehavior for ShulkerBulletBehavior {
+    fn renders_fire(&self) -> bool {
+        false
+    }
+
+    fn affected_by_blocks_without_physics(&self) -> bool {
+        true
+    }
+}
+
 impl ShulkerBulletEntity {
-    pub fn new(
-        owner: &Entity,
-        target_id: i32,
-        target_pos: Vector3<f64>,
-        invalid_axis: Axis,
-    ) -> Self {
+    pub fn new(owner: &Entity, target: &Entity, invalid_axis: Axis) -> Self {
         let world = owner.world.load();
 
-        // Position at the center of the shulker's bounding box
-        let bb = owner.bounding_box.load();
-        let origin = Vector3::new(
-            f64::midpoint(bb.min.x, bb.max.x),
-            f64::midpoint(bb.min.y, bb.max.y),
-            f64::midpoint(bb.min.z, bb.max.z),
-        );
+        let origin = owner.bounding_box.load().get_center();
 
-        let entity = Entity::from_uuid(
+        let mut entity = Entity::from_uuid(
             Uuid::new_v4(),
             (*world).clone(),
             origin,
             &EntityType::SHULKER_BULLET,
         );
 
+        entity.behavior = Some(std::sync::Arc::new(ShulkerBulletBehavior));
+        entity.no_physics.store(true, Ordering::Relaxed);
         let bullet = Self {
             entity,
-            owner_id: owner.entity_id,
-            target_id: AtomicI32::new(target_id),
+            owner: ProjectileOwner::new(Some(owner)),
+            target: EntityReference::new(Some(target)),
             current_dir: AtomicU8::new(DIR_UP),
             flight_steps: AtomicI32::new(0),
             target_delta_x: AtomicCell::new(0.0),
             target_delta_y: AtomicCell::new(0.0),
             target_delta_z: AtomicCell::new(0.0),
-            has_hit: AtomicBool::new(false),
-            age: AtomicI32::new(0),
         };
 
         // Prime target_delta and flight_steps so movement begins on tick 1.
-        let avoid_axis = invalid_axis as u8;
-        bullet.select_next_dir(avoid_axis, Some(target_pos));
+        let avoid_axis = Some(invalid_axis);
+        bullet.select_next_dir(avoid_axis, Some(target));
 
         bullet
     }
 
     #[allow(clippy::similar_names)]
-    fn select_next_dir(&self, avoid_axis: u8, target_pos_opt: Option<Vector3<f64>>) {
-        const Y_OFFSET: f64 = 0.5;
+    fn select_next_dir(&self, avoid_axis: Option<Axis>, target: Option<&Entity>) {
+        let y_offset = target.map_or(0.5, |target| f64::from(target.height()) * 0.5);
 
         let pos = self.entity.pos.load();
         let cur_bp = self.entity.block_pos.load();
         let world = self.entity.world.load();
 
         // Compute the target block position
-        let tbp = target_pos_opt.map_or_else(
+        let tbp = target.map_or_else(
             || BlockPos::new(cur_bp.0.x, cur_bp.0.y - 1, cur_bp.0.z), // Default: below
-            |tp| {
+            |target| {
+                let tp = target.pos.load();
                 BlockPos::new(
                     // Target provided
                     tp.x.floor() as i32,
-                    (tp.y + Y_OFFSET).floor() as i32,
+                    (tp.y + y_offset).floor() as i32,
                     tp.z.floor() as i32,
                 )
             },
@@ -115,48 +125,49 @@ impl ShulkerBulletEntity {
 
         // ... and the "steering" target point.
         let target_x = f64::from(tbp.0.x) + 0.5;
-        let target_y = f64::from(tbp.0.y) + Y_OFFSET;
+        let target_y = f64::from(tbp.0.y) + y_offset;
         let target_z = f64::from(tbp.0.z) + 0.5;
 
-        // If target block center is more than 2 blocks from bullet -> pick axis step.
-        let tbp_cx = f64::from(tbp.0.x) + 0.5;
-        let tbp_cy = f64::from(tbp.0.y) + 0.5;
-        let tbp_cz = f64::from(tbp.0.z) + 0.5;
-        let center_dist_sq =
-            (tbp_cx - pos.x).powi(2) + (tbp_cy - pos.y).powi(2) + (tbp_cz - pos.z).powi(2);
-        let target_is_far = center_dist_sq > 4.0;
+        let target_is_far = tbp.to_centered_f64().squared_distance_to_vec(&pos) >= 4.0;
 
         let (chosen_tx, chosen_ty, chosen_tz, selected_dir) = if target_is_far {
             // Pick an axis-aligned direction toward the target
-            let mut options: Vec<u8> = Vec::new();
+            let mut options = [DIR_NONE; 3];
+            let mut option_count = 0;
 
-            if avoid_axis != 0 {
+            if avoid_axis != Some(Axis::X) {
                 if cur_bp.0.x < tbp.0.x && is_empty_block(&world, &cur_bp, DIR_EAST) {
-                    options.push(DIR_EAST);
+                    options[option_count] = DIR_EAST;
+                    option_count += 1;
                 } else if cur_bp.0.x > tbp.0.x && is_empty_block(&world, &cur_bp, DIR_WEST) {
-                    options.push(DIR_WEST);
+                    options[option_count] = DIR_WEST;
+                    option_count += 1;
                 }
             }
-            if avoid_axis != 1 {
+            if avoid_axis != Some(Axis::Y) {
                 if cur_bp.0.y < tbp.0.y && is_empty_block(&world, &cur_bp, DIR_UP) {
-                    options.push(DIR_UP);
+                    options[option_count] = DIR_UP;
+                    option_count += 1;
                 } else if cur_bp.0.y > tbp.0.y && is_empty_block(&world, &cur_bp, DIR_DOWN) {
-                    options.push(DIR_DOWN);
+                    options[option_count] = DIR_DOWN;
+                    option_count += 1;
                 }
             }
-            if avoid_axis != 2 {
+            if avoid_axis != Some(Axis::Z) {
                 if cur_bp.0.z < tbp.0.z && is_empty_block(&world, &cur_bp, DIR_SOUTH) {
-                    options.push(DIR_SOUTH);
+                    options[option_count] = DIR_SOUTH;
+                    option_count += 1;
                 } else if cur_bp.0.z > tbp.0.z && is_empty_block(&world, &cur_bp, DIR_NORTH) {
-                    options.push(DIR_NORTH);
+                    options[option_count] = DIR_NORTH;
+                    option_count += 1;
                 }
             }
 
             // If options empty, pick a random direction (up to 5 tries for an
             // unobstructed one); ignore avoidAxis in this fallback.
-            let sel = if options.is_empty() {
-                let mut r = Self::random_dir();
-                for _ in 0..4 {
+            let mut r = Self::random_dir();
+            let sel = if option_count == 0 {
+                for _ in 0..5 {
                     if is_empty_block(&world, &cur_bp, r) {
                         break;
                     }
@@ -164,13 +175,15 @@ impl ShulkerBulletEntity {
                 }
                 r
             } else {
-                options[rand::rng().random_range(0..options.len())]
+                options[rand::rng().random_range(0..option_count)]
             };
 
+            let step = BlockDirection::from_index(sel)
+                .map_or(Vector3::default(), |direction| direction.to_offset());
             (
-                pos.x + f64::from(dir_step_x_s(sel)),
-                pos.y + f64::from(dir_step_y_s(sel)),
-                pos.z + f64::from(dir_step_z_s(sel)),
+                pos.x + f64::from(step.x),
+                pos.y + f64::from(step.y),
+                pos.z + f64::from(step.z),
                 sel,
             )
         } else {
@@ -194,9 +207,14 @@ impl ShulkerBulletEntity {
             self.target_delta_z.store(za / dist * SPEED);
         }
 
+        self.entity.velocity_dirty.store(true, Ordering::Relaxed);
         self.current_dir.store(selected_dir, Ordering::Relaxed);
         let steps = 10 + rand::rng().random_range(0..5) * 10;
         self.flight_steps.store(steps, Ordering::Relaxed);
+    }
+
+    pub(crate) fn target(&self) -> Option<std::sync::Arc<dyn EntityBase>> {
+        self.target.get(&self.entity.world.load())
     }
 
     fn random_dir() -> u8 {
@@ -204,75 +222,104 @@ impl ShulkerBulletEntity {
     }
 }
 
-// Free-standing step helpers (used inside async closures that can't capture self.*)
-const fn dir_step_x_s(dir: u8) -> i32 {
-    match dir {
-        DIR_EAST => 1,
-        DIR_WEST => -1,
-        _ => 0,
-    }
-}
-const fn dir_step_y_s(dir: u8) -> i32 {
-    match dir {
-        DIR_UP => 1,
-        DIR_DOWN => -1,
-        _ => 0,
-    }
-}
-const fn dir_step_z_s(dir: u8) -> i32 {
-    match dir {
-        DIR_SOUTH => 1,
-        DIR_NORTH => -1,
-        _ => 0,
-    }
+fn dir_axis(dir: u8) -> Option<Axis> {
+    BlockDirection::from_index(dir).map(|direction| direction.to_axis())
 }
 
-/// Returns the axis ordinal (0=X, 1=Y, 2=Z) of a direction.
-/// Returns 255 for `DIR_NONE` or any unknown value.
-const fn dir_axis(dir: u8) -> u8 {
-    match dir {
-        DIR_EAST | DIR_WEST => 0,
-        DIR_UP | DIR_DOWN => 1,
-        DIR_NORTH | DIR_SOUTH => 2,
-        _ => 255,
-    }
+fn adjacent(from: &BlockPos, dir: u8) -> BlockPos {
+    BlockDirection::try_from(i32::from(dir))
+        .map_or(*from, |direction| from.offset(direction.to_offset()))
 }
 
-/// `true` if the block one step in `dir` from `from` is air (the bullet
-/// can pass through it). Unloaded chunks are treated as empty.
 fn is_empty_block(world: &crate::world::World, from: &BlockPos, dir: u8) -> bool {
-    let nb = BlockPos::new(
-        from.0.x + dir_step_x_s(dir),
-        from.0.y + dir_step_y_s(dir),
-        from.0.z + dir_step_z_s(dir),
-    );
-    world
-        .get_block_state_if_loaded(&nb)
-        .is_none_or(pumpkin_data::BlockState::is_air)
+    world.get_block_state(&adjacent(from, dir)).is_air()
 }
 
 impl ShulkerBulletEntity {
+    /// Removes the bullet and lets vibration listeners know.
+    fn destroy(&self) {
+        let entity = &self.entity;
+        entity.remove();
+        entity.world.load().emit_game_event_with_context(
+            GameEvent::EntityDamage.name(),
+            entity.pos.load(),
+            &GameEventContext::new(Some(self), None),
+        );
+    }
+
     /// Create a `ShulkerBulletEntity` from a pre-existing Entity (e.g. loaded from
     /// disk or spawned via the /summon command with no context).
-    pub const fn orphan(entity: Entity) -> Self {
+    pub fn orphan(mut entity: Entity) -> Self {
+        entity.behavior = Some(std::sync::Arc::new(ShulkerBulletBehavior));
+        entity.no_physics.store(true, Ordering::Relaxed);
         Self {
             entity,
-            owner_id: 0,
-            target_id: AtomicI32::new(-1),
+            owner: ProjectileOwner::none(),
+            target: EntityReference::none(),
             current_dir: AtomicU8::new(DIR_NONE),
             flight_steps: AtomicI32::new(0),
             target_delta_x: AtomicCell::new(0.0),
             target_delta_y: AtomicCell::new(0.0),
             target_delta_z: AtomicCell::new(0.0),
-            has_hit: AtomicBool::new(false),
-            age: AtomicI32::new(0),
         }
     }
 }
 
 impl EntityBase for ShulkerBulletEntity {
-    fn get_owner_id(&self) -> Option<i32> {
-        Some(self.owner_id)
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.target.write_nbt(nbt, "Target");
+        let direction = self.current_dir.load(Ordering::Relaxed);
+        if direction != DIR_NONE {
+            nbt.put_byte("Dir", direction as i8);
+        }
+        nbt.put_int("Steps", self.flight_steps.load(Ordering::Relaxed));
+        nbt.put_double("TXD", self.target_delta_x.load());
+        nbt.put_double("TYD", self.target_delta_y.load());
+        nbt.put_double("TZD", self.target_delta_z.load());
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.target.set_uuid(nbt.get_uuid("Target"));
+        self.current_dir.store(
+            crate::entity::read_legacy_direction(nbt, "Dir")
+                .map_or(DIR_NONE, |direction| direction as u8),
+            Ordering::Relaxed,
+        );
+        self.flight_steps
+            .store(nbt.get_numeric_int("Steps").unwrap_or(0), Ordering::Relaxed);
+        self.target_delta_x
+            .store(nbt.get_numeric_double("TXD").unwrap_or(0.0));
+        self.target_delta_y
+            .store(nbt.get_numeric_double("TYD").unwrap_or(0.0));
+        self.target_delta_z
+            .store(nbt.get_numeric_double("TZD").unwrap_or(0.0));
+    }
+
+    fn get_gravity(&self) -> f64 {
+        GRAVITY
+    }
+
+    fn on_redirect_projectile(&self, projectile: &dyn EntityBase) {
+        crate::entity::projectile_deflection::deflect(
+            projectile,
+            crate::entity::projectile_deflection::ProjectileDeflection::MomentumDeflect,
+            Some(self),
+            self.owner.uuid(),
+            true,
+            Vector3::new(1.0, 1.0, 1.0),
+        );
+    }
+
+    fn is_on_fire(&self) -> bool {
+        false
+    }
+
+    fn can_hit(&self) -> bool {
+        true
+    }
+
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        Some(&self.owner)
     }
 
     fn get_entity(&self) -> &Entity {
@@ -286,7 +333,7 @@ impl EntityBase for ShulkerBulletEntity {
         self
     }
 
-    /// Any hit destroys the bullet (melee, arrow, etc.).
+    /// Any damage destroys the bullet.
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
@@ -296,50 +343,61 @@ impl EntityBase for ShulkerBulletEntity {
         _source: Option<&dyn EntityBase>,
         _cause: Option<&dyn EntityBase>,
     ) -> bool {
-        // Guard against double-hit
-        if self.has_hit.swap(true, Ordering::SeqCst) {
-            return false;
-        }
         let entity = &self.entity;
         let world = entity.world.load();
         let pos = entity.pos.load();
-        world.play_sound_fine(
-            Sound::EntityShulkerBulletHit,
-            SoundCategory::Hostile,
-            &pos,
-            1.0,
-            1.0,
-        );
-        world.spawn_particle(
-            pos,
-            Vector3::new(0.2, 0.2, 0.2),
-            0.0,
-            2,
-            Particle::Explosion,
-        );
-        entity.remove();
+        self.play_entity_sound(Sound::EntityShulkerBulletHurt, 1.0, 1.0);
+        world.spawn_particle(pos, Vector3::new(0.2, 0.2, 0.2), 0.0, 15, Particle::Crit);
+        self.destroy();
         true
     }
-    #[allow(clippy::too_many_lines)]
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
-        if self.has_hit.load(Ordering::Relaxed) {
-            return;
-        }
 
-        // Discard bullet after 150 ticks if it never hits anything
-        let age = self.age.fetch_add(1, Ordering::Relaxed) + 1;
-        if age > 150 {
-            if !self.has_hit.swap(true, Ordering::SeqCst) {
-                let entity = &self.entity;
-                let world = entity.world.load();
-                let pos = entity.pos.load();
-                world.play_sound_fine(
-                    Sound::EntityShulkerBulletHit,
-                    SoundCategory::Hostile,
-                    &pos,
-                    1.0,
-                    1.0,
+    fn on_hit(&self, hit: ProjectileHit) {
+        let entity = &self.entity;
+        let world = entity.world.load();
+        match hit {
+            ProjectileHit::Entity {
+                entity: ref target, ..
+            } => {
+                let owner = self
+                    .owner
+                    .get(&world)
+                    .filter(|owner| owner.get_living_entity().is_some());
+                let hurt = target.damage_with_context(
+                    target.as_ref(),
+                    4.0,
+                    DamageType::MOB_PROJECTILE,
+                    None,
+                    Some(self),
+                    owner.as_deref(),
                 );
+                if hurt {
+                    crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                        target.as_ref(),
+                        owner.as_deref(),
+                        Some(self),
+                        DamageType::MOB_PROJECTILE,
+                    );
+                }
+                if hurt && let Some(living) = target.get_living_entity() {
+                    let source_owner = self.owner.get(&world);
+                    let source: &dyn EntityBase = source_owner.as_deref().unwrap_or(self);
+                    living.add_effect_with_source(
+                        Effect {
+                            effect_type: &StatusEffect::LEVITATION,
+                            duration: 200,
+                            amplifier: 0,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: false,
+                        },
+                        Some(source),
+                    );
+                }
+            }
+            ProjectileHit::Block { .. } => {
+                let pos = entity.pos.load();
                 world.spawn_particle(
                     pos,
                     Vector3::new(0.2, 0.2, 0.2),
@@ -347,185 +405,97 @@ impl EntityBase for ShulkerBulletEntity {
                     2,
                     Particle::Explosion,
                 );
-                entity.remove();
+                self.play_entity_sound(Sound::EntityShulkerBulletHit, 1.0, 1.0);
             }
-            return;
         }
+        self.destroy();
+    }
 
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
         let world = entity.world.load();
+        // Bullets vanish on peaceful before they move.
+        if world.level_info.load().difficulty == Difficulty::Peaceful {
+            entity.remove();
+            return;
+        }
+        entity.tick(caller, server);
+        if entity.is_removed() {
+            return;
+        }
+        self.owner.tick(entity);
 
-        let target_id = self.target_id.load(Ordering::Relaxed);
-        let target_opt = if target_id >= 0 {
-            world.get_entity_by_id(target_id)
-        } else {
-            None
-        };
-
-        // Apply gravity only if target is null, dead, or a spectator.
-        let target_alive = target_opt
-            .as_ref()
-            .is_some_and(|t| t.get_entity().is_alive());
-
-        if !target_alive && target_id >= 0 {
-            // Target ID is set but entity was not found (dead/left the world).
-            // Only permanently clear the target when we're sure it's gone.
-            if let Some(t) = &target_opt {
-                if !t.get_entity().is_alive() {
-                    self.target_id.store(-1, Ordering::Relaxed);
-                }
-            } else {
-                // Not found -> clear target
-                self.target_id.store(-1, Ordering::Relaxed);
-            }
+        let target_opt = self.target.get(&world);
+        if target_opt.is_none() {
+            self.target.clear();
         }
 
+        let target_alive = target_opt.as_ref().is_some_and(|target| {
+            target.get_living_entity().map_or_else(
+                || target.get_entity().is_alive(),
+                crate::entity::living::LivingEntity::is_alive,
+            ) && !(target.get_player().is_some() && target.is_spectator())
+        });
+        let mut vel = entity.velocity.load();
         if target_alive {
-            // Accelerate target deltas x 1.025, clamped
-            let mut tdx = (self.target_delta_x.load() * 1.025).clamp(-1.0, 1.0);
-            let mut tdy = (self.target_delta_y.load() * 1.025).clamp(-1.0, 1.0);
-            let mut tdz = (self.target_delta_z.load() * 1.025).clamp(-1.0, 1.0);
+            let tdx = (self.target_delta_x.load() * 1.025).clamp(-1.0, 1.0);
+            let tdy = (self.target_delta_y.load() * 1.025).clamp(-1.0, 1.0);
+            let tdz = (self.target_delta_z.load() * 1.025).clamp(-1.0, 1.0);
             self.target_delta_x.store(tdx);
             self.target_delta_y.store(tdy);
             self.target_delta_z.store(tdz);
-
-            // Clamp initialised sentinel values
-            if tdx.abs() < 1e-10 && tdy.abs() < 1e-10 && tdz.abs() < 1e-10 {
-                tdx = 0.0;
-                tdy = 0.0;
-                tdz = 0.0;
-            }
-
-            // Lerp actual velocity toward steering delta
-            let mut vel = entity.velocity.load();
             vel.x += (tdx - vel.x) * 0.2;
             vel.y += (tdy - vel.y) * 0.2;
             vel.z += (tdz - vel.z) * 0.2;
-            entity.velocity.store(vel);
-        } else {
-            // No live target – apply gravity and drift
-            let mut vel = entity.velocity.load();
-            vel.y -= 0.04;
-            entity.velocity.store(vel);
+        } else if !entity.has_no_gravity.load(Ordering::Relaxed) {
+            vel.y -= GRAVITY;
+        }
+        entity.velocity.store(vel);
+
+        let hit = get_hit_result_on_move_vector(
+            caller,
+            |other| {
+                other.can_be_hit_by_projectile()
+                    && self.owner.can_hit(&world, other.get_entity())
+                    && !other.get_entity().no_physics.load(Ordering::Relaxed)
+            },
+            ClipBlock::Collider,
+        );
+        entity.set_pos(entity.pos.load() + vel);
+        entity.apply_effects_from_blocks(caller);
+        let entered_portal = entity
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|portal| portal.inside_portal_this_tick);
+        if entered_portal {
+            entity.tick_portal(caller);
         }
 
-        let vel = entity.velocity.load();
-        let old_pos = entity.pos.load();
-        let new_pos = old_pos.add(&vel);
-        entity.set_pos(new_pos);
+        if let Some(hit) = hit
+            && entity.is_alive()
+        {
+            hit_target_or_deflect_self(caller, hit, server);
+        }
+        rotate_towards_movement(entity, 0.5);
 
-        // Check for block collisions
-        let new_bp = entity.block_pos.load();
-        let state = world.get_block_state(&new_bp);
-        if !state.is_air() && state.is_solid() {
-            if !self.has_hit.swap(true, Ordering::SeqCst) {
-                let pos = entity.pos.load();
-                world.play_sound_fine(
-                    Sound::EntityShulkerBulletHit,
-                    SoundCategory::Hostile,
-                    &pos,
-                    1.0,
-                    1.0,
-                );
-                world.spawn_particle(
-                    pos,
-                    Vector3::new(0.2, 0.2, 0.2),
-                    0.0,
-                    2,
-                    Particle::Explosion,
-                );
-                entity.remove();
-            }
+        // Steering only follows a target that still resolves, alive or not.
+        let Some(target) = target_opt else {
+            return;
+        };
+        if entity.is_removed() {
             return;
         }
+        let target_entity = Some(target.get_entity());
 
-        // Check for entity collisions
-        let bullet_bb = entity.bounding_box.load().expand(0.1, 0.1, 0.1);
-        let nearby_entities = world.get_entities_at_box(&bullet_bb);
-        let nearby_players = world.get_players_at_box(&bullet_bb);
-        let nearby: Vec<Arc<dyn crate::entity::EntityBase>> = nearby_entities
-            .into_iter()
-            .chain(
-                nearby_players
-                    .into_iter()
-                    .map(|p| p as Arc<dyn crate::entity::EntityBase>),
-            )
-            .collect();
-        for hit_entity in nearby {
-            let he = hit_entity.get_entity();
-            // Skip self
-            if he.entity_id == entity.entity_id {
-                continue;
+        let steps = self.flight_steps.load(Ordering::Relaxed);
+        if steps > 0 {
+            self.flight_steps.store(steps - 1, Ordering::Relaxed);
+            if steps == 1 {
+                let dir = self.current_dir.load(Ordering::Relaxed);
+                self.select_next_dir(dir_axis(dir), target_entity);
             }
-            // Never hit the owner shulker
-            if he.entity_id == self.owner_id {
-                continue;
-            }
-            // Must be alive
-            if !he.is_alive() {
-                continue;
-            }
-            // Must be a living entity
-            let Some(living) = hit_entity.get_living_entity() else {
-                continue;
-            };
-            if !living.entity.is_alive() {
-                continue;
-            }
-
-            if self.has_hit.swap(true, Ordering::SeqCst) {
-                break;
-            }
-
-            // Deal 4 (MOB_PROJECTILE) damage
-            let owner_arc = world.get_entity_by_id(self.owner_id);
-            let damaged = hit_entity.damage_with_context(
-                hit_entity.as_ref(),
-                4.0,
-                DamageType::MOB_PROJECTILE,
-                None,
-                owner_arc.as_deref(),
-                None,
-            );
-
-            if damaged && let Some(living) = hit_entity.get_living_entity() {
-                // Apply levitation for 200 ticks
-                living.add_effect(Effect {
-                    effect_type: &StatusEffect::LEVITATION,
-                    duration: 200,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
-            }
-
-            let pos = entity.pos.load();
-            world.spawn_particle(
-                pos,
-                Vector3::new(0.2, 0.2, 0.2),
-                0.0,
-                2,
-                Particle::Explosion,
-            );
-            entity.remove();
-            break;
-        }
-
-        if !target_alive || self.has_hit.load(Ordering::Relaxed) {
-            return;
-        }
-
-        let target_pos = target_opt.as_ref().map(|t| t.get_entity().pos.load());
-
-        let raw_dir = self.current_dir.load(Ordering::Relaxed);
-        let avoid_axis = dir_axis(raw_dir);
-
-        // Decrement flight-step counter; re-select direction when it hits 0
-        let steps = self.flight_steps.fetch_sub(1, Ordering::Relaxed) - 1;
-        if steps <= 0 {
-            self.select_next_dir(avoid_axis, target_pos);
         }
 
         // Check the block immediately ahead.
@@ -533,27 +503,101 @@ impl EntityBase for ShulkerBulletEntity {
         let dir = self.current_dir.load(Ordering::Relaxed);
         if dir != DIR_NONE {
             let cur_bp = entity.block_pos.load();
-            if !is_empty_block(&world, &cur_bp, dir) {
+            if world.loaded_and_entity_can_stand_on_face(
+                &adjacent(&cur_bp, dir),
+                self,
+                BlockDirection::Up,
+            ) {
                 // Solid obstacle -> navigate around it
-                self.select_next_dir(dir_axis(dir), target_pos);
-            } else if let Some(tp) = target_pos {
+                self.select_next_dir(dir_axis(dir), target_entity);
+            } else {
                 let axis = dir_axis(dir);
-                let tbp = BlockPos::new(
-                    tp.x.floor() as i32,
-                    tp.y.floor() as i32,
-                    tp.z.floor() as i32,
-                );
-                let cur_bp2 = entity.block_pos.load();
+                let target_block_pos = target.get_entity().block_pos.load();
                 let reached = match axis {
-                    0 => cur_bp2.0.x == tbp.0.x,
-                    1 => cur_bp2.0.y == tbp.0.y,
-                    _ => cur_bp2.0.z == tbp.0.z,
+                    Some(Axis::X) => cur_bp.0.x == target_block_pos.0.x,
+                    Some(Axis::Y) => cur_bp.0.y == target_block_pos.0.y,
+                    _ => cur_bp.0.z == target_block_pos.0.z,
                 };
                 if reached {
                     // Aligned on this axis -> switch to next best axis
-                    self.select_next_dir(axis, Some(tp));
+                    self.select_next_dir(axis, target_entity);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::passive::cow::CowEntity;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn vanilla_bullet_nbt_preserves_the_target_and_flight_segment() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let bullet = ShulkerBulletEntity::orphan(Entity::new(
+            world.clone(),
+            Vector3::default(),
+            &EntityType::SHULKER_BULLET,
+        ));
+        let target_uuid = Uuid::new_v4();
+        let mut nbt = NbtCompound::new();
+        nbt.put_uuid("Target", target_uuid);
+        nbt.put_int("Dir", 4);
+        nbt.put_short("Steps", 17);
+        nbt.put_double("TXD", -0.15);
+        nbt.put_float("TYD", 0.25);
+        nbt.put_double("TZD", 0.5);
+        bullet.read_custom_nbt(&nbt);
+        let mut saved = NbtCompound::new();
+        bullet.write_custom_nbt(&mut saved);
+        assert_eq!(saved.get_uuid("Target"), Some(target_uuid));
+        assert_eq!(saved.get_byte("Dir"), Some(4));
+        assert_eq!(saved.get_int("Steps"), Some(17));
+        assert_eq!(saved.get_double("TXD"), Some(-0.15));
+        assert_eq!(saved.get_double("TYD"), Some(0.25));
+        assert_eq!(saved.get_double("TZD"), Some(0.5));
+        nbt.put_string("Dir", "invalid".into());
+        bullet.read_custom_nbt(&nbt);
+        assert_eq!(bullet.current_dir.load(Ordering::Relaxed), DIR_NONE);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn steering_uses_target_height_and_reports_the_retained_target() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let position = Vector3::new(0.5, 64.0, 0.5);
+        let owner = Entity::new(world.clone(), position, &EntityType::SHULKER);
+        let target = CowEntity::new(Entity::new(world.clone(), position, &EntityType::COW));
+        world.spawn_entity(target.clone());
+        let bullet = ShulkerBulletEntity::new(&owner, target.get_entity(), Axis::Y);
+        assert_eq!(bullet.current_dir.load(Ordering::Relaxed), DIR_NONE);
+        assert_eq!(bullet.target_delta_y.load(), 0.15);
+        assert_eq!(bullet.target_delta_x.load(), 0.0);
+        assert!(
+            crate::world::entity_islands::links_of(&bullet)
+                .contains(&target.get_entity().entity_id)
+        );
+        target.get_entity().set_pos(Vector3::new(10.5, 64.0, 10.5));
+        let shulker = crate::entity::mob::shulker::ShulkerEntity::new(owner);
+        shulker.set_attach_face(BlockDirection::East);
+        let bullet = ShulkerBulletEntity::new(
+            shulker.get_entity(),
+            target.get_entity(),
+            shulker.get_attach_face().to_axis(),
+        );
+        assert_eq!(bullet.current_dir.load(Ordering::Relaxed), DIR_SOUTH);
+        assert_eq!(
+            bullet.target().map(|entity| entity.get_entity().entity_id),
+            Some(target.get_entity().entity_id),
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }

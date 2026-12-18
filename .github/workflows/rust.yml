@@ -33,6 +33,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
   CI_RUST_TOOLCHAIN_VER: ${{ inputs.rust_toolchain_version || 'stable' }}
   RUSTFLAGS: "-Dwarnings"
 
@@ -51,7 +52,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - name: Select affected packages
@@ -79,18 +80,6 @@ jobs:
       - run: rustup component add rustfmt
       - run: cargo fmt --check
 
-  machete:
-    name: Detect unused dependencies
-    needs: prepare
-    if: needs.prepare.outputs.has_code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - uses: bnjbvr/cargo-machete@main
-
   clippy:
     name: Run lints
     needs: prepare
@@ -102,7 +91,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
@@ -140,22 +129,38 @@ jobs:
           sparse-checkout: "crates/pumpkin-plugin-wit"
       - uses: bytecodealliance/actions/wit-bindgen/setup@v1
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
-      - name: Generate bindings and validate both WIT packages
+      - name: Generate bindings and validate WIT packages
         run: |
-          for version in v0.1 v0.2; do
+          for version in v0.2; do
             wit-bindgen rust "crates/pumpkin-plugin-wit/$version" --out-dir "$RUNNER_TEMP/bindings-$version"
             wasm-tools component wit "crates/pumpkin-plugin-wit/$version" --wasm -o "$RUNNER_TEMP/pumpkin-$version.wasm"
             wasm-tools validate "$RUNNER_TEMP/pumpkin-$version.wasm"
           done
 
+  worldgen_c_headers:
+    name: Check worldgen C header parity
+    needs: prepare
+    if: contains(fromJSON(needs.prepare.outputs.affected_packages), 'pumpkin-worldgen-api')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
+      # wasm-ld links the freestanding wasm32 build
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+      - run: .github/scripts/worldgen_header_parity.sh
+
   test:
     name: Test (${{ matrix.name }})
-    needs: [prepare, format, machete, clippy, check_wit]
+    needs: [prepare, format, clippy, check_wit]
     if: >-
       !cancelled() &&
       needs.prepare.outputs.has_code == 'true' &&
       needs.format.result == 'success' &&
-      needs.machete.result == 'success' &&
       needs.clippy.result == 'success' &&
       (needs.check_wit.result == 'success' || needs.check_wit.result == 'skipped')
     runs-on: ${{ matrix.os }}
@@ -168,10 +173,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
+      # The guest SDK tests build a fixture component for this target
+      - run: rustup target add wasm32-wasip3
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
@@ -185,14 +192,13 @@ jobs:
           python .github/scripts/ci_packages.py run --
           cargo test --doc --verbose
 
-  test_android:
-    name: Test on Android AArch64
-    needs: [prepare, format, machete, clippy, check_wit]
+  gametest:
+    name: GameTest and Bot Harness
+    needs: [prepare, format, clippy, check_wit]
     if: >-
       !cancelled() &&
-      needs.prepare.outputs.run_full == 'true' &&
+      needs.prepare.outputs.has_code == 'true' &&
       needs.format.result == 'success' &&
-      needs.machete.result == 'success' &&
       needs.clippy.result == 'success' &&
       (needs.check_wit.result == 'success' || needs.check_wit.result == 'skipped')
     runs-on: ubuntu-latest
@@ -201,14 +207,39 @@ jobs:
         with:
           submodules: recursive
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - run: rustup target add aarch64-linux-android
-      - uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: r27c
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: android-debug-${{ runner.os }}-${{ runner.arch }}
+          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+      - name: Run pumpkin-headless-client-bot
+        run: cargo run -p pumpkin-headless-client-bot
+
+  test_android:
+    name: Test on Android x86_64
+    needs: [prepare, format, clippy, check_wit]
+    if: >-
+      !cancelled() &&
+      needs.prepare.outputs.run_full == 'true' &&
+      needs.format.result == 'success' &&
+      needs.clippy.result == 'success' &&
+      (needs.check_wit.result == 'success' || needs.check_wit.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      CARGO_NDK_PLATFORM: 24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
+      - run: rustup target add x86_64-linux-android
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r30
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-x86_64-debug-${{ runner.os }}-${{ runner.arch }}
       - run: cargo install cargo-ndk
+      - name: Build Android test binaries before starting the emulator
+        run: cargo ndk -t x86_64 test --workspace --no-run
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -216,16 +247,16 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Start Android emulator and test
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          CARGO_NDK_PLATFORM: 24
         with:
           api-level: 35
-          target: google_apis
+          target: aosp_atd
           arch: x86_64
           profile: pixel_5
           force-avd-creation: false
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: cargo ndk-test -t arm64-v8a
+          script: |
+            adb push assets /data/local/tmp/
+            cargo ndk -t x86_64 test --workspace
 
   build_pull_request:
     name: Build affected packages
@@ -256,7 +287,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
@@ -285,14 +316,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
       - run: rustup target add aarch64-linux-android
       - uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27c
+          ndk-version: r30
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: android-debug-${{ runner.os }}-${{ runner.arch }}
@@ -331,7 +362,7 @@ jobs:
     env:
       # Full LTO with one codegen unit is too slow and memory hungry to run on every push, so these
       # default to no LTO and 16 codegen units. Manual runs can change them through the inputs.
-      # The nightly workflow builds the shipped binaries with the release profile as is.
+      # The nightly and release workflows build the shipped binaries with thin LTO.
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release_lto || 'off' }}
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release_codegen_units || '16' }}
     steps:
@@ -355,49 +386,6 @@ jobs:
           compression-level: 9
           path: dist/${{ matrix.asset }}
 
-  build_release_musl:
-    name: Build project in release with musl
-    needs: [prepare, clippy_release, test, test_android]
-    if: needs.prepare.outputs.run_full == 'true' && github.event_name != 'pull_request'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux x64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            asset: pumpkin-X64-Linux-musl
-          - name: Linux ARM64
-            os: ubuntu-26.04-arm
-            target: aarch64-unknown-linux-musl
-            asset: pumpkin-ARM64-Linux-musl
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release_lto || 'off' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release_codegen_units || '16' }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Install musl-tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-      - name: Build release
-        run: cargo build --verbose --release --target ${{ matrix.target }}
-      - name: Prepare artifact
-        run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/pumpkin" "dist/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.asset }}
-          compression-level: 9
-          path: dist/${{ matrix.asset }}
-
   build_android_release:
     name: Build project in release for Android AArch64
     needs: [prepare, clippy_release, test, test_android]
@@ -414,7 +402,7 @@ jobs:
       - run: rustup target add aarch64-linux-android
       - uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27c
+          ndk-version: r30
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-ndk
       - name: Build release with cargo ndk
@@ -435,7 +423,7 @@ jobs:
     name: Update canary release
     permissions:
       contents: write
-    needs: [build_release, build_release_musl, build_android_release]
+    needs: [build_release, build_android_release]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     steps:

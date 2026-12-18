@@ -1,194 +1,88 @@
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{Taggable, WorldgenBiome};
 use pumpkin_util::Difficulty;
-use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::RandomImpl;
+use rand::RngExt;
 
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::{
     Entity, EntityBase,
-    ai::control::{Control, MoveControlTrait},
-    ai::goal::{Goal, active_target::ActiveTargetGoal},
-    mob::{Mob, MobEntity},
+    mob::{
+        Mob, MobEntity,
+        cube_mob::{self, CubeMob, CubeMobData},
+        spawn::{EntitySpawnReason, SpawnGroupData, SpawnRuleLevel},
+    },
 };
 use crate::world::World;
-use pumpkin_util::random::RandomImpl;
-use rand::RngExt;
+
+const PASSENGER_SINK_PER_SIZE: f64 = 0.015_625;
 
 pub struct SlimeEntity {
     entity: Arc<MobEntity>,
-    jump_delay: AtomicI32,
-    target_yaw: AtomicCell<f32>,
-    is_aggressive: AtomicBool,
-    was_on_ground: AtomicBool,
-    pub squish: AtomicCell<f32>,
-    pub target_squish: AtomicCell<f32>,
-    pub o_squish: AtomicCell<f32>,
-    speed_modifier: AtomicCell<f64>,
-    has_split: AtomicBool,
+    cube: CubeMobData,
 }
 
 impl SlimeEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
-        let mob_entity = MobEntity::new(entity);
-        let slime = Self {
-            entity: Arc::new(mob_entity),
-            jump_delay: AtomicI32::new(0),
-            target_yaw: AtomicCell::new(0.0),
-            is_aggressive: AtomicBool::new(false),
-            was_on_ground: AtomicBool::new(false),
-            squish: AtomicCell::new(0.0),
-            target_squish: AtomicCell::new(0.0),
-            o_squish: AtomicCell::new(0.0),
-            speed_modifier: AtomicCell::new(0.0),
-            has_split: AtomicBool::new(false),
-        };
-        let mob_arc = Arc::new(slime);
-
-        {
-            let mut move_control = mob_arc
-                .entity
-                .move_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *move_control = Box::new(SlimeMoveControl::new(Arc::downgrade(&mob_arc)));
-
-            let mut goal_selector = mob_arc
-                .entity
-                .goals_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut target_selector = mob_arc
-                .entity
-                .target_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            goal_selector.add_goal(1, Box::new(SlimeFloatGoal::new(mob_arc.clone())));
-            goal_selector.add_goal(2, Box::new(SlimeAttackGoal::new(mob_arc.clone())));
-            goal_selector.add_goal(3, Box::new(SlimeRandomDirectionGoal::new(mob_arc.clone())));
-            goal_selector.add_goal(5, Box::new(SlimeKeepOnJumpingGoal::new(mob_arc.clone())));
-
-            target_selector.add_goal(
-                1,
-                ActiveTargetGoal::with_default(&mob_arc.entity, &EntityType::PLAYER, true),
-            );
-            target_selector.add_goal(
-                3,
-                ActiveTargetGoal::with_default(&mob_arc.entity, &EntityType::IRON_GOLEM, true),
-            );
-        };
-
-        mob_arc.randomize_size();
-
-        mob_arc
+        let slime = Arc::new(Self::without_goals(entity));
+        cube_mob::register_hostile_cube_goals(&slime);
+        slime
     }
 
-    pub fn randomize_size(&self) {
-        let mut size_scale = rand::random_range(0..3);
-        if size_scale < 2 && rand::random_range(0.0..1.0) < 0.5 {
-            size_scale += 1;
-        }
-        let size = 1 << size_scale;
-        self.set_size(size, true);
+    /// The shared state of slimes and magma cubes, for the owner to register its own goals.
+    pub(super) fn without_goals(entity: Entity) -> Self {
+        let slime = Self {
+            entity: Arc::new(MobEntity::new(entity)),
+            cube: CubeMobData::default(),
+        };
+        slime.get_entity().data.store(1, Ordering::Relaxed);
+        slime
     }
 
     pub fn set_size(&self, size: i32, update_health: bool) {
-        let actual_size = size.clamp(1, 127);
-        let entity = &self.entity.living_entity.entity;
-        entity.data.store(actual_size, Ordering::Relaxed);
-
-        // Update attributes
-        {
-            let mut attributes = self
-                .entity
-                .living_entity
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(health) = attributes.get_mut(&Attributes::MAX_HEALTH.id) {
-                health.base_value = (actual_size * actual_size) as f64;
-                health.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(speed) = attributes.get_mut(&Attributes::MOVEMENT_SPEED.id) {
-                speed.base_value = (0.2 + 0.1 * actual_size as f32) as f64;
-                speed.dirty.store(true, Ordering::Relaxed);
-            }
-            if let Some(damage) = attributes.get_mut(&Attributes::ATTACK_DAMAGE.id) {
-                damage.base_value = actual_size as f64;
-                damage.dirty.store(true, Ordering::Relaxed);
-            }
-        }
-
-        if update_health {
-            let max_health = self
-                .entity
-                .living_entity
-                .get_attribute_value(&Attributes::MAX_HEALTH) as f32;
-            self.entity.living_entity.health.store(max_health);
-        }
-
-        // Refresh dimensions
-        let scaled_dimensions = EntityDimensions {
-            width: entity.entity_type.dimension[0] * actual_size as f32,
-            height: entity.entity_type.dimension[1] * actual_size as f32,
-            eye_height: entity.entity_type.eye_height * actual_size as f32,
-        };
-        entity.entity_dimension.store(scaled_dimensions);
-
-        let pos = entity.pos.load();
-        let new_bb = BoundingBox::new_from_pos(pos.x, pos.y, pos.z, &scaled_dimensions);
-        entity.bounding_box.store(new_bb);
-    }
-
-    pub fn get_size(&self) -> i32 {
+        let actual_size = cube_mob::set_cube_mob_size(self, size, update_health);
         self.entity
             .living_entity
-            .entity
-            .data
-            .load(Ordering::Relaxed)
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, f64::from(actual_size));
     }
 
-    pub fn is_tiny(&self) -> bool {
-        self.get_size() <= 1
-    }
-
-    pub fn check_slime_spawn_rules(world: &World, pos: &BlockPos) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+    pub fn check_slime_spawn_rules(
+        entity_type: &'static EntityType,
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+        reason: EntitySpawnReason,
+    ) -> bool {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
+        if reason.is_spawner() {
+            return MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+        }
 
-        // TODO: check spawn reason. if it's spawner, we should return true if block below is valid
-        // For now, we assume natural spawning as that's what we are implementing.
+        let mut rng = rand::rng();
+        if world
+            .get_biome(pos)
+            .has_tag(&WorldgenBiome::MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS)
+            && pos.0.y > 50
+            && pos.0.y < 70
+        {
+            let surface_slime_spawn_chance = world.world().surface_slime_spawn_chance(pos);
+            if rng.random::<f32>() < surface_slime_spawn_chance
+                && world.get_max_local_raw_brightness(pos) <= rng.random_range(0..8)
+            {
+                return MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+            }
+        }
 
-        // Swamp/Surface Spawning
-        // TODO: fix
-        // let biome = world.get_biome(pos);
-        // if biome.has_tag(&pumpkin_data::tag::WorldgenBiome::MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS)
-        //     && pos.0.y > 50
-        //     && pos.0.y < 70
-        // {
-        //     let time = world.level_time.lock().await.time_of_day;
-        //     let moon_phase = (time / 24000) % 8;
-        //     let surface_slime_spawn_chance = Self::get_spawn_chance(moon_phase);
-        //     let mut rng = rand::rng();
-        //     if rng.random::<f32>() < surface_slime_spawn_chance
-        //         && world.get_max_local_raw_brightness(pos) <= rng.random_range(0..8)
-        //     {
-        //         return true;
-        //     }
-        // }
-
-        // Slime Chunk Spawning
         let chunk_pos = pos.chunk_position();
-        let world_seed = world.level.seed.0;
+        let world_seed = world.world().level.seed.0;
         let slime_seed = pumpkin_util::random::seed_slime_chunk(
             chunk_pos.x,
             chunk_pos.y,
@@ -197,38 +91,17 @@ impl SlimeEntity {
         );
         let mut slime_rand = pumpkin_util::random::legacy_rand::LegacyRand::from_seed(slime_seed);
 
-        let mut rng = rand::rng();
         if rng.random_range(0..10) == 0 && slime_rand.next_bounded_i32(10) == 0 && pos.0.y < 40 {
-            return true;
+            return MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
         }
 
         false
     }
+}
 
-    // const fn get_spawn_chance(moon_phase: i64) -> f32 {
-    //     match moon_phase {
-    //         0 => 1.0,
-    //         1 | 7 => 0.75,
-    //         2 | 6 => 0.5,
-    //         3 | 5 => 0.25,
-    //         _ => 0.0,
-    //     }
-    // }
-
-    fn get_jump_delay() -> i32 {
-        rand::random_range(10..30)
-    }
-
-    fn rot_lerp(start: f32, end: f32, max_step: f32) -> f32 {
-        let mut diff = (end - start).rem_euclid(360.0);
-        if diff > 180.0 {
-            diff -= 360.0;
-        }
-        start + diff.clamp(-max_step, max_step)
-    }
-
-    fn do_play_jump_sound(&self) -> bool {
-        self.get_size() > 0
+impl CubeMob for SlimeEntity {
+    fn cube_data(&self) -> &CubeMobData {
+        &self.cube
     }
 
     fn get_jump_sound(&self) -> Sound {
@@ -247,392 +120,229 @@ impl SlimeEntity {
         }
     }
 
-    fn get_sound_volume(&self) -> f32 {
-        0.4 * self.get_size() as f32
-    }
-
-    fn get_sound_pitch(&self) -> f32 {
-        let pitch_adjuster = if self.is_tiny() { 1.4 } else { 0.8 };
-        (rand::random_range(0.0..1.0) - rand::random_range(0.0..1.0)) * 0.2 + 1.0 * pitch_adjuster
+    fn set_size(&self, size: i32, update_health: bool) {
+        self.set_size(size, update_health);
     }
 }
 
 impl CustomSound for SlimeEntity {
     fn death_sound(&self) -> Option<Sound> {
-        let size = self.get_size();
-        Some(if size == 1 {
+        Some(if self.is_tiny() {
             Sound::EntitySlimeDeathSmall
         } else {
             Sound::EntitySlimeDeath
         })
     }
     fn hurt_sound(&self) -> Option<Sound> {
-        let size = self.get_size();
-        Some(if size == 1 {
+        Some(if self.is_tiny() {
             Sound::EntitySlimeHurtSmall
         } else {
             Sound::EntitySlimeHurt
         })
     }
+    fn sound_volume(&self) -> f32 {
+        self.get_sound_volume()
+    }
 }
 
 impl Mob for SlimeEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
+    fn xp_reward(&self) -> u32 {
+        u32::try_from(self.get_size()).unwrap_or(0)
+    }
+
     fn as_custom_sound(&self) -> Option<&dyn crate::entity::custom_sound::CustomSound> {
         Some(self)
     }
 
-    fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_int("Size", self.get_size() - 1);
-        nbt.put_bool("wasOnGround", self.was_on_ground.load(Ordering::Relaxed));
+    fn as_cube_mob(&self) -> Option<&dyn CubeMob> {
+        Some(self)
     }
 
-    fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        self.set_size(nbt.get_int("Size").unwrap_or(0) + 1, false);
-        self.was_on_ground.store(
-            nbt.get_bool("wasOnGround").unwrap_or(false),
-            Ordering::Relaxed,
-        );
+    fn get_max_look_pitch_change(&self) -> f32 {
+        0.0
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
         &self.entity
     }
 
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
-        self.o_squish.store(self.squish.load());
-        self.squish
-            .store(self.squish.load() + (self.target_squish.load() - self.squish.load()) * 0.5);
+    fn mob_passenger_attachment_point(
+        &self,
+        _passenger: &dyn EntityBase,
+        _index: usize,
+    ) -> Option<Vector3<f64>> {
+        let living = &self.entity.living_entity;
+        let scale = living.get_attribute_value(&Attributes::SCALE);
+        Some(Vector3::new(
+            0.0,
+            f64::from(living.entity.height())
+                - PASSENGER_SINK_PER_SIZE * f64::from(self.get_size()) * scale,
+            0.0,
+        ))
+    }
 
-        let on_ground = self
-            .entity
-            .living_entity
-            .entity
-            .on_ground
-            .load(Ordering::Relaxed);
-        let was_on_ground = self.was_on_ground.load(Ordering::Relaxed);
+    fn mob_metadata(&self) -> Option<crate::entity::mob::MobMetadata> {
+        Some(crate::entity::mob::MobMetadata::new().slime_size(self.get_size()))
+    }
 
-        if on_ground && !was_on_ground {
-            // TODO: particles
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        _reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        cube_mob::finalize_hostile_cube_spawn(self, world, group_data)
+    }
 
-            let world = self.entity.living_entity.entity.world.load();
-            world.play_sound_fine(
-                self.get_squish_sound(),
-                SoundCategory::Hostile,
-                &self.entity.living_entity.entity.pos.load(),
-                self.get_sound_volume(),
-                ((rand::random_range(0.0..1.0) - rand::random_range(0.0..1.0)) * 0.2 + 1.0) / 0.8,
-            );
-
-            self.target_squish.store(-0.5);
-        } else if !on_ground && was_on_ground {
-            self.target_squish.store(1.0);
-        }
-
-        self.was_on_ground.store(on_ground, Ordering::Relaxed);
-        self.target_squish.store(self.target_squish.load() * 0.6);
-
-        self.is_aggressive.store(false, Ordering::Relaxed);
-        self.speed_modifier.store(0.0);
+    fn mob_receives_player_touch(&self) -> bool {
+        true
     }
 
     fn mob_player_collision(&self, player: &Arc<crate::entity::player::Player>) {
-        if !self.is_tiny() {
-            // dealDamage
-            let damaged = self.entity.try_attack(self, &**player);
-            if damaged {
-                self.on_attack(&**player);
-            }
-        }
+        cube_mob::player_touch(self, player.as_ref());
+    }
+
+    fn mob_push(&self, entity: &dyn EntityBase) {
+        cube_mob::push(self, entity);
     }
 
     fn post_tick(&self) {
-        if self.entity.living_entity.dead.load(Ordering::Relaxed)
-            && self.get_size() > 1
-            && self
-                .has_split
-                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        {
-            let size = self.get_size();
-            let world = self.entity.living_entity.entity.world.load();
-            let pos = self.entity.living_entity.entity.pos.load();
-            let half_size = size / 2;
-            let count = 2 + rand::random_range(0..3);
+        cube_mob::tick_cube_mob(self);
+    }
+}
 
-            let width = self
-                .entity
-                .living_entity
-                .entity
-                .entity_dimension
-                .load()
-                .width;
-            let xz_offset = width / 4.0;
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
 
-            for i in 0..count {
-                let xd = ((i % 2) as f32 - 0.5) * xz_offset;
-                let zd = ((i / 2) as f32 - 0.5) * xz_offset;
+    use pumpkin_nbt::compound::NbtCompound;
 
-                let new_pos = pumpkin_util::math::vector3::Vector3::new(
-                    pos.x + xd as f64,
-                    pos.y + 0.5,
-                    pos.z + zd as f64,
-                );
-                let new_entity = Entity::new(
-                    world.clone(),
-                    new_pos,
-                    self.entity.living_entity.entity.entity_type,
-                );
-                let slime_like = Self::new(new_entity);
-                slime_like.set_size(half_size, true);
-                slime_like
-                    .entity
-                    .living_entity
-                    .entity
-                    .yaw
-                    .store(rand::random_range(0.0..360.0));
-                world.spawn_entity_non_save(slime_like as Arc<dyn EntityBase>);
-            }
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_dismount::EntityDismountEvent},
+    };
+    use crate::server::Server;
+
+    struct CancelDismount(AtomicUsize);
+
+    impl EventRwHandler<EntityDismountEvent> for CancelDismount {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityDismountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
         }
     }
-}
 
-pub struct SlimeMoveControl {
-    slime: Weak<SlimeEntity>,
-}
-
-impl SlimeMoveControl {
-    #[must_use]
-    pub const fn new(slime: Weak<SlimeEntity>) -> Self {
-        Self { slime }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn split_attempts_dismount_once() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let listener = Arc::new(CancelDismount(AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityDismountEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let slime = SlimeEntity::new(Entity::new(world.clone(), pos, &EntityType::SLIME));
+        let rider = SlimeEntity::new(Entity::new(world.clone(), pos, &EntityType::SLIME));
+        slime.set_size(4, true);
+        world.add_entity_silent(slime.clone());
+        slime
+            .get_entity()
+            .add_passenger_silently(slime.clone(), rider);
+        slime.entity.living_entity.set_health(0.0);
+        world.remove_entity(slime.as_ref());
+        let children = world
+            .entities
+            .load()
+            .iter()
+            .filter(|child| child.get_entity().entity_type == &EntityType::SLIME)
+            .count();
+        server.shutdown().await;
+        assert!((2..=4).contains(&children));
+        assert_eq!(listener.0.load(Ordering::Relaxed), 1);
+        Ok(())
     }
-}
 
-impl Control for SlimeMoveControl {}
-
-impl MoveControlTrait for SlimeMoveControl {
-    fn tick(&mut self, mob: &dyn Mob) {
-        let Some(slime) = self.slime.upgrade() else {
-            return;
+    #[tokio::test]
+    async fn zero_speed_requests_are_consumed_as_movement_operations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let slime = SlimeEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::SLIME,
+        ));
+        let living = &slime.entity.living_entity;
+        living.entity.on_ground.store(true, Ordering::Relaxed);
+        slime.cube.jump_delay.store(10, Ordering::Relaxed);
+        slime.entity.set_speed(0.5);
+        let (speed, delay, pending) = {
+            let mut control = slime
+                .entity
+                .move_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            control.set_wanted_position(0.0, 64.0, 8.0, 0.0);
+            control.tick(&*slime);
+            (
+                living.get_speed(),
+                slime.cube.jump_delay.load(Ordering::Relaxed),
+                control.has_wanted(),
+            )
         };
-        let mob_entity = mob.get_mob_entity();
-        let living_entity = &mob_entity.living_entity;
-        let entity = &living_entity.entity;
-
-        let current_yaw = entity.yaw.load();
-        let new_yaw = SlimeEntity::rot_lerp(current_yaw, slime.target_yaw.load(), 90.0);
-        entity.yaw.store(new_yaw);
-        entity.head_yaw.store(new_yaw);
-        entity.body_yaw.store(new_yaw);
-
-        let speed_modifier = slime.speed_modifier.load();
-        let mut movement_input = Vector3::new(0.0, 0.0, 0.0);
-
-        let on_ground = entity.on_ground.load(Ordering::Relaxed);
-
-        if on_ground {
-            if speed_modifier > 0.0 {
-                let current_delay = slime.jump_delay.load(Ordering::Relaxed);
-                if current_delay <= 0 {
-                    // Start jump
-                    let mut next_delay = SlimeEntity::get_jump_delay();
-                    if slime.is_aggressive.load(Ordering::Relaxed) {
-                        next_delay /= 3;
-                    }
-                    slime.jump_delay.store(next_delay, Ordering::Relaxed);
-                    living_entity.jumping.store(true, Ordering::SeqCst);
-                    if slime.do_play_jump_sound() {
-                        let world = entity.world.load();
-                        world.play_sound_fine(
-                            slime.get_jump_sound(),
-                            SoundCategory::Hostile,
-                            &entity.pos.load(),
-                            slime.get_sound_volume(),
-                            slime.get_sound_pitch(),
-                        );
-                    }
-                    movement_input.z = speed_modifier;
-                } else {
-                    slime.jump_delay.store(current_delay - 1, Ordering::Relaxed);
-                    living_entity.jumping.store(false, Ordering::SeqCst);
-                }
-            } else {
-                living_entity.jumping.store(false, Ordering::SeqCst);
-            }
-        } else {
-            // In air: move forward but don't "jump" again
-            if speed_modifier > 0.0 {
-                movement_input.z = speed_modifier;
-            }
-            living_entity.jumping.store(false, Ordering::SeqCst);
-        }
-        living_entity.movement_input.store(movement_input);
-    }
-}
-
-pub struct SlimeFloatGoal {
-    slime: Arc<SlimeEntity>,
-}
-
-impl SlimeFloatGoal {
-    pub const fn new(slime: Arc<SlimeEntity>) -> Self {
-        Self { slime }
-    }
-}
-
-impl Goal for SlimeFloatGoal {
-    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
-        let entity = &self.slime.entity.living_entity.entity;
-        entity.touching_water.load(Ordering::Relaxed)
-            || entity.touching_lava.load(Ordering::Relaxed)
-    }
-
-    fn tick(&mut self, _mob: &dyn Mob) {
-        if rand::random_range(0.0..1.0) < 0.8 {
-            self.slime
+        slime.entity.set_speed(0.5);
+        let waiting_speed = {
+            let mut control = slime
                 .entity
-                .living_entity
-                .jumping
-                .store(true, Ordering::SeqCst);
-        }
-        self.slime.speed_modifier.store(1.2);
+                .move_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            control.tick(&*slime);
+            living.get_speed()
+        };
+        world.level.shutdown().await;
+        assert_eq!((speed, delay, pending), (0.0, 9, false));
+        assert_eq!(waiting_speed, 0.5);
+        assert_eq!(living.movement_input.load().z, 0.0);
+        Ok(())
     }
 
-    fn should_run_every_tick(&self) -> bool {
-        true
-    }
-
-    fn controls(&self) -> crate::entity::ai::goal::Controls {
-        crate::entity::ai::goal::Controls::JUMP | crate::entity::ai::goal::Controls::MOVE
-    }
-}
-
-pub struct SlimeAttackGoal {
-    slime: Arc<SlimeEntity>,
-    grow_tired_timer: i32,
-}
-
-impl SlimeAttackGoal {
-    pub const fn new(slime: Arc<SlimeEntity>) -> Self {
-        Self {
-            slime,
-            grow_tired_timer: 0,
-        }
-    }
-}
-
-impl Goal for SlimeAttackGoal {
-    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
-        self.slime.entity.get_target().is_some()
-    }
-
-    fn start(&mut self, _mob: &dyn Mob) {
-        self.grow_tired_timer = 300;
-    }
-
-    fn should_continue(&mut self, _mob: &dyn Mob) -> bool {
-        self.slime.entity.get_target().is_some() && self.grow_tired_timer > 0
-    }
-
-    fn tick(&mut self, _mob: &dyn Mob) {
-        self.grow_tired_timer -= 1;
-        if let Some(target) = self.slime.entity.get_target() {
-            let pos = target.get_entity().pos.load();
-            let my_pos = self.slime.entity.living_entity.entity.pos.load();
-            let dx = pos.x - my_pos.x;
-            let dz = pos.z - my_pos.z;
-            let yaw = dx.atan2(dz).to_degrees() as f32;
-            self.slime.target_yaw.store(yaw);
-        }
-        self.slime.is_aggressive.store(true, Ordering::Relaxed);
-    }
-
-    fn should_run_every_tick(&self) -> bool {
-        true
-    }
-
-    fn controls(&self) -> crate::entity::ai::goal::Controls {
-        crate::entity::ai::goal::Controls::LOOK
-    }
-}
-
-pub struct SlimeRandomDirectionGoal {
-    slime: Arc<SlimeEntity>,
-    chosen_degrees: f32,
-    next_randomize_time: i32,
-}
-
-impl SlimeRandomDirectionGoal {
-    pub const fn new(slime: Arc<SlimeEntity>) -> Self {
-        Self {
-            slime,
-            chosen_degrees: 0.0,
-            next_randomize_time: 0,
-        }
-    }
-}
-
-impl Goal for SlimeRandomDirectionGoal {
-    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
-        self.slime.entity.get_target().is_none()
-            && (self
-                .slime
-                .entity
-                .living_entity
-                .entity
-                .on_ground
-                .load(Ordering::Relaxed)
-                || self
-                    .slime
-                    .entity
-                    .living_entity
-                    .entity
-                    .touching_water
-                    .load(Ordering::Relaxed)
-                || self
-                    .slime
-                    .entity
-                    .living_entity
-                    .entity
-                    .touching_lava
-                    .load(Ordering::Relaxed))
-    }
-
-    fn tick(&mut self, _mob: &dyn Mob) {
-        self.next_randomize_time -= 1;
-        if self.next_randomize_time <= 0 {
-            self.next_randomize_time = rand::random_range(40..100);
-            self.chosen_degrees = rand::random_range(0.0..360.0);
-        }
-        self.slime.target_yaw.store(self.chosen_degrees);
-        self.slime.is_aggressive.store(false, Ordering::Relaxed);
-    }
-
-    fn controls(&self) -> crate::entity::ai::goal::Controls {
-        crate::entity::ai::goal::Controls::LOOK
-    }
-}
-
-pub struct SlimeKeepOnJumpingGoal {
-    slime: Arc<SlimeEntity>,
-}
-
-impl SlimeKeepOnJumpingGoal {
-    #[must_use]
-    pub const fn new(slime: Arc<SlimeEntity>) -> Self {
-        Self { slime }
-    }
-}
-
-impl Goal for SlimeKeepOnJumpingGoal {
-    fn can_start(&mut self, _mob: &dyn Mob) -> bool {
-        !self.slime.entity.living_entity.entity.has_vehicle()
-    }
-
-    fn tick(&mut self, _mob: &dyn Mob) {
-        self.slime.speed_modifier.store(1.0);
-    }
-
-    fn controls(&self) -> crate::entity::ai::goal::Controls {
-        crate::entity::ai::goal::Controls::JUMP | crate::entity::ai::goal::Controls::MOVE
+    #[tokio::test]
+    async fn size_is_loaded_before_the_health() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let slime = SlimeEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::SLIME,
+        ));
+        let mut nbt = NbtCompound::new();
+        nbt.put_byte("Size", 3);
+        let health = &slime.entity.living_entity.health;
+        slime.read_nbt_non_mut(&nbt);
+        let default_health = health.load();
+        nbt.put_float("Health", 10.0);
+        slime.read_nbt_non_mut(&nbt);
+        world.level.shutdown().await;
+        assert_eq!(slime.get_size(), 4);
+        assert_eq!((default_health, health.load()), (16.0, 10.0));
+        Ok(())
     }
 }
