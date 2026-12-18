@@ -2132,6 +2132,7 @@ impl World {
         target: Vector3<f64>,
         color: i32,
         duration: i32,
+        force_spawn: bool,
     ) {
         let mut data = Vec::with_capacity(33);
         data.extend_from_slice(&target.x.to_be_bytes());
@@ -2142,8 +2143,8 @@ impl World {
             return;
         }
         let packet = CParticle::new(
-            true,
-            true,
+            force_spawn,
+            force_spawn,
             position,
             Vector3::new(0.0, 0.0, 0.0),
             0.0,
