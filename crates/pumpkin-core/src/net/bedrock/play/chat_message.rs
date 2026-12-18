@@ -39,7 +39,7 @@ impl BedrockClient {
                 let be_packet = SText::chat_with_xuid(
                     message,
                     gameprofile.name.clone(),
-                    packet.xuid.into_owned(),
+                    String::new(),
                     packet.filtered_message.map(std::borrow::Cow::into_owned),
                 );
 
@@ -58,7 +58,7 @@ mod tests {
     use pumpkin_protocol::{
         bedrock::server::text::SText, codec::var_uint::VarUInt, packet::Packet, serial::PacketRead,
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, text::TextComponent};
     use uuid::Uuid;
 
     use crate::{
@@ -67,6 +67,10 @@ mod tests {
         net::{
             ClientPlatform, GameProfile, PlayerConfig,
             bedrock::nethernet::{test_client, test_packets},
+            chat::{
+                FilterMask, OutgoingChatMessage, PlayerChatMessage, SignedMessageBody,
+                SignedMessageLink,
+            },
         },
         server::Server,
     };
@@ -114,13 +118,14 @@ mod tests {
             assert!(server.admit_player(&world, &player));
             players.push((client, player));
         }
-        let [(sender_client, sender), (recipient, _)] = players.as_slice() else {
+        let [(sender_client, sender), (recipient, viewer)] = players.as_slice() else {
             return Err("expected two Bedrock players".into());
         };
 
         let message = "Bedrock chat across dimensions";
+        let packet = SText::chat_with_xuid(message.into(), "Sender".into(), "12345".into(), None);
         sender_client
-            .handle_chat_message(&server, sender, SText::new(message.into(), "Sender".into()))
+            .handle_chat_message(&server, sender, packet)
             .await;
 
         let packets = test_packets(recipient).await;
@@ -132,6 +137,42 @@ mod tests {
         let received = SText::read(&mut payload)?;
         assert_eq!(received.message, message);
         assert_eq!(received.source_name, "Sender");
+        assert!(received.xuid.is_empty());
+
+        let tracked_before = viewer
+            .signature_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_seen_validator
+            .tracked_messages_count();
+        let signed = OutgoingChatMessage::create(PlayerChatMessage::new(
+            SignedMessageLink::new(0, sender.gameprofile.id, Uuid::new_v4()),
+            Some(Box::from([1; 256])),
+            SignedMessageBody::unsigned(message.into()),
+            None,
+            FilterMask::PassThrough,
+        ));
+        signed.send_to_player(
+            viewer,
+            false,
+            (pumpkin_data::world::RAW + 1).into(),
+            &TextComponent::text("Sender"),
+            None,
+        );
+        let packets = test_packets(recipient).await;
+        assert_eq!(packets.len(), 1);
+        let mut payload = packets[0].as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, SText::PACKET_ID);
+        assert_eq!(SText::read(&mut payload)?.message, message);
+        let cache = viewer
+            .signature_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(cache.last_seen.as_ref().is_empty());
+        assert_eq!(
+            cache.last_seen_validator.tracked_messages_count(),
+            tracked_before
+        );
         Ok(())
     }
 }

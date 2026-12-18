@@ -212,16 +212,22 @@ impl JavaClient {
             return;
         }
 
-        // Update the chat session fields
-        *player
-            .chat_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ChatSession::new(
-            session.session_id,
-            session.expires_at,
-            session.public_key.clone(),
-            session.key_signature.clone(),
-        );
+        {
+            let mut chat_session = player
+                .chat_session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The recipient's packet index belongs to the connection, not the signing key.
+            *chat_session = ChatSession {
+                messages_received: chat_session.messages_received,
+                ..ChatSession::new(
+                    session.session_id,
+                    session.expires_at,
+                    session.public_key.clone(),
+                    session.key_signature.clone(),
+                )
+            }
+        };
 
         server.broadcast_player_info(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::INITIALIZE_CHAT.bits(),

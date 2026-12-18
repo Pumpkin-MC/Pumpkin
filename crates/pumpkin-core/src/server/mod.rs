@@ -1748,6 +1748,15 @@ impl Server {
         players
     }
 
+    pub(crate) fn is_player_list_entry_current(&self, player: &Player) -> bool {
+        !player.client.closed()
+            && (self.has_scoreboard_recipient(player)
+                || player
+                    .world()
+                    .get_online_player_by_uuid(player.gameprofile.id)
+                    .is_some_and(|online| std::ptr::eq(online.as_ref(), player)))
+    }
+
     /// Players out of every level while they watch the end credits, but still online
     /// (vanilla `PlayerList`).
     fn players_in_credits(&self) -> impl Iterator<Item = Arc<Player>> {

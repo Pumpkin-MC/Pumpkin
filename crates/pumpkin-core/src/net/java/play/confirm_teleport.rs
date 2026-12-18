@@ -132,7 +132,10 @@ mod view_tests {
         entity::{EntityBase, player::Player},
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
-            chat::{FilterMask, PlayerChatMessage, SignedMessageBody, SignedMessageLink},
+            chat::{
+                FilterMask, OutgoingChatMessage, PlayerChatMessage, SignedMessageBody,
+                SignedMessageLink,
+            },
             java::{JavaClient, pending::PendingConnection},
         },
         plugin::{
@@ -701,6 +704,55 @@ mod view_tests {
         assert_eq!(data.get_var_int()?.0, 1);
         assert_eq!(data.get_var_int()?.0, 0);
         assert_eq!(data.read_slice_borrowed(UNCACHED.len())?, UNCACHED);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_chat_uses_consecutive_recipient_packet_indices() -> TestResult<()> {
+        const SENDERS: usize = 4;
+        const MESSAGES_PER_SENDER: i32 = 8;
+        let (_directory, _server, _world, viewer, peer) = java_player_with_peer().await?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let barrier = Arc::new(std::sync::Barrier::new(SENDERS));
+        let mut deliveries = Vec::new();
+        for _ in 0..SENDERS {
+            let barrier = barrier.clone();
+            let viewer = viewer.clone();
+            let (done, delivery) = tokio::sync::oneshot::channel();
+            deliveries.push(delivery);
+            std::thread::spawn(move || {
+                let sender = Uuid::new_v4();
+                barrier.wait();
+                for _ in 0..MESSAGES_PER_SENDER {
+                    let message = OutgoingChatMessage::create(PlayerChatMessage::unsigned(
+                        sender,
+                        "concurrent chat".into(),
+                    ));
+                    message.send_to_player(
+                        &viewer,
+                        false,
+                        (pumpkin_data::world::RAW + 1).into(),
+                        &TextComponent::empty(),
+                        None,
+                    );
+                }
+                let _ = done.send(());
+            });
+        }
+        for delivery in deliveries {
+            tokio::time::timeout(Duration::from_secs(10), delivery).await??;
+        }
+        let chat_id = CPlayerChatMessage::to_id(CURRENT_MC_VERSION);
+        let indices = received_packets(&viewer, &mut decoder)
+            .await?
+            .into_iter()
+            .filter(|(id, _)| *id == chat_id)
+            .map(|(_, data)| Ok(data.as_slice().get_var_int()?.0))
+            .collect::<TestResult<Vec<_>>>()?;
+        assert_eq!(
+            indices,
+            (0..SENDERS as i32 * MESSAGES_PER_SENDER).collect::<Vec<_>>()
+        );
         Ok(())
     }
 
