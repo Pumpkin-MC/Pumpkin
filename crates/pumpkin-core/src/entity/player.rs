@@ -940,8 +940,8 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()?
                 .get(),
-            ClientPlatform::Bedrock(client) => client.latency.load(),
-            ClientPlatform::SimulatedPlayer(_) => None,
+            ClientPlatform::Bedrock(client) if !client.is_closed() => client.latency.load(),
+            ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => None,
         }
     }
 
