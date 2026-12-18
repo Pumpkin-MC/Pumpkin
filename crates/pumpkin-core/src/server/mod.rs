@@ -834,6 +834,50 @@ impl Server {
             .cloned()
     }
 
+    /// The dimension of the world known by `key`, or `key` itself when no loaded world has it.
+    #[must_use]
+    pub fn dimension_name_of_world_key(&self, key: &str) -> String {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| world.world_key() == key)
+            .map_or_else(
+                || key.to_string(),
+                |world| world.dimension.minecraft_name.to_string(),
+            )
+    }
+
+    /// A world key no other world has: the dimension's own name while it is free, otherwise
+    /// `minecraft:<lowercase folder name>`.
+    fn new_world_key(&self, world: &World) -> String {
+        let worlds = self.worlds.load();
+        let taken = |key: &str| worlds.iter().any(|other| other.world_key() == key);
+        let dimension = world.dimension.minecraft_name;
+        if !taken(dimension) {
+            return dimension.to_string();
+        }
+        let name: String = world
+            .get_world_name()
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let base = format!("minecraft:{name}");
+        let mut key = base.clone();
+        let mut suffix = 2;
+        while taken(&key) || Dimension::from_name(&key).is_some() {
+            key = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        key
+    }
+
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
     fn publish_world(
         self: &Arc<Self>,
@@ -844,6 +888,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.set_world_key(self.new_world_key(&world));
         if let Some(sibling) = self
             .worlds
             .load()
@@ -2459,6 +2504,45 @@ mod tests {
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn created_worlds_get_unique_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let default = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing world")?;
+        assert_eq!(default.world_key(), "minecraft:overworld");
+
+        let keys: Vec<String> = ["Arena", "a b", "a_b"]
+            .into_iter()
+            .map(|name| {
+                server
+                    .create_world(name.to_owned(), Dimension::OVERWORLD)
+                    .world_key()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            ["minecraft:arena", "minecraft:a_b", "minecraft:a_b_2"]
+        );
+        let nether_named = server.create_world("The_Nether".to_owned(), Dimension::OVERWORLD);
+        assert_eq!(nether_named.world_key(), "minecraft:the_nether_2");
+        assert_eq!(
+            server.dimension_name_of_world_key("minecraft:arena"),
+            "minecraft:overworld"
+        );
+        assert_eq!(
+            server.dimension_name_of_world_key("minecraft:gone"),
+            "minecraft:gone"
+        );
+        server.shutdown().await;
         Ok(())
     }
 

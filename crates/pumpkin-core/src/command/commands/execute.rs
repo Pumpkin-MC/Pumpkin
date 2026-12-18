@@ -119,9 +119,7 @@ fn execute_in_modifier(context: &CommandContext) -> crate::command::node::Redire
     let dimension_name = dimension_key.identifier.to_string();
     let server = context.server();
     let worlds = server.worlds.load();
-    let target_world = worlds
-        .iter()
-        .find(|w| w.dimension.minecraft_name == dimension_name);
+    let target_world = worlds.iter().find(|w| w.world_key() == dimension_name);
 
     target_world.map_or_else(
         || Err(ERROR_INVALID_DIMENSION.create_without_context(TextComponent::text(dimension_name))),
@@ -355,7 +353,7 @@ fn execute_if_dimension_modifier(
     let dimension_name = dimension_key.identifier.to_string();
 
     if let Some(ref world) = context.source.world
-        && world.dimension.minecraft_name == dimension_name
+        && world.world_key() == dimension_name
     {
         return Ok(vec![context.source.clone()]);
     }
@@ -374,7 +372,7 @@ fn execute_unless_dimension_modifier(
     let dimension_name = dimension_key.identifier.to_string();
 
     if let Some(ref world) = context.source.world {
-        if world.dimension.minecraft_name != dimension_name {
+        if world.world_key() != dimension_name {
             return Ok(vec![context.source.clone()]);
         }
     } else {
