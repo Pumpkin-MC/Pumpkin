@@ -147,14 +147,17 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
     miner.set_held_item(Hand::Right, silk)?;
     test.set_block_default(&stone, &Block::INFESTED_STONE)
         .await?;
-    test.assert_true(player.break_block(&position), "Silk Touch mining failed")?;
+    test.assert_true(
+        player.break_block(&world, &position),
+        "Silk Touch mining failed",
+    )?;
     test.assert_entity_not_present("minecraft:silverfish")
         .await?;
 
     miner.set_held_item(Hand::Right, pickaxe)?;
     test.set_block_default(&stone, &Block::INFESTED_STONE)
         .await?;
-    test.assert_true(player.break_block(&position), "Mining failed")?;
+    test.assert_true(player.break_block(&world, &position), "Mining failed")?;
     let released = world.get_entities_of_type_at_box(&BoundingBox::from_block(&position), |kind| {
         kind == &EntityType::SILVERFISH
     });
@@ -179,27 +182,204 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
 pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     test: GameTestContext,
 ) -> GameTestResult<()> {
-    test.set_dimensions(3, 3, 3).await?;
-    test.build_floor(3, 3, &Block::STONE).await?;
+    let (head, _) = place_test_bed(&test).await?;
 
     let world = server_world(&test)?;
     let simulated_player = test
-        .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 1.5), GameMode::Survival)
+        .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
         .await?;
-    world
+    let player = world
         .get_player_by_id(simulated_player.entity_id())
-        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?
-        .sleep(test.absolute_pos(&BlockPos::new(1, 1, 1)));
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+
+    // Thunder darkens the sky gradually, even when the test starts with thunder enabled.
+    test.start_sequence()
+        .then_wait_until({
+            let world = world.clone();
+            move |test| {
+                let world = world.clone();
+                async move { test.assert_true(world.is_dark_outside(), "Sky is still bright") }
+            }
+        })
+        .then_execute(move |_| {
+            let player = player.clone();
+            async move {
+                player.sleep(head);
+                Ok(())
+            }
+        })
+        .then_wait_until(move |test| {
+            let world = world.clone();
+            async move {
+                let day = world
+                    .level_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .query_day();
+                test.assert_true(day >= 1, "Sleeping did not skip to the next day")
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+pub(super) async fn test_sleeper_wakes_at_daytime(test: GameTestContext) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player(
+            "DaySleeper",
+            Vector3::new(1.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| test.fail("Simulated player is missing"))?;
+    player.sleep(head);
+
+    test.start_sequence()
+        .then_execute_after(1, {
+            let player = player.clone();
+            move |test| {
+                let (player, world) = (player.clone(), world.clone());
+                async move {
+                    test.assert_true(player.is_sleeping(), "Player woke before daytime")?;
+                    world.set_time_of_day(6000);
+                    Ok(())
+                }
+            }
+        })
+        .then_wait_until(move |test| {
+            let player = player.clone();
+            async move {
+                test.assert_false(player.is_sleeping(), "Player is still sleeping in daylight")
+            }
+        })
+        .then_succeed();
+    Ok(())
+}
+
+/// Builds a floor with a red bed whose head is at (2, 1, 2), facing along the rotated layout,
+/// and returns the absolute head and foot positions.
+async fn place_test_bed(test: &GameTestContext) -> GameTestResult<(BlockPos, BlockPos)> {
+    use pumpkin_data::block_properties::{BedPart, HorizontalFacing, WhiteBedLikeProperties};
+
+    test.set_dimensions(5, 3, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+
+    let head_relative = BlockPos::new(2, 1, 2);
+    let foot_relative = BlockPos::new(2, 1, 3);
+    let head = test.absolute_pos(&head_relative);
+    let foot = test.absolute_pos(&foot_relative);
+    // Function tests place states unrotated, so face the bed along the rotated layout.
+    let facing = match (head.0.x - foot.0.x, head.0.z - foot.0.z) {
+        (0, -1) => HorizontalFacing::North,
+        (0, 1) => HorizontalFacing::South,
+        (1, 0) => HorizontalFacing::East,
+        _ => HorizontalFacing::West,
+    };
+    let mut bed = WhiteBedLikeProperties::default(&Block::RED_BED);
+    bed.facing = facing;
+    bed.part = BedPart::Foot;
+    test.set_block(&foot_relative, bed.to_state_id(&Block::RED_BED))
+        .await?;
+    bed.part = BedPart::Head;
+    test.set_block(&head_relative, bed.to_state_id(&Block::RED_BED))
+        .await?;
+    Ok((head, foot))
+}
+
+pub(super) async fn test_wake_up_stands_beside_bed(test: GameTestContext) -> GameTestResult<()> {
+    let (head, foot) = place_test_bed(&test).await?;
+
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Waker", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    player.stop_sleep_in_bed(false, true);
+
+    let position = player.position();
+    let block_pos = BlockPos::floored_v(position);
+    test.assert_true(!player.is_sleeping(), "Player is still sleeping")?;
+    test.assert_true(
+        block_pos != head && block_pos != foot,
+        format!("Player woke up inside the bed at {position:?}"),
+    )?;
+    test.assert_true(
+        (position.y - f64::from(head.0.y)).abs() < 1.0E-6,
+        format!("Player did not stand on the floor beside the bed at {position:?}"),
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_sleeping_spectator_wakes_up(test: GameTestContext) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Spectator", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    player.set_gamemode(GameMode::Spectator);
 
     test.succeed_when(move |test| {
-        let world = world.clone();
+        let player = player.clone();
+        async move { test.assert_true(!player.is_sleeping(), "Spectator is still sleeping") }
+    })
+}
+
+pub(super) async fn test_sleeper_wakes_when_bed_is_removed(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player(
+            "BedRemoved",
+            Vector3::new(1.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    test.set_air(&BlockPos::new(2, 1, 2)).await?;
+
+    test.succeed_when(move |test| {
+        let player = player.clone();
         async move {
-            let day = world
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .query_day();
-            test.assert_true(day >= 1, "Sleeping did not skip to the next day")
+            test.assert_true(
+                !player.is_sleeping(),
+                "Player is still sleeping without a bed",
+            )
         }
     })
+}
+
+pub(super) async fn test_sleeper_wakes_when_hurt(test: GameTestContext) -> GameTestResult<()> {
+    let (head, _) = place_test_bed(&test).await?;
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Hurt", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    let player = world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    player.sleep(head);
+    test.assert_true(player.damage_generic(1.0), "Player was not damaged")?;
+    test.assert_true(
+        !player.is_sleeping(),
+        "Player is still sleeping after being hurt",
+    )?;
+    test.succeed();
+    Ok(())
 }

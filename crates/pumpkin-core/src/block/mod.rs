@@ -82,6 +82,16 @@ pub trait BlockBehaviour: Send + Sync {
         true
     }
 
+    /// Called before loot callbacks on destructive explosions. A block can commit
+    /// its own removal here if teardown depends on the outgoing block entity.
+    fn remove_on_explosion(
+        &self,
+        _args: &ExplodeArgs<'_>,
+        _state: BlockStateId,
+    ) -> ExplosionRemoval {
+        ExplosionRemoval::Default
+    }
+
     fn explode(&self, _args: ExplodeArgs<'_>) {}
 
     /// Handles the block event, which is an event specific to a block with an integer ID and data.
@@ -312,6 +322,15 @@ pub struct OnEntityStepArgs<'a> {
     pub state: &'a BlockState,
     pub position: &'a BlockPos,
     pub entity: &'a dyn EntityBase,
+}
+
+pub enum ExplosionRemoval {
+    /// Let the explosion remove the block after computing its drops.
+    Default,
+    /// The original block is gone. Keep its drops and any replacement.
+    Removed,
+    /// The original block changed before removal. Discard its drops.
+    Skip,
 }
 
 pub struct ExplodeArgs<'a> {
@@ -640,7 +659,7 @@ pub(crate) fn drop_rolled_loot(
 }
 
 pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
-    let hardness = state.hardness;
+    let hardness = block.hardness;
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable

@@ -245,7 +245,7 @@ mod tests {
                     pumpkin_util::Hand::Right,
                     ItemStack::new(1, &Item::IRON_PICKAXE),
                 );
-                assert!(player.player().break_block(&pos));
+                assert!(player.player().break_block(&world, &pos));
                 player.disconnect().await?;
             } else {
                 assert!(

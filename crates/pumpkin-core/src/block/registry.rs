@@ -126,7 +126,6 @@ use crate::block::blocks::redstone::lightning_rod::LightningRodBlock;
 use crate::block::blocks::redstone::observer::ObserverBlock;
 use crate::block::blocks::redstone::pressure_plate::plate::PressurePlateBlock;
 use crate::block::blocks::redstone::pressure_plate::weighted::WeightedPressurePlateBlock;
-use crate::block::blocks::redstone::rails::activator_rail::ActivatorRailBlock;
 use crate::block::blocks::redstone::rails::detector_rail::DetectorRailBlock;
 use crate::block::blocks::redstone::rails::powered_rail::PoweredRailBlock;
 use crate::block::blocks::redstone::rails::rail::RailBlock;
@@ -478,7 +477,6 @@ pub fn default_registry() -> Arc<BlockRegistry> {
 
     // Rails
     manager.register(RailBlock);
-    manager.register(ActivatorRailBlock);
     manager.register(DetectorRailBlock);
     manager.register(PoweredRailBlock);
 
@@ -643,6 +641,19 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+        self.placement_target_with_state(world, player, placed_block, use_item_on, location, face)
+            .map(|(pos, face, replacing, _)| (pos, face, replacing))
+    }
+
+    fn placement_target_with_state(
+        &self,
+        world: &World,
+        player: &Player,
+        placed_block: &Block,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing, BlockStateId)> {
         let clicked_block_pos = BlockPos(location.0);
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
@@ -670,7 +681,12 @@ impl BlockRegistry {
         };
 
         if let Some(replacing) = replace_clicked_block {
-            return Some((clicked_block_pos, face.opposite(), replacing));
+            return Some((
+                clicked_block_pos,
+                face.opposite(),
+                replacing,
+                clicked_block_state.id,
+            ));
         }
 
         let block_pos = BlockPos(location.0 + face.to_offset());
@@ -699,10 +715,17 @@ impl BlockRegistry {
             })
         };
 
-        replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
+        replace_previous_block.map(|replacing| {
+            (
+                block_pos,
+                face.opposite(),
+                replacing,
+                previous_block_state.id,
+            )
+        })
     }
 
-    #[expect(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -711,11 +734,9 @@ impl BlockRegistry {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
+        held_stack: &ItemStack,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
-        let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
-            .ok()
-            .map(|hand| player.inventory().get_stack_in_hand(hand));
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -726,10 +747,7 @@ impl BlockRegistry {
             }
             pumpkin_util::GameMode::Adventure => {
                 let can_place = held_stack
-                    .as_ref()
-                    .and_then(|s| {
-                        s.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
-                    })
+                    .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
                     .is_some_and(|comp| comp.matches_block(clicked_block));
                 if !can_place {
                     return Err(BlockPlacingError::InvalidGamemode);
@@ -757,8 +775,8 @@ impl BlockRegistry {
             return Err(BlockPlacingError::BlockOutOfWorld);
         }
 
-        let Some((final_block_pos, final_face, replacing)) =
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
+        let Some((final_block_pos, final_face, replacing, expected)) = self
+            .placement_target_with_state(&world, player, placed_block, use_item_on, location, face)
         else {
             return Ok(None);
         };
@@ -799,9 +817,8 @@ impl BlockRegistry {
             use_item_on,
         );
 
-        if let Some(ref stack) = held_stack
-            && let Some(block_state_comp) =
-                stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
+        if let Some(block_state_comp) =
+            held_stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
             && let Some(props) = placed_block.properties(new_state)
         {
             let mut prop_list = props.to_props();
@@ -848,7 +865,10 @@ impl BlockRegistry {
             cancelled: false,
         };
         can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled || !can_build_event.buildable {
+        if can_build_event.cancelled
+            || !can_build_event.buildable
+            || !Arc::ptr_eq(&player.world(), &world)
+        {
             return Ok(None);
         }
 
@@ -860,7 +880,7 @@ impl BlockRegistry {
             true,
         );
         event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
             return Ok(None);
         }
 
@@ -868,7 +888,8 @@ impl BlockRegistry {
             &world,
             &final_block_pos,
             new_state,
-            held_stack.as_ref(),
+            expected,
+            (!held_stack.is_empty()).then_some(held_stack),
         ) {
             return Ok(None);
         }
@@ -881,19 +902,31 @@ impl BlockRegistry {
                 },
             );
         }
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockPlace.name(),
+            final_block_pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::new(
+                Some(player.as_ref()),
+                Some(world.get_block_state(&final_block_pos)),
+            ),
+        );
         Ok(Some((
             final_block_pos,
             world.get_block_state_id(&final_block_pos),
         )))
     }
+
     fn place_block_with_item_data(
         world: &Arc<World>,
         position: &BlockPos,
         state: BlockStateId,
+        expected: BlockStateId,
         stack: Option<&ItemStack>,
     ) -> bool {
         let Some(placement) =
-            world.place_block_state_if(position, state, BlockFlags::NOTIFY_ALL, |_| true)
+            world.place_block_state_if(position, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected && current != state
+            })
         else {
             return false;
         };
@@ -1874,6 +1907,7 @@ mod replacement_tests {
             &world,
             &BlockPos::new(8, i32::MAX, 8),
             Block::BARREL.default_state.id,
+            Block::AIR.default_state.id,
             Some(&stack)
         ));
         for command in [false, true] {
@@ -1896,6 +1930,7 @@ mod replacement_tests {
                     &world,
                     &pos,
                     Block::BARREL.default_state.id,
+                    Block::FURNACE.default_state.id,
                     Some(&stack),
                 ));
             }

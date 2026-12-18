@@ -1,8 +1,13 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::path::Path;
-use tokio::fs;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+use tokio::{
+    fs::{self, OpenOptions},
+    io::AsyncWriteExt,
+};
 
 /// The operator's decisions for one plugin, kept per permission.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -11,7 +16,7 @@ pub struct PermissionCacheEntry {
     pub denied: Vec<String>,
     /// False when the operator refused to load the plugin at all.
     pub load: bool,
-    /// The plugin asked for `network.loopback` when these grants were given.
+    /// Sockets were limited to loopback when these grants were given.
     #[serde(default)]
     pub loopback_restricted: bool,
 }
@@ -29,32 +34,64 @@ impl PermissionCacheEntry {
     pub fn is_granted(&self, permission: &str) -> bool {
         self.granted.iter().any(|p| p == permission)
     }
-}
 
-#[derive(Serialize, Deserialize, Debug, Default)]
-pub struct PermissionCache {
-    /// Keyed by plugin name, so an updated plugin is only asked about permissions it did not
-    /// request before.
-    pub entries: HashMap<String, PermissionCacheEntry>,
-}
-
-impl PermissionCache {
-    pub async fn load(path: &Path) -> Self {
-        fs::read_to_string(path).await.map_or_else(
-            |_| Self::default(),
-            |data| serde_json::from_str(&data).unwrap_or_default(),
-        )
+    #[must_use]
+    pub fn path(directory: &Path, hash: &str) -> PathBuf {
+        directory.join(format!("{hash}.json"))
     }
 
-    pub async fn save(&self, path: &Path) -> tokio::io::Result<()> {
-        let data = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, data).await
+    pub async fn load(path: &Path) -> std::io::Result<Option<Self>> {
+        let data = match fs::read_to_string(path).await {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_str(&data)
+            .map(Some)
+            .map_err(std::io::Error::other)
     }
-}
 
-pub async fn calculate_hash(path: &Path) -> tokio::io::Result<String> {
-    let bytes = fs::read(path).await?;
-    Ok(calculate_hash_for_bytes(&bytes))
+    pub async fn save(&self, path: &Path) -> std::io::Result<()> {
+        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+        let data = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "cache path has no parent")
+        })?;
+        fs::create_dir_all(parent).await?;
+
+        let file_name = path.file_name().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cache path has no file name",
+            )
+        })?;
+        let temp_path = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        let result = async {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+                .await?;
+            file.write_all(&data).await?;
+            file.flush().await?;
+            file.sync_all().await?;
+            drop(file);
+            fs::rename(&temp_path, path).await
+        }
+        .await;
+
+        if result.is_err() {
+            let _ = fs::remove_file(temp_path).await;
+        }
+        result
+    }
 }
 
 #[must_use]
@@ -68,4 +105,44 @@ pub fn calculate_hash_for_bytes(bytes: &[u8]) -> String {
         let _ = write!(output, "{b:02x}");
         output
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PermissionCacheEntry;
+
+    #[tokio::test]
+    async fn permission_entries_are_saved_independently() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let first = PermissionCacheEntry {
+            granted: vec!["fs.read.data".to_string()],
+            ..Default::default()
+        };
+        let second = PermissionCacheEntry {
+            granted: vec!["network.outbound".to_string()],
+            ..Default::default()
+        };
+        let first_path = PermissionCacheEntry::path(directory.path(), "first");
+        let second_path = PermissionCacheEntry::path(directory.path(), "second");
+
+        first.save(&first_path).await?;
+        second.save(&second_path).await?;
+
+        assert_eq!(
+            PermissionCacheEntry::load(&first_path)
+                .await?
+                .ok_or_else(|| std::io::Error::other("first permission cache is missing"))?
+                .granted,
+            first.granted
+        );
+        assert_eq!(
+            PermissionCacheEntry::load(&second_path)
+                .await?
+                .ok_or_else(|| std::io::Error::other("second permission cache is missing"))?
+                .granted,
+            second.granted
+        );
+        Ok(())
+    }
 }

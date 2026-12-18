@@ -3,14 +3,10 @@ use crate::wit::utils::{
     is_valid_helper_struct, process_helper_enum, process_helper_struct, translate_enum_to_wit,
 };
 use heck::ToKebabCase;
-use semver::Version;
 use std::collections::HashSet;
 use std::{fs, path::Path};
 use syn::{Fields, Item};
-use wit_encoder::{
-    Interface, Package, PackageName, Record, Type as WitType, TypeDef, TypeDefKind, Variant,
-    VariantCase,
-};
+use wit_encoder::{Interface, Record, Type as WitType, TypeDef, TypeDefKind, Variant, VariantCase};
 
 #[derive(Clone, Copy, Debug)]
 enum FileCategory {
@@ -20,11 +16,6 @@ enum FileCategory {
 }
 
 pub fn build() -> String {
-    let mut package = Package::new(PackageName::new(
-        "pumpkin",
-        "plugin",
-        Some(Version::new(0, 2, 0)),
-    ));
     let mut interface = Interface::new("bedrock-packets");
 
     interface.use_type("common", "inexpressible-host-type", None);
@@ -122,8 +113,7 @@ pub fn build() -> String {
         TypeDefKind::Variant(clientbound_variant),
     ));
 
-    package.interface(interface);
-    package.to_string()
+    super::render_interface(interface)
 }
 
 #[inline]

@@ -1,3 +1,5 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+
 use pumpkin_macros::pumpkin_block;
 
 use crate::block::entities::end_gateway::EndGatewayBlockEntity;
@@ -36,8 +38,13 @@ impl BlockBehaviour for EndGatewayBlock {
         if let Some(destination) = end_gateway.get_portal_position(args.world, *args.position) {
             let yaw = entity.yaw.load();
             let pitch = entity.pitch.load();
-            args.entity
-                .teleport(destination, Some(yaw), Some(pitch), args.world.clone());
+            args.entity.teleport_with_cause(
+                destination,
+                Some(yaw),
+                Some(pitch),
+                args.world.clone(),
+                TeleportCause::EndGateway,
+            );
         }
     }
 

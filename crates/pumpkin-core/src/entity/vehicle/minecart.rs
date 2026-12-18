@@ -697,8 +697,8 @@ impl EntityBase for AbstractMinecart {
                 theirs.apply(other_entity);
             }
         } else {
-            this.push_by(push * -1.0);
-            other_entity.push_by(push * 0.25);
+            self.push_by(push * -1.0);
+            other.push_by(push * 0.25);
         }
     }
 
@@ -912,7 +912,8 @@ mod tests {
         );
 
         let mut spawn_entity = NbtCompound::new();
-        spawn_entity.put_string("id", "minecraft:pig".to_string());
+        spawn_entity.put_string("id", "minecraft:magma_cube".to_string());
+        spawn_entity.put_int("Size", 2);
         let mut spawn_data = NbtCompound::new();
         spawn_data.put_compound("entity", spawn_entity);
 
@@ -938,11 +939,8 @@ mod tests {
         assert_eq!(saved.get_short("MaxNearbyEntities"), Some(5));
         assert_eq!(saved.get_short("RequiredPlayerRange"), Some(12));
         assert_eq!(
-            saved
-                .get_compound("SpawnData")
-                .and_then(|d| d.get_compound("entity"))
-                .and_then(|e| e.get_string("id")),
-            Some("minecraft:pig")
+            saved.get_compound("SpawnData"),
+            nbt.get_compound("SpawnData")
         );
 
         world.level.shutdown().await;

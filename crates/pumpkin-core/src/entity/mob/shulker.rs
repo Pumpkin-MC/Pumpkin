@@ -255,9 +255,7 @@ impl ShulkerEntity {
             }
             .name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
         self.store_peek(amount);
     }
@@ -519,9 +517,7 @@ impl ShulkerEntity {
             world.emit_game_event_with_context(
                 GameEvent::Teleport.name(),
                 old_pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: Some(self),
-                },
+                &GameEventContext::new(Some(self), None),
             );
             let packed = old_pos.pack_difference_in_position(
                 &candidate,
@@ -1008,6 +1004,10 @@ struct ShulkerLookControl {
 impl Control for ShulkerLookControl {}
 
 impl LookControlTrait for ShulkerLookControl {
+    fn is_looking_at_target(&self) -> bool {
+        self.timer > 0
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         Some(self.position)
     }

@@ -144,9 +144,7 @@ impl VehicleEntity {
         self.entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDie.name(),
             self.entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(&self.entity),
-            },
+            &GameEventContext::new(Some(&self.entity), None),
         );
     }
 
@@ -250,9 +248,7 @@ impl VehicleEntity {
         self.entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDamage.name(),
             self.entity.pos.load(),
-            &GameEventContext {
-                source_entity: cause,
-            },
+            &GameEventContext::new(cause, None),
         );
         new_strength
     }

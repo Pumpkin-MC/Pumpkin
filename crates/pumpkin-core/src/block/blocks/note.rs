@@ -46,13 +46,11 @@ impl NoteBlock {
             world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::NoteBlockPlay.name(),
                 pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: source,
-                },
+                &GameEventContext::new(source, None),
             );
         }
     }
-    fn get_note_pitch(note: u16) -> f32 {
+    pub(crate) fn get_note_pitch(note: u16) -> f32 {
         ((f32::from(note) - 12.0) / 12.0).exp2()
     }
 
@@ -62,14 +60,14 @@ impl NoteBlock {
         state: BlockStateId,
         block: &Block,
     ) -> BlockStateId {
-        let upper_instrument = world.get_block_state(&pos.up()).instrument;
+        let upper_instrument = world.get_block(&pos.up()).instrument;
 
         let mut note_props = NoteBlockLikeProperties::from_state_id(state);
         if !is_base_block(upper_instrument) {
             note_props.instrument = upper_instrument;
             return note_props.to_state_id(block);
         }
-        let below_instrument = world.get_block_state(&pos.down()).instrument;
+        let below_instrument = world.get_block(&pos.down()).instrument;
         let below_instrument = if is_base_block(below_instrument) {
             below_instrument
         } else {

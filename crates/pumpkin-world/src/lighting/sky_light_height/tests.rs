@@ -8,6 +8,7 @@ use crate::lighting::occlusion::face_occludes;
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::vector2::Vector2;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// Namespace and key are part of the on-disk contract, spelled out in concept #5.
@@ -686,7 +687,7 @@ fn build_proto(shape: &Shape) -> ProtoChunk {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
         Seed(42),
         Dimension::OVERWORLD,
     )));

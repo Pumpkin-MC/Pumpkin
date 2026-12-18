@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::{PistonHeadLikeProperties, PistonType};
@@ -42,6 +42,7 @@ pub struct PistonBlockEntity {
     pub facing: BlockDirection,
     pub current_progress: AtomicCell<f32>,
     pub last_progress: AtomicCell<f32>,
+    pub last_ticked: AtomicI64,
     pub extending: bool,
     pub source: bool,
 }
@@ -63,6 +64,7 @@ impl PistonBlockEntity {
             facing,
             current_progress: 0.0.into(),
             last_progress: 0.0.into(),
+            last_ticked: AtomicI64::new(0),
             extending,
             source,
         }
@@ -406,6 +408,8 @@ impl PistonBlockEntity {
 
     pub fn finish(&self, world: &Arc<World>) {
         if self.last_progress.load() < 1.0 && self.is_current(world) {
+            self.current_progress.store(1.0);
+            self.last_progress.store(1.0);
             let state = if self.source {
                 Block::AIR.default_state.id
             } else {
@@ -447,6 +451,8 @@ impl BlockEntity for PistonBlockEntity {
         if !self.is_current(world) {
             return;
         }
+        self.last_ticked
+            .store(world.get_world_age(), Ordering::Relaxed);
         let current_progress = self.current_progress.load();
         self.last_progress.store(current_progress);
         if current_progress >= 1.0 {
@@ -482,6 +488,7 @@ impl BlockEntity for PistonBlockEntity {
             facing: data.direction,
             current_progress: data.progress.into(),
             last_progress: data.progress.into(),
+            last_ticked: AtomicI64::new(0),
             extending: data.extending,
             source: data.source,
         }

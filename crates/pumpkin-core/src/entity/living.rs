@@ -1,3 +1,5 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -30,8 +32,8 @@ use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
-use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
+use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
@@ -623,6 +625,24 @@ impl LivingEntity {
             .store(self.entity.tick_count.load(Relaxed), Relaxed);
     }
 
+    pub(crate) fn resolve_mob_responsible_for_damage(
+        &self,
+        damage_type: DamageType,
+        attacker: Option<&dyn EntityBase>,
+    ) {
+        if let Some(attacker) = attacker
+            && attacker.get_living_entity().is_some()
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_ANGER)
+            && (damage_type != DamageType::WIND_CHARGE
+                || !self
+                    .entity
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_NO_ANGER_FROM_WIND_CHARGE))
+        {
+            self.set_last_hurt_by_mob(Some(attacker));
+        }
+    }
+
     fn tick_last_hurt_by_mob(&self) {
         if self.last_hurt_by_mob.load().is_none() {
             return;
@@ -674,6 +694,12 @@ impl LivingEntity {
             .or_else(|| self.last_hurt_by_mob.load().map(|attacker| attacker.uuid))?;
         self.resolve_credited_player(uuid)
             .map(|player| player.get_entity().entity_id)
+    }
+
+    pub(crate) fn set_last_hurt_by_player(&self, uuid: Option<Uuid>) {
+        self.last_hurt_by_player.store(uuid);
+        self.last_hurt_by_player_memory_time
+            .store(uuid.map_or(0, |_| LAST_HURT_BY_PLAYER_MEMORY_TIME), Relaxed);
     }
 
     /// Returns the entity that should receive kill credit for this entity's death.
@@ -1648,7 +1674,7 @@ impl LivingEntity {
     }
 
     // canBeAffected
-    fn can_be_affected(&self, effect: &Effect) -> bool {
+    pub(crate) fn can_be_affected(&self, effect: &StatusEffect) -> bool {
         let entity_type = self.entity.entity_type;
         let immunities = [
             (
@@ -1682,7 +1708,7 @@ impl LivingEntity {
         ];
         !immunities
             .iter()
-            .any(|(status, tag)| effect.effect_type == *status && entity_type.has_tag(tag))
+            .any(|(status, tag)| effect == *status && entity_type.has_tag(tag))
     }
 
     pub fn add_effect(&self, effect: Effect) -> bool {
@@ -1690,7 +1716,13 @@ impl LivingEntity {
     }
 
     pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
-        if !self.can_be_affected(&effect) {
+        if self
+            .entity
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| !behavior.accepts_effects())
+            || !self.can_be_affected(effect.effect_type)
+        {
             return false;
         }
 
@@ -2198,6 +2230,9 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            if self.entity.is_removed() {
+                return;
+            }
             if mob.as_raider().is_some()
                 || (mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5)
             {
@@ -2237,33 +2272,25 @@ impl LivingEntity {
         }
 
         if self.jumping.load(SeqCst) && should_swim_in_fluids {
-            let in_lava = self.entity.touching_lava.load(SeqCst);
-
-            let in_water = self.entity.touching_water.load(SeqCst);
-
-            let fluid_height = if in_lava {
-                self.entity.lava_height.load()
-            } else {
-                self.entity.water_height.load()
-            };
-
-            let swim_height = self.get_swim_height();
-
             let on_ground = self.entity.on_ground.load(SeqCst);
-
-            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
-                // Swim upward
-
+            let threshold = if on_ground {
+                self.get_swim_height()
+            } else {
+                0.0
+            };
+            let in_lava = self.entity.lava_height.load() > threshold;
+            let in_water = self.entity.water_height.load() > threshold;
+            if in_water || in_lava {
                 let mut velo = self.entity.velocity.load();
 
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                if let Some(mob) = caller.get_mob() {
+                    mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                } else {
+                    velo.y += 0.04;
+                }
 
                 self.entity.velocity.store(velo);
-            } else if (on_ground || in_water && fluid_height <= swim_height)
-                && self.jumping_cooldown.load(SeqCst) == 0
-            {
+            } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
                 self.jump(caller);
 
                 self.jumping_cooldown.store(10, SeqCst);
@@ -2804,8 +2831,12 @@ impl LivingEntity {
         }
     }
 
-    fn jump(&self, caller: &dyn EntityBase) {
+    pub(super) fn jump(&self, caller: &dyn EntityBase) {
         let mob = caller.get_mob();
+        if let Some(cube) = mob.and_then(crate::entity::mob::Mob::as_cube_mob) {
+            crate::entity::mob::cube_mob::jump_from_ground(cube);
+            return;
+        }
         self.jump_from_ground(mob.map_or(1.0, crate::entity::mob::Mob::jump_power_multiplier));
         if let Some(mob) = mob {
             mob.on_jump_from_ground();
@@ -2857,8 +2888,8 @@ impl LivingEntity {
         if !ground && height_difference >= 0.0 {
             return;
         }
-        let prevent_fall_damage =
-            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
+        let reset = self.should_prevent_fall_damage();
+        let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
         // Vanilla `Entity.checkFallDamage` counts the landing move too.
         if height_difference < 0.0 {
             if !prevent_fall_damage {
@@ -2887,14 +2918,17 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0 || prevent_fall_damage {
-                return;
+            if !prevent_fall_damage && fall_distance > 0.0 {
+                self.entity.land_on_block(caller, fall_distance);
+            } else if !reset
+                && prevent_fall_damage
+                && (fall_distance > 0.0 || height_difference < 0.0)
+            {
+                // Nearby climbable blocks suppress damage even on a solid landing.
+                let world = self.entity.world.load_full();
+                let state = world.get_block_state(&self.entity.get_on_pos_legacy());
+                self.entity.emit_hit_ground(caller, &world, state);
             }
-            let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_on_pos_legacy());
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
         }
     }
 
@@ -3108,12 +3142,22 @@ impl LivingEntity {
     /// flow: stop movement input, attribute the kill, drop loot, broadcast the
     /// `Death` (3) entity event, and hand out XP. Safe to call on every lethal
     /// damage event; only the first call has an effect.
-    #[allow(clippy::too_many_lines)]
     pub fn on_death(
         &self,
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+    ) {
+        self.on_death_with_sound(damage_type, source, cause, true);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn on_death_with_sound(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        play_death_sound: bool,
     ) {
         let world = self.entity.world.load();
         let Some(dyn_self) = world.get_entity_by_id(self.entity.entity_id) else {
@@ -3136,11 +3180,23 @@ impl LivingEntity {
 
             self.update_death_stats(&*dyn_self, kill_credit.as_deref(), damage_type, source);
 
-            self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            if play_death_sound {
+                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            }
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
-            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+            let emit_death_game_event = dyn_self
+                .get_mob()
+                .is_some_and(Mob::emits_entity_die_game_event);
+            if emit_death_game_event {
+                if perished {
+                    self.entity
+                        .emit_own_game_event(&*dyn_self, GameEvent::EntityDie);
+                }
+            } else {
+                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+            }
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
                 if let Some(player) = cause_ent
@@ -3209,7 +3265,9 @@ impl LivingEntity {
                     ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
                 }
             }
-            self.entity.pose.store(EntityPose::Dying);
+            if !emit_death_game_event {
+                self.entity.pose.store(EntityPose::Dying);
+            }
 
             if should_drop_loot && dyn_self.get_player().is_none() {
                 self.drop_equipment(looting_level);
@@ -3217,28 +3275,41 @@ impl LivingEntity {
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
             }
+            if emit_death_game_event {
+                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+                self.entity.pose.store(EntityPose::Dying);
+            }
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
 
-            // Trigger on_mob_death for active status effects
-            let active_effects_vec: Vec<_> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|e| (e.effect_type, e.amplifier))
-                    .collect()
-            };
-            for (effect_type, amplifier) in active_effects_vec {
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
-                    mob_effect.on_mob_death(self, amplifier, &damage_type);
-                }
-            }
+            self.trigger_on_death_mob_effects(damage_type);
 
-            self.reset_effects_and_attributes();
+            // Vanilla keeps the effects until the removal, where split cubes copy them.
+            if dyn_self
+                .get_mob()
+                .is_none_or(|mob| mob.as_cube_mob().is_none())
+            {
+                self.reset_effects_and_attributes();
+            }
+        }
+    }
+
+    pub(crate) fn trigger_on_death_mob_effects(&self, damage_type: DamageType) {
+        let active_effects_vec: Vec<_> = {
+            let effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            effects
+                .values()
+                .map(|e| (e.effect_type, e.amplifier))
+                .collect()
+        };
+        for (effect_type, amplifier) in active_effects_vec {
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.on_mob_death(self, amplifier, &damage_type);
+            }
         }
     }
 
@@ -3439,12 +3510,6 @@ impl LivingEntity {
                     direct_entity_type: source
                         .map(|entity| entity.get_entity().entity_type.resource_name),
                 });
-                if resource_name == "phantom" {
-                    credit(AdvancementTrigger::TwoBirdsOneArrow);
-                }
-                if killer_player.inventory().held_item().item.registry_key == "crossbow" {
-                    credit(AdvancementTrigger::Arbalistic);
-                }
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
@@ -4520,29 +4585,16 @@ impl LivingEntity {
         damage
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub fn damage_with_context(
+    pub(crate) fn fire_damage_events(
         &self,
-        caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-    ) -> bool {
-        let mut amount = amount;
-
-        // Check invulnerability before applying damage
-        if caller.is_invulnerable_to(&damage_type, source, cause) {
-            return false;
-        }
-
-        if self.health.load() <= 0.0 || self.dead.load(Relaxed) {
-            return false; // Dying or dead
-        }
-
+    ) -> Option<f32> {
         // Like vanilla, negative damage is still a hit, just of zero.
-        amount = amount.max(0.0);
+        let mut amount = amount.max(0.0);
 
         let event_world = self.entity.world.load_full();
         let mut damage_event =
@@ -4556,7 +4608,7 @@ impl LivingEntity {
             damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
-            return false;
+            return None;
         }
         amount = damage_event.damage;
 
@@ -4582,7 +4634,7 @@ impl LivingEntity {
                     .fire_blocking(&server, by_entity_event);
             }
             if by_entity_event.cancelled {
-                return false;
+                return None;
             }
             amount = by_entity_event.damage;
         } else if position.is_some()
@@ -4615,13 +4667,37 @@ impl LivingEntity {
                 by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {
-                return false;
+                return None;
             }
             amount = by_block_event.damage;
         }
 
+        Some(amount)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn damage_with_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        if caller.is_invulnerable_to(&damage_type, source, cause)
+            || self.health.load() <= 0.0
+            || self.dead.load(Relaxed)
+        {
+            return false;
+        }
+        let Some(mut amount) =
+            self.fire_damage_events(amount, damage_type, position, source, cause)
+        else {
+            return false;
+        };
         if let Some(mob) = caller.get_mob() {
-            mob.on_damage_attempt(damage_type, cause);
+            mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
 
         let world = self.entity.world.load();
@@ -4642,6 +4718,14 @@ impl LivingEntity {
             {
                 return false;
             }
+        }
+
+        // Vanilla `LivingEntity.hurtServer`, through the `Player.stopSleeping` override;
+        // villagers wake in `on_damage_with_context`.
+        if let Some(player) = caller.get_player()
+            && player.is_sleeping()
+        {
+            player.stop_sleep_in_bed(true, true);
         }
 
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
@@ -4735,17 +4819,7 @@ impl LivingEntity {
         }
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
-        if let Some(attacker) = cause.or(source)
-            && attacker.get_living_entity().is_some()
-            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_ANGER)
-            && (damage_type != DamageType::WIND_CHARGE
-                || !self
-                    .entity
-                    .entity_type
-                    .has_tag(&tag::EntityType::MINECRAFT_NO_ANGER_FROM_WIND_CHARGE))
-        {
-            self.set_last_hurt_by_mob(Some(attacker));
-        }
+        self.resolve_mob_responsible_for_damage(damage_type, cause.or(source));
         let config = &server.advanced_config.pvp;
 
         // Vanilla flashes only for a full hit, not the rest landing within the cooldown
@@ -4916,10 +4990,7 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                self.last_hurt_by_player
-                    .store(Some(attacker_player.gameprofile.id));
-                self.last_hurt_by_player_memory_time
-                    .store(LAST_HURT_BY_PLAYER_MEMORY_TIME, Relaxed);
+                self.set_last_hurt_by_player(Some(attacker_player.gameprofile.id));
             }
         }
 
@@ -5064,9 +5135,11 @@ impl EntityBase for LivingEntity {
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
         // from continuing to be simulated (accumulating fall_distance/velocity).
-        // We allow movement during death animation (20 ticks) so knockback is applied.
+        // Movement continues during the death animation so knockback is applied.
         let is_alive = !self.dead.load(Relaxed) && self.health.load() > 0.0;
-        let in_death_animation = self.health.load() <= 0.0 && self.death_time.load(Relaxed) < 20;
+        let in_death_animation = self.health.load() <= 0.0
+            && self.death_time.load(Relaxed)
+                < caller.get_mob().map_or(20, Mob::mob_death_animation_ticks);
         if is_alive || in_death_animation {
             let _ = self.current_impulse_context_reset_grace_time.fetch_update(
                 Relaxed,
@@ -5076,7 +5149,12 @@ impl EntityBase for LivingEntity {
         }
         if (is_alive || in_death_animation) && !is_player {
             let before_travel_box = self.entity.bounding_box.load();
-            self.tick_movement(caller);
+            if !caller.get_mob().is_some_and(Mob::override_ai_step) {
+                self.tick_movement(caller);
+            }
+            if self.entity.is_removed() {
+                return;
+            }
             // Vanilla-like order: freeze logic runs after movement/collisions.
             self.entity.tick_frozen(caller);
             if self.auto_spin_attack_ticks.load(Relaxed) > 0 {
@@ -5278,12 +5356,15 @@ impl EntityBase for LivingEntity {
 
         self.refresh_dirty_attributes(caller);
 
-        if self.health.load() <= 0.0 {
+        if self.health.load() <= 0.0 && caller.get_mob().is_none_or(Mob::uses_default_death_timer) {
             let time = self
                 .death_time
                 .fetch_update(Relaxed, Relaxed, |time| Some(time.saturating_add(1)))
                 .unwrap_or_else(|time| time)
                 .saturating_add(1);
+            if caller.get_mob().is_some_and(|mob| mob.mob_tick_death(time)) {
+                return;
+            }
             if self.entity.entity_type == &EntityType::PLAYER {
                 // Bedrock keeps a dead remote player actor in its death pose.
                 // Remove Java players after the animation so respawn can
@@ -5569,9 +5650,15 @@ impl LivingEntity {
                     };
                     let (yaw, pitch) = (self.entity.yaw.load(), self.entity.pitch.load());
                     let world = self.entity.world.load_full();
-                    caller.teleport(pos, Some(yaw), Some(pitch), world.clone());
-
-                    let destination = self.entity.pos.load();
+                    let Some(destination) = caller.teleport_with_cause(
+                        pos,
+                        Some(yaw),
+                        Some(pitch),
+                        world.clone(),
+                        TeleportCause::ConsumableEffect,
+                    ) else {
+                        continue;
+                    };
                     if destination != center {
                         self.entity.fall_distance.store(0.0);
                         self.reset_current_impulse_context();
@@ -5582,13 +5669,16 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
+                        // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
+                        if !self.entity.is_silent() {
+                            let (sound, category) =
+                                if caller.get_entity().entity_type == &EntityType::FOX {
+                                    (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                                } else {
+                                    (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                                };
+                            world.play_sound(sound, category, &destination);
+                        }
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {

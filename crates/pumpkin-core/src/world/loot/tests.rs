@@ -30,7 +30,7 @@ fn entity_predicates_do_not_match_a_missing_entity() {
 use crate::entity::{
     Entity,
     ai::test_support::world,
-    mob::{Mob, magma_cube::MagmaCubeEntity},
+    mob::{Mob, cube_mob::CubeMob, magma_cube::MagmaCubeEntity},
     passive::{
         chicken::ChickenEntity, frog::FrogEntity, mooshroom::MooshroomEntity, sheep::SheepEntity,
     },
@@ -216,7 +216,7 @@ async fn damage_source_predicates_use_the_attackers_components() {
         "../../../../../assets/datapack/data/minecraft/loot_table/entities/magma_cube.json"
     );
     for size in [1, 2] {
-        cube.slime.set_size(size, true);
+        cube.set_size(size, true);
         for (variant, light) in [
             (FrogVariant::Temperate, &Item::OCHRE_FROGLIGHT),
             (FrogVariant::Warm, &Item::PEARLESCENT_FROGLIGHT),
@@ -858,7 +858,7 @@ async fn entity_properties_evaluates_flags_distance_and_type_specific() {
         Vector3::new(10.0, 0.0, 0.0),
         &EntityType::MAGMA_CUBE,
     ));
-    cube.slime.set_size(4, false);
+    cube.set_size(4, false);
 
     // Test flags: is_sneaking
     sheep
@@ -907,7 +907,7 @@ async fn entity_properties_evaluates_flags_distance_and_type_specific() {
         1
     );
 
-    cube.slime.set_size(1, false);
+    cube.set_size(1, false);
     assert!(generate_dynamic_loot_with_context(&table_size, 0, &params_cube).is_empty());
 }
 
@@ -1035,5 +1035,147 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
             .unwrap()
             .iter()
             .all(|stack| stack.item.id != Item::GOLD_INGOT.id)
+    );
+}
+
+#[test]
+fn shipwreck_map_discards_unfilled_buried_treasure_map_without_world() {
+    let table = pumpkin_data::loot_table::get_loot_table("minecraft:chests/shipwreck_map").unwrap();
+    let map_entry = &table.pools[0].entries[0];
+    assert!(matches!(
+        map_entry.functions[0].kind,
+        LootFunctionKind::ExplorationMap {
+            zoom: 1,
+            search_radius: 50,
+            skip_existing_chunks: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        map_entry.functions[1].kind,
+        LootFunctionKind::DiscardWithoutMapId
+    );
+
+    let items = generate_loot(table, 42);
+    assert!(
+        items
+            .iter()
+            .all(|stack| stack.item.id != Item::BURIED_TREASURE_MAP.id)
+    );
+}
+
+#[test]
+fn loot_modifiers_apply_potion_damage_name_bottle_instrument_and_enchantments() {
+    use pumpkin_data::data_component_impl::{
+        BlockStateImpl, DamageImpl, EnchantmentsImpl, InstrumentImpl, ItemNameImpl, MaxDamageImpl,
+        OminousBottleAmplifierImpl, PotionContentsImpl, StoredEnchantmentsImpl,
+    };
+
+    let json = r##"{
+        "pools": [
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:potion", "modifier": {"type": "minecraft:set_potion", "id": "minecraft:healing"}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:iron_sword", "modifier": {"type": "minecraft:set_damage", "damage": 0.25}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:ominous_bottle", "modifier": {"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": 3}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:goat_horn", "modifier": {"type": "minecraft:set_instrument", "options": "#minecraft:regular_goat_horns"}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:paper", "modifier": {"type": "minecraft:set_name", "name": {"translate": "filled_map.bamboo_camp_map"}, "target": "item_name"}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:book", "modifier": {"type": "minecraft:enchant_randomly", "options": "minecraft:swift_sneak"}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:diamond_sword", "modifier": {"type": "minecraft:enchant_with_levels", "levels": 30, "options": "#minecraft:on_random_loot"}}]},
+            {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:book", "modifier": {"type": "minecraft:set_enchantments", "enchantments": {"minecraft:wind_burst": 2}}}]}
+        ]
+    }"##;
+    let table = parse_loot_table(json).unwrap();
+    let items = generate_dynamic_loot(&table, 123);
+    assert_eq!(items.len(), 8);
+
+    // 0: set_potion
+    let potion = items[0].get_data_component::<PotionContentsImpl>().unwrap();
+    assert_eq!(
+        potion.potion_id,
+        Some(i32::from(pumpkin_data::potion::Potion::HEALING.id))
+    );
+
+    // 1: set_damage (remaining = 0.25 => damage = floor(0.75 * max_damage))
+    let max_dmg = items[1]
+        .get_data_component::<MaxDamageImpl>()
+        .unwrap()
+        .max_damage;
+    let dmg = items[1].get_data_component::<DamageImpl>().unwrap().damage;
+    assert_eq!(dmg, (0.75 * max_dmg as f32).floor() as i32);
+
+    // 2: set_ominous_bottle_amplifier
+    assert_eq!(
+        items[2]
+            .get_data_component::<OminousBottleAmplifierImpl>()
+            .unwrap()
+            .amplifier,
+        3
+    );
+
+    // 3: set_instrument
+    let inst = items[3].get_data_component::<InstrumentImpl>().unwrap();
+    assert!(inst.instrument.ends_with("_goat_horn"));
+
+    // 4: set_name (item_name)
+    assert_eq!(
+        items[4]
+            .get_data_component::<ItemNameImpl>()
+            .unwrap()
+            .name
+            .as_ref(),
+        "filled_map.bamboo_camp_map"
+    );
+
+    // 5: enchant_randomly converts BOOK -> ENCHANTED_BOOK with stored enchantment
+    assert_eq!(items[5].item.id, Item::ENCHANTED_BOOK.id);
+    let stored = items[5]
+        .get_data_component::<StoredEnchantmentsImpl>()
+        .unwrap();
+    assert_eq!(stored.enchantment.len(), 1);
+    assert_eq!(
+        stored.enchantment[0].0.id,
+        pumpkin_data::Enchantment::from_name("minecraft:swift_sneak")
+            .unwrap()
+            .id
+    );
+
+    // 6: enchant_with_levels enchants diamond sword
+    let sword_encs = items[6].get_data_component::<EnchantmentsImpl>().unwrap();
+    assert!(!sword_encs.enchantment.is_empty());
+
+    // 7: set_enchantments converts BOOK -> ENCHANTED_BOOK with wind_burst 2
+    assert_eq!(items[7].item.id, Item::ENCHANTED_BOOK.id);
+    let fixed = items[7]
+        .get_data_component::<StoredEnchantmentsImpl>()
+        .unwrap();
+    assert_eq!(fixed.enchantment.len(), 1);
+    assert_eq!(
+        fixed.enchantment[0].0.id,
+        pumpkin_data::Enchantment::from_name("minecraft:wind_burst")
+            .unwrap()
+            .id
+    );
+    assert_eq!(fixed.enchantment[0].1, 2);
+
+    // copy_state copies honey_level from bee_nest block state
+    let bee_table = parse_loot_table(
+        r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bee_nest","modifier":{"type":"minecraft:copy_state","block":"minecraft:bee_nest","properties":["honey_level"]}}]}]}"#,
+    )
+    .unwrap();
+    let bee_state =
+        pumpkin_data::BlockState::from_id(pumpkin_data::Block::BEE_NEST.default_state.id);
+    let bee_items = generate_dynamic_loot_with_context(
+        &bee_table,
+        1,
+        &LootContextParameters {
+            block_state: Some(bee_state),
+            ..Default::default()
+        },
+    );
+    let copied = bee_items[0].get_data_component::<BlockStateImpl>().unwrap();
+    assert!(
+        copied
+            .properties
+            .iter()
+            .any(|(k, v)| k.as_ref() == "honey_level" && v.as_ref() == "0")
     );
 }

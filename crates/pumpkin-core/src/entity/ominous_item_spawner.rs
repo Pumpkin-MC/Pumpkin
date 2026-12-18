@@ -126,9 +126,7 @@ impl OminousItemSpawnerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             pos,
-            &GameEventContext {
-                source_entity: Some(spawned_entity.as_ref()),
-            },
+            &GameEventContext::new(Some(spawned_entity.as_ref()), None),
         );
         self.set_item(ItemStack::EMPTY.clone());
     }
@@ -156,8 +154,12 @@ impl OminousItemSpawnerEntity {
                 pos,
                 ArrowEntity::entity_type_for_item(item.item),
             );
-            let arrow =
-                ArrowEntity::new_with_item(entity, Some(&self.entity), item, ArrowPickup::Allowed);
+            let arrow = ArrowEntity::new_with_item(
+                entity,
+                Some(&self.entity),
+                item,
+                ArrowPickup::Disallowed,
+            );
             arrow.set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             let arc: Arc<dyn EntityBase> = Arc::new(arrow);
             world.spawn_entity(arc.clone());

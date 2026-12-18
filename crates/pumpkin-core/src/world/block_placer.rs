@@ -75,7 +75,7 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
             |_| true,
         ) {
             if change.previous.to_block_id() != state.id.to_block_id()
-                && change.previous.to_state().has_block_entity()
+                && change.previous.to_block().has_block_entity()
             {
                 self.world.close_container_screens_at(&block_pos);
             }

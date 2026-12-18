@@ -66,9 +66,7 @@ pub(crate) fn ring_bell(
     world.emit_game_event_with_context(
         GameEvent::BlockChange.name(),
         position.to_centered_f64(),
-        &GameEventContext {
-            source_entity: event.entity.as_deref(),
-        },
+        &GameEventContext::new(event.entity.as_deref(), None),
     );
 
     true

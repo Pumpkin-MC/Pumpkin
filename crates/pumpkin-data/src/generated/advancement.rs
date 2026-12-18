@@ -8101,7 +8101,53 @@ impl Advancement {
         criteria_definitions: &[AdvancementCriterion {
             name: "two_birds",
             trigger: "minecraft:killed_by_arrow",
-            conditions: AdvancementCondition::KilledByArrow,
+            conditions: AdvancementCondition::KilledByArrow {
+                victims: &[
+                    EntityCondition {
+                        entity_type: Some("minecraft:phantom"),
+                        tag: None,
+                        is_baby: None,
+                        distance_horizontal_min: None,
+                        distance_horizontal_max: None,
+                        distance_absolute_min: None,
+                        distance_absolute_max: None,
+                        vehicle_type: None,
+                        vehicle_tag: None,
+                        passenger_type: None,
+                        stepping_on: None,
+                        looking_at: None,
+                        feet_item: None,
+                        safe_armor_disallowed: None,
+                    },
+                    EntityCondition {
+                        entity_type: Some("minecraft:phantom"),
+                        tag: None,
+                        is_baby: None,
+                        distance_horizontal_min: None,
+                        distance_horizontal_max: None,
+                        distance_absolute_min: None,
+                        distance_absolute_max: None,
+                        vehicle_type: None,
+                        vehicle_tag: None,
+                        passenger_type: None,
+                        stepping_on: None,
+                        looking_at: None,
+                        feet_item: None,
+                        safe_armor_disallowed: None,
+                    },
+                ],
+                unique_entity_types_min: None,
+                unique_entity_types_max: None,
+                fired_from_weapon: Some(ItemCondition {
+                    items: &["minecraft:crossbow"],
+                    tag: None,
+                    count_min: None,
+                    count_max: None,
+                    durability_min: None,
+                    durability_max: None,
+                    enchantments: &[],
+                }),
+            },
         }],
     };
     pub const ADVENTURE_UNDER_LOCK_AND_KEY: &Self = &Self {
@@ -8285,7 +8331,35 @@ impl Advancement {
         criteria_definitions: &[AdvancementCriterion {
             name: "kill_pillager",
             trigger: "minecraft:killed_by_arrow",
-            conditions: AdvancementCondition::KilledByArrow,
+            conditions: AdvancementCondition::KilledByArrow {
+                victims: &[EntityCondition {
+                    entity_type: Some("minecraft:pillager"),
+                    tag: None,
+                    is_baby: None,
+                    distance_horizontal_min: None,
+                    distance_horizontal_max: None,
+                    distance_absolute_min: None,
+                    distance_absolute_max: None,
+                    vehicle_type: None,
+                    vehicle_tag: None,
+                    passenger_type: None,
+                    stepping_on: None,
+                    looking_at: None,
+                    feet_item: None,
+                    safe_armor_disallowed: None,
+                }],
+                unique_entity_types_min: None,
+                unique_entity_types_max: None,
+                fired_from_weapon: Some(ItemCondition {
+                    items: &["minecraft:crossbow"],
+                    tag: None,
+                    count_min: None,
+                    count_max: None,
+                    durability_min: None,
+                    durability_max: None,
+                    enchantments: &[],
+                }),
+            },
         }],
     };
     pub const END_KILL_DRAGON: &Self = &Self {
@@ -72780,7 +72854,20 @@ impl Advancement {
         criteria_definitions: &[AdvancementCriterion {
             name: "arbalistic",
             trigger: "minecraft:killed_by_arrow",
-            conditions: AdvancementCondition::KilledByArrow,
+            conditions: AdvancementCondition::KilledByArrow {
+                victims: &[],
+                unique_entity_types_min: Some(5i64),
+                unique_entity_types_max: Some(5i64),
+                fired_from_weapon: Some(ItemCondition {
+                    items: &["minecraft:crossbow"],
+                    tag: None,
+                    count_min: None,
+                    count_max: None,
+                    durability_min: None,
+                    durability_max: None,
+                    enchantments: &[],
+                }),
+            },
         }],
     };
     pub const ADVENTURE_BLOWBACK: &Self = &Self {
