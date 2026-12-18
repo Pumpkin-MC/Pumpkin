@@ -188,7 +188,7 @@ impl SimulatedPlayer {
         let target: Arc<dyn EntityBase> = world
             .get_player_by_id(entity_id)
             .map(|player| player as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id))
+            .or_else(|| world.get_entity_or_part(entity_id))
             .ok_or_else(|| "Entity not found".to_string())?;
         let server = self
             .server

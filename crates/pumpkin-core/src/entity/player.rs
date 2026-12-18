@@ -49,10 +49,7 @@ use pumpkin_protocol::bedrock::client::{
         AttributeData as BedrockAttribute, CUpdateAttributes as CBedrockAttributes,
     },
 };
-use pumpkin_protocol::bedrock::server::{
-    respawn::{RespawnState, SRespawn as SBedrockRespawn},
-    text::SText,
-};
+use pumpkin_protocol::bedrock::server::respawn::{RespawnState, SRespawn as SBedrockRespawn};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -365,6 +362,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block;
+use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -716,6 +714,9 @@ pub struct Player {
     pub sleeping_bed_pos: AtomicCell<Option<BlockPos>>,
     /// Whether the player is ignored when calculating the percentage of sleeping players needed to skip the night.
     pub sleeping_ignored: AtomicBool,
+    /// Set while `PlayerBedLeaveEvent` runs, so a handler that teleports the player does not
+    /// fire it again for the same wake.
+    firing_bed_leave_event: AtomicBool,
     /// Manages the player's breath level
     pub breath_manager: BreathManager,
     /// Manages the player's hunger level.
@@ -1119,6 +1120,7 @@ impl Player {
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
+            firing_bed_leave_event: AtomicBool::new(false),
             // We want this to be an impossible watched section so that `chunker::update_position`
             // will mark chunks as watched for a new join rather than a respawn.
             // (We left shift by one so we can search around that chunk)
@@ -1365,15 +1367,10 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = display_name;
-        // Update the tab list for everyone
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
@@ -1389,38 +1386,26 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = name;
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn set_tab_list_order(&self, order: i32) {
         self.tab_list_order.store(order, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListOrder(VarInt(order))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LIST_PRIORITY,
+            PlayerAction::UpdateListOrder(VarInt(order)),
+        );
     }
 
     pub fn set_tab_list_latency(&self, latency: i32) {
         self.tab_list_latency.store(latency, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LATENCY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateLatency(VarInt(latency))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LATENCY,
+            PlayerAction::UpdateLatency(VarInt(latency)),
+        );
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
@@ -1432,16 +1417,24 @@ impl Player {
         self.tab_list_listed.store(listed, Ordering::Relaxed);
         drop(visibility);
 
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LISTED,
+            PlayerAction::UpdateListed(listed),
+        );
+        self.world().broadcast_bedrock_tab_list_visibility(self);
+    }
+
+    fn broadcast_player_info(&self, flag: PlayerInfoFlags, action: PlayerAction<'_>) {
+        let entries = [pumpkin_protocol::java::client::play::Player {
+            uuid: self.gameprofile.id,
+            actions: &[action],
+        }];
+        let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
         let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LISTED.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListed(listed)],
-            }],
-        ));
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            world.broadcast_simulated_player_tab_list_visibility(self);
+        if let Some(server) = world.server.upgrade() {
+            server.broadcast_player_info(&packet);
+        } else {
+            world.broadcast_packet_all(&packet);
         }
     }
 
@@ -1526,10 +1519,16 @@ impl Player {
     /// Returns a Bedrock player-list update matching this player's tab visibility.
     #[must_use]
     pub fn bedrock_tab_list_update(&self) -> CPlayerList {
-        let mut packet = self.bedrock_player_list();
-        if !self.tab_list_listed.load(Ordering::Relaxed) {
-            packet.action = CPlayerList::ACTION_REMOVE;
+        if self.tab_list_listed.load(Ordering::Relaxed) {
+            self.bedrock_player_list()
+        } else {
+            self.bedrock_player_list_removal()
         }
+    }
+
+    pub(crate) fn bedrock_player_list_removal(&self) -> CPlayerList {
+        let mut packet = self.bedrock_player_list();
+        packet.action = CPlayerList::ACTION_REMOVE;
         packet
     }
 
@@ -1700,7 +1699,10 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        world.remove_player(self, true).await;
+        if world.remove_player(self, true).await.is_none() {
+            // A dimension change can detach the player before disconnect.
+            world.broadcast_player_list_removal(self);
+        }
 
         let entity = &self.living_entity.entity;
         if entity
@@ -2028,7 +2030,10 @@ impl Player {
             self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::DealtOverkillDamage);
         }
 
-        let is_mace_smash_living = is_mace_smash && victim.get_living_entity().is_some();
+        // Item.hurtEnemy targets the parent, while enchantments still target the hit part.
+        let parent = victim_entity.parent_entity();
+        let hurt_target = parent.as_deref().unwrap_or(victim.as_ref());
+        let is_mace_smash_living = is_mace_smash && hurt_target.get_living_entity().is_some();
         if is_mace_smash_living {
             let attacker = &self.living_entity.entity;
             let velocity = attacker.velocity.load();
@@ -2038,7 +2043,7 @@ impl Player {
                 .set_ignore_fall_damage_from_current_impulse(true, impact_pos);
 
             let fall_distance = self.living_entity.entity.fall_distance.load();
-            let sound = if victim_entity.on_ground.load(Ordering::Relaxed) {
+            let sound = if hurt_target.get_entity().on_ground.load(Ordering::Relaxed) {
                 self.spawn_extra_particles_on_fall
                     .store(true, Ordering::Relaxed);
                 if fall_distance > 5.0 {
@@ -2052,7 +2057,7 @@ impl Player {
             if !attacker.is_silent() {
                 world.play_sound(sound, SoundCategory::Players, &attacker.pos.load());
             }
-            mace_smash_knockback(&world, self, victim.as_ref());
+            mace_smash_knockback(&world, self, hurt_target);
         }
 
         crate::enchantment::EnchantmentHelper::on_post_attack(
@@ -2904,6 +2909,18 @@ impl Player {
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+        // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
+        self.send_position_correction();
+        self.sync_position_to_trackers();
+
+        let world = self.world();
+        if !world.can_sleep_through_nights() {
+            self.send_system_message_raw(
+                &TextComponent::translate(pumpkin_data::translation::java::SLEEP_NOT_POSSIBLE, []),
+                true,
+            );
+        }
+        world.update_sleeping_player_list();
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3037,7 +3054,9 @@ impl Player {
         self.get_entity().set_pose(actual_pose);
     }
 
-    pub fn wake_up(&self) {
+    /// Vanilla `ServerPlayer.stopSleepInBed`. A forceful wake-up resets the sleep timer instead
+    /// of starting the wake-up countdown.
+    pub fn stop_sleep_in_bed(&self, forceful_wake_up: bool, update_level_list: bool) {
         let world = self.world();
         let Some(bed_pos) = self.sleeping_bed_pos.load() else {
             self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3045,22 +3064,72 @@ impl Player {
             return;
         };
 
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
-            let event = crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
-                player_arc, bed_pos,
-            );
-            server.plugin_manager.fire_blocking(&server, event);
+        let position_before_event = self.position();
+        if !self.firing_bed_leave_event.swap(true, Ordering::Relaxed) {
+            if let Some(server) = world.server.upgrade()
+                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            {
+                let event =
+                    crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
+                        player_arc, bed_pos,
+                    );
+                server.plugin_manager.fire_blocking(&server, event);
+            }
+            self.firing_bed_leave_event.store(false, Ordering::Relaxed);
+            // A teleport in the handler may already have completed this wake.
+            if self.sleeping_bed_pos.load() != Some(bed_pos) {
+                return;
+            }
         }
+        // Keep the position when a bed-leave handler moved the player.
+        let moved_by_handler = self.position() != position_before_event;
 
-        let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
-        if bed == &Block::STRAW_BED {
-            StrawBedBlock::destroy_after_use(&world, bed_pos);
-        } else if bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            crate::block::blocks::bed::BedBlock::set_occupied(
-                false, &world, bed, &bed_pos, bed_state,
-            );
+        let chunk_pos = self.living_entity.entity.chunk_pos.load();
+        world.broadcast_to_chunk(
+            chunk_pos,
+            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
+        );
+
+        self.stop_sleeping(!moved_by_handler);
+
+        self.set_stat(
+            statistics::StatisticCategory::Custom,
+            statistics::CustomStatistic::TimeSinceRest as i32,
+            0,
+        );
+
+        if update_level_list {
+            world.update_sleeping_player_list();
+        }
+        self.sleeping_since.store(Some(if forceful_wake_up {
+            0
+        } else {
+            Self::FULL_SLEEP_TICKS
+        }));
+
+        // Vanilla `connection.teleport` in `ServerPlayer.stopSleepInBed`.
+        self.send_position_correction();
+    }
+
+    /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
+    /// `stand_up` is set, and clears the sleeping position.
+    fn stop_sleeping(&self, stand_up: bool) {
+        let world = self.world();
+        if let Some(bed_pos) = self.sleeping_bed_pos.load()
+            && let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos)
+        {
+            let bed = Block::from_state_id(bed_state);
+            let is_straw_bed = bed == &Block::STRAW_BED;
+            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+                if is_straw_bed {
+                    StrawBedBlock::destroy_after_use(&world, bed_pos);
+                } else {
+                    BedBlock::set_occupied(false, &world, bed, &bed_pos, bed_state);
+                }
+                if stand_up {
+                    BedBlock::stand_up(self.get_entity(), &world, &bed_pos, bed_state);
+                }
+            }
         }
 
         self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3069,21 +3138,40 @@ impl Player {
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             None::<BlockPos>,
         );
-
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
-
-        let chunk_pos = self.living_entity.entity.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
-            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
-        );
-
-        self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
+        self.sync_position_to_trackers();
+    }
+
+    /// Sends observers the absolute position, so their following relative moves start from it.
+    fn sync_position_to_trackers(&self) {
+        let entity = self.get_entity();
+        self.world().send_to_tracking_players(
+            entity,
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                entity.pos.load(),
+                Vector3::default(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+    }
+
+    /// Vanilla `LivingEntity.checkBedExists`.
+    fn check_bed_exists(&self) -> bool {
+        self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
+            let (bed, state) = self.world().get_block_and_state(&bed_pos);
+            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                && BedBlock::get_sleep_height(state).is_some()
+        })
+    }
+
+    /// Vanilla `Player.isSleepingLongEnough`.
+    #[must_use]
+    pub fn is_sleeping_long_enough(&self) -> bool {
+        self.is_sleeping() && self.get_sleep_timer() >= Self::FULL_SLEEP_TICKS
     }
 
     #[must_use]
@@ -3752,11 +3840,7 @@ impl Player {
                 self.camera_target_id.store(None);
             } else {
                 let world = self.world();
-                let target = world
-                    .get_player_by_id(camera_id)
-                    .map(|p| Arc::clone(&p) as Arc<dyn EntityBase>)
-                    .or_else(|| world.get_entity_by_id(camera_id));
-                if let Some(target) = target {
+                if let Some(target) = world.get_entity_or_part(camera_id) {
                     let target_pos = target.get_entity().pos.load();
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {
@@ -3961,6 +4045,17 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
+                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
+                let pos = BlockPos::floored_v(self.position());
+                let bed = world.get_block(&pos);
+                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                    && !world
+                        .environment_attributes()
+                        .get_value_bed_rule(&pos)
+                        .can_sleep(world.is_dark_outside())
+                {
+                    self.stop_sleep_in_bed(false, true);
+                }
             } else if sleeping_since > 0
                 && sleeping_since.saturating_add(1) < Self::SLEEP_TIMER_RESET_TICKS
             {
@@ -3969,6 +4064,11 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
+        }
+
+        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
+        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
+            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -5842,11 +5942,6 @@ impl Player {
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
-                // An axis a plugin cleared stays relative for the client.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
@@ -5856,6 +5951,15 @@ impl Player {
                 {
                     return false;
                 }
+                // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
+                if self.is_sleeping() {
+                    self.stop_sleep_in_bed(true, true);
+                }
+                // An axis a plugin cleared stays relative to the view after waking.
+                let (event_yaw, event_pitch) = (yaw, pitch);
+                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+
                 self.reset_mining();
                 self.set_client_loaded(false);
                 // The client rebuilds its player on respawn, so health, hunger
@@ -5894,6 +5998,7 @@ impl Player {
                     new_list.push(player.clone());
                     new_list
                 });
+                new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
@@ -7242,17 +7347,11 @@ impl Player {
             .entity
             .no_physics
             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
-        self.living_entity
-            .entity
-            .world
-            .load()
-            .broadcast_packet_all(&CPlayerInfoUpdate::new(
-                PlayerInfoFlags::UPDATE_GAME_MODE.bits(),
-                &[pumpkin_protocol::java::client::play::Player {
-                    uuid: self.gameprofile.id,
-                    actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
-                }],
-            ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_GAME_MODE,
+            PlayerAction::UpdateGameMode((gamemode as i32).into()),
+        );
+        self.world().update_sleeping_player_list();
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
@@ -7528,21 +7627,7 @@ impl Player {
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
-        let be_packet = match &*text.0.content {
-            pumpkin_util::text::TextContent::Translate {
-                translate,
-                bedrock_translate,
-                with,
-            } => {
-                let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let parameters = with
-                    .iter()
-                    .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                    .collect();
-                SText::translation(text.0.to_bedrock_translation_message(key), parameters)
-            }
-            _ => SText::system_message(text.0.to_bedrock_legacy(locale)),
-        };
+        let be_packet = World::component_to_bedrock_text(text, locale);
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
@@ -7667,87 +7752,113 @@ impl Player {
 
     pub fn tick_maps(&self, server: &Server) {
         use pumpkin_data::data_component_impl::MapIdImpl;
-        use pumpkin_data::item::Item;
+        use pumpkin_data::tag::{self, Taggable};
 
         self.tick_inventory_item_components(server);
 
         for hand in Hand::all() {
             let stack = self.inventory().get_stack_in_hand(hand);
 
-            if stack.item.id == Item::FILLED_MAP.id
+            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
                 && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
             {
                 let map_id = map_id_comp.id;
-                if let Some(map_data_arc) = server.map_manager.get_map(map_id)
-                    && let Ok(mut map_data) = map_data_arc.try_lock()
-                {
+                let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
+                    let mut map_data = map_data_arc.try_lock().ok()?;
                     if !map_data.locked {
                         map_data.update(self);
                     }
 
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    if map_data.dirty || tick_count % 10 == 0 {
+                    let player_entity_id = self.entity_id();
+                    let needs_pixels =
+                        map_data.dirty || !map_data.synced_players.contains(&player_entity_id);
+                    if !needs_pixels && tick_count % 10 != 0 {
+                        return None;
+                    }
+
+                    let mut icons = Vec::new();
+                    if map_data.tracking_position && self.world().dimension == map_data.dimension {
                         let scale = 1 << map_data.scale;
                         let pos = self.position();
-                        let dx = pos.x - map_data.center_x as f64;
-                        let dz = pos.z - map_data.center_z as f64;
+                        let fx = (pos.x - map_data.center_x as f64) / scale as f64;
+                        let fz = (pos.z - map_data.center_z as f64) / scale as f64;
 
-                        let raw_x = dx / scale as f64 * 2.0;
-                        let raw_z = dz / scale as f64 * 2.0;
-                        let is_off_map = !(-127.0..=127.0).contains(&raw_x)
-                            || !(-127.0..=127.0).contains(&raw_z);
-
-                        let icon_x = raw_x.clamp(-128.0, 127.0) as i8;
-                        let icon_z = raw_z.clamp(-128.0, 127.0) as i8;
+                        let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
+                        let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
                         let yaw = self.living_entity.entity.yaw.load();
                         let icon_direction =
                             ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
 
-                        let decoration_type = if is_off_map {
-                            &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP
+                        let decoration_type = if (-63.0..=63.0).contains(&fx)
+                            && (-63.0..=63.0).contains(&fz)
+                        {
+                            Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER)
+                        } else if fx.abs() <= 320.0 && fz.abs() <= 320.0 {
+                            Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP)
+                        } else if map_data.unlimited_tracking {
+                            Some(
+                                &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_LIMITS,
+                            )
                         } else {
-                            &pumpkin_data::map_decoration::MapDecorationType::PLAYER
+                            None
                         };
 
-                        let mut icons = vec![MapIcon {
-                            icon_type: VarInt(decoration_type.id as i32),
-                            x: icon_x,
-                            z: icon_z,
-                            direction: icon_direction,
-                            display_name: None,
-                        }];
-                        icons.extend(map_data.decorations.iter().map(|decoration| {
-                            MapIcon {
-                                icon_type: VarInt(decoration.icon_type),
-                                x: decoration.x,
-                                z: decoration.z,
-                                direction: decoration.direction,
-                                display_name: decoration
-                                    .display_name
-                                    .as_ref()
-                                    .map(|name| TextComponent::text(name.clone())),
-                            }
-                        }));
-
-                        let data = map_data.dirty.then(|| MapPatch {
-                            columns: 128,
-                            rows: 128,
-                            x: 0,
-                            z: 0,
-                            data: &*map_data.colors,
-                        });
-
-                        self.try_send_client_packet(&CMapItemData {
-                            map_id: VarInt(map_id),
-                            scale: map_data.scale,
-                            tracking_position: true,
-                            locked: map_data.locked,
-                            icons: Some(&icons),
-                            data,
-                        });
-                        map_data.dirty = false;
+                        if let Some(decoration_type) = decoration_type {
+                            icons.push(MapIcon {
+                                icon_type: VarInt(decoration_type.id as i32),
+                                x: icon_x,
+                                z: icon_z,
+                                direction: icon_direction,
+                                display_name: None,
+                            });
+                        }
                     }
+                    icons.extend(map_data.decorations.iter().map(|decoration| {
+                        MapIcon {
+                            icon_type: VarInt(decoration.icon_type),
+                            x: decoration.x,
+                            z: decoration.z,
+                            direction: decoration.direction,
+                            display_name: decoration
+                                .display_name
+                                .as_ref()
+                                .map(|name| TextComponent::text(name.clone())),
+                        }
+                    }));
+
+                    let colors = needs_pixels.then(|| {
+                        map_data.synced_players.insert(player_entity_id);
+                        map_data.dirty = false;
+                        map_data.colors.clone()
+                    });
+
+                    Some((
+                        map_data.scale,
+                        map_data.tracking_position,
+                        map_data.locked,
+                        icons,
+                        colors,
+                    ))
+                });
+
+                if let Some((scale, tracking_position, locked, icons, colors)) = packet_payload {
+                    let data = colors.as_ref().map(|bytes| MapPatch {
+                        columns: 128,
+                        rows: 128,
+                        x: 0,
+                        z: 0,
+                        data: &**bytes,
+                    });
+                    self.try_send_client_packet(&CMapItemData {
+                        map_id: VarInt(map_id),
+                        scale,
+                        tracking_position,
+                        locked,
+                        icons: Some(&icons),
+                        data,
+                    });
                 }
             }
         }
@@ -9392,11 +9503,13 @@ impl EntityBase for Player {
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
             // Same world
-            if !self.request_teleport_to(position, yaw, pitch, cause) {
-                return None;
+            let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            // Vanilla `ServerPlayer.teleportTo`.
+            if self.is_sleeping() {
+                self.stop_sleep_in_bed(true, true);
             }
+            self.send_teleport(position, yaw, pitch);
             let entity = self.get_entity();
-            // A plugin may have cancelled or moved the teleport.
             let position = entity.pos.load();
             let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
             let chunk_pos = entity.chunk_pos.load();
@@ -9478,9 +9591,8 @@ impl EntityBase for Player {
         {
             send(data);
         }
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-            && !self.tab_list_listed.load(Ordering::Relaxed)
-            && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
+        if !self.tab_list_listed.load(Ordering::Relaxed)
+            && let Ok(data) = client.serialize_packet(&self.bedrock_player_list_removal())
         {
             send(data);
         }
@@ -10086,28 +10198,11 @@ impl LastSeen {
     /// The sender's `last_seen` signatures are sent as ID's if the recipient has them in their cache.
     /// Otherwise, the full signature is sent. (ID:0 indicates full signature is being sent)
     pub fn indexed_for(&self, recipient: &Arc<Player>) -> Box<[PreviousMessage]> {
-        let mut indexed = Vec::new();
-        let cache = recipient
+        recipient
             .signature_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for signature in &self.0 {
-            let index = cache.full_cache.iter().position(|s| s == signature);
-            if let Some(index) = index {
-                indexed.push(PreviousMessage {
-                    // Send ID reference to recipient's cache (index + 1 because 0 is reserved for full signature)
-                    id: VarInt(1 + index as i32),
-                    signature: None,
-                });
-            } else {
-                indexed.push(PreviousMessage {
-                    // Send ID as 0 for full signature
-                    id: VarInt(0),
-                    signature: Some(signature.clone()),
-                });
-            }
-        }
-        indexed.into_boxed_slice()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pack_signatures(&self.0)
     }
 }
 
@@ -10242,6 +10337,27 @@ impl Default for MessageCache {
 }
 
 impl MessageCache {
+    pub(crate) fn pack_signatures(&self, signatures: &[Box<[u8]>]) -> Box<[PreviousMessage]> {
+        signatures
+            .iter()
+            .map(|signature| {
+                self.full_cache
+                    .iter()
+                    .position(|cached| cached == signature)
+                    .map_or_else(
+                        || PreviousMessage {
+                            id: VarInt(0),
+                            signature: Some(signature.clone()),
+                        },
+                        |index| PreviousMessage {
+                            id: VarInt(1 + index as i32),
+                            signature: None,
+                        },
+                    )
+            })
+            .collect()
+    }
+
     /// Not used for caching seen messages. Only for non-indexed signatures from senders.
     pub fn cache_signatures(&mut self, signatures: &[Box<[u8]>]) {
         for sig in signatures.iter().rev() {
@@ -10951,6 +11067,50 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::player::player_bed::PlayerBedLeaveEvent,
+        };
+
+        struct TeleportOnLeave(Vector3<f64>);
+        impl EventRwHandler<PlayerBedLeaveEvent> for TeleportOnLeave {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerBedLeaveEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    event
+                        .player
+                        .teleport(self.0, None, None, event.player.world());
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sleeper")?;
+        let target = Vector3::new(8.5, 64.0, 8.5);
+        server.plugin_manager.register_blocking(
+            Arc::new(TeleportOnLeave(target)),
+            EventPriority::Normal,
+            None,
+        );
+        player.sleep(BlockPos::new(1, 64, 1));
+        player.stop_sleep_in_bed(false, true);
+
+        assert_eq!(player.position(), target);
+        assert!(!player.is_sleeping());
+        // The forced wake from teleport must not be replaced by a normal wake countdown.
+        assert_eq!(player.get_sleep_timer(), 0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn block_destroy_slot_change_cannot_redirect_tool_damage_or_usage()

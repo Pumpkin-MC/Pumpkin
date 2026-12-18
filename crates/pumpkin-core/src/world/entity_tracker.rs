@@ -908,13 +908,11 @@ impl TrackedEntity {
                 self.entity.send_java_spawn_packets(client, &mut enqueue);
             }
             ClientPlatform::Bedrock(client) => {
-                let simulated = self.entity.get_player().filter(|target| {
-                    matches!(target.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                });
+                let target_player = self.entity.get_player();
                 let entries = &client.temporary_list_entries;
                 let mut owner = None;
                 self.entity.send_bedrock_spawn_packets(client, &mut |data| {
-                    let Some(target) = simulated else {
+                    let Some(target) = target_player else {
                         return enqueue(data);
                     };
                     let uuid = target.gameprofile.id;
@@ -963,7 +961,7 @@ impl TrackedEntity {
                         enqueue(data);
                     }
                 });
-                if let (Some(target), Some(token)) = (simulated, owner) {
+                if let (Some(target), Some(token)) = (target_player, owner) {
                     let mut pending = entries.lock().unwrap_or_else(PoisonError::into_inner);
                     if token.strong_count() != 0 {
                         pending.remove(&target.gameprofile.id);
@@ -1270,7 +1268,7 @@ impl TrackedEntity {
             .is_some_and(|mut entries| entries.any(|(kind, id, _)| kind == action && id == uuid))
     }
 
-    fn without_list_entry(data: Bytes, uuid: Uuid, action: u8) -> Option<Bytes> {
+    pub(super) fn without_list_entry(data: Bytes, uuid: Uuid, action: u8) -> Option<Bytes> {
         if !Self::player_list_entry(&data, uuid, action) {
             return Some(data);
         }
