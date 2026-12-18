@@ -167,6 +167,24 @@ fn process_struct(
     }
 
     let fields_list = match s.fields {
+        // WIT 0.2 exposes a single speed and no randomization mode.
+        Fields::Named(fields) if s.ident == "CParticle" => {
+            let fields = fields
+                .named
+                .into_iter()
+                .filter_map(|mut field| {
+                    let name = field.ident.as_ref()?;
+                    if name == "randomization" {
+                        return None;
+                    }
+                    if name == "max_speed" {
+                        field.ty = syn::parse_quote!(f32);
+                    }
+                    Some(field)
+                })
+                .collect();
+            collect_fields(&fields, defined_types)
+        }
         Fields::Named(fields) => collect_fields(&fields.named, defined_types),
         _ => Vec::new(),
     };

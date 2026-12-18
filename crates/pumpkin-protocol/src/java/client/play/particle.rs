@@ -1,13 +1,38 @@
 use std::io::Write;
 
-use pumpkin_data::packet::clientbound::play::LEVEL_PARTICLES;
+use pumpkin_data::{
+    BlockStateId,
+    game_event::PositionSourceType,
+    packet::clientbound::play::LEVEL_PARTICLES,
+    particle::{Particle, ParticleField},
+};
 use pumpkin_macros::java_packet;
 use pumpkin_util::{math::vector3::Vector3, version::JavaMinecraftVersion};
 
 use crate::{
     ClientPacket, ServerPacket, VarInt,
+    codec::item_stack_seralizer::ItemStackSerializer,
     ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt, ReadingError, WritingError},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParticleRandomization {
+    #[default]
+    Default,
+    Alternative,
+    AlternativeWithSpeed,
+}
+
+impl ParticleRandomization {
+    fn read(input: &mut &[u8]) -> Result<Self, ReadingError> {
+        // ByteBufCodecs.enumCodec falls back to the first variant for unknown IDs.
+        Ok(match input.get_var_int()?.0 {
+            1 => Self::Alternative,
+            2 => Self::AlternativeWithSpeed,
+            _ => Self::Default,
+        })
+    }
+}
 
 /// Spawns a cluster of particles at a specific location.
 ///
@@ -18,18 +43,17 @@ use crate::{
 #[java_packet(LEVEL_PARTICLES)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct CParticle<'a> {
-    /// If true, the particle renders even if the client's "Particles"
-    /// setting is set to "Minimal".
+    /// Overrides the normal particle distance limit.
     pub force_spawn: bool,
-    /// If true, the distance at which particles are visible is significantly
-    /// increased (from 256 to 65536 blocks). Often used for massive events.
+    /// Shows particles even with minimal particle settings.
     pub important: bool,
     /// The absolute center position of the particle cluster.
     pub position: Vector3<f64>,
     /// The maximum distance from the center that particles can spawn.
     pub offset: Vector3<f32>,
     /// The velocity or "spread" speed of the particles.
-    pub max_speed: f32,
+    pub max_speed: Vector3<f32>,
+    pub randomization: ParticleRandomization,
     /// The total number of particles to spawn in this cluster.
     pub particle_count: i32,
     /// The ID of the particle type (e.g., `minecraft:flame`).
@@ -57,7 +81,8 @@ impl<'a> CParticle<'a> {
             important,
             position,
             offset,
-            max_speed,
+            max_speed: Vector3::new(max_speed, max_speed, max_speed),
+            randomization: ParticleRandomization::Default,
             particle_count,
             particle_id,
             data,
@@ -157,6 +182,54 @@ pub fn particle_id_from_1_7_name(name: &str) -> i32 {
     }
 }
 
+// Options precede the flags without a length prefix. Consume exactly the registered
+// fields so a truncated payload cannot shift the rest of the packet on write.
+fn read_options<'a>(id: VarInt, input: &mut &'a [u8]) -> Result<&'a [u8], ReadingError> {
+    let particle = u16::try_from(id.0)
+        .ok()
+        .and_then(Particle::from_id)
+        .ok_or_else(|| ReadingError::Message(format!("Unknown particle ID {}", id.0)))?;
+    let start = *input;
+    for field in particle.option_fields() {
+        match field {
+            ParticleField::BlockState => {
+                let state = input.get_var_int()?.0;
+                if !(0..i32::from(BlockStateId::COUNT)).contains(&state) {
+                    return Err(ReadingError::Message(format!(
+                        "Unknown block state {state}"
+                    )));
+                }
+            }
+            ParticleField::VarInt => {
+                input.get_var_int()?;
+            }
+            ParticleField::Int | ParticleField::Float => {
+                input.get_i32_be()?;
+            }
+            ParticleField::Vec3 => {
+                input.read_slice_borrowed(size_of::<[f64; 3]>())?;
+            }
+            ParticleField::ItemStack => {
+                ItemStackSerializer::skip_template(input)?;
+            }
+            ParticleField::PositionSource => {
+                let source = input.get_var_int()?.0;
+                if source == PositionSourceType::Block.to_id() {
+                    input.get_i64_be()?;
+                } else if source == PositionSourceType::Entity.to_id() {
+                    input.get_var_int()?;
+                    input.get_f32_be()?;
+                } else {
+                    return Err(ReadingError::Message(format!(
+                        "Unknown position source {source}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(&start[..start.len() - input.len()])
+}
+
 impl ClientPacket for CParticle<'_> {
     fn write_packet_data(
         &self,
@@ -176,16 +249,27 @@ impl ClientPacket for CParticle<'_> {
                 write.write_i32_be(self.particle_id.0)?;
             }
         } else if *version >= JavaMinecraftVersion::V_26_3 {
+            let mut options = self.data;
+            read_options(self.particle_id, &mut options)
+                .map_err(|err| WritingError::Message(format!("Invalid particle options: {err}")))?;
+            if !options.is_empty() {
+                return Err(WritingError::Message("Trailing particle options".into()));
+            }
             // The particle moved back to the front of the packet in 26.3
             write.write_var_int(&self.particle_id)?;
             write.write_slice(self.data)?;
         }
 
-        if *version >= JavaMinecraftVersion::V_1_8 {
-            write.write_bool(self.important)?;
-        }
-        if *version >= JavaMinecraftVersion::V_1_21_4 {
+        if *version >= JavaMinecraftVersion::V_26_3 {
             write.write_bool(self.force_spawn)?;
+            write.write_bool(self.important)?;
+        } else {
+            if *version >= JavaMinecraftVersion::V_1_8 {
+                write.write_bool(self.important)?;
+            }
+            if *version >= JavaMinecraftVersion::V_1_21_4 {
+                write.write_bool(self.force_spawn)?;
+            }
         }
 
         if *version >= JavaMinecraftVersion::V_1_15 {
@@ -202,15 +286,12 @@ impl ClientPacket for CParticle<'_> {
         write.write_f32_be(self.offset.y)?;
         write.write_f32_be(self.offset.z)?;
 
-        write.write_f32_be(self.max_speed)?;
+        write.write_f32_be(self.max_speed.x)?;
         if *version >= JavaMinecraftVersion::V_26_3 {
-            // Since 26.3 the speed is set per axis and the count is a var int, followed by the
-            // randomization type, 0 being the default one.
-            write.write_f32_be(self.max_speed)?;
-            write.write_f32_be(self.max_speed)?;
+            write.write_f32_be(self.max_speed.y)?;
+            write.write_f32_be(self.max_speed.z)?;
             write.write_var_int(&VarInt(self.particle_count))?;
-            write.write_var_int(&VarInt(0))?;
-            return Ok(());
+            return write.write_var_int(&VarInt(self.randomization as i32));
         }
         write.write_i32_be(self.particle_count)?;
 
@@ -225,7 +306,15 @@ impl ClientPacket for CParticle<'_> {
 
 impl<'a> ServerPacket<'a> for CParticle<'a> {
     fn read(bytebuf: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
-        let (particle_id, important, force_spawn) = if *version <= JavaMinecraftVersion::V_1_7_6 {
+        let modern = *version >= JavaMinecraftVersion::V_26_3;
+        let mut data = &[][..];
+        let (particle_id, important, force_spawn) = if modern {
+            let id = bytebuf.get_var_int()?;
+            data = read_options(id, bytebuf)?;
+            let force_spawn = bytebuf.get_bool()?;
+            let important = bytebuf.get_bool()?;
+            (id, important, force_spawn)
+        } else if *version <= JavaMinecraftVersion::V_1_7_6 {
             let name = bytebuf.get_str_bounded_borrowed(64)?;
             let id = particle_id_from_1_7_name(name);
             (VarInt(id), false, false)
@@ -266,17 +355,28 @@ impl<'a> ServerPacket<'a> for CParticle<'a> {
             bytebuf.get_f32_be()?,
             bytebuf.get_f32_be()?,
         );
-        let max_speed = bytebuf.get_f32_be()?;
-        let particle_count = bytebuf.get_i32_be()?;
-
-        let (particle_id, data) = if *version >= JavaMinecraftVersion::V_1_20_5 {
-            let id = bytebuf.get_var_int()?;
-            let remaining = bytebuf.read_remaining_slice_borrowed(usize::MAX)?;
-            (id, remaining)
+        let speed = bytebuf.get_f32_be()?;
+        let (max_speed, particle_count, randomization) = if modern {
+            (
+                Vector3::new(speed, bytebuf.get_f32_be()?, bytebuf.get_f32_be()?),
+                bytebuf.get_var_int()?.0,
+                ParticleRandomization::read(bytebuf)?,
+            )
         } else {
-            let remaining = bytebuf.read_remaining_slice_borrowed(usize::MAX)?;
-            (particle_id, remaining)
+            (
+                Vector3::new(speed, speed, speed),
+                bytebuf.get_i32_be()?,
+                ParticleRandomization::Default,
+            )
         };
+        let particle_id = if !modern && *version >= JavaMinecraftVersion::V_1_20_5 {
+            bytebuf.get_var_int()?
+        } else {
+            particle_id
+        };
+        if !modern {
+            data = bytebuf.read_remaining_slice_borrowed(usize::MAX)?;
+        }
 
         Ok(Self {
             force_spawn,
@@ -284,6 +384,7 @@ impl<'a> ServerPacket<'a> for CParticle<'a> {
             position,
             offset,
             max_speed,
+            randomization,
             particle_count,
             particle_id,
             data,
@@ -301,6 +402,27 @@ mod tests {
     use crate::{ClientPacket, VarInt};
 
     use super::CParticle;
+
+    #[test]
+    fn particle_trail_rejects_missing_options_before_writing() {
+        let packet = CParticle::new(
+            false,
+            false,
+            Vector3::new(1.0, 2.0, 3.0),
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            1,
+            VarInt(i32::from(Particle::Trail.to_id())),
+            &[],
+        );
+        let mut bytes = Vec::new();
+        assert!(
+            packet
+                .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)
+                .is_err()
+        );
+        assert!(bytes.is_empty());
+    }
 
     #[test]
     fn particle_encoding_legacy_1_7_string() {
@@ -370,5 +492,63 @@ mod tests {
         let mut cursor = Cursor::new(bytes);
         let id = VarInt::decode(&mut cursor).unwrap();
         assert_eq!(id, VarInt(Particle::ExplosionEmitter as i32));
+    }
+
+    #[test]
+    fn particle_item_preserves_varint_count_and_defaults_unknown_mode() {
+        use crate::ServerPacket;
+        // Java 26.4 ItemStackTemplate for 300 eggs with an empty component patch.
+        let options = [0x94, 0x09, 0xac, 0x02, 0, 0];
+        let packet = CParticle::new(
+            true,
+            false,
+            Vector3::default(),
+            Vector3::default(),
+            0.0,
+            1,
+            VarInt(i32::from(Particle::Item.to_id())),
+            &options,
+        );
+        let version = JavaMinecraftVersion::V_26_4;
+        let mut bytes = Vec::new();
+        packet.write_packet_data(&mut bytes, &version).unwrap();
+        assert_eq!(&bytes[1 + options.len()..][..2], &[1, 0]);
+        *bytes.last_mut().unwrap() = 33;
+        assert_eq!(
+            CParticle::read(&mut bytes.as_slice(), &version).unwrap(),
+            packet
+        );
+    }
+
+    #[test]
+    fn particle_trail_matches_java_26_4() {
+        use crate::ServerPacket;
+        // ClientboundLevelParticlesPacket.STREAM_CODEC with a multi-byte duration and count.
+        let bytes = [
+            0x3c, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x78,
+            0x12, 0x91, 0x01, 0x00, 0x00, 0xc0, 0x68, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+            0x54, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x57, 0x70, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x3e, 0x00, 0x00, 0x00, 0x3e, 0x80, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x3f,
+            0x40, 0x00, 0x00, 0xbf, 0xa0, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00, 0xac, 0x02, 0x02,
+        ];
+        let version = JavaMinecraftVersion::V_26_4;
+        let mut input = bytes.as_slice();
+        let packet = CParticle::read(&mut input, &version).unwrap();
+        assert!(input.is_empty());
+        assert_eq!(packet.particle_id.0, i32::from(Particle::Trail.to_id()));
+        assert_eq!(packet.position, Vector3::new(-195.25, 82.5, 93.75));
+        assert_eq!(packet.max_speed, Vector3::new(0.75, -1.25, 2.5));
+        assert_eq!(packet.particle_count, 300);
+        assert_eq!(
+            packet.randomization,
+            super::ParticleRandomization::AlternativeWithSpeed
+        );
+        let mut encoded = Vec::new();
+        packet.write_packet_data(&mut encoded, &version).unwrap();
+        assert_eq!(encoded, bytes);
+        for end in 0..bytes.len() {
+            assert!(CParticle::read(&mut &bytes[..end], &version).is_err());
+        }
     }
 }
