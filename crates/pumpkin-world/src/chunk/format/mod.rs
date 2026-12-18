@@ -763,6 +763,8 @@ impl ChunkData {
                                 BiomePalette::Homogeneous(id) => {
                                     block_biome_palettes[index] =
                                         SectionBiomePalette::Homogeneous(id);
+                                    // Only a per-block chunk has `noise_biomes` beside `biomes`.
+                                    has_block_biomes |= noise_biomes.is_some();
                                 }
                                 BiomePalette::Heterogeneous(_) => has_noise_only_section = true,
                             }
@@ -1071,33 +1073,41 @@ impl ChunkData {
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes
-            let biomes_nbt = block_biomes.map_or_else(
-                || biome_lock[i].to_disk_nbt(),
-                |block_biomes| block_biomes[i].to_disk_nbt(),
-            );
-            let mut b_comp = NbtCompound::new();
-            if let Some(ref data_arr) = biomes_nbt.data {
-                b_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
+            let biome_compound = |biomes_nbt: ChunkSectionBiomes| {
+                let mut b_comp = NbtCompound::new();
+                if let Some(ref data_arr) = biomes_nbt.data {
+                    b_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
+                }
+                let biome_palette_tags: Vec<NbtTag> = biomes_nbt
+                    .palette
+                    .iter()
+                    .map(|&val| {
+                        if let Some(custom) = biome_name(val) {
+                            return NbtTag::String(custom);
+                        }
+                        let name = pumpkin_data::biome::Biome::from_id(val)
+                            .map_or("plains", |b| b.registry_id);
+                        let full_name = if name.starts_with("minecraft:") {
+                            name.to_string()
+                        } else {
+                            format!("minecraft:{name}")
+                        };
+                        NbtTag::String(full_name.into())
+                    })
+                    .collect();
+                b_comp.put_list("palette", biome_palette_tags);
+                b_comp
+            };
+            if let Some(block_biomes) = block_biomes {
+                section_comp.put_compound("biomes", biome_compound(block_biomes[i].to_disk_nbt()));
+                // Vanilla saves the noise biomes too while a chunk is still generating.
+                if self.status != ChunkStatus::Full {
+                    section_comp
+                        .put_compound("noise_biomes", biome_compound(biome_lock[i].to_disk_nbt()));
+                }
+            } else {
+                section_comp.put_compound("biomes", biome_compound(biome_lock[i].to_disk_nbt()));
             }
-            let biome_palette_tags: Vec<NbtTag> = biomes_nbt
-                .palette
-                .iter()
-                .map(|&val| {
-                    if let Some(custom) = biome_name(val) {
-                        return NbtTag::String(custom);
-                    }
-                    let name = pumpkin_data::biome::Biome::from_id(val)
-                        .map_or("plains", |b| b.registry_id);
-                    let full_name = if name.starts_with("minecraft:") {
-                        name.to_string()
-                    } else {
-                        format!("minecraft:{name}")
-                    };
-                    NbtTag::String(full_name.into())
-                })
-                .collect();
-            b_comp.put_list("palette", biome_palette_tags);
-            section_comp.put_compound("biomes", b_comp);
 
             // block_light
             if let Some(light_data) = extract_light_ref(light_lock.block_light.get(i)) {
@@ -2503,6 +2513,85 @@ mod tests {
         let section = &chunk.section;
         assert_eq!(section.get_block_biome(0, section.min_y, 0), None);
         assert_eq!(section.get_noise_biome(1, 1, 0, 0), Some(Biome::DESERT.id));
+    }
+
+    fn saved_section(bytes: &Bytes, y: i32) -> NbtCompound {
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read(&mut reader)
+            .expect("saved chunk parses")
+            .root_tag
+            .get_list("sections")
+            .expect("sections are saved")
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .find(|section| section_y(section) == y)
+            .expect("section is saved")
+            .clone()
+    }
+
+    /// Vanilla keeps `noise_biomes` beside `biomes` until a chunk is full.
+    #[test]
+    fn unfinished_chunks_keep_their_noise_biomes_beside_block_biomes() {
+        let palette = ["minecraft:plains", "minecraft:desert"];
+        // Every block is plains except the first, but the noise biomes say cell x = 1 is desert.
+        let mut block_data = vec![0i64; 64];
+        block_data[0] = 1;
+        let mut section = biome_section(-4, &palette, block_data);
+        let noise_biomes = biome_section(-4, &palette, vec![0b10])
+            .get_compound("biomes")
+            .expect("helper writes biomes")
+            .clone();
+        section.put_compound("noise_biomes", noise_biomes);
+        let nbt = test_chunk(vec![section]);
+
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = ChunkStatus::Light;
+        let saved = saved_section(&chunk.to_bytes().expect("chunk serializes"), -4);
+        assert_eq!(
+            saved
+                .get_compound("noise_biomes")
+                .and_then(|biomes| biomes.get_long_array("data")),
+            Some(&[0b10][..])
+        );
+
+        let reloaded = ChunkData::from_bytes(
+            &chunk.to_bytes().expect("chunk serializes"),
+            Vector2::new(0, 0),
+        )
+        .expect("saved chunk parses");
+        let section = &reloaded.section;
+        assert_eq!(
+            section.get_block_biome(0, section.min_y, 0),
+            Some(Biome::DESERT.id)
+        );
+        assert_eq!(section.get_noise_biome(0, 0, 0, 0), Some(Biome::PLAINS.id));
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+
+        chunk.status = ChunkStatus::Full;
+        let saved = saved_section(&chunk.to_bytes().expect("chunk serializes"), -4);
+        assert!(saved.get_compound("noise_biomes").is_none());
+    }
+
+    /// A chunk whose every section has one biome still tells its layout by `noise_biomes`.
+    #[test]
+    fn one_biome_sections_beside_noise_biomes_are_per_block() {
+        let mut section = test_section(-4, "minecraft:stone", true);
+        let noise_biomes = section
+            .get_compound("biomes")
+            .expect("helper writes biomes")
+            .clone();
+        section.put_compound("noise_biomes", noise_biomes);
+        let nbt = test_chunk(vec![section]);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert!(
+            chunk
+                .section
+                .get_block_biome(0, chunk.section.min_y, 0)
+                .is_some()
+        );
     }
 
     #[test]

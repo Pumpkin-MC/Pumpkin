@@ -599,9 +599,15 @@ impl ProtoChunk {
             .collect();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
-        if chunk_data.status == ChunkStatus::Full
-            && chunk_data.section.min_y == i32::from(proto_chunk.bottom_y())
-        {
+        // Before its biomes stage a chunk has none to keep. From then on nothing replaces them.
+        let has_biomes = !matches!(
+            chunk_data.status,
+            ChunkStatus::Empty
+                | ChunkStatus::StructureStarts
+                | ChunkStatus::StructureReferences
+                | ChunkStatus::NoiseBiomes
+        );
+        if has_biomes && chunk_data.section.min_y == i32::from(proto_chunk.bottom_y()) {
             // An official chunk can end with a light-only section above the world, which has
             // no biomes worth keeping.
             let sections = usize::from(proto_chunk.height()) / BlockPalette::SIZE;
