@@ -81,7 +81,7 @@ impl JavaClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if unwound {
                             state.incomplete = true;
-                            state.awaiting_center_chunk = false;
+                            state.awaiting_center_chunk = None;
                             let pending_same_death =
                                 state.pending && state.pending_death == state.death_generation;
                             let session_open =
