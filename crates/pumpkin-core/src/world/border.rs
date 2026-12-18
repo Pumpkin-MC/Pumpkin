@@ -135,63 +135,73 @@ impl Worldborder {
         ));
     }
 
+    fn limits(&self) -> [f64; 4] {
+        let half = self.new_diameter / 2.0;
+        let limit = f64::from(self.portal_teleport_boundary.max(0));
+        [
+            (self.center_x - half).clamp(-limit, limit),
+            (self.center_x + half).clamp(-limit, limit),
+            (self.center_z - half).clamp(-limit, limit),
+            (self.center_z + half).clamp(-limit, limit),
+        ]
+    }
+
     #[must_use]
     pub fn get_distance_to_border(&self, x: f64, z: f64) -> f64 {
-        let half = self.new_diameter / 2.0;
-        let from_west = x - (self.center_x - half);
-        let from_east = self.center_x + half - x;
-        let from_north = z - (self.center_z - half);
-        let from_south = self.center_z + half - z;
-        from_west.min(from_east).min(from_north).min(from_south)
+        self.distance_to_border(x, z)
     }
 
     /// Pulls `x` and `z` just inside the border.
     #[must_use]
     pub fn clamp_to_bounds(&self, position: Vector3<f64>) -> Vector3<f64> {
-        let half = self.new_diameter / 2.0;
-        let inset = f64::from(1.0e-5f32);
-        Vector3::new(
-            position
-                .x
-                .clamp(self.center_x - half, self.center_x + half - inset),
-            position.y,
-            position
-                .z
-                .clamp(self.center_z - half, self.center_z + half - inset),
-        )
+        let (x, z) = self.clamp_to_bound(position.x, position.z);
+        Vector3::new(x, position.y, z)
     }
 
     #[must_use]
     pub fn is_within_bounds(&self, x: f64, z: f64, margin: f64) -> bool {
-        let half = self.new_diameter / 2.0;
-        x >= self.center_x - half - margin
-            && x < self.center_x + half + margin
-            && z >= self.center_z - half - margin
-            && z < self.center_z + half + margin
+        let [min_x, max_x, min_z, max_z] = self.limits();
+        x >= min_x - margin && x < max_x + margin && z >= min_z - margin && z < max_z + margin
     }
 
     #[must_use]
     pub fn is_inside_close_to_border(&self, entity: &Entity, bounding_box: &BoundingBox) -> bool {
+        let pos = entity.pos.load();
+        self.inside_close_to_border(pos.x, pos.z, bounding_box)
+    }
+
+    fn inside_close_to_border(&self, x: f64, z: f64, bounding_box: &BoundingBox) -> bool {
         let size = (bounding_box.max.x - bounding_box.min.x)
             .abs()
             .max((bounding_box.max.z - bounding_box.min.z).abs())
             .max(1.0);
-        let pos = entity.pos.load();
-        self.get_distance_to_border(pos.x, pos.z) < size * 2.0
-            && self.is_within_bounds(pos.x, pos.z, size)
+        self.distance_to_border(x, z) < size * 2.0 && self.is_within_bounds(x, z, size)
     }
 
     #[must_use]
     pub fn collision_shape_contains(&self, bounding_box: &BoundingBox) -> bool {
-        let half = self.new_diameter / 2.0;
-        let min_x = (self.center_x - half).floor();
-        let max_x = (self.center_x + half).ceil();
-        let min_z = (self.center_z - half).floor();
-        let max_z = (self.center_z + half).ceil();
+        let [min_x, max_x, min_z, max_z] = self.collision_limits();
         bounding_box.min.x >= min_x
             && bounding_box.max.x <= max_x
             && bounding_box.min.z >= min_z
             && bounding_box.max.z <= max_z
+    }
+
+    fn collision_limits(&self) -> [f64; 4] {
+        let [min_x, max_x, min_z, max_z] = self.limits();
+        [min_x.floor(), max_x.ceil(), min_z.floor(), max_z.ceil()]
+    }
+
+    pub(super) fn collision_walls(&self) -> [BoundingBox; 4] {
+        let [min_x, max_x, min_z, max_z] = self.collision_limits();
+        let low = f64::NEG_INFINITY;
+        let high = f64::INFINITY;
+        [
+            BoundingBox::new_array([low, low, low], [min_x, high, high]),
+            BoundingBox::new_array([max_x, low, low], [high, high, high]),
+            BoundingBox::new_array([low, low, low], [high, high, min_z]),
+            BoundingBox::new_array([low, low, max_z], [high, high, high]),
+        ]
     }
 
     #[must_use]
@@ -201,30 +211,18 @@ impl Worldborder {
 
     #[must_use]
     pub fn distance_to_border(&self, x: f64, z: f64) -> f64 {
-        let half = self.new_diameter / 2.0;
-        let from_west = x - (self.center_x - half);
-        let from_east = (self.center_x + half) - x;
-        let from_north = z - (self.center_z - half);
-        let from_south = (self.center_z + half) - z;
-        from_west.min(from_east).min(from_north).min(from_south)
+        let [min_x, max_x, min_z, max_z] = self.limits();
+        (x - min_x).min(max_x - x).min(z - min_z).min(max_z - z)
     }
 
     #[must_use]
     pub fn no_border_collision(&self, x: f64, z: f64, bounding_box: &BoundingBox) -> bool {
-        let half = self.new_diameter / 2.0;
-        let x_size = bounding_box.max.x - bounding_box.min.x;
-        let z_size = bounding_box.max.z - bounding_box.min.z;
-        let margin = x_size.abs().max(z_size.abs()).max(1.0);
-        let is_inside_close_to_border = self.distance_to_border(x, z) < margin * 2.0
-            && x >= self.center_x - half - margin
-            && x < self.center_x + half + margin
-            && z >= self.center_z - half - margin
-            && z < self.center_z + half + margin;
-        !is_inside_close_to_border
-            || (bounding_box.min.x >= self.center_x - half
-                && bounding_box.max.x <= self.center_x + half
-                && bounding_box.min.z >= self.center_z - half
-                && bounding_box.max.z <= self.center_z + half)
+        let [min_x, max_x, min_z, max_z] = self.limits();
+        !self.inside_close_to_border(x, z, bounding_box)
+            || (bounding_box.min.x >= min_x
+                && bounding_box.max.x <= max_x
+                && bounding_box.min.z >= min_z
+                && bounding_box.max.z <= max_z)
     }
 
     /// Vanilla `WorldBorder.isWithinBounds(AABB)`: checks half-open `[min, max)` border bounds.
@@ -238,7 +236,7 @@ impl Worldborder {
     #[must_use]
     pub fn contains_block(&self, x: i32, z: i32) -> bool {
         self.contains(f64::from(x), f64::from(z))
-            && self.contains(f64::from(x + 1), f64::from(z + 1))
+            && self.contains(f64::from(x) + 1.0, f64::from(z) + 1.0)
     }
 
     #[must_use]
@@ -252,27 +250,19 @@ impl Worldborder {
 
     #[must_use]
     pub fn clamp_block(&self, x: i32, z: i32) -> (i32, i32) {
-        let half = self.new_diameter / 2.0;
-        // A border narrower than one block spans no block boundary, leaving `max`
-        // below `min`. `Ord::clamp` panics on an inverted range, so collapse the
-        // range onto the single block that holds the centre instead.
-        let min_x = (self.center_x - half).floor() as i32;
-        let max_x = ((self.center_x + half).floor() as i32 - 1).max(min_x);
-        let min_z = (self.center_z - half).floor() as i32;
-        let max_z = ((self.center_z + half).floor() as i32 - 1).max(min_z);
-        (x.clamp(min_x, max_x), z.clamp(min_z, max_z))
+        let (x, z) = self.clamp_to_bound(f64::from(x), f64::from(z));
+        (x.floor() as i32, z.floor() as i32)
     }
 
     /// Clamps a position into the border on the horizontal axes.
     #[must_use]
     pub fn clamp_to_bound(&self, x: f64, z: f64) -> (f64, f64) {
-        // Unlike `f64::clamp`, an inverted range does not panic.
-        let clamp = |value: f64, min: f64, max: f64| if value < min { min } else { value.min(max) };
-        let half = self.new_diameter / 2.0;
+        let [min_x, max_x, min_z, max_z] = self.limits();
         let margin = f64::from(1.0E-5f32);
+        // Keep zero-width borders on the block containing their centre.
         (
-            clamp(x, self.center_x - half, self.center_x + half - margin),
-            clamp(z, self.center_z - half, self.center_z + half - margin),
+            x.min(max_x - margin).max(min_x),
+            z.min(max_z - margin).max(min_z),
         )
     }
 }
@@ -328,6 +318,24 @@ mod tests {
         assert_eq!(border.clamp_block(100, 100), (4, 4));
         assert_eq!(border.clamp_block(-100, -100), (-5, -5));
         assert_eq!(border.clamp_block(2, -3), (2, -3));
+    }
+
+    #[test]
+    fn collision_walls_respect_the_absolute_coordinate_limit() {
+        let border = Worldborder::new(25_000_000.0, -25_000_000.0, 20_000_000.0, 0, 5, 300);
+        let inside = BoundingBox::new_array(
+            [29_999_982.0, 64.0, -29_999_984.0],
+            [29_999_984.0, 65.0, -29_999_983.0],
+        );
+        let crossing = BoundingBox::new_array(
+            [29_999_983.0, 64.0, -29_999_984.0],
+            [29_999_985.0, 65.0, -29_999_983.0],
+        );
+        assert!(!border.contains(29_999_984.0, -25_000_000.0));
+        assert!(border.collision_shape_contains(&inside));
+        assert!(!border.collision_shape_contains(&crossing));
+        assert_eq!(border.collision_walls()[1].min.x, 29_999_984.0);
+        assert_eq!(border.collision_walls()[2].max.z, -29_999_984.0);
     }
 
     #[test]

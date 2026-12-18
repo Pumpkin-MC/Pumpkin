@@ -34,7 +34,11 @@ impl JavaClient {
             .or_else(|| world.get_entity_or_part(entity_id.0));
 
         if let Some(target) = target {
-            if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+            let in_range = |action, target: &dyn EntityBase| match action {
+                ActionType::Attack => player.can_interact_with_entity(target, 1.0),
+                ActionType::Interact | ActionType::InteractAt => player.can_use_entity(target),
+            };
+            if !in_range(action, target.as_ref()) {
                 return;
             }
             if player.gamemode.load() == GameMode::Spectator {
@@ -53,7 +57,7 @@ impl JavaClient {
                 );
 
                 'after: {
-                    if event.target.get_entity().is_removed() {
+                    if event.target.get_entity().is_removed() || !in_range(event.action, event.target.as_ref()) {
                         return;
                     }
                     match event.action {
@@ -100,7 +104,7 @@ impl JavaClient {
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
                                 at_event = server.plugin_manager.fire_blocking(server, at_event);
-                                if at_event.cancelled {
+                                if at_event.cancelled || !player.can_use_entity(event.target.as_ref()) {
                                     return;
                                 }
                             }

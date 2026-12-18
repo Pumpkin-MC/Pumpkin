@@ -1,11 +1,15 @@
+use crate::world::{Explosion, World};
 use crossbeam::atomic::AtomicCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase};
+use crate::entity::{Entity, EntityBase, RemovalReason};
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
-use pumpkin_data::tracked_data;
+use pumpkin_data::{
+    data_component_impl::CustomNameImpl, item::Item, item_stack::ItemStack, tracked_data,
+};
 use pumpkin_protocol::codec::var_int::VarInt;
 
 pub struct VehicleEntity {
@@ -138,19 +142,60 @@ impl VehicleEntity {
         self.entity.mark_hurt();
     }
 
+    pub(super) fn is_alive_in(&self, world: &Arc<World>) -> bool {
+        self.entity.is_alive() && Arc::ptr_eq(world, &self.entity.world.load())
+    }
+
+    /// Vanilla `VehicleEntity.ignoreExplosion` checks the owner, including projectile shooters.
+    pub(super) fn ignore_explosion(explosion: &Explosion<'_>, world: &World) -> bool {
+        explosion
+            .indirect_source()
+            .is_some_and(|source| source.get_mob().is_some())
+            && !world.level_info.load().game_rules.mob_griefing
+    }
+
     /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died.
     pub fn kill(&self) {
-        self.entity.remove();
-        self.entity.world.load().emit_game_event_with_context(
+        self.kill_in(&self.entity.world.load_full());
+    }
+
+    /// Only the caller that claimed removal may announce death and drop the vehicle.
+    fn kill_in(&self, world: &Arc<World>) -> bool {
+        if !self.is_alive_in(world)
+            || !world.remove_entity_with_reason(&self.entity, RemovalReason::Killed)
+        {
+            return false;
+        }
+        world.emit_game_event_with_context(
             GameEvent::EntityDie.name(),
             self.entity.pos.load(),
             &GameEventContext::new(Some(&self.entity), None),
         );
+        true
+    }
+
+    /// Vanilla `VehicleEntity.destroy` drops the named vehicle at its exact position.
+    pub(super) fn destroy_in(&self, world: &Arc<World>, item: Option<&'static Item>) -> bool {
+        if !self.kill_in(world) {
+            return false;
+        }
+        if world.level_info.load().game_rules.entity_drops
+            && let Some(item) = item
+        {
+            let mut stack = ItemStack::new(1, item);
+            if let Some(name) = self.entity.custom_name.load().as_ref() {
+                stack.set_data_component(CustomNameImpl { name: name.clone() });
+            }
+            world.spawn_item_at(self.entity.pos.load(), stack);
+        }
+        true
     }
 
     pub fn kill_and_drop_self(&self) {
-        self.kill();
-        let world = self.entity.world.load();
+        let world = self.entity.world.load_full();
+        if !self.kill_in(&world) {
+            return;
+        }
         let entity_drops = world.level_info.load().game_rules.entity_drops;
 
         if entity_drops {
@@ -177,7 +222,8 @@ impl VehicleEntity {
         if !self.entity.is_alive() {
             return true;
         }
-        if !self.damage_event_allows(amount, source) {
+        let world = self.entity.world.load_full();
+        if !self.damage_event_allows(amount, source) || !self.is_alive_in(&world) {
             return false;
         }
         // TODO: vanilla also checks `isInvulnerableToBase` and reads the creative attacker from
@@ -185,7 +231,10 @@ impl VehicleEntity {
         let cause = source;
         let destroys = self.hurt(amount, cause, false);
         if destroys || creative_attacker(cause) {
-            if !self.destroy_event_allows(source) {
+            if !self.is_alive_in(&world)
+                || !self.destroy_event_allows(source)
+                || !self.is_alive_in(&world)
+            {
                 return false;
             }
             if destroys {
@@ -229,8 +278,6 @@ impl VehicleEntity {
     /// Vanilla `VehicleEntity.hurtServer` after the invulnerability check: the wobble, then
     /// `true` when the hit destroys the vehicle. A creative attacker that doesn't destroy it
     /// discards it instead.
-    // TODO: vanilla `ignoreExplosion` spares vehicles from mob explosions without
-    // `mobGriefing`; vehicles don't override `ignore_explosion` yet.
     pub fn hurt(
         &self,
         amount: f32,

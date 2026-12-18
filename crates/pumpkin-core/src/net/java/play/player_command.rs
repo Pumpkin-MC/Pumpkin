@@ -35,13 +35,13 @@ impl JavaClient {
             }
             // <= 1.21.5
             Action::StartSneaking | Action::StopSneaking => {
-                self.handle_player_input(
-                    player,
-                    &SPlayerInput {
-                        input: SPlayerInput::SNEAK,
-                    },
-                    server,
-                );
+                let previous = player.last_input.load(std::sync::atomic::Ordering::Relaxed);
+                let input = if command.action == Action::StartSneaking {
+                    previous | SPlayerInput::SNEAK
+                } else {
+                    previous & !SPlayerInput::SNEAK
+                };
+                self.handle_player_input(player, &SPlayerInput { input }, server);
             }
         }
     }

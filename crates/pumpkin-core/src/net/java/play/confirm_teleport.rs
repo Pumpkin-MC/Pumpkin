@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::ClientMove;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -26,6 +27,7 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
+        let mut look_changed = false;
         let result = {
             let mut pending = player
                 .awaiting_teleport
@@ -34,7 +36,7 @@ impl JavaClient {
             match accept_teleport(
                 &mut pending,
                 confirm.teleport_id,
-                player.teleport_id_count.load(Ordering::Relaxed),
+                player.teleport_id_count.load(Ordering::Acquire),
             ) {
                 Ok(None) => return,
                 Ok(Some(position))
@@ -48,7 +50,21 @@ impl JavaClient {
                     entity.set_pos(position);
                     // Older clients only acknowledge the id and supply no rotation.
                     if self.version.load() >= JavaMinecraftVersion::V_26_3 {
-                        entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
+                        if player.riding_look_confirmation.swap(None) == Some(confirm.teleport_id) {
+                            look_changed = player.apply_look(ClientMove {
+                                position: None,
+                                yaw: Some(confirm.yaw),
+                                pitch: Some(confirm.pitch),
+                                head_yaw: Some(confirm.yaw),
+                                on_ground: entity.on_ground.load(Ordering::Relaxed),
+                                horizontal_collision: false,
+                            });
+                        } else {
+                            entity.set_rotation(
+                                wrap_degrees(confirm.yaw),
+                                wrap_degrees(confirm.pitch),
+                            );
+                        }
                     }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
                     true
@@ -63,6 +79,9 @@ impl JavaClient {
                 [],
             ));
             return;
+        }
+        if look_changed {
+            player.broadcast_look();
         }
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes

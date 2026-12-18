@@ -58,17 +58,101 @@ impl Player {
         (degrees * 256.0 / 360.0).rem_euclid(256.0) as u8
     }
 
+    pub(crate) fn accepts_mount_input(&self, client_tick: u64) -> bool {
+        self.bedrock_mount_input.load().is_none_or(|frame| {
+            frame.revision != self.get_entity().riding_revision()
+                || frame.teleport_id != self.teleport_id_count.load(Ordering::Acquire)
+                || frame.client_tick < client_tick
+        })
+    }
+
     /// Vanilla `ServerGamePacketListenerImpl.handlePlayerInput`
     pub fn apply_client_input(&self, server: &Arc<Server>, input: i8) {
+        let revision = self.get_entity().riding_revision();
+        let teleport = self.teleport_id_count.load(Ordering::Acquire);
+        self.apply_client_input_if(server, input, || {
+            self.client.bedrock().is_none()
+                || (self.get_entity().riding_revision() == revision
+                    && self.teleport_id_count.load(Ordering::Acquire) == teleport)
+        });
+    }
+
+    pub(crate) fn apply_client_input_if(
+        &self,
+        server: &Arc<Server>,
+        input: i8,
+        current: impl Fn() -> bool,
+    ) {
         let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
             return;
         };
+        let entity = self.get_entity();
+        let mount_input = self.client.bedrock().map(|client| {
+            let previous = self.bedrock_mount_input.load();
+            let mut frame = super::MountInput {
+                client_tick: client.input_tick.load(Ordering::Acquire),
+                revision: entity.riding_revision(),
+                teleport_id: self.teleport_id_count.load(Ordering::Acquire),
+                tick: self.tick_counter.load(Ordering::Relaxed),
+                flags: input,
+                saddle_revision: self.controlled_saddle(),
+                jump_hold: 0,
+                released_jump: None,
+            };
+            let last = previous.filter(|old| {
+                old.saddle_revision == frame.saddle_revision
+                    && old.revision == frame.revision
+                    && old.teleport_id == frame.teleport_id
+                    && self.bedrock_input_is_recent(old.tick)
+            });
+            let held = last.map_or(0, |old| old.jump_hold);
+            frame.released_jump = last.and_then(|old| old.released_jump);
+            if frame.saddle_revision.is_some() && input & SPlayerInput::JUMP != 0 {
+                frame.jump_hold = held.saturating_add(1);
+            } else if held > 0 {
+                frame.released_jump = Some((held, frame.client_tick));
+            }
+            (frame, previous)
+        });
+        if !current() {
+            return;
+        }
         let mut input_event = PlayerInputEvent::new(player.clone(), format!("{input:b}"));
         input_event = server.plugin_manager.fire_blocking(server, input_event);
-        if input_event.cancelled {
+        if input_event.cancelled || !current() {
             return;
         }
 
+        // A listener can process another packet before returning. Never replace
+        // a newer frame or restore input cleared by a movement lock.
+        if let Some((mut frame, previous)) = mount_input
+            && let Err(actual) = self
+                .bedrock_mount_input
+                .compare_exchange(previous, (!self.is_movement_locked()).then_some(frame))
+        {
+            // Travel can consume the previous release during PlayerInputEvent.
+            // Accept only that change and never replay the consumed release.
+            let Some(mut consumed) = previous else {
+                return;
+            };
+            let Some(release) = consumed.released_jump.take() else {
+                return;
+            };
+            if actual != Some(consumed) || !current() {
+                return;
+            }
+            // The new release can have the same strength as the consumed one.
+            if frame.released_jump == Some(release) {
+                frame.released_jump = None;
+            }
+            if self
+                .bedrock_mount_input
+                .compare_exchange(actual, (!self.is_movement_locked()).then_some(frame))
+                .is_err()
+            {
+                return;
+            }
+        }
         self.last_input.store(input, Ordering::Relaxed);
 
         let sneak = input & SPlayerInput::SNEAK != 0;
@@ -80,19 +164,24 @@ impl Player {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
         }
 
-        let entity = self.get_entity();
+        if !current() {
+            return;
+        }
         if entity.is_sneaking() != sneak {
             send_cancellable_blocking! {{
                 server;
                 PlayerToggleSneakEvent::new(player, sneak);
                 'after: {
+                    if !current() {
+                        return;
+                    }
                     entity.set_sneaking(event.is_sneaking);
-                    if event.is_sneaking {
+                    if event.is_sneaking && self.client.bedrock().is_some() && current() {
                         dismount_if_riding(entity);
                     }
                 }
             }}
-        } else if sneak {
+        } else if sneak && self.client.bedrock().is_some() {
             dismount_if_riding(entity);
         }
     }
@@ -164,7 +253,7 @@ impl Player {
                 ));
             }
             ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
+                self.send_requested_bedrock_teleport(client, teleport_id, position);
             }
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
@@ -219,18 +308,39 @@ impl Player {
             )
         });
 
-        if self.is_movement_locked.load(Ordering::Relaxed) {
+        let riding = entity.has_vehicle();
+        // Java sends the rider's look before its vehicle proposal. Only the driver
+        // correction is needed while this mount is frozen.
+        if self.is_movement_locked() && !(riding && self.client.java().is_some()) {
+            if riding && self.client.bedrock().is_some() {
+                // A rider follows its mount. A player teleport would wait for a
+                // position acknowledgement that mounted input may never supply.
+                return ClientMoveOutcome::Ignored;
+            }
             self.apply_and_broadcast_look(requested);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
 
-        if entity.has_vehicle() {
+        if riding {
             // Vanilla passenger: rotation only, keep the vehicle's position.
             entity.on_ground.store(false, Ordering::Relaxed);
             entity.horizontal_collision.store(false, Ordering::Relaxed);
+            let world = self.world();
+            let revision = entity.riding_revision();
             self.apply_and_broadcast_look(requested);
-            entity.movement.store(Vector3::default());
+            // The mount supplies the position. A passenger look packet still
+            // moves the player's chunk view, including non-controlling seats.
+            if entity.riding_revision() == revision
+                && Arc::ptr_eq(&world, &self.world())
+                && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+                && std::ptr::eq(player.as_ref(), self)
+            {
+                if self.client.java().is_none() {
+                    entity.movement.store(Vector3::default());
+                }
+                chunker::update_position(&player);
+            }
             return ClientMoveOutcome::Applied;
         }
 
@@ -319,8 +429,7 @@ impl Player {
         }
 
         let pos_changed = delta.length_squared() > 0.0;
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
+        let rot_changed = self.apply_look(requested);
 
         if pos_changed || rot_changed {
             self.broadcast_client_move(
@@ -431,17 +540,96 @@ impl Player {
 
     /// Look without position: teleport pending, movement locked or riding.
     pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
-        if rot_changed {
-            let entity = self.get_entity();
-            let pos = entity.pos.load();
-            let on_ground = entity.on_ground.load(Ordering::Relaxed);
-            self.broadcast_client_move(pos, pos, on_ground, false, true);
+        if self.apply_look(requested) {
+            self.broadcast_look();
         }
     }
 
-    fn apply_look(&self, requested: ClientMove) {
+    pub(super) fn publish_forced_rotation(&self) {
+        use pumpkin_protocol::{codec::var_ulong::VarULong, packet::Packet, serial::PacketRead};
+
+        let entity = self.get_entity();
+        let world = self.world();
+        let revision = entity.riding_revision();
+        let generation = self.teleport_id_count.load(Ordering::Acquire);
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        let tick = self
+            .client
+            .bedrock()
+            .map_or(0, |client| client.input_tick.load(Ordering::Relaxed));
+        let mut packet = self.bedrock_move_packet(CMovePlayer::MODE_ROTATION, on_ground, tick);
+        if let Some(vehicle) = entity.get_vehicle() {
+            packet.riding_runtime_id = VarULong(vehicle.get_entity().entity_id as u64);
+        }
+        let current = || {
+            entity.riding_revision() == revision
+                && self.teleport_id_count.load(Ordering::Acquire) == generation
+                && Arc::ptr_eq(&world, &self.world())
+                && entity.yaw.load() == packet.yaw
+                && entity.pitch.load() == packet.pitch
+                && entity.head_yaw.load() == packet.head_yaw
+        };
+        let tracked = world.entity_tracker.get_tracked_entity(entity.entity_id);
+        if let Some(tracked) = &tracked {
+            tracked.send_to_java_observers(&CUpdateEntityRot::new(
+                entity.entity_id.into(),
+                Self::packed_rot(packet.yaw),
+                Self::packed_rot(packet.pitch),
+                on_ground,
+            ));
+            tracked.send_to_java_observers(&CHeadRot::new(
+                entity.entity_id.into(),
+                Self::packed_rot(packet.head_yaw),
+            ));
+        }
+        // A synchronous packet listener can rotate again or replace the ride.
+        // Validate after translation for the rider and each existing observer.
+        let send = |client: &crate::net::bedrock::BedrockClient, session| {
+            if let Ok(data) = client.serialize_packet(&packet) {
+                client.try_enqueue_packet_data_if(
+                    data,
+                    CMovePlayer::PACKET_ID,
+                    |mut payload| {
+                        VarULong::read(&mut payload)
+                            .is_ok_and(|id| id.0 == packet.player_runtime_id.0)
+                    },
+                    || {
+                        if !current() {
+                            return None;
+                        }
+                        match session {
+                            Some(session) => {
+                                tracked.as_ref()?.lock_pairing_session(session).map(Some)
+                            }
+                            None => Some(None),
+                        }
+                    },
+                );
+            }
+        };
+        if let Some(client) = self.client.bedrock() {
+            send(client, None);
+        }
+        if let Some(tracked) = &tracked {
+            for (viewer, session) in tracked.bedrock_viewer_sessions() {
+                if viewer.entity_id() != entity.entity_id
+                    && let Some(client) = viewer.client.bedrock()
+                {
+                    send(client, Some(session));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn broadcast_look(&self) {
+        let entity = self.get_entity();
+        let pos = entity.pos.load();
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.broadcast_client_move(pos, pos, on_ground, false, true);
+    }
+
+    pub(crate) fn apply_look(&self, requested: ClientMove) -> bool {
+        let changed = self.look_changed(requested);
         let entity = self.get_entity();
         match (requested.yaw, requested.pitch) {
             (Some(yaw), Some(pitch)) => {
@@ -458,6 +646,7 @@ impl Player {
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
+        changed
     }
 
     fn kick_invalid_movement(&self) {

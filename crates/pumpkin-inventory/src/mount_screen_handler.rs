@@ -51,6 +51,8 @@ impl MountScreenHandler {
             inventory_columns,
         };
 
+        handler.behaviour.vehicle_slots =
+            Self::SLOT_INVENTORY_START + handler.mount_inventory.size();
         handler.add_slot(Arc::new(ArmorSlot::new(
             saddle_inventory,
             0,
@@ -75,6 +77,184 @@ impl MountScreenHandler {
 
         handler
     }
+}
+
+impl ScreenHandlerBehaviour {
+    #[must_use]
+    pub const fn vehicle_slot_count(&self) -> usize {
+        self.vehicle_slots
+    }
+
+    /// The vehicle owns the commit. Validate both snapshots before changing either
+    /// side. Never wait for a player lock under a vehicle or equipment guard.
+    /// The second endpoint is a screen slot, or the cursor when absent.
+    #[must_use]
+    #[expect(clippy::too_many_arguments)]
+    pub fn commit_vehicle_exchange(
+        &self,
+        player: &PlayerInventory,
+        index: usize,
+        before: &ItemStack,
+        after: &ItemStack,
+        other: Option<usize>,
+        other_before: &ItemStack,
+        other_after: &ItemStack,
+    ) -> bool {
+        if index >= self.vehicle_slots || other == Some(index) {
+            return false;
+        }
+        let slot = &self.slots[index];
+        let inventory = slot.get_inventory();
+        let exchange = |a: &mut ItemStack, b: &mut ItemStack| {
+            if !same_stack(a, before) || !same_stack(b, other_before) {
+                return false;
+            }
+            *a = after.clone();
+            *b = other_after.clone();
+            true
+        };
+        let changed = match other {
+            None => inventory.update_stack(slot.get_index(), &mut |current| {
+                self.cursor_stack
+                    .try_lock()
+                    .is_ok_and(|mut cursor| exchange(current, &mut cursor))
+            }),
+            Some(i) if i < self.vehicle_slots => {
+                let second = &self.slots[i];
+                let target = second.get_inventory();
+                if Arc::ptr_eq(&inventory, &target) {
+                    inventory.update_pair(slot.get_index(), second.get_index(), &mut { exchange })
+                } else if index < MountScreenHandler::SLOT_INVENTORY_START
+                    && i < MountScreenHandler::SLOT_INVENTORY_START
+                {
+                    // Both equipment views share one lock. Bedrock exposes just one.
+                    false
+                } else if i < MountScreenHandler::SLOT_INVENTORY_START {
+                    // Equipment notifications must run outside the cargo lock.
+                    target.update_stack(second.get_index(), &mut |b| {
+                        inventory.update_stack(slot.get_index(), &mut |a| exchange(a, b))
+                    })
+                } else {
+                    inventory.update_stack(slot.get_index(), &mut |a| {
+                        target.update_stack(second.get_index(), &mut |b| exchange(a, b))
+                    })
+                }
+            }
+            Some(i) => {
+                let Some(second) = self.slots.get(i) else {
+                    return false;
+                };
+                inventory.update_stack(slot.get_index(), &mut |a| {
+                    player
+                        .main_inventory
+                        .try_write()
+                        .is_ok_and(|mut main| exchange(a, &mut main[second.get_index()]))
+                })
+            }
+        };
+        if changed {
+            slot.mark_dirty();
+            if let Some(i) = other {
+                self.slots[i].mark_dirty();
+            }
+        }
+        changed
+    }
+
+    /// Move into matching stacks first, then the first vacant slot. Validate
+    /// each partial transfer separately so a racing viewer cannot lose its share.
+    pub(crate) fn quick_move_vehicle(
+        &self,
+        player: &dyn InventoryPlayer,
+        index: usize,
+        cargo_start: usize,
+    ) -> Option<ItemStack> {
+        let source = self.slots.get(index)?;
+        let original = source.get_stack();
+        if original.is_empty() || !self.can_grab_from_slot(index) || !source.can_take_items(player)
+        {
+            return Some(ItemStack::EMPTY.clone());
+        }
+        let withdraw = index < self.vehicle_slots;
+        let mut remaining = original.clone();
+        let inventory = player.get_inventory();
+        let mut transfer = |dest: usize, empty: bool| {
+            let slot = &self.slots[dest];
+            let before = slot.get_stack();
+            if before.is_empty() != empty
+                || !self.can_put_in_slot(dest)
+                || !slot.can_insert(&remaining)
+                || (!empty && !before.are_items_and_components_equal(&remaining))
+            {
+                return false;
+            }
+            let count = slot
+                .get_max_item_count_for_stack(&remaining)
+                .saturating_sub(before.item_count)
+                .min(remaining.item_count);
+            if count == 0 {
+                return false;
+            }
+            let mut rest = remaining.clone();
+            let mut added = rest.split(count);
+            if !empty {
+                added = before.clone();
+                added.increment(count);
+            }
+            if rest.is_empty() {
+                rest = ItemStack::EMPTY.clone();
+            }
+            let committed = if withdraw {
+                self.commit_vehicle_exchange(
+                    &inventory,
+                    index,
+                    &remaining,
+                    &rest,
+                    Some(dest),
+                    &before,
+                    &added,
+                )
+            } else {
+                self.commit_vehicle_exchange(
+                    &inventory,
+                    dest,
+                    &before,
+                    &added,
+                    Some(index),
+                    &remaining,
+                    &rest,
+                )
+            };
+            if !committed {
+                return true;
+            }
+            remaining = rest;
+            empty || remaining.is_empty()
+        };
+        let mut done = !withdraw && (0..cargo_start).rev().any(|i| transfer(i, true));
+        for empty in [false, true] {
+            if done {
+                break;
+            }
+            done = if withdraw {
+                (self.vehicle_slots..self.slots.len())
+                    .rev()
+                    .any(|i| transfer(i, empty))
+            } else {
+                (cargo_start..self.vehicle_slots).any(|i| transfer(i, empty))
+            };
+        }
+        if remaining.item_count == original.item_count {
+            return (done || withdraw).then(|| ItemStack::EMPTY.clone());
+        }
+        // ChestMenu and AbstractMountInventoryMenu mark both slots changed
+        // during the move without invoking the normal pickup callback.
+        Some(original)
+    }
+}
+
+pub(crate) fn same_stack(current: &ItemStack, expected: &ItemStack) -> bool {
+    current.are_equal(expected) && (expected.is_empty() || current.uid == expected.uid)
 }
 
 impl ScreenHandler for MountScreenHandler {
@@ -104,85 +284,47 @@ impl ScreenHandler for MountScreenHandler {
         self.default_on_closed(player);
     }
 
-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut clicked = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
+    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        let Some(slot) = self.behaviour.slots.get(slot_index as usize).cloned() else {
+            return ItemStack::EMPTY.clone();
+        };
+        if let Some(result) = self.behaviour.quick_move_vehicle(
+            player,
+            slot_index as usize,
+            Self::SLOT_INVENTORY_START,
+        ) {
+            return result;
+        }
+        let mut stack = slot.get_stack();
+        let player_container_start = self.behaviour.vehicle_slots as i32;
+        let player_container_end = player_container_start + 27;
+        let player_hotbar_start = player_container_end;
+        let player_hotbar_end = player_hotbar_start + 9;
 
-        if let Some(slot) = slot {
-            if !slot.has_stack() {
-                return clicked;
-            }
-
-            let mut stack = slot.get_stack();
-            clicked = stack.clone();
-
-            let mount_container_size = self.mount_inventory.size();
-            let player_container_start = 2 + mount_container_size as i32;
-            let total_slots = self.get_behaviour().slots.len() as i32;
-
-            if slot_index < player_container_start {
-                if !self.insert_item(&mut stack, player_container_start, total_slots, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[1].can_insert(&stack)
-                && !self.get_behaviour().slots[1].has_stack()
-            {
-                if !self.insert_item(&mut stack, 1, 2, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[0].can_insert(&stack)
-                && !self.get_behaviour().slots[0].has_stack()
-            {
-                if !self.insert_item(&mut stack, 0, 1, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if mount_container_size == 0
-                || !self.insert_item(&mut stack, 2, player_container_start, false)
-            {
-                let player_container_end = player_container_start + 27;
-                let player_hotbar_start = player_container_end;
-                let player_hotbar_end = player_hotbar_start + 9;
-
-                if (player_hotbar_start..player_hotbar_end).contains(&slot_index) {
-                    if !self.insert_item(
-                        &mut stack,
-                        player_container_start,
-                        player_container_end,
-                        false,
-                    ) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (player_container_start..player_container_end).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, player_hotbar_start, player_hotbar_end, false)
-                    {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(
-                    &mut stack,
-                    player_hotbar_start,
-                    player_container_end,
-                    false,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                // Vanilla moved its live stack already; ours is a copy, so write it back.
-                if stack.is_empty() {
-                    slot.set_stack(ItemStack::EMPTY.clone());
-                } else {
-                    slot.set_stack(stack);
-                }
+        if (player_hotbar_start..player_hotbar_end).contains(&slot_index) {
+            if !self.insert_item(
+                &mut stack,
+                player_container_start,
+                player_container_end,
+                false,
+            ) {
                 return ItemStack::EMPTY.clone();
             }
-
-            if stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(stack);
+        } else if (player_container_start..player_container_end).contains(&slot_index) {
+            if !self.insert_item(&mut stack, player_hotbar_start, player_hotbar_end, false) {
+                return ItemStack::EMPTY.clone();
             }
+        } else if !self.insert_item(&mut stack, player_hotbar_start, player_container_end, false) {
+            return ItemStack::EMPTY.clone();
         }
 
-        clicked
+        // Vanilla moved its live stack already; ours is a copy, so write it back.
+        if stack.is_empty() {
+            slot.set_stack(ItemStack::EMPTY.clone());
+        } else {
+            slot.set_stack(stack);
+        }
+        ItemStack::EMPTY.clone()
     }
 }
 

@@ -162,6 +162,18 @@ pub(super) fn tick_abstract_nautilus(
     }
 }
 
+pub(super) fn nautilus_ridden_speed(mob: &dyn Mob) -> f32 {
+    let factor = if mob.get_entity().is_in_water() {
+        0.0325
+    } else {
+        0.02
+    };
+    mob.get_mob_entity()
+        .living_entity
+        .get_attribute_value(&pumpkin_data::attributes::Attributes::MOVEMENT_SPEED) as f32
+        * factor
+}
+
 pub(super) fn travel_in_water_abstract_nautilus(mob: &dyn Mob, caller: &dyn EntityBase) {
     let living = &mob.get_mob_entity().living_entity;
     let entity = &living.entity;
@@ -246,6 +258,11 @@ pub(super) fn open_nautilus_inventory_screen(
     let Some(mount) = entity.world.load().get_entity_by_id(entity.entity_id) else {
         return false;
     };
+    if !std::ptr::eq(mount.get_entity(), entity)
+        || !super::can_use_mount_inventory(player, mount.as_ref())
+    {
+        return false;
+    }
     let mount = Arc::downgrade(&mount);
     let inventory = inventory.clone();
     player.open_mount_screen(
@@ -273,10 +290,9 @@ pub(super) fn open_nautilus_inventory_screen(
                 let Some(player) = player.as_any().downcast_ref::<Player>() else {
                     return false;
                 };
-                mount.upgrade().is_some_and(|mount| {
-                    mount.get_entity().is_alive()
-                        && player.can_interact_with_entity(mount.as_ref(), 4.0)
-                })
+                mount
+                    .upgrade()
+                    .is_some_and(|mount| super::can_use_mount_inventory(player, mount.as_ref()))
             }));
             Arc::new(Mutex::new(handler))
         },
@@ -391,16 +407,13 @@ pub(super) fn interact_abstract_nautilus<M: Animal>(
     }
 
     if is_tame && !player.get_entity().is_sneaking() && !mob.is_food(item_stack) {
-        let world = player.world();
-        if let Some(vehicle) = world.get_entity_by_id(entity.entity_id)
-            && let Some(passenger) = world.get_player_by_id(player.entity_id())
-        {
-            entity.try_add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
-            if !entity.has_passengers() {
-                mob_entity.clear_home();
-            }
-            return true;
+        entity.mount_vehicle_by_interaction(player, || {
+            mob.is_tamed() && !mob.as_ageable().is_some_and(AgeableMob::is_baby)
+        });
+        if !entity.has_passengers() {
+            mob_entity.clear_home();
         }
+        return true;
     }
 
     mob.animal_interact(player, item_stack)
@@ -654,6 +667,24 @@ impl Mob for NautilusEntity {
 
     fn get_owner_uuid(&self) -> Option<Uuid> {
         self.get_owner()
+    }
+
+    fn tick_ridden(&self, controller: &Player) {
+        self.get_entity().turn_toward_rider(controller, 0.5);
+    }
+
+    fn ridden_input(
+        &self,
+        controller: &Player,
+        flags: i8,
+    ) -> Option<pumpkin_util::math::vector3::Vector3<f64>> {
+        Some(crate::entity::mob::pitched_rider_direction(
+            controller, flags,
+        ))
+    }
+
+    fn ridden_speed(&self, _controller: &Player) -> f32 {
+        super::nautilus::nautilus_ridden_speed(self)
     }
 
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {

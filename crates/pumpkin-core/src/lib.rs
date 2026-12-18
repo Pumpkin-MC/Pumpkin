@@ -263,8 +263,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
-                player.remove().await;
-                player.save_on_disconnect(&server).await;
+                player.disconnect_and_save(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
@@ -744,8 +743,7 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
-                        player.remove().await;
-                        player.save_on_disconnect(&server).await;
+                        player.disconnect_and_save(&server).await;
                         server.remove_player(&player);
                     }
                 }

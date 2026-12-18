@@ -60,6 +60,31 @@ fn change_cauldron(
     reason: CauldronChangeReason,
     entity: Option<Arc<dyn EntityBase>>,
 ) -> bool {
+    change_cauldron_if(
+        world,
+        pos,
+        state_id,
+        old_level,
+        new_level,
+        new_state_id,
+        reason,
+        entity,
+        || true,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn change_cauldron_if(
+    world: &Arc<World>,
+    pos: BlockPos,
+    state_id: BlockStateId,
+    old_level: i32,
+    new_level: i32,
+    new_state_id: BlockStateId,
+    reason: CauldronChangeReason,
+    entity: Option<Arc<dyn EntityBase>>,
+    still_current: impl FnOnce() -> bool,
+) -> bool {
     if world.get_block_state_id(&pos) != state_id {
         return false;
     }
@@ -69,6 +94,7 @@ fn change_cauldron(
     world
         .fire_block_event(&pos, Block::from_state_id(state_id), event)
         .is_some()
+        && still_current()
         && world
             .set_block_state_if(&pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
                 id == state_id
@@ -111,6 +137,39 @@ fn lowered_state_id(block: &Block, current_level: u8) -> BlockStateId {
         Block::CAULDRON.default_state.id
     } else {
         layered_state_id(block, current_level - 1)
+    }
+}
+
+pub(crate) fn consume_extinguishing_layer(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: BlockStateId,
+    entity: &dyn EntityBase,
+    still_current: impl FnOnce() -> bool,
+) {
+    let base = entity.get_entity();
+    if !entity.is_on_fire() {
+        return;
+    }
+    let level = WaterCauldronLikeProperties::from_state_id(state).level;
+    let entity_arc = world.get_entity_by_id(base.entity_id).or_else(|| {
+        entity
+            .get_player()
+            .and_then(|p| world.get_player_by_id(p.entity_id()))
+            .map(|p| p as Arc<dyn EntityBase>)
+    });
+    if change_cauldron_if(
+        world,
+        *pos,
+        state,
+        i32::from(level),
+        i32::from(level.saturating_sub(1)),
+        lowered_state_id(&Block::WATER_CAULDRON, level),
+        CauldronChangeReason::Extinguish,
+        entity_arc,
+        still_current,
+    ) {
+        world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
     }
 }
 
@@ -635,37 +694,16 @@ impl BlockBehaviour for CauldronBlock {
 
         match args.block.id {
             BlockId::WATER_CAULDRON | BlockId::POWDER_SNOW_CAULDRON => {
-                if args.entity.is_on_fire() {
-                    let may_interact = args.entity.get_player().is_some()
-                        || args.world.level_info.load().game_rules.mob_griefing;
-                    if may_interact {
-                        let level = WaterCauldronLikeProperties::from_state_id(args.state.id).level;
-                        let entity_arc = args
-                            .world
-                            .get_entity_by_id(base_entity.entity_id)
-                            .or_else(|| {
-                                args.entity
-                                    .get_player()
-                                    .and_then(|p| args.world.get_player_by_id(p.entity_id()))
-                                    .map(|p| p as Arc<dyn EntityBase>)
-                            });
-                        // Powder snow cauldrons melt into a lowered water cauldron when extinguishing fire.
-                        if change_cauldron(
-                            args.world,
-                            *args.position,
-                            args.state.id,
-                            i32::from(level),
-                            i32::from(level.saturating_sub(1)),
-                            lowered_state_id(&Block::WATER_CAULDRON, level),
-                            CauldronChangeReason::Extinguish,
-                            entity_arc,
-                        ) {
-                            args.world.emit_game_event(
-                                GameEvent::BlockChange.name(),
-                                args.position.to_centered_f64(),
-                            );
-                        }
-                    }
+                if args.entity.get_player().is_some()
+                    || args.world.level_info.load().game_rules.mob_griefing
+                {
+                    consume_extinguishing_layer(
+                        args.world,
+                        args.position,
+                        args.state.id,
+                        args.entity,
+                        || true,
+                    );
                 }
                 base_entity.extinguish();
             }

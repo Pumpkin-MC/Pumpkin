@@ -9,7 +9,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use rand::RngExt;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::entity::{Entity, EntityBase};
 use crate::world::{Explosion, ExplosionInteraction};
@@ -36,10 +36,11 @@ pub(super) fn damage_source_ignites_tnt(
         )
 }
 
-// TODO: vanilla `ignitionSource`: the damage source that primed the cart, credited by
-// `explode`
 pub(super) struct TntMinecart {
     fuse: AtomicI32,
+    // DamageSource keeps the original cause even after it leaves the world.
+    // Release it on removal and never serialize it with the fuse.
+    ignition_source: Mutex<Option<Arc<dyn EntityBase>>>,
     explosion_power: AtomicCell<f32>,
     explosion_speed_factor: AtomicCell<f32>,
 }
@@ -51,18 +52,38 @@ impl TntMinecart {
     pub(super) const fn new() -> Self {
         Self {
             fuse: AtomicI32::new(-1),
+            ignition_source: Mutex::new(None),
             explosion_power: AtomicCell::new(4.0),
             explosion_speed_factor: AtomicCell::new(1.0),
         }
     }
 
+    pub(super) fn ignition_source(&self) -> Option<Arc<dyn EntityBase>> {
+        self.ignition_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn clear_ignition_source(&self) {
+        self.ignition_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
     /// Vanilla `primeFuse`; callers check `isPrimed` first like vanilla.
-    pub(super) fn prime_fuse(&self, entity: &Entity) {
+    pub(super) fn prime_fuse(&self, entity: &Entity, cause: Option<&dyn EntityBase>) {
         let world = entity.world.load();
         if !world.level_info.load().game_rules.tnt_explodes {
             return;
         }
 
+        let owner = cause.and_then(|source| world.get_entity_by_id(source.get_entity().entity_id));
+        *self
+            .ignition_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = owner;
         self.fuse.store(Self::FUSE, Ordering::Relaxed);
         world.send_entity_status(entity, EntityStatus::TntPrime, ActorEventID::PrimeTNTCart);
         if !entity.silent.load(Ordering::Relaxed) {
@@ -80,11 +101,15 @@ impl TntMinecart {
         let fuse = self.fuse.load(Ordering::Relaxed);
         if fuse > 0 {
             self.fuse.store(fuse - 1, Ordering::Relaxed);
-        } else if fuse == 0 {
+        }
+        // Both detonations can occur in one tick. Removal releases the stored cause.
+        let mut cause = None;
+        if fuse == 0 {
+            cause = self.ignition_source();
             self.explode(
                 minecart,
                 entity.velocity.load().horizontal_length_squared(),
-                None,
+                cause.clone(),
             );
         }
 
@@ -92,7 +117,11 @@ impl TntMinecart {
         if entity.horizontal_collision.load(Ordering::Relaxed) {
             let speed_squared = entity.velocity.load().horizontal_length_squared();
             if speed_squared >= IGNITE_SPEED_SQUARED {
-                self.explode(minecart, speed_squared, None);
+                self.explode(
+                    minecart,
+                    speed_squared,
+                    cause.or_else(|| self.ignition_source()),
+                );
             }
         }
     }
@@ -172,6 +201,7 @@ impl TntMinecart {
     }
 
     pub(super) fn read_nbt(&self, nbt: &NbtCompound) {
+        self.clear_ignition_source();
         self.fuse
             .store(nbt.get_int("fuse").unwrap_or(-1), Ordering::Relaxed);
         self.explosion_power.store(

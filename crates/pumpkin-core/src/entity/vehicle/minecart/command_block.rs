@@ -5,9 +5,7 @@ use std::sync::{
 
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::{
-    PermissionLvl, math::vector2::Vector2, text::TextComponent, version::JavaMinecraftVersion,
-};
+use pumpkin_util::{math::vector2::Vector2, text::TextComponent, version::JavaMinecraftVersion};
 
 use crate::{
     block::entities::command_block::CommandBlockEntity,
@@ -225,7 +223,7 @@ impl CommandBlockMinecart {
     }
 
     pub(super) fn interact(player: &Player) -> bool {
-        player.is_creative() && player.permission_lvl.load() >= PermissionLvl::Two
+        player.can_use_game_master_blocks()
     }
 
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {

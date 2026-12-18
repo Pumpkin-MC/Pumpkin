@@ -2127,7 +2127,7 @@ async fn replacement_spawn_allows_the_pending_charge_update() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn motion_after_cancelled_spawn_does_not_release_charge_metadata() -> TestResult {
+async fn cancelled_spawn_does_not_release_charge_metadata() -> TestResult {
     check_charge_pairing(SpawnDecision::Cancel).await?;
     check_charge_pairing(SpawnDecision::Unrelated).await
 }
@@ -2274,7 +2274,7 @@ async fn check_charge_pairing(decision: SpawnDecision) -> TestResult {
         if Arc::ptr_eq(viewer, &late)
             && matches!(decision, SpawnDecision::Cancel | SpawnDecision::Unrelated)
         {
-            assert_eq!(order, [CSetActorMotion::PACKET_ID]);
+            assert!(order.is_empty());
         } else if Arc::ptr_eq(viewer, &late) {
             assert_eq!(
                 order,

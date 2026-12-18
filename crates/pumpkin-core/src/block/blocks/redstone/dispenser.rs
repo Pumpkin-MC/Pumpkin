@@ -49,7 +49,7 @@ use crate::item::items::ignite::ignition::Ignition;
 use crate::item::items::spawn_egg::prepare_egg_mob;
 use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
-use crate::world::World;
+use crate::world::{VehiclePlacementError, World};
 
 use crate::block::entities::dispenser::DispenserBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
@@ -285,15 +285,14 @@ impl BlockBehaviour for DispenserBlock {
                 return;
             };
 
-            if let Some((slot_index, mut item)) = dispenser.get_random_slot() {
+            if let Some((slot_index, item)) = dispenser.get_random_slot() {
                 let props = DispenserLikeProperties::from_state_id(state.id);
                 let ctx = DispenseContext {
                     world: args.world,
                     position: args.position,
                     facing: props.facing,
                 };
-                Self::dispense(&ctx, dispenser, &mut item);
-                dispenser.set_stack(slot_index, item);
+                Self::dispense(&ctx, dispenser, slot_index, item);
             } else {
                 args.world
                     .sync_world_event(WorldEvent::SoundDispenserFail, *args.position, 0);
@@ -313,11 +312,11 @@ impl BlockBehaviour for DispenserBlock {
 const DEFAULT_LAUNCH_VOLUME: f32 = 1.0;
 const DEFAULT_LAUNCH_PITCH: f32 = 1.2;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum DispenseResult {
     Success,
     Failure,
     StoppingFailure,
+    Vehicle(Arc<dyn EntityBase>, f64),
 }
 
 impl From<bool> for DispenseResult {
@@ -331,7 +330,12 @@ impl From<bool> for DispenseResult {
 }
 
 impl DispenserBlock {
-    fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
+    fn dispense(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        slot: usize,
+        item: ItemStack,
+    ) {
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
             item.item.registry_key.to_string(),
@@ -345,37 +349,52 @@ impl DispenserBlock {
             return;
         }
 
-        Self::run_behaviors(ctx, dispenser, item);
+        Self::run_behaviors(ctx, dispenser, slot, item);
     }
 
     fn run_behaviors(
         ctx: &DispenseContext<'_>,
         dispenser: &DispenserBlockEntity,
-        item: &mut ItemStack,
+        slot: usize,
+        mut item: ItemStack,
     ) {
         let kinds = item
             .get_data_component::<DispenseBehaviorImpl>()
             .and_then(|behavior| behavior_kinds(&behavior.behavior))
             .unwrap_or(&[]);
-        let shoot_config = Self::shoot_config(item);
+        let shoot_config = Self::shoot_config(&item);
         for &kind in kinds {
-            let result = Self::execute(kind, ctx, dispenser, item);
-            if result == DispenseResult::Failure {
-                continue;
-            }
-            if kind == DispenseBehaviorKind::InsertIntoContainer {
+            if kind == DispenseBehaviorKind::DropItem
+                && (kinds.contains(&DispenseBehaviorKind::PlaceBoat)
+                    || kinds.contains(&DispenseBehaviorKind::PlaceMinecart))
+            {
+                let entity: Arc<dyn EntityBase> =
+                    Self::create_ejected_item(ctx, item.copy_with_count(1), 0);
+                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &entity, None);
                 return;
             }
-            Self::play_animation(ctx);
-            if result == DispenseResult::Success {
-                Self::play_success_sound(kind, ctx, shoot_config);
-            } else {
-                Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
+            let result = Self::execute(kind, ctx, dispenser, &mut item);
+            if matches!(result, DispenseResult::Failure) {
+                continue;
             }
+            if let DispenseResult::Vehicle(vehicle, offset) = result {
+                Self::commit_dispensed_vehicle(ctx, dispenser, slot, &item, &vehicle, Some(offset));
+                return;
+            }
+            if kind != DispenseBehaviorKind::InsertIntoContainer {
+                Self::play_animation(ctx);
+                if matches!(result, DispenseResult::Success) {
+                    Self::play_success_sound(kind, ctx, shoot_config);
+                } else {
+                    Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
+                }
+            }
+            dispenser.set_stack(slot, item);
             return;
         }
         Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
         Self::play_animation(ctx);
+        dispenser.set_stack(slot, item);
     }
 
     fn execute(
@@ -406,10 +425,14 @@ impl DispenserBlock {
             DispenseBehaviorKind::ShootProjectile => {
                 Self::try_dispense_projectile(ctx, item).into()
             }
-            DispenseBehaviorKind::PlaceBoat => Self::dispense_boat(ctx, item).into(),
-            DispenseBehaviorKind::PlaceMinecart => MinecartType::from_item(item.item)
-                .is_some_and(|kind| Self::dispense_minecart(ctx, item, kind))
-                .into(),
+            DispenseBehaviorKind::PlaceBoat => Self::create_dispensed_boat(ctx, item)
+                .map_or(DispenseResult::Failure, |(vehicle, offset)| {
+                    DispenseResult::Vehicle(vehicle, offset)
+                }),
+            DispenseBehaviorKind::PlaceMinecart => Self::create_dispensed_minecart(ctx, item)
+                .map_or(DispenseResult::Failure, |(vehicle, offset)| {
+                    DispenseResult::Vehicle(vehicle, offset)
+                }),
             DispenseBehaviorKind::PlaceArmorStand => {
                 Self::dispense_armor_stand(ctx, item);
                 DispenseResult::Success
@@ -635,38 +658,176 @@ impl DispenserBlock {
             && ctx.world.get_entities_at_box(&bounding_box).is_empty()
     }
 
-    fn dispense_boat(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+    fn commit_dispensed_vehicle(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        slot: usize,
+        item: &ItemStack,
+        entity: &Arc<dyn EntityBase>,
+        offset: Option<f64>,
+    ) {
+        let debit = || {
+            // EntitySpawnEvent can redirect the dispenser or invalidate the
+            // chosen placement, including the dry item fallback.
+            let (block, state) = ctx.world.get_block_and_state_id(ctx.position);
+            if block != &Block::DISPENSER
+                || DispenserLikeProperties::from_state_id(state).facing != ctx.facing
+            {
+                return false;
+            }
+            let current = if BoatItem::entity_type(item).is_some() {
+                Self::boat_offset(ctx)
+            } else {
+                Self::minecart_offset(ctx)
+            };
+            if offset != current {
+                return false;
+            }
+            let Some(entities) = ctx.world.block_entities.get(&ctx.position.chunk_position())
+            else {
+                return false;
+            };
+            let live = entities
+                .get(ctx.position)
+                .and_then(|entity| entity.as_any().downcast_ref::<DispenserBlockEntity>());
+            if !live.is_some_and(|live| std::ptr::eq(live, dispenser)) {
+                return false;
+            }
+            let consumed = dispenser.update_stack(slot, &mut |current| {
+                if current.uid != item.uid || !current.are_equal(item) {
+                    return false;
+                }
+                current.decrement(1);
+                if current.is_empty() {
+                    current.clear();
+                }
+                true
+            });
+            if consumed {
+                dispenser.mark_dirty();
+            }
+            consumed
+        };
+
+        let consumed = match ctx
+            .world
+            .spawn_placed_vehicle(entity, || debit().then_some(()))
+        {
+            Ok(()) => true,
+            // A spawn veto consumes the unchanged source stack.
+            Err(VehiclePlacementError::SpawnVetoed) => debit(),
+            Err(VehiclePlacementError::UuidUnavailable | VehiclePlacementError::CommitRejected) => {
+                false
+            }
+        };
+        if consumed {
+            Self::play_vehicle_dispense_effects(ctx);
+        }
+    }
+
+    fn play_vehicle_dispense_effects(ctx: &DispenseContext<'_>) {
+        use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
+        use pumpkin_protocol::java::client::play::CWorldEvent;
+
+        const RANGE: f64 = 64.0;
+        let java_origin = ctx.position.0.to_f64();
+        let center = ctx.position.to_centered_f64();
+        let sound = CWorldEvent::new(
+            WorldEvent::SoundDispenserDispense as i32,
+            *ctx.position,
+            0,
+            false,
+        );
+        let smoke = CWorldEvent::new(
+            WorldEvent::ParticlesShootSmoke as i32,
+            *ctx.position,
+            to_data3d(ctx.facing),
+            false,
+        );
+        let (dx, dy, dz, smoke_direction) = match ctx.facing {
+            Facing::Down => (0.0, -0.9, 0.0, 4),
+            Facing::Up => (0.0, 0.5, 0.0, 4),
+            Facing::North => (0.0, -0.2, -0.7, 1),
+            Facing::South => (0.0, -0.2, 0.7, 7),
+            Facing::West => (-0.7, -0.2, 0.0, 3),
+            Facing::East => (0.7, -0.2, 0.0, 5),
+        };
+        let bedrock_sound = CLevelEvent {
+            event_id: (LevelEvent::SoundClick as i32).into(),
+            position: center.to_f32_lossy(),
+            data: 0.into(),
+        };
+        let bedrock_smoke = CLevelEvent {
+            event_id: (LevelEvent::ParticlesShoot as i32).into(),
+            position: center.add_raw(dx, dy, dz).to_f32_lossy(),
+            data: smoke_direction.into(),
+        };
+        // Level events use a spherical range for each edition's origin.
+        for (java_packet, bedrock_packet) in [(&smoke, &bedrock_smoke), (&sound, &bedrock_sound)] {
+            for player in ctx.world.players.load_full().iter() {
+                let entity = player.get_entity();
+                let bedrock = player.client.bedrock();
+                let origin = if bedrock.is_some() {
+                    &center
+                } else {
+                    &java_origin
+                };
+                if Arc::ptr_eq(ctx.world, &entity.world.load())
+                    && entity.pos.load().squared_distance_to_vec(origin) < RANGE * RANGE
+                {
+                    crate::world::entity_islands::check_reached(player.entity_id());
+                    if let Some(client) = bedrock {
+                        World::broadcast_bedrock_grouped(bedrock_packet, std::iter::once(client));
+                    } else {
+                        World::broadcast_java_players(java_packet, std::iter::once(player));
+                    }
+                }
+            }
+        }
+    }
+
+    fn boat_offset(ctx: &DispenseContext<'_>) -> Option<f64> {
         let target = Self::target_position(ctx);
         let is_water = |id: u16| Fluid::same_fluid_type(id, Fluid::WATER.id);
-
-        let spawn_pos = if is_water(ctx.world.get_fluid(&target).id) {
-            target.to_f64()
+        let water_offset = if is_water(ctx.world.get_fluid(&target).id) {
+            1.0
         } else if ctx.world.get_block_state(&target).is_air()
             && is_water(ctx.world.get_fluid(&target.down()).id)
         {
-            target.down().to_f64()
+            0.0
         } else {
-            return false;
+            return None;
         };
+        Some(water_offset)
+    }
 
-        let entity_type = BoatItem::item_to_entity(item.item);
-        let dimensions = EntityDimensions::new(
-            entity_type.dimension[0],
-            entity_type.dimension[1],
-            entity_type.eye_height,
-        );
-        if !Self::has_room_for(ctx, spawn_pos, &dimensions) {
-            return false;
-        }
-
-        let dispensed = item.split(1);
+    fn create_dispensed_boat(
+        ctx: &DispenseContext<'_>,
+        item: &ItemStack,
+    ) -> Option<(Arc<dyn EntityBase>, f64)> {
+        let water_offset = Self::boat_offset(ctx)?;
+        let entity_type = BoatItem::entity_type(item)?;
+        // PlaceBoatDispenseBehavior offsets the hull from the dispenser center.
+        let horizontal = f64::from(entity_type.dimension[0]) / 2.0 + 0.5625;
         let facing = to_normal(ctx.facing);
+        let spawn_pos = ctx.position.to_centered_f64().add_raw(
+            facing.x * horizontal,
+            facing.y.mul_add(1.125, water_offset),
+            facing.z * horizontal,
+        );
         let entity = Entity::new(ctx.world.clone(), spawn_pos, entity_type);
-        entity.set_rotation(facing.x.atan2(facing.z) as f32 * 57.295_776, 0.0);
         let boat = Arc::new(BoatEntity::new(entity));
-        crate::item::items::spawn_egg::apply_entity_variant(&dispensed, boat.as_ref(), None);
-        ctx.world.spawn_entity(boat);
-        true
+        crate::item::items::spawn_egg::apply_entity_variant(item, boat.as_ref(), None);
+        // Java Direction.toYRot uses 270 degrees for both vertical directions.
+        let yaw = match ctx.facing {
+            Facing::North => 180.0,
+            Facing::South => 0.0,
+            Facing::West => 90.0,
+            Facing::East | Facing::Up | Facing::Down => 270.0,
+        };
+        let entity = boat.get_entity();
+        entity.set_rotation(yaw, entity.pitch.load());
+        Some((boat, water_offset))
     }
 
     fn dispense_armor_stand(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -1058,12 +1219,8 @@ impl DispenserBlock {
         true
     }
 
-    /// Vanilla `MinecartDispenseItemBehavior.execute`.
-    fn dispense_minecart(
-        ctx: &DispenseContext<'_>,
-        item: &mut ItemStack,
-        kind: MinecartType,
-    ) -> bool {
+    /// Vanilla `PlaceMinecartDispenseBehavior.execute`.
+    fn minecart_offset(ctx: &DispenseContext<'_>) -> Option<f64> {
         let shape_at = |pos: &BlockPos| {
             let (block, state_id) = ctx.world.get_block_and_state_id(pos);
             rails_tag_shape(block, state_id)
@@ -1081,10 +1238,17 @@ impl DispenserBlock {
                 -0.9
             }
         } else {
-            return false;
+            return None;
         };
+        Some(height)
+    }
 
-        let dispensed = item.split(1);
+    fn create_dispensed_minecart(
+        ctx: &DispenseContext<'_>,
+        item: &ItemStack,
+    ) -> Option<(Arc<dyn EntityBase>, f64)> {
+        let kind = MinecartType::from_item(item.item)?;
+        let height = Self::minecart_offset(ctx)?;
         let normal = to_normal(ctx.facing);
         let center = ctx.position.to_centered_f64();
         let spawn_pos = Vector3::new(
@@ -1093,15 +1257,16 @@ impl DispenserBlock {
             normal.z.mul_add(1.125, center.z),
         );
 
-        let minecart = Arc::new(AbstractMinecart::create(
-            ctx.world.clone(),
-            spawn_pos,
-            kind,
-            &dispensed,
-            None,
-        ));
-        ctx.world.spawn_entity(minecart);
-        true
+        Some((
+            Arc::new(AbstractMinecart::create(
+                ctx.world.clone(),
+                spawn_pos,
+                kind,
+                item,
+                None,
+            )),
+            height,
+        ))
     }
 
     fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1437,27 +1602,21 @@ impl DispenserBlock {
                 continue;
             }
 
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !equipment.get(slot).is_empty() {
+            let Some(stack) =
+                living.try_equip_empty_slot(slot, entity.get_mob().is_some(), || item.split(1))
+            else {
                 continue;
+            };
+            if let Some(mob) = entity.get_mob() {
+                let mob_entity = mob.get_mob_entity();
+                mob_entity
+                    .persistence_required
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-
-            let stack = item.split(1);
-            equipment.put(slot, stack.clone());
-            drop(equipment);
-
             living.send_equipment_changes(&[(slot.clone(), stack)]);
             let pos = entity.get_entity().pos.load();
             ctx.world.emit_game_event(GameEvent::Equip.name(), pos);
             if let Some(mob) = entity.get_mob() {
-                let mob_entity = mob.get_mob_entity();
-                mob_entity.set_guaranteed_drop(slot);
-                mob_entity
-                    .persistence_required
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 match mob.get_equip_sound(slot) {
                     Some(sound) => ctx.world.play_sound(sound, SoundCategory::Neutral, &pos),
                     None => {
@@ -1503,6 +1662,15 @@ impl DispenserBlock {
     }
 
     fn eject_item(ctx: &DispenseContext<'_>, stack: ItemStack) {
+        ctx.world
+            .spawn_entity(Self::create_ejected_item(ctx, stack, 40));
+    }
+
+    fn create_ejected_item(
+        ctx: &DispenseContext<'_>,
+        stack: ItemStack,
+        pickup_delay: u8,
+    ) -> Arc<ItemEntity> {
         let facing = to_normal(ctx.facing);
         let mut position = ctx.position.to_centered_f64().add(&(facing * 0.7));
 
@@ -1520,8 +1688,12 @@ impl DispenserBlock {
             triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
         );
 
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
-        ctx.world.spawn_entity(item_entity);
+        Arc::new(ItemEntity::new_with_velocity(
+            entity,
+            stack,
+            velocity,
+            pickup_delay,
+        ))
     }
 }
 
@@ -1619,14 +1791,13 @@ mod tests {
     ) -> ItemStack {
         let dispenser = DispenserBlockEntity::new(pos);
         dispenser.set_stack(0, stack);
-        let mut dispensed = dispenser.get_stack(0);
+        let dispensed = dispenser.get_stack(0);
         let ctx = DispenseContext {
             world,
             position: &pos,
             facing,
         };
-        DispenserBlock::dispense(&ctx, &dispenser, &mut dispensed);
-        dispenser.set_stack(0, dispensed);
+        DispenserBlock::dispense(&ctx, &dispenser, 0, dispensed);
         dispenser.get_stack(0)
     }
 
@@ -1749,6 +1920,125 @@ mod tests {
         assert!(!snow_golem.has_pumpkin());
         assert_eq!(shears.get_damage(), 4);
 
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dispensed_armor_does_not_assign_mob_drop_chances_to_stands() -> TestResult {
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let stand = Arc::new(ArmorStandEntity::new(Entity::new(
+            world.clone(),
+            BlockPos::new(0, 64, 1).to_centered_f64(),
+            &EntityType::ARMOR_STAND,
+        )));
+        world.spawn_entity_non_save(stand.clone());
+        let living = stand.get_living_entity().ok_or("missing living stand")?;
+        let head_chance = || {
+            living
+                .equipment_drop_chances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&EquipmentSlot::HEAD)
+                .copied()
+        };
+        let before = head_chance();
+        let remaining = fire_dispenser(
+            &world,
+            BlockPos::new(0, 64, 0),
+            Facing::South,
+            ItemStack::new(1, &Item::IRON_HELMET),
+        );
+        assert!(remaining.is_empty());
+        assert_eq!(
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&EquipmentSlot::HEAD)
+                .item,
+            &Item::IRON_HELMET
+        );
+        assert_eq!(head_chance(), before);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispensed_saddle_is_preserved_before_the_equip_event() -> TestResult {
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::world::generic_game::GenericGameEvent,
+        };
+        use crate::server::Server;
+        use pumpkin_data::{damage::DamageType, data_component_impl::EquipmentSlot};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct KillOnEquip(Arc<DonkeyEntity>, AtomicBool);
+        impl EventRwHandler<GenericGameEvent> for KillOnEquip {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut GenericGameEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.event_key == GameEvent::Equip.name()
+                        && !self.1.swap(true, Ordering::Relaxed)
+                    {
+                        let mob = &self.0.mob_entity;
+                        assert!(mob.drop_chance(&EquipmentSlot::SADDLE) > 1.0);
+                        assert!(mob.persistence_required.load(Ordering::Relaxed));
+                        mob.living_entity.set_health(0.0);
+                        mob.living_entity.on_death(DamageType::GENERIC, None, None);
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let (server, world) = crate::world::vehicle_tests::vehicle_world(&folder).await?;
+        let donkey = DonkeyEntity::new(Entity::new(
+            world.clone(),
+            BlockPos::new(0, 64, 1).to_centered_f64(),
+            &EntityType::DONKEY,
+        ));
+        donkey.set_tamed(true);
+        assert!(world.spawn_entity(donkey.clone()));
+        let listener = Arc::new(KillOnEquip(donkey, AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let source = fire_dispenser(
+            &world,
+            BlockPos::new(0, 64, 0),
+            Facing::South,
+            ItemStack::new(1, &Item::SADDLE),
+        );
+        assert!(source.is_empty());
+        assert!(listener.1.load(Ordering::Relaxed));
+        let saddles: u32 = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .map(|item| {
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if stack.get_item() != &Item::SADDLE {
+                    return 0;
+                }
+                assert_eq!(stack.get_damage(), 0);
+                u32::from(stack.item_count)
+            })
+            .sum();
+        assert_eq!(saddles, 1);
         world.level.shutdown().await;
         Ok(())
     }

@@ -599,13 +599,10 @@ impl BlockRegistry {
         }
 
         let entity_type = base_entity.entity_type;
-        let resource_name = entity_type.resource_name;
         entity_type == &pumpkin_data::entity::EntityType::END_CRYSTAL
             || entity_type == &pumpkin_data::entity::EntityType::FALLING_BLOCK
             || entity_type == &pumpkin_data::entity::EntityType::TNT
-            || resource_name.ends_with("_minecart")
-            || resource_name.ends_with("_boat")
-            || resource_name.ends_with("_raft")
+            || base_entity.is_boat_or_minecart()
     }
 
     fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
@@ -725,7 +722,7 @@ impl BlockRegistry {
         })
     }
 
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -736,7 +733,73 @@ impl BlockRegistry {
         face: BlockDirection,
         held_stack: &ItemStack,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_with_commit(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            Some(held_stack),
+            || true,
+        )
+    }
+
+    /// A slot-aware caller supplies the same stack snapshot used by its commit check.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn place_block_with_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        source_stack: Option<&ItemStack>,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_with_validated_commit(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            source_stack,
+            || true,
+            commit_item,
+        )
+    }
+
+    /// Validate world-dependent state after plugin callbacks, before the conditional chunk write.
+    /// The commit callback may access the source slot while the chunk sections are locked.
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn place_block_with_validated_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        source_stack: Option<&ItemStack>,
+        validate_placement: impl FnOnce() -> bool,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        use crate::plugin::block::{
+            block_can_build::BlockCanBuildEvent, block_place::BlockPlaceEvent,
+        };
+
         let entity = &player.get_entity();
+        let live_hand = source_stack
+            .is_none()
+            .then(|| {
+                pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
+                    .ok()
+                    .map(|hand| player.inventory().get_stack_in_hand(hand))
+            })
+            .flatten();
+        let held_stack = source_stack.or(live_hand.as_ref());
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -747,7 +810,9 @@ impl BlockRegistry {
             }
             pumpkin_util::GameMode::Adventure => {
                 let can_place = held_stack
-                    .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
+                    .and_then(|s| {
+                        s.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
+                    })
                     .is_some_and(|comp| comp.matches_block(clicked_block));
                 if !can_place {
                     return Err(BlockPlacingError::InvalidGamemode);
@@ -817,8 +882,9 @@ impl BlockRegistry {
             use_item_on,
         );
 
-        if let Some(block_state_comp) =
-            held_stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
+        if let Some(stack) = held_stack
+            && let Some(block_state_comp) =
+                stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
             && let Some(props) = placed_block.properties(new_state)
         {
             let mut prop_list = props.to_props();
@@ -847,52 +913,67 @@ impl BlockRegistry {
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement. (e.g. arrows/xp orbs/displays/markers should not)
         let state = BlockState::from_id(new_state);
-        let mut buildable = true;
-        for shape in state.get_block_collision_shapes_at(&final_block_pos) {
-            let placed_box = shape.at_pos(final_block_pos);
-
-            if Self::has_blocking_entity_in_box(world.as_ref(), &placed_box) {
-                buildable = false;
-                break;
-            }
-        }
-
-        let mut can_build_event = crate::plugin::block::block_can_build::BlockCanBuildEvent {
-            block_to_build: placed_block,
-            buildable,
-            player: player.clone(),
-            block: clicked_block,
-            cancelled: false,
+        let unobstructed = || {
+            state
+                .get_block_collision_shapes_at(&final_block_pos)
+                .all(|shape| {
+                    !Self::has_blocking_entity_in_box(&world, &shape.at_pos(final_block_pos))
+                })
         };
-        can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled
-            || !can_build_event.buildable
-            || !Arc::ptr_eq(&player.world(), &world)
+        let buildable = unobstructed();
+        if server.plugin_manager.has_handlers::<BlockCanBuildEvent>()
+            || server.plugin_manager.has_handlers::<BlockPlaceEvent>()
         {
+            let can_build = server.plugin_manager.fire_blocking(
+                server,
+                BlockCanBuildEvent {
+                    block_to_build: placed_block,
+                    buildable,
+                    player: player.clone(),
+                    block: clicked_block,
+                    cancelled: false,
+                },
+            );
+            if can_build.cancelled || !can_build.buildable || !Arc::ptr_eq(&player.world(), &world)
+            {
+                return Ok(None);
+            }
+
+            let event = server.plugin_manager.fire_blocking(
+                server,
+                BlockPlaceEvent::new(
+                    player.clone(),
+                    placed_block,
+                    clicked_block,
+                    final_block_pos,
+                    true,
+                ),
+            );
+            // Callbacks can move a vehicle into the target. Preserve an explicit
+            // BlockCanBuild override when the target was already obstructed.
+            if event.cancelled
+                || !event.can_build
+                || !Arc::ptr_eq(&world, &player.world())
+                || (buildable && !unobstructed())
+            {
+                return Ok(None);
+            }
+        } else if !buildable {
             return Ok(None);
         }
 
-        let mut event = crate::plugin::block::block_place::BlockPlaceEvent::new(
-            player.clone(),
-            placed_block,
-            clicked_block,
-            final_block_pos,
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(None);
-        }
-
-        // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
-            )
-            .is_none()
+        // The commit runs during the conditional chunk write, without plugin callbacks.
+        // A missing chunk or a changed target leaves the source slot untouched.
+        if !Arc::ptr_eq(&world, &player.world())
+            || !validate_placement()
+            || world
+                .set_block_state_if(
+                    &final_block_pos,
+                    new_state,
+                    BlockFlags::NOTIFY_ALL,
+                    |current| current == expected && current != new_state && commit_item(),
+                )
+                .is_none()
         {
             return Ok(None);
         }
@@ -903,10 +984,13 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if !held_stack.is_empty() && placed_block.has_block_entity() {
-            if let Some(block_entity_data) = held_stack
-                .get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>(
-            ) && let Some(existing_be) = world.get_block_entity(&final_block_pos)
+        if let Some(stack) = held_stack
+            && !stack.is_empty()
+            && placed_block.has_block_entity()
+        {
+            if let Some(block_entity_data) =
+                stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
+                && let Some(existing_be) = world.get_block_entity(&final_block_pos)
             {
                 let expected_id = existing_be
                     .resource_location()
@@ -930,7 +1014,7 @@ impl BlockRegistry {
                 }
             }
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
-                block_entity.apply_item_components(held_stack);
+                block_entity.apply_item_components(stack);
             }
         }
 
@@ -1148,9 +1232,8 @@ impl BlockRegistry {
         server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let pumpkin_block = self.get_pumpkin_block(block.id);
-        if let Some(pumpkin_block) = pumpkin_block {
-            return pumpkin_block.use_with_item(UseWithItemArgs {
+        self.use_with_item_from_slot(
+            UseWithItemArgs {
                 server,
                 world,
                 block,
@@ -1159,9 +1242,24 @@ impl BlockRegistry {
                 hit,
                 item_stack,
                 equipment_slot,
-            });
+            },
+            None,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn use_with_item_from_slot(
+        &self,
+        args: UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
+        let Some(block) = self.get_pumpkin_block(args.block.id) else {
+            return BlockActionResult::Pass;
+        };
+        match source_slot {
+            Some(slot) => block.use_with_item_from_slot(args, slot),
+            None => block.use_with_item(args),
         }
-        BlockActionResult::Pass
     }
 
     pub fn use_with_item_fluid(

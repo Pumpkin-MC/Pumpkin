@@ -60,6 +60,7 @@ pub struct JukeboxBlockEntity {
     world: OnceLock<Weak<World>>,
     /// The record item stored in the jukebox (`RecordItem` in NBT)
     item: Mutex<ItemStack>,
+    retiring: AtomicBool,
     song_player: Mutex<SongPlayer>,
     playlist_position: AtomicCell<Option<i32>>,
     dirty: AtomicBool,
@@ -99,6 +100,7 @@ impl BlockEntity for JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            retiring: AtomicBool::new(false),
             item: Mutex::new(item),
             song_player: Mutex::new(song_player),
             playlist_position: AtomicCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
@@ -194,6 +196,12 @@ impl BlockEntity for JukeboxBlockEntity {
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
+        let item = self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.retiring.store(true, Ordering::Relaxed);
+        drop(item);
         self.pop_out_the_item(world);
         world.emit_game_event(
             GameEvent::JukeboxStopPlay.name(),
@@ -222,6 +230,7 @@ impl JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            retiring: AtomicBool::new(false),
             item: Mutex::new(ItemStack::EMPTY.clone()),
             song_player: Mutex::new(SongPlayer::default()),
             playlist_position: AtomicCell::new(None),
@@ -271,6 +280,55 @@ impl JukeboxBlockEntity {
     #[must_use]
     pub fn get_comparator_output(&self) -> u8 {
         song_from_stack(&self.get_the_item()).map_or(0, |song| song.comparator_output())
+    }
+
+    pub(crate) fn try_insert_from_slot(
+        &self,
+        world: &Arc<World>,
+        stack: ItemStack,
+        commit_source: impl FnOnce() -> bool,
+    ) -> bool {
+        let song = song_from_stack(&stack);
+        let uid = {
+            let Some(entities) = world.block_entities.get(&self.position.chunk_position()) else {
+                return false;
+            };
+            let current = entities
+                .get(&self.position)
+                .and_then(|entity| entity.as_any().downcast_ref::<Self>());
+            if !current.is_some_and(|entity| std::ptr::eq(entity, self)) {
+                return false;
+            }
+            let mut item = self
+                .item
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.retiring.load(Ordering::Relaxed)
+                || stack.is_empty()
+                || !item.is_empty()
+                || !commit_source()
+            {
+                return false;
+            }
+            *item = stack;
+            item.uid
+        };
+        self.notify_item_changed_in_jukebox(world, true);
+        // Block-change observers may already have removed this jukebox or its disc.
+        if let Some(entity) = world.get_live_block_entity(&self.position)
+            && entity
+                .as_any()
+                .downcast_ref::<Self>()
+                .is_some_and(|jukebox| std::ptr::eq(jukebox, self))
+            && !self.retiring.load(Ordering::Relaxed)
+            && self.get_the_item().uid == uid
+        {
+            match song {
+                Some(song) => self.play(world, song),
+                None => self.stop(world),
+            }
+        }
+        true
     }
 
     pub fn set_the_item(&self, world: &Arc<World>, stack: ItemStack) {

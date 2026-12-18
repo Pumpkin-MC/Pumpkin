@@ -18,7 +18,9 @@ use pumpkin_data::tag;
 use pumpkin_data::tracked_data;
 use pumpkin_data::{Block, BlockState};
 use pumpkin_inventory::Inventory;
-use pumpkin_inventory::inventory::{SimpleInventory, sync_read_items_from_nbt};
+use pumpkin_inventory::inventory::{
+    SimpleInventory, sync_read_items_from_nbt, sync_write_items_to_nbt,
+};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -114,6 +116,32 @@ impl Default for AbstractHorseData {
             stand_anim: AtomicCell::default(),
             stand_anim_o: AtomicCell::default(),
         }
+    }
+}
+
+impl AbstractHorseData {
+    fn write_cargo(&self, inventory: &SimpleInventory, nbt: &mut NbtCompound) {
+        let chested = self.has_chest.load(Relaxed);
+        nbt.put_bool("ChestedHorse", chested);
+        if chested && let Ok(items) = inventory.stacks.try_read() {
+            // An empty list distinguishes an empty chest from a busy writer.
+            nbt.put_list("Items", Vec::new());
+            sync_write_items_to_nbt(&items, nbt);
+        }
+    }
+
+    /// Keep the inventory owner locked until removal. A retained menu or
+    /// transaction can still modify its handle, so defer retirement in that case.
+    pub(crate) fn lock_saved_cargo(
+        &self,
+        saved: &NbtCompound,
+    ) -> Option<std::sync::MutexGuard<'_, Arc<SimpleInventory>>> {
+        let mut inventory = self.inventory.try_lock().ok()?;
+        let mut live = NbtCompound::new();
+        self.write_cargo(Arc::get_mut(&mut inventory)?, &mut live);
+        (live.get("ChestedHorse") == saved.get("ChestedHorse")
+            && live.get("Items") == saved.get("Items"))
+        .then_some(inventory)
     }
 }
 
@@ -504,11 +532,14 @@ pub trait AbstractHorse: Animal + AgeableMob {
         ate
     }
 
-    fn equip_chest(&self, player: &Arc<Player>, stack: &mut ItemStack) {
-        self.set_chest(true);
+    fn equip_chest(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
+        if !self.set_chest(true) {
+            return false;
+        }
         self.play_varied_sound(self.get_chest_equip_sound());
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         self.create_inventory();
+        true
     }
 
     fn do_player_ride(&self, player: &Arc<Player>) {
@@ -552,8 +583,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
             return Some(true);
         }
         if self.can_carry_chest() && !self.has_chest() && stack.item == &Item::CHEST {
-            self.equip_chest(player, stack);
-            return Some(true);
+            return Some(self.equip_chest(player, stack));
         }
         None
     }
@@ -666,15 +696,26 @@ pub trait AbstractHorse: Animal + AgeableMob {
         self.horse_data().has_chest.load(Relaxed)
     }
 
-    fn set_chest(&self, has_chest: bool) {
-        self.horse_data().has_chest.store(has_chest, Relaxed);
+    /// Only the caller that installs the chest may consume it.
+    fn set_chest(&self, has_chest: bool) -> bool {
         let entity = self.get_entity();
+        let data = self.horse_data();
+        let inventory = data
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entity.is_removed() || data.has_chest.load(Relaxed) == has_chest {
+            return false;
+        }
+        data.has_chest.store(has_chest, Relaxed);
+        drop(inventory);
         entity.set_synced_data(
             tracked_data::abstract_chested_horse::DATA_ID_CHEST,
             has_chest,
         );
         entity.set_bedrock_flag(entity_data_flag::CHESTED, has_chest);
         entity.send_bedrock_actor_data(&self.bedrock_container_data());
+        true
     }
 
     fn get_inventory_columns(&self) -> i32 {
@@ -752,6 +793,11 @@ pub trait AbstractHorse: Animal + AgeableMob {
         let Some(mount) = entity.world.load().get_entity_by_id(entity.entity_id) else {
             return;
         };
+        if !std::ptr::eq(mount.get_entity(), entity)
+            || !super::can_use_mount_inventory(player, mount.as_ref())
+        {
+            return;
+        }
         let mount = Arc::downgrade(&mount);
         let inventory = self.inventory();
         let columns = self.get_inventory_columns();
@@ -782,12 +828,11 @@ pub trait AbstractHorse: Animal + AgeableMob {
                         return false;
                     };
                     mount.upgrade().is_some_and(|mount| {
-                        mount.get_entity().is_alive()
+                        super::can_use_mount_inventory(player, mount.as_ref())
                             && mount
                                 .get_mob()
                                 .and_then(|mob| mob.as_abstract_horse())
                                 .is_some_and(|horse| Arc::ptr_eq(&horse.inventory(), &inventory))
-                            && player.can_interact_with_entity(mount.as_ref(), 4.0)
                     })
                 }));
                 Arc::new(Mutex::new(handler))
@@ -797,9 +842,17 @@ pub trait AbstractHorse: Animal + AgeableMob {
 
     fn drop_horse_inventory(&self) {
         let entity = self.get_entity();
-        let inventory = self.inventory();
+        // Retire the menu's inventory before any item spawn can call a plugin.
+        let inventory = std::mem::replace(
+            &mut *self
+                .horse_data()
+                .inventory
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Arc::new(SimpleInventory::new(0)),
+        );
         for slot in 0..inventory.size() {
-            let stack = inventory.get_stack(slot);
+            let stack = inventory.remove_stack(slot);
             if !stack.is_empty() && !prevents_equipment_drop(&stack) {
                 entity.spawn_at_location(stack);
             }
@@ -847,9 +900,9 @@ pub trait AbstractHorse: Animal + AgeableMob {
     }
 
     fn write_chested_horse_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_bool("ChestedHorse", self.has_chest());
-        if self.has_chest() {
-            self.inventory().write_inventory_nbt(nbt, true);
+        let data = self.horse_data();
+        if let Ok(inventory) = data.inventory.try_lock() {
+            data.write_cargo(&inventory, nbt);
         }
     }
 
@@ -996,15 +1049,24 @@ pub fn add_horse_behaviour_goals(horse: &dyn Mob) {
 }
 
 pub fn start_riding<H: AbstractHorse + ?Sized>(horse: &H, player: &Arc<Player>) {
+    start_riding_if(horse, player, || true);
+}
+
+pub(super) fn start_riding_if<H: AbstractHorse + ?Sized>(
+    horse: &H,
+    player: &Arc<Player>,
+    available: impl Fn() -> bool,
+) {
+    if !available() {
+        return;
+    }
     horse.set_eating(false);
     horse.clear_standing();
     let entity = horse.get_entity();
     player
         .get_entity()
         .set_rotation(entity.yaw.load(), entity.pitch.load());
-    if let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id) {
-        entity.add_passenger(vehicle, player.clone());
-    }
+    entity.mount_vehicle_by_interaction(player, || !horse.is_baby() && available());
 }
 
 fn is_holding(player: &Player, item: &Item) -> bool {
@@ -1180,6 +1242,7 @@ macro_rules! impl_abstract_horse {
 
             fn age_boundary_reached(&self) {
                 $crate::entity::passive::abstract_horse::AbstractHorse::refresh_age_dimensions(self);
+                self.age_boundary_reached_super();
             }
 
             $($ageable)*
@@ -1415,11 +1478,10 @@ pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound
         if !horse.get_entity().is_alive()
             || !horse.is_tamed()
             || !horse.can_carry_chest()
-            || horse.has_chest()
+            || !horse.set_chest(true)
         {
             return None;
         }
-        horse.set_chest(true);
         horse.create_inventory();
         Some(horse.get_chest_equip_sound())
     }
