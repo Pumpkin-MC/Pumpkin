@@ -51,14 +51,12 @@ pub trait FlowingFluid: Send + Sync {
     /// Runs before a spreading fluid breaks a block.
     fn before_destroying_block(&self, _world: &Arc<World>, _pos: &BlockPos) {}
 
-    /// Returns true if `state_id` represents the given fluid — either as a direct fluid state
-    /// or as a waterlogged block or bubble column (when the fluid is water-type).
+    /// Returns whether the block state contains the given fluid.
     fn has_fluid_at(&self, fluid: &'static Fluid, state_id: BlockStateId) -> bool {
         self.get_effective_props(fluid, state_id).is_some()
     }
 
-    /// Returns correct fluid properties for a state, treating waterlogged blocks and bubble columns
-    /// as water sources (level 8, non-falling). Returns `None` if the state doesn't contain this fluid.
+    /// Preserves flowing levels and treats water inside other blocks as source water.
     fn get_effective_props(
         &self,
         fluid: &'static Fluid,
@@ -67,12 +65,9 @@ pub trait FlowingFluid: Send + Sync {
         if let Some(props) = FlowingFluidProperties::from_state_id(state_id, fluid) {
             return Some(props);
         }
-        // TODO: vanilla reads `getFluidState()`, so kelp and seagrass are water sources too.
-        if fluid.matches_type(&Fluid::WATER) {
-            let block = Block::from_state_id(state_id);
-            if block == &Block::BUBBLE_COLUMN || block.is_waterlogged(state_id) {
-                return Some(self.get_source(false));
-            }
+        if fluid.matches_type(&Fluid::WATER) && Fluid::of_block_state(state_id).matches_type(fluid)
+        {
+            return Some(self.get_source(false));
         }
         None
     }
