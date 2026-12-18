@@ -18,7 +18,7 @@ use crate::world::World;
 use pumpkin_data::particle::Particle;
 
 const CREATE_DELAY_TICKS: u8 = 20;
-const REMOVE_DELAY_TICKS: u8 = 5;
+const UPDATE_DELAY_TICKS: u8 = 5;
 
 const UPWARD_ACCELERATION: f64 = 0.06;
 const UPWARD_MAX_SPEED: f64 = 0.7;
@@ -102,10 +102,6 @@ fn is_source_water_state(state: BlockStateId) -> bool {
         })
 }
 
-fn is_source_water(world: &World, position: BlockPos) -> bool {
-    is_source_water_state(world.get_block_state_id(&position))
-}
-
 fn reconcile_action(
     current_block: &Block,
     current_state: BlockStateId,
@@ -128,8 +124,15 @@ fn reconcile_action(
     }
 }
 
-fn schedule_reconcile(world: &Arc<World>, position: BlockPos, delay: u8) {
-    world.schedule_block_tick(&Block::BUBBLE_COLUMN, position, delay, TickPriority::Normal);
+fn try_schedule_bubble_column(world: &World, position: BlockPos, below: &Block) {
+    if kind_from_support(below).is_some() {
+        world.schedule_block_tick(
+            &Block::WATER,
+            position,
+            CREATE_DELAY_TICKS,
+            TickPriority::Normal,
+        );
+    }
 }
 
 fn update_column(world: &Arc<World>, position: BlockPos, target_state: BlockStateId) {
@@ -251,25 +254,18 @@ impl BlockBehaviour for BubbleColumnBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            if args.block == &Block::WATER && is_source_water(args.world, *args.position) {
-                schedule_reconcile(args.world, *args.position, CREATE_DELAY_TICKS);
-            }
+        if args.block == &Block::WATER && is_source_water_state(args.state_id) {
+            let below = args.world.get_block(&args.position.down());
+            try_schedule_bubble_column(args.world, *args.position, below);
         }
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
+        if args.block == &Block::WATER
+            && is_source_water_state(args.world.get_block_state_id(args.position))
         {
-            let state = args.world.get_block_state_id(args.position);
-            if args.block == &Block::BUBBLE_COLUMN {
-                schedule_reconcile(args.world, *args.position, REMOVE_DELAY_TICKS);
-            } else if args.block == &Block::WATER
-                && is_source_water_state(state)
-                && (args.source_block == &Block::BUBBLE_COLUMN
-                    || kind_from_support(args.source_block).is_some())
-            {
-                schedule_reconcile(args.world, *args.position, CREATE_DELAY_TICKS);
-            }
+            let below = args.world.get_block(&args.position.down());
+            try_schedule_bubble_column(args.world, *args.position, below);
         }
     }
 
@@ -277,19 +273,26 @@ impl BlockBehaviour for BubbleColumnBlock {
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        // Vanilla `LiquidBlock.updateShape`: a source water block whose lower neighbour becomes
-        // soul sand/magma schedules the 20 tick check that turns it into a bubble column.
         if args.block == &Block::WATER
             && args.direction == BlockDirection::Down
             && is_source_water_state(args.state_id)
-            && kind_from_support(Block::from_state_id(args.neighbor_state_id)).is_some()
         {
-            args.world.schedule_block_tick(
-                &Block::BUBBLE_COLUMN,
-                *args.position,
-                CREATE_DELAY_TICKS,
-                TickPriority::Normal,
-            );
+            let below = Block::from_state_id(args.neighbor_state_id);
+            try_schedule_bubble_column(args.world, *args.position, below);
+        } else if args.block == &Block::BUBBLE_COLUMN {
+            let below = args.world.get_block_state_id(&args.position.down());
+            if args.direction == BlockDirection::Down
+                || (args.direction == BlockDirection::Up
+                    && is_source_water_state(args.neighbor_state_id))
+                || kind_from_below(Block::from_state_id(below), below).is_none()
+            {
+                args.world.schedule_block_tick(
+                    args.block,
+                    *args.position,
+                    UPDATE_DELAY_TICKS,
+                    TickPriority::Normal,
+                );
+            }
         }
         args.state_id
     }

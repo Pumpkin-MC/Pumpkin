@@ -3191,10 +3191,7 @@ impl World {
             self.pending_block_ticks_this_tick
                 .remove(&(pos, scheduled_block.id));
             let block = self.get_block(&pos);
-            // Bubble columns schedule their first tick while the block is still water.
-            let pending_bubble_column =
-                scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
-            if block.id != scheduled_block.id && !pending_bubble_column {
+            if block.id != scheduled_block.id {
                 continue;
             }
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
