@@ -34,7 +34,10 @@ impl BedrockClient {
                     &message,
                 );
 
-                if !server.basic_config.allow_chat_reports {
+                if server.basic_config.allow_chat_reports {
+                    //TODO Alex help, what is this?
+                    //world.broadcast_secure_player_chat(player, &message, decorated_message).await;
+                } else {
                     let je_packet = CSystemChatMessage::new(
                         &decorated_message,
                         false,
