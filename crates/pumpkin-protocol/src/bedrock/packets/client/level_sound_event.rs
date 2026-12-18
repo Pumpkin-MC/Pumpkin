@@ -1,4 +1,4 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
@@ -6,6 +6,8 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::{codec::var_int::VarInt, serial::PacketWrite};
 
 /// Plays a sound effect at a designated world position or associated with an actor.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/level-event-packet/
 #[derive(PacketWrite)]
 #[packet(123)]
 pub struct CLevelSoundEvent {
