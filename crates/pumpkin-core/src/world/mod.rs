@@ -6276,9 +6276,8 @@ impl World {
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
         let position = Vector2::new(chunk.x, chunk.z);
-        // The cache may have replaced this chunk while it was loading.
-        // Register entities only from the entry that is still cached.
-        let chunk = self.level.cache_entity_chunk(position, chunk.clone());
+        // An unsupported entity file leaves an uncached placeholder. Only the
+        // loader may publish a chunk, or a later save could overwrite that file.
         let data = chunk
             .data
             .lock()
@@ -6287,7 +6286,7 @@ impl World {
         if chunk.live.load(Ordering::Acquire)
             || !self
                 .level
-                .read_entity_chunk_sync(&position, |current| Arc::ptr_eq(current, &chunk))?
+                .read_entity_chunk_sync(&position, |current| Arc::ptr_eq(current, chunk))?
         {
             return None;
         }
@@ -6325,7 +6324,7 @@ impl World {
                 }
             }
         }
-        entities.extend(self.register_generated_entities(&chunk));
+        entities.extend(self.register_generated_entities(chunk));
         chunk.activation_revision.fetch_add(1, Ordering::Release);
         chunk.live.store(true, Ordering::Release);
         Some(entities)
@@ -6361,28 +6360,36 @@ impl World {
         use pumpkin_world::generation::entity::GenerationSpawn;
 
         let position = Vector2::new(chunk.x, chunk.z);
-        // Terrain and entities are saved separately. Keep the generated NBT
-        // in the entity chunk until the mobs have joined the world, so a
-        // save during registration can still write them to disk.
-        let (generated, start) = {
-            let mut data = chunk
+        let Some((batch, mut generated)) = self
+            .level
+            .read_chunk_sync(&position, |terrain| {
+                terrain.pending_generated_entities(chunk)
+            })
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        // Older entity files do not record a batch ID. Skip only the mobs
+        // already present in that file, keeping the rest of each spawn group.
+        {
+            let saved = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(generated) = self
-                .level
-                .read_chunk_sync(&position, |terrain| terrain.take_generated_entities())
-            else {
-                return Vec::new();
-            };
-            if generated.is_empty() {
-                return Vec::new();
+            if !saved.is_empty() {
+                let uuids: FxHashSet<_> = saved
+                    .iter()
+                    .filter_map(|record| record.get_uuid("UUID"))
+                    .collect();
+                generated.retain(|spawn| {
+                    !matches!(spawn.spawn, GenerationSpawn::Mob { .. })
+                        || spawn
+                            .nbt
+                            .get_uuid("UUID")
+                            .is_none_or(|uuid| !uuids.contains(&uuid))
+                });
             }
-            let start = data.len();
-            data.extend(generated.iter().map(|spawn| spawn.nbt.clone()));
-            chunk.mark_dirty(true);
-            (generated, start)
-        };
+        }
         let mut finalized = Vec::with_capacity(generated.len());
         let mut groups = FxHashMap::default();
         let mut entities = Vec::new();
@@ -6424,13 +6431,7 @@ impl World {
                 record
             })
             .collect();
-        let mut data = chunk
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        data.truncate(start);
-        data.extend(records);
-        chunk.mark_dirty(true);
+        chunk.finish_generation(batch, records);
         entities
     }
 
@@ -13291,6 +13292,25 @@ mod tests {
         assert!(world.activate_entity_chunk(&chunk).is_none());
         world.level.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn entity_chunk_activation_cannot_publish_an_uncached_placeholder() {
+        use crate::entity::ai::test_support::world as test_world;
+        use pumpkin_util::math::vector2::Vector2;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir().unwrap();
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let placeholder = Arc::new(pumpkin_world::chunk::ChunkEntityData::default());
+        assert!(world.activate_entity_chunk(&placeholder).is_none());
+        assert!(world.level.get_entity_chunk_sync(&pos).is_none());
+
+        let valid = world.level.get_entity_chunk(pos).await;
+        assert!(world.activate_entity_chunk(&placeholder).is_none());
+        assert!(world.activate_entity_chunk(&valid).is_some());
+        world.level.shutdown().await;
     }
 
     #[tokio::test]

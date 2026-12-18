@@ -2062,6 +2062,11 @@ impl ChunkEntityData {
             live: AtomicBool::new(false),
             activation_lock: tokio::sync::Mutex::new(()),
             activation_revision: std::sync::atomic::AtomicU64::new(0),
+            applied_generation: std::sync::atomic::AtomicU64::new(
+                root_tag
+                    .get_long("PumpkinAppliedGeneration")
+                    .unwrap_or_default() as u64,
+            ),
             dirty: AtomicBool::new(upgraded),
         })
     }
@@ -2073,13 +2078,21 @@ impl ChunkEntityData {
             "Position",
             pumpkin_nbt::tag::NbtTag::IntArray(vec![self.x, self.z]),
         );
-        let entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = self
+        let data = self
             .data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let batch = self
+            .applied_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if batch != 0 {
+            root.put_long("PumpkinAppliedGeneration", batch as i64);
+        }
+        let entities_tag: Vec<_> = data
             .iter()
             .map(|c| pumpkin_nbt::tag::NbtTag::Compound(c.clone()))
             .collect();
+        drop(data);
         root.put_list("Entities", entities_tag);
 
         let nbt = pumpkin_nbt::Nbt::from(root);

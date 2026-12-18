@@ -575,11 +575,7 @@ impl Level {
                 Arc::new(ChunkEntityData {
                     x: pos.x,
                     z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    activation_lock: tokio::sync::Mutex::new(()),
-                    activation_revision: std::sync::atomic::AtomicU64::new(0),
-                    dirty: AtomicBool::new(false),
+                    ..Default::default()
                 })
             })
             .clone();
@@ -1204,7 +1200,7 @@ impl Level {
         }
     }
 
-    pub fn cache_entity_chunk(&self, pos: Vector2<i32>, chunk: SyncEntityChunk) -> SyncEntityChunk {
+    fn cache_entity_chunk(&self, pos: Vector2<i32>, chunk: SyncEntityChunk) -> SyncEntityChunk {
         self.loaded_entity_chunks
             .entry(pos)
             .or_insert(chunk)
@@ -1308,11 +1304,7 @@ impl Level {
                 Arc::new(ChunkEntityData {
                     x: pos.x,
                     z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    activation_lock: tokio::sync::Mutex::new(()),
-                    activation_revision: std::sync::atomic::AtomicU64::new(0),
-                    dirty: AtomicBool::new(false),
+                    ..Default::default()
                 })
             }
             Err(err) => {
@@ -1335,11 +1327,7 @@ impl Level {
                         Arc::new(ChunkEntityData {
                             x: pos.x,
                             z: pos.y,
-                            data: std::sync::Mutex::new(Vec::new()),
-                            live: AtomicBool::new(false),
-                            activation_lock: tokio::sync::Mutex::new(()),
-                            activation_revision: std::sync::atomic::AtomicU64::new(0),
-                            dirty: AtomicBool::new(false),
+                            ..Default::default()
                         }),
                     )
                 })
@@ -1457,6 +1445,26 @@ impl Level {
             return;
         }
 
+        // A successful save can still leave buffered writes in the region file.
+        // Only retire terrain records after the corresponding entity file is synced.
+        let mut batches = Vec::new();
+        let mut positions = Vec::new();
+        for (pos, chunk) in &chunks_to_write {
+            let batch = chunk.applied_generation.load(Ordering::Acquire);
+            if batch != 0
+                && self.read_chunk_sync(pos, |terrain| {
+                    terrain
+                        .generation_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .id
+                        == batch
+                }) == Some(true)
+            {
+                batches.push(batch);
+                positions.push(*pos);
+            }
+        }
         let chunk_saver = self.entity_saver.clone();
         let level_folder = self.level_folder.clone();
 
@@ -1465,7 +1473,17 @@ impl Level {
             .save_chunks(&level_folder, chunks_to_write)
             .await
         {
-            error!("Failed writing Chunk to disk {error}");
+            error!("Failed writing entity chunks to disk: {error}");
+            return;
+        }
+        if !positions.is_empty() {
+            if let Err(error) = chunk_saver.sync_regions(&positions).await {
+                error!("Failed to sync generated entities: {error}");
+                return;
+            }
+            for (pos, batch) in positions.into_iter().zip(batches) {
+                self.read_chunk_sync(&pos, |terrain| terrain.clear_generated_entities(batch));
+            }
         }
     }
 

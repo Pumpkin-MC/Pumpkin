@@ -186,7 +186,7 @@ pub struct ProtoChunk {
     pending_template_entities: Vec<(NbtCompound, bool)>,
     pub(crate) entities_generated: bool,
     // Relighting shares this batch with the loaded chunk so consumed spawns cannot be replayed.
-    pub(crate) generation_entities: Arc<Mutex<Vec<super::entity::GeneratedEntity>>>,
+    pub(crate) generation_entities: Arc<Mutex<super::entity::GenerationBatch>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub sky_light_height: u32,
     /// `PumpkinCustomData` carried through generation so a chunk that is loaded, demoted
@@ -1664,7 +1664,8 @@ impl ProtoChunk {
         *center
             .generation_entities
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = entities;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            super::entity::GenerationBatch::new(center.world_seed, x, z, entities);
         center.entities_generated = true;
         center.stage = StagedChunkEnum::Spawn;
     }

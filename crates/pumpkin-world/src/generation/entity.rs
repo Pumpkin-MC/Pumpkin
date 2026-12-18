@@ -1,5 +1,5 @@
 //! Carries generated spawns to the world without registering entities on generation workers.
-//! Pending records stay with the chunk until gameplay code adds them to the world.
+//! Terrain keeps a recovery copy until the entity file contains the finalized spawns.
 
 use pumpkin_data::chunk::Biome;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -24,11 +24,41 @@ pub struct GeneratedEntity {
     pub spawn: GenerationSpawn,
 }
 
-pub(crate) fn store(tags: &mut NbtCompound, entities: Vec<GeneratedEntity>) {
-    if entities.is_empty() {
+const GENERATION_BATCH: &str = "PumpkinGenerationBatch";
+
+/// Generation produces one batch per chunk. Structure entities get new UUIDs
+/// when spawned, so the entity file records which batch it has already applied.
+#[derive(Clone, Default)]
+pub(crate) struct GenerationBatch {
+    pub id: u64,
+    pub entities: Vec<GeneratedEntity>,
+}
+
+impl GenerationBatch {
+    pub fn new(seed: u64, x: i32, z: i32, entities: Vec<GeneratedEntity>) -> Self {
+        Self {
+            // Zero means no batch. One is reserved for chunks saved before batch IDs.
+            id: if entities.is_empty() {
+                0
+            } else {
+                // The entity file can outlive the first terrain write. Regenerating
+                // that chunk must result in the same ID, even with new mob UUIDs.
+                pumpkin_util::random::get_large_feature_seed(seed, x, z)
+                    .wrapping_add(2)
+                    .max(2)
+            },
+            entities,
+        }
+    }
+}
+
+pub(crate) fn store(tags: &mut NbtCompound, batch: GenerationBatch) {
+    if batch.entities.is_empty() {
         return;
     }
-    let records = entities
+    tags.put_long(GENERATION_BATCH, batch.id as i64);
+    let records = batch
+        .entities
         .into_iter()
         .map(|entity| {
             let mut record = NbtCompound::new();
@@ -44,11 +74,15 @@ pub(crate) fn store(tags: &mut NbtCompound, entities: Vec<GeneratedEntity>) {
     tags.put_list(GENERATION_ENTITIES, records);
 }
 
-pub(crate) fn take(tags: &mut NbtCompound) -> Vec<GeneratedEntity> {
-    let Some(NbtTag::List(records)) = tags.child_tags.remove(GENERATION_ENTITIES) else {
-        return Vec::new();
+pub(crate) fn take(tags: &mut NbtCompound) -> GenerationBatch {
+    let id = match tags.child_tags.remove(GENERATION_BATCH) {
+        Some(NbtTag::Long(id)) if id != 0 => id as u64,
+        _ => 1,
     };
-    records
+    let Some(NbtTag::List(records)) = tags.child_tags.remove(GENERATION_ENTITIES) else {
+        return GenerationBatch::default();
+    };
+    let entities = records
         .into_iter()
         .filter_map(|record| {
             let NbtTag::Compound(mut record) = record else {
@@ -68,47 +102,136 @@ pub(crate) fn take(tags: &mut NbtCompound) -> Vec<GeneratedEntity> {
             };
             Some(GeneratedEntity { nbt, biome, spawn })
         })
-        .collect()
+        .collect();
+    GenerationBatch { id, entities }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::ChunkData;
+    use crate::chunk::{ChunkData, ChunkEntityData, format::anvil::SingleChunkDataSerializer};
     use pumpkin_util::math::vector2::Vector2;
 
-    #[test]
-    fn generated_spawns_survive_both_chunk_formats_until_activation() {
+    fn terrain(seed: u64) -> ChunkData {
         let chunk = ChunkData::empty(0, 0);
-        let mut entity = NbtCompound::new();
-        entity.put_string("id", "minecraft:cow".to_owned());
+        let mut cow = NbtCompound::new();
+        cow.put_string("id", "minecraft:cow".to_owned());
+        *chunk.generation_entities.lock().unwrap() = GenerationBatch::new(
+            seed,
+            0,
+            0,
+            vec![
+                GeneratedEntity {
+                    nbt: cow,
+                    biome: &Biome::PLAINS,
+                    spawn: GenerationSpawn::Mob { group: 7 },
+                },
+                GeneratedEntity {
+                    nbt: NbtCompound::new(),
+                    biome: &Biome::PLAINS,
+                    spawn: GenerationSpawn::Structure { finalize: true },
+                },
+            ],
+        );
         chunk
-            .generation_entities
-            .lock()
-            .unwrap()
-            .push(GeneratedEntity {
-                nbt: entity,
-                biome: &Biome::PLAINS,
-                spawn: GenerationSpawn::Mob { group: 7 },
-            });
+    }
+
+    #[test]
+    fn terrain_saved_before_entities_retains_the_pending_batch() {
+        let chunk = terrain(0);
+        let entities = ChunkEntityData::default();
+        let before = entities.to_bytes().unwrap();
+        let (batch, spawns) = chunk.pending_generated_entities(&entities).unwrap();
+        entities.finish_generation(batch, spawns.into_iter().map(|spawn| spawn.nbt).collect());
+        assert!(chunk.pending_generated_entities(&entities).is_none());
+        let pos = Vector2::new(0, 0);
+        let previous = ChunkEntityData::from_bytes(&before, pos).unwrap();
         for bytes in [
             chunk.internal_to_bytes(),
-            chunk.internal_to_pump_bytes().expect("chunk saves"),
+            chunk.internal_to_pump_bytes().unwrap(),
         ] {
-            let restored = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
-            let entities = restored.take_generated_entities();
-            assert_eq!(entities.len(), 1);
-            assert_eq!(entities[0].nbt.get_string("id"), Some("minecraft:cow"));
-            assert_eq!(entities[0].biome.id, Biome::PLAINS.id);
+            let restored = ChunkData::internal_from_bytes(&bytes, pos).unwrap();
+            let (id, pending) = restored.pending_generated_entities(&previous).unwrap();
+            assert_eq!(id, batch);
+            assert_eq!(pending.len(), 2);
+            assert_eq!(pending[0].nbt.get_string("id"), Some("minecraft:cow"));
+            assert_eq!(pending[0].biome.id, Biome::PLAINS.id);
             assert!(matches!(
-                entities[0].spawn,
+                pending[0].spawn,
                 GenerationSpawn::Mob { group: 7 }
             ));
-            assert!(restored.dirty.load(std::sync::atomic::Ordering::Acquire));
-            let consumed =
-                ChunkData::internal_from_bytes(&restored.internal_to_bytes(), Vector2::new(0, 0))
-                    .unwrap();
-            assert!(consumed.take_generated_entities().is_empty());
+            assert!(matches!(
+                pending[1].spawn,
+                GenerationSpawn::Structure { finalize: true }
+            ));
         }
+    }
+
+    #[tokio::test]
+    async fn entity_file_sync_releases_the_terrain_copy() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::level::Level;
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_data::dimension::Dimension;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let open = || {
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+        };
+        let level = open()?;
+        let chunk = Arc::new(terrain(0));
+        let pos = Vector2::new(0, 0);
+        level.loaded_chunks.insert(pos, chunk.clone());
+        let entities = level.get_entity_chunk(pos).await;
+        let (batch, pending) = chunk.pending_generated_entities(&entities).unwrap();
+        entities.finish_generation(batch, pending.into_iter().map(|spawn| spawn.nbt).collect());
+        level.write_entity_chunks(vec![(pos, entities)]).await;
+        assert!(
+            chunk
+                .pending_generated_entities(&ChunkEntityData::default())
+                .is_none()
+        );
+        level.shutdown().await;
+
+        let reopened = open()?;
+        let saved = reopened.get_entity_chunk(pos).await;
+        assert_eq!(saved.data.lock().unwrap().len(), 2);
+        assert!(terrain(0).pending_generated_entities(&saved).is_none());
+        reopened.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn saved_entities_prevent_replay_from_stale_terrain() {
+        let chunk = terrain(0);
+        let pos = Vector2::new(0, 0);
+        let stale = chunk.internal_to_bytes();
+        let entities = ChunkEntityData::default();
+        let (batch, spawns) = chunk.pending_generated_entities(&entities).unwrap();
+        entities.finish_generation(batch, spawns.into_iter().map(|spawn| spawn.nbt).collect());
+        let restored = ChunkData::internal_from_bytes(&stale, pos).unwrap();
+        let saved = ChunkEntityData::from_bytes(&entities.to_bytes().unwrap(), pos).unwrap();
+        assert_eq!(saved.data.lock().unwrap().len(), 2);
+        assert!(restored.pending_generated_entities(&saved).is_none());
+
+        // Leaving the chunk must not bring the mobs back on the next load.
+        saved.data.lock().unwrap().clear();
+        let empty = ChunkEntityData::from_bytes(&saved.to_bytes().unwrap(), pos).unwrap();
+        assert!(restored.pending_generated_entities(&empty).is_none());
+        assert!(terrain(0).pending_generated_entities(&empty).is_none());
+        assert!(terrain(1).pending_generated_entities(&empty).is_some());
+        restored.clear_generated_entities(batch);
+        let cleaned = ChunkData::internal_from_bytes(&restored.internal_to_bytes(), pos).unwrap();
+        assert!(
+            cleaned
+                .pending_generated_entities(&ChunkEntityData::default())
+                .is_none()
+        );
     }
 }

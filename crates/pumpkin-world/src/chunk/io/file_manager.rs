@@ -802,6 +802,7 @@ mod tests {
             live: AtomicBool::new(false),
             activation_lock: tokio::sync::Mutex::new(()),
             activation_revision: std::sync::atomic::AtomicU64::new(0),
+            applied_generation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         }
     }
@@ -1001,6 +1002,7 @@ mod tests {
             live: AtomicBool::new(false),
             activation_lock: tokio::sync::Mutex::new(()),
             activation_revision: std::sync::atomic::AtomicU64::new(0),
+            applied_generation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         });
         manager

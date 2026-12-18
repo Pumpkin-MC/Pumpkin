@@ -496,13 +496,17 @@ mod tests {
         let chunk = Arc::new(chunk);
         let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
         nbt.put_string("id", "minecraft:villager".to_owned());
-        chunk.generation_entities.lock().unwrap().push(
-            crate::generation::entity::GeneratedEntity {
-                nbt,
-                biome: &pumpkin_data::chunk::Biome::PLAINS,
-                spawn: crate::generation::entity::GenerationSpawn::Structure { finalize: true },
-            },
-        );
+        *chunk.generation_entities.lock().unwrap() =
+            crate::generation::entity::GenerationBatch::new(
+                0,
+                0,
+                0,
+                vec![crate::generation::entity::GeneratedEntity {
+                    nbt,
+                    biome: &pumpkin_data::chunk::Biome::PLAINS,
+                    spawn: crate::generation::entity::GenerationSpawn::Structure { finalize: true },
+                }],
+            );
         let center = process_loaded_chunk(chunk.clone(), &level, &level.world_gen_snapshot());
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
@@ -558,10 +562,12 @@ mod tests {
         let Chunk::Level(rebuilt) = &cache.chunks[4] else {
             panic!("the relit chunk was not published");
         };
-        let pending = chunk.take_generated_entities();
+        let entities = crate::chunk::ChunkEntityData::default();
+        let (batch, pending) = chunk.pending_generated_entities(&entities).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].nbt.get_string("id"), Some("minecraft:villager"));
-        assert!(rebuilt.take_generated_entities().is_empty());
+        chunk.clear_generated_entities(batch);
+        assert!(rebuilt.pending_generated_entities(&entities).is_none());
     }
 
     /// A lit chunk is not relit, but its stale heightmaps are still rebuilt, saved, and the

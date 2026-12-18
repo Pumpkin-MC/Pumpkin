@@ -170,7 +170,7 @@ pub struct ChunkData {
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     // Shared with proto-chunk rebuilds so relighting cannot replay consumed spawns.
     pub(crate) generation_entities:
-        Arc<std::sync::Mutex<Vec<crate::generation::entity::GeneratedEntity>>>,
+        Arc<std::sync::Mutex<crate::generation::entity::GenerationBatch>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
     pub status: ChunkStatus,
@@ -187,6 +187,7 @@ pub struct ChunkData {
     pub structure_spawn_bounds: StructureSpawnCache,
 }
 
+#[derive(Default)]
 pub struct ChunkEntityData {
     /// Chunk X
     pub x: i32,
@@ -199,11 +200,25 @@ pub struct ChunkEntityData {
     pub activation_lock: tokio::sync::Mutex<()>,
     /// Changes after registration so a save can detect an outdated snapshot.
     pub activation_revision: AtomicU64,
+    /// Serialized with the records under the data lock, even if every mob has since left.
+    pub(crate) applied_generation: AtomicU64,
 
     pub dirty: AtomicBool,
 }
 
 impl ChunkEntityData {
+    /// Publish the records and their batch ID together so a save sees both or neither.
+    pub fn finish_generation(&self, batch: u64, records: Vec<NbtCompound>) {
+        let mut data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        data.extend(records);
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        self.applied_generation
+            .store(batch, std::sync::atomic::Ordering::Release);
+    }
+
     /// Returns the revision published after all entities in this chunk were registered.
     #[must_use]
     pub fn live_revision(&self) -> Option<u64> {
@@ -879,19 +894,36 @@ impl ChunkSections {
 }
 
 impl ChunkData {
-    /// Consumes pending spawns once, including across relights, and marks the chunk dirty.
-    /// Live entity activation must happen after releasing the chunk's data lock.
-    pub fn take_generated_entities(&self) -> Vec<crate::generation::entity::GeneratedEntity> {
-        let entities = std::mem::take(
-            &mut *self
-                .generation_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if !entities.is_empty() {
+    /// Return spawns that still need to be registered. The caller holds the entity
+    /// chunk's activation lock, but can release the terrain lock before firing events.
+    pub fn pending_generated_entities(
+        &self,
+        chunk: &ChunkEntityData,
+    ) -> Option<(u64, Vec<crate::generation::entity::GeneratedEntity>)> {
+        let batch = self
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if batch.entities.is_empty()
+            || chunk
+                .applied_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == batch.id
+        {
+            return None;
+        }
+        Some((batch.id, batch.entities.clone()))
+    }
+
+    pub(crate) fn clear_generated_entities(&self, saved: u64) {
+        let mut batch = self
+            .generation_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if batch.id == saved && saved != 0 {
+            *batch = crate::generation::entity::GenerationBatch::default();
             self.dirty.store(true, std::sync::atomic::Ordering::Release);
         }
-        entities
     }
 
     #[must_use]
