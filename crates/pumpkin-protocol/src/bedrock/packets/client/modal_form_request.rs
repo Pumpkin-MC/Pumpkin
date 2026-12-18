@@ -1,9 +1,11 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
 use pumpkin_macros::packet;
 
 /// Requests the client to open a server-defined UI form (modal dialog, list menu, or custom form).
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/modal-form-request-packet/
 #[packet(100)]
 #[derive(PacketWrite)]
 pub struct CModalFormRequest {
