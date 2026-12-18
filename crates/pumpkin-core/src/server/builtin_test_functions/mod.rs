@@ -50,6 +50,7 @@ mod silverfish;
 mod simulated_player;
 mod slime;
 mod snow_golem_interaction;
+mod soul_fire;
 mod target_and_projectiles;
 mod tripwire;
 mod vindicator;
@@ -145,6 +146,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:shulker_box_open_blocked", world_interaction::test_shulker_box_open_blocked);
         register_test_function("pumpkin:sleep_skips_daytime_thunderstorm", world_interaction::test_sleep_skips_daytime_thunderstorm);
         register_test_function("pumpkin:fire_cannot_be_placed_on_invalid_position", fire::test_fire_cannot_be_placed_on_invalid_position);
+        register_test_function("pumpkin:soul_fire_cannot_be_placed_on_invalid_position", soul_fire::test_soul_fire_cannot_be_placed_on_invalid_position);
         register_test_function("pumpkin:sleeper_wakes_at_daytime", world_interaction::test_sleeper_wakes_at_daytime);
         register_test_function("pumpkin:wake_up_stands_beside_bed", world_interaction::test_wake_up_stands_beside_bed);
         register_test_function("pumpkin:sleeping_spectator_wakes_up", world_interaction::test_sleeping_spectator_wakes_up);
