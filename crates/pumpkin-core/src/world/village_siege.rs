@@ -277,7 +277,7 @@ mod tests {
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         world
-            .tick_late_chunks(std::iter::once(pos).collect(), 0, false)
+            .tick_late_chunks(std::iter::once(pos).collect(), 0, false, None)
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         assert_eq!(chunk.inhabited_time.load(Relaxed), 1);

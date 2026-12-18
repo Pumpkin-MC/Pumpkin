@@ -1852,7 +1852,8 @@ mod tests {
         let route = world.regions().region_at(near).unwrap();
         let mut weather = world.plan_weather_and_spawning(active.clone(), 0, true);
         assert_eq!(weather.routes(&world), Some(Vec::new()));
-        weather.precipitation = Some(vec![BlockPos::new(15, 64, 0)]);
+        weather.precipitation =
+            crate::world::Precipitation::Samples(vec![BlockPos::new(15, 64, 0)]);
         assert_eq!(weather.routes(&world), Some(vec![route]));
         let mut state = SpawnState::empty();
         state.set_spawnable_chunk_count(1024);
@@ -1894,6 +1895,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn high_tick_speed_does_not_wait_for_a_deferred_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let ready = Vector2::new(0, 0);
+        let busy = Vector2::new(256, 0);
+        for pos in [ready, busy] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        world.level.maintain_regions_for([ready, busy]).await?;
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spawn_mobs = false;
+            info.game_rules.random_tick_speed = 49;
+            info
+        });
+        let owner = world
+            .regions()
+            .owner(world.regions().region_at(busy).unwrap())?;
+        let held = owner.begin(owner.route()).await?;
+        let arriving = Vector2::new(128, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(arriving, ChunkData::empty_sync(arriving.x, arriving.y));
+        let mut strikes = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            world.tick_late_chunks(
+                [ready, arriving].into_iter().collect(),
+                49,
+                false,
+                Some(&mut strikes),
+            ),
+        )
+        .await??;
+        for (pos, expected) in [(ready, 1), (arriving, 1), (busy, 0)] {
+            assert_eq!(
+                world
+                    .level
+                    .loaded_chunks
+                    .get(&pos)
+                    .unwrap()
+                    .inhabited_time
+                    .load(Ordering::Relaxed),
+                expected
+            );
+        }
+        drop(held);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn spawning_only_reserves_loaded_chunks_near_players()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::world::natural_spawner::SpawnState;
@@ -1928,7 +1987,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(loading, ChunkData::empty_sync(loading.x, loading.y));
-        ticks.precipitation = Some(vec![BlockPos::new(4096, 0, 0)]);
+        ticks.precipitation = crate::world::Precipitation::Samples(vec![BlockPos::new(4096, 0, 0)]);
         let routes = ticks.routes(&world).ok_or("Missing weather regions")?;
         assert!(routes.contains(&route));
         assert!(routes.contains(&world.regions().region_at(far).unwrap()));
@@ -1959,7 +2018,7 @@ mod tests {
         let callback = owner.enter(&held.context())?;
         let active = chunks.into_iter().collect();
         let mut ticks = world.plan_weather_and_spawning(active, 0, false);
-        ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0)]);
+        ticks.precipitation = crate::world::Precipitation::Samples(vec![BlockPos::new(0, 0, 0)]);
         let pending = world.try_apply_weather_and_spawning(ticks)?;
         assert!(pending.is_some());
         let middle = Vector2::new(32, 0);
@@ -2023,7 +2082,10 @@ mod tests {
         let held = busy.begin(busy.route()).await?;
         let active = chunks.into_iter().collect();
         let mut ticks = world.plan_weather_and_spawning(active, 0, false);
-        ticks.precipitation = Some(vec![BlockPos::new(0, 0, 0), BlockPos::new(4096, 0, 0)]);
+        ticks.precipitation = crate::world::Precipitation::Samples(vec![
+            BlockPos::new(0, 0, 0),
+            BlockPos::new(4096, 0, 0),
+        ]);
         let pending = world.try_apply_weather_and_spawning(ticks)?;
         // The first attempt may have reserved and released the ready region
         // before finding the busy one. Count only the work that follows.

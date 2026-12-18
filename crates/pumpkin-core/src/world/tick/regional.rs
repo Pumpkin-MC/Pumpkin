@@ -377,12 +377,15 @@ pub(in crate::world) struct RegionalTicks {
     // finish, then replay the spawner ticks in order. The count groups
     // consecutive ticks with the same spawn settings.
     pending_spawner_ticks: Vec<(crate::world::SpecialSpawners, usize)>,
+    pending_lightning: Vec<pumpkin_util::math::vector2::Vector2<i32>>,
     world: std::sync::Weak<World>,
 }
 
 impl RegionalTicks {
     pub(super) const fn is_idle(&self) -> bool {
-        self.frames.is_empty() && self.pending_spawner_ticks.is_empty()
+        self.frames.is_empty()
+            && self.pending_spawner_ticks.is_empty()
+            && self.pending_lightning.is_empty()
     }
 
     /// Returns the routes still in use, including any new routes for the
@@ -441,7 +444,7 @@ impl RegionalTicks {
             }
         }
         if self.frames.is_empty()
-            && !self.pending_spawner_ticks.is_empty()
+            && (!self.pending_spawner_ticks.is_empty() || !self.pending_lightning.is_empty())
             && let Some(world) = self.world.upgrade()
             && (wait
                 || world
@@ -451,8 +454,14 @@ impl RegionalTicks {
                     .all(|owner| !owner.is_busy()))
         {
             let pending = std::mem::take(&mut self.pending_spawner_ticks);
+            let strikes = std::mem::take(&mut self.pending_lightning);
             world
                 .run_shared_gameplay(move |world| {
+                    for chunk in strikes {
+                        if world.level.is_chunk_loaded(&chunk) {
+                            world.tick_thunder(chunk);
+                        }
+                    }
                     for (spawners, count) in pending {
                         for _ in 0..count {
                             world.tick_special_spawners(spawners);
@@ -1476,7 +1485,8 @@ impl World {
         time: RegionTickTime,
     ) -> TickResult {
         let next = ticks.frames.len();
-        let has_pending_spawner_ticks = !ticks.pending_spawner_ticks.is_empty();
+        let has_pending_spawner_ticks =
+            !ticks.pending_spawner_ticks.is_empty() || !ticks.pending_lightning.is_empty();
         let work = if !has_pending_spawner_ticks
             && deferred.is_empty()
             && let Some(route) = self.regions().single_region()
@@ -1578,7 +1588,10 @@ impl World {
             },
         );
         let active = self.ticking_chunks(deferred);
-        if deferred.is_empty() && ticks.pending_spawner_ticks.is_empty() {
+        if deferred.is_empty()
+            && ticks.pending_spawner_ticks.is_empty()
+            && ticks.pending_lightning.is_empty()
+        {
             return self.tick_weather_and_spawning(active, speed).await;
         }
         if let Some(spawners) = self.prepare_special_spawners() {
@@ -1591,7 +1604,14 @@ impl World {
                 ticks.pending_spawner_ticks.push((spawners, 1));
             }
         }
-        self.tick_late_chunks(active, speed, spawn_passives).await
+        ticks.world = Arc::downgrade(self);
+        self.tick_late_chunks(
+            active,
+            speed,
+            spawn_passives,
+            Some(&mut ticks.pending_lightning),
+        )
+        .await
     }
 
     // ASYNC: A late region must finish the remaining phases before its next tick.
@@ -1624,7 +1644,8 @@ impl World {
                 self.apply_chunk_ticks(ticks).await?;
                 speed
             };
-            self.tick_late_chunks(active, speed, spawn_passives).await?;
+            self.tick_late_chunks(active, speed, spawn_passives, None)
+                .await?;
             let players = self.ticking_players(&deferred);
             self.tick_players(server, &players).await?;
         }
