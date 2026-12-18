@@ -827,7 +827,8 @@ pub struct Player {
     pub display_name: std::sync::Mutex<Option<TextComponent>>,
     pub tab_list_name: Mutex<Option<TextComponent>>,
     pub tab_list_order: AtomicI32,
-    pub tab_list_latency: AtomicI32,
+    tab_list_latency: AtomicI32,
+    tab_list_latency_overridden: AtomicBool,
     pub tab_list_listed: AtomicBool,
     pub(crate) tab_list_visibility: Mutex<()>,
     pub per_player_time: AtomicCell<Option<(u64, bool)>>,
@@ -1187,6 +1188,7 @@ impl Player {
             tab_list_name: Mutex::new(None),
             tab_list_order: AtomicI32::new(0),
             tab_list_latency: AtomicI32::new(0),
+            tab_list_latency_overridden: AtomicBool::new(false),
             tab_list_listed: AtomicBool::new(true),
             tab_list_visibility: Mutex::new(()),
             per_player_time: AtomicCell::new(None),
@@ -1417,8 +1419,19 @@ impl Player {
         ));
     }
 
+    #[must_use]
+    pub fn tab_list_latency(&self) -> i32 {
+        if self.tab_list_latency_overridden.load(Ordering::Acquire) {
+            self.tab_list_latency.load(Ordering::Acquire)
+        } else {
+            i32::try_from(self.ping.load(Ordering::Relaxed)).unwrap_or(i32::MAX)
+        }
+    }
+
     pub fn set_tab_list_latency(&self, latency: i32) {
-        self.tab_list_latency.store(latency, Ordering::Relaxed);
+        self.tab_list_latency.store(latency, Ordering::Release);
+        self.tab_list_latency_overridden
+            .store(true, Ordering::Release);
         let world = self.world();
         world.broadcast_packet_all(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::UPDATE_LATENCY.bits(),

@@ -4809,7 +4809,7 @@ impl World {
                         },
                         PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
                         PlayerAction::UpdateListed(true),
-                        PlayerAction::UpdateLatency(VarInt(0)),
+                        PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
                         PlayerAction::UpdateListOrder(VarInt(0)),
                         PlayerAction::UpdateHat(true),
                     ],
@@ -4991,7 +4991,7 @@ impl World {
             },
             PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
             PlayerAction::UpdateListed(true),
-            PlayerAction::UpdateLatency(VarInt(0)),
+            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
             PlayerAction::UpdateListOrder(VarInt(0)),
             PlayerAction::UpdateHat(true),
         ];
@@ -5059,9 +5059,7 @@ impl World {
                 player_actions.extend([
                     PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
                     PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-                    PlayerAction::UpdateLatency(VarInt(
-                        player.tab_list_latency.load(Ordering::Relaxed),
-                    )),
+                    PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
                     PlayerAction::UpdateListOrder(VarInt(
                         player.tab_list_order.load(Ordering::Relaxed),
                     )),
@@ -6562,7 +6560,7 @@ impl World {
             },
             PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
             PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency.load(Ordering::Relaxed))),
+            PlayerAction::UpdateLatency(VarInt(player.tab_list_latency())),
             PlayerAction::UpdateListOrder(VarInt(player.tab_list_order.load(Ordering::Relaxed))),
             PlayerAction::UpdateHat(true),
         ];
@@ -6612,6 +6610,37 @@ impl World {
                     ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 }),
         );
+    }
+
+    /// Vanilla `PlayerList.tick`: broadcasts `UPDATE_LATENCY` for online players in this world.
+    pub fn broadcast_tab_list_latencies(&self) {
+        let players = self.players.load();
+        let credits = self.players_in_credits.load();
+        let recipients_and_entries = players.iter().chain(credits.iter());
+        if !recipients_and_entries
+            .clone()
+            .any(|player| player.client.java().is_some())
+        {
+            return;
+        }
+        let actions: Vec<[PlayerAction<'_>; 1]> = recipients_and_entries
+            .clone()
+            .map(|player| {
+                [PlayerAction::UpdateLatency(VarInt(
+                    player.tab_list_latency(),
+                ))]
+            })
+            .collect();
+        let entries: Vec<java::client::play::Player<'_>> = recipients_and_entries
+            .clone()
+            .zip(actions.iter())
+            .map(|(player, actions)| java::client::play::Player {
+                uuid: player.gameprofile.id,
+                actions,
+            })
+            .collect();
+        let packet = CPlayerInfoUpdate::new(PlayerInfoFlags::UPDATE_LATENCY.bits(), &entries);
+        Self::broadcast_java_players(&packet, recipients_and_entries);
     }
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
