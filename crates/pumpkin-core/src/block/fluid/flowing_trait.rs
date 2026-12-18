@@ -266,7 +266,7 @@ pub trait FlowingFluid: Send + Sync {
                 .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False);
 
             // If the block below is solid (solid block) or a source of same fluid, form a source here.
-            if below_is_same_source || below_state.is_solid_block() {
+            if below_is_same_source || below_state.is_solid() {
                 return Some(self.get_source(false));
             }
             // Otherwise continue to standard falling/flowing logic
@@ -409,7 +409,7 @@ pub trait FlowingFluid: Send + Sync {
             .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False);
 
         // Convert to source if below is solid or a source of same fluid
-        below_is_same_source || below_state.is_solid_block()
+        below_is_same_source || below_state.is_solid()
     }
 
     /// Spreads fluid to a target position with the given state.
