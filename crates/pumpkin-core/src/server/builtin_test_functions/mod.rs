@@ -143,6 +143,11 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:silverfish_wakes_friends_without_griefing", |test| silverfish::test_silverfish_wakes_friends(test, false));
         register_test_function("pumpkin:shulker_box_open_blocked", world_interaction::test_shulker_box_open_blocked);
         register_test_function("pumpkin:sleep_skips_daytime_thunderstorm", world_interaction::test_sleep_skips_daytime_thunderstorm);
+        register_test_function("pumpkin:sleeper_wakes_at_daytime", world_interaction::test_sleeper_wakes_at_daytime);
+        register_test_function("pumpkin:wake_up_stands_beside_bed", world_interaction::test_wake_up_stands_beside_bed);
+        register_test_function("pumpkin:sleeping_spectator_wakes_up", world_interaction::test_sleeping_spectator_wakes_up);
+        register_test_function("pumpkin:sleeper_wakes_when_bed_is_removed", world_interaction::test_sleeper_wakes_when_bed_is_removed);
+        register_test_function("pumpkin:sleeper_wakes_when_hurt", world_interaction::test_sleeper_wakes_when_hurt);
         register_test_function("pumpkin:leashed_bucket_pickup_respects_unleash", leashed_bucket::test_leashed_bucket_pickup_respects_unleash);
         register_test_function("pumpkin:leashed_bucket_pickup_cancelled_unleash", leashed_bucket::test_leashed_bucket_pickup_cancelled_unleash);
         register_test_function("pumpkin:redstone_torch_inverter", redstone_gates::test_redstone_torch_inverter);

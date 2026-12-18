@@ -85,6 +85,25 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+/// Spawn options for a simulated player.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulatedPlayerOptions {
+    /// Persistent players use a stable UUID based on their name and restore saved data, subject
+    /// to the server's save settings. The supplied world and position are used on each spawn.
+    pub persistent: bool,
+    /// Whether the player counts toward the `players_sleeping_percentage` game rule.
+    pub counts_toward_sleep: bool,
+}
+
+impl Default for SimulatedPlayerOptions {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            counts_toward_sleep: true,
+        }
+    }
+}
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
@@ -1258,9 +1277,6 @@ impl Server {
     }
 
     /// Admits a simulated player with optional persistence.
-    ///
-    /// Persistent players use a stable UUID based on their name and restore saved data, subject
-    /// to the server's save settings. The supplied world and position are used on each spawn.
     pub async fn spawn_simulated_player_with_persistence(
         self: &Arc<Self>,
         world: &Arc<World>,
@@ -1269,6 +1285,27 @@ impl Server {
         gamemode: GameMode,
         persistent: bool,
     ) -> Result<Arc<SimulatedPlayer>, String> {
+        let options = SimulatedPlayerOptions {
+            persistent,
+            ..SimulatedPlayerOptions::default()
+        };
+        self.spawn_simulated_player_with_options(world, name, position, gamemode, options)
+            .await
+    }
+
+    /// Admits a simulated player with the given spawn options.
+    pub async fn spawn_simulated_player_with_options(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        options: SimulatedPlayerOptions,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        let SimulatedPlayerOptions {
+            persistent,
+            counts_toward_sleep,
+        } = options;
         if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
             return Err("Invalid simulated player name".to_string());
         }
@@ -1334,6 +1371,9 @@ impl Server {
         }
         let player = Arc::new(player);
         player.tab_list_listed.store(false, Ordering::Relaxed);
+        player
+            .sleeping_ignored
+            .store(!counts_toward_sleep, Ordering::Relaxed);
         player.living_entity.entity.set_pos(position);
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);

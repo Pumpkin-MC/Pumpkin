@@ -1193,6 +1193,24 @@ mod tests {
     use pumpkin_util::version::JavaMinecraftVersion;
 
     #[test]
+    fn rejects_missing_particle_options() {
+        use crate::pumpkin::plugin::java_packets::CParticle;
+        use pumpkin_data::particle::Particle;
+
+        let packet = ClientboundPacket::CParticle(CParticle {
+            force_spawn: false,
+            important: false,
+            position: (0.0, 0.0, 0.0),
+            offset: (0.0, 0.0, 0.0),
+            max_speed: 0.0,
+            particle_count: 1,
+            particle_id: i32::from(Particle::Trail.to_id()),
+            data: Vec::new(),
+        });
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+    }
+
+    #[test]
     fn serializes_destroy_stage() {
         for destroy_stage in -1..=9 {
             let packet = ClientboundPacket::CSetBlockDestroyStage(CSetBlockDestroyStage {
