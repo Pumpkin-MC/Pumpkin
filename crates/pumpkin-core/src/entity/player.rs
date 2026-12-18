@@ -1373,15 +1373,10 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = display_name;
-        // Update the tab list for everyone
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
@@ -1397,26 +1392,18 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = name;
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn set_tab_list_order(&self, order: i32) {
         self.tab_list_order.store(order, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListOrder(VarInt(order))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LIST_PRIORITY,
+            PlayerAction::UpdateListOrder(VarInt(order)),
+        );
     }
 
     #[must_use]
@@ -1432,14 +1419,10 @@ impl Player {
         self.tab_list_latency.store(latency, Ordering::Release);
         self.tab_list_latency_overridden
             .store(true, Ordering::Release);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LATENCY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateLatency(VarInt(latency))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LATENCY,
+            PlayerAction::UpdateLatency(VarInt(latency)),
+        );
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
@@ -1451,16 +1434,24 @@ impl Player {
         self.tab_list_listed.store(listed, Ordering::Relaxed);
         drop(visibility);
 
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LISTED,
+            PlayerAction::UpdateListed(listed),
+        );
+        self.world().broadcast_bedrock_tab_list_visibility(self);
+    }
+
+    fn broadcast_player_info(&self, flag: PlayerInfoFlags, action: PlayerAction<'_>) {
+        let entries = [pumpkin_protocol::java::client::play::Player {
+            uuid: self.gameprofile.id,
+            actions: &[action],
+        }];
+        let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
         let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LISTED.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListed(listed)],
-            }],
-        ));
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            world.broadcast_simulated_player_tab_list_visibility(self);
+        if let Some(server) = world.server.upgrade() {
+            server.broadcast_player_info(&packet);
+        } else {
+            world.broadcast_packet_all(&packet);
         }
     }
 
@@ -1545,10 +1536,16 @@ impl Player {
     /// Returns a Bedrock player-list update matching this player's tab visibility.
     #[must_use]
     pub fn bedrock_tab_list_update(&self) -> CPlayerList {
-        let mut packet = self.bedrock_player_list();
-        if !self.tab_list_listed.load(Ordering::Relaxed) {
-            packet.action = CPlayerList::ACTION_REMOVE;
+        if self.tab_list_listed.load(Ordering::Relaxed) {
+            self.bedrock_player_list()
+        } else {
+            self.bedrock_player_list_removal()
         }
+    }
+
+    pub(crate) fn bedrock_player_list_removal(&self) -> CPlayerList {
+        let mut packet = self.bedrock_player_list();
+        packet.action = CPlayerList::ACTION_REMOVE;
         packet
     }
 
@@ -1719,7 +1716,10 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        world.remove_player(self, true).await;
+        if world.remove_player(self, true).await.is_none() {
+            // A dimension change can detach the player before disconnect.
+            world.broadcast_player_list_removal(self);
+        }
 
         let entity = &self.living_entity.entity;
         if entity
@@ -7369,17 +7369,10 @@ impl Player {
             .entity
             .no_physics
             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
-        self.living_entity
-            .entity
-            .world
-            .load()
-            .broadcast_packet_all(&CPlayerInfoUpdate::new(
-                PlayerInfoFlags::UPDATE_GAME_MODE.bits(),
-                &[pumpkin_protocol::java::client::play::Player {
-                    uuid: self.gameprofile.id,
-                    actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
-                }],
-            ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_GAME_MODE,
+            PlayerAction::UpdateGameMode((gamemode as i32).into()),
+        );
         self.world().update_sleeping_player_list();
 
         self.client.try_enqueue_packet_editioned(
@@ -9654,9 +9647,8 @@ impl EntityBase for Player {
         {
             send(data);
         }
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-            && !self.tab_list_listed.load(Ordering::Relaxed)
-            && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
+        if !self.tab_list_listed.load(Ordering::Relaxed)
+            && let Ok(data) = client.serialize_packet(&self.bedrock_player_list_removal())
         {
             send(data);
         }
@@ -10262,28 +10254,11 @@ impl LastSeen {
     /// The sender's `last_seen` signatures are sent as ID's if the recipient has them in their cache.
     /// Otherwise, the full signature is sent. (ID:0 indicates full signature is being sent)
     pub fn indexed_for(&self, recipient: &Arc<Player>) -> Box<[PreviousMessage]> {
-        let mut indexed = Vec::new();
-        let cache = recipient
+        recipient
             .signature_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for signature in &self.0 {
-            let index = cache.full_cache.iter().position(|s| s == signature);
-            if let Some(index) = index {
-                indexed.push(PreviousMessage {
-                    // Send ID reference to recipient's cache (index + 1 because 0 is reserved for full signature)
-                    id: VarInt(1 + index as i32),
-                    signature: None,
-                });
-            } else {
-                indexed.push(PreviousMessage {
-                    // Send ID as 0 for full signature
-                    id: VarInt(0),
-                    signature: Some(signature.clone()),
-                });
-            }
-        }
-        indexed.into_boxed_slice()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pack_signatures(&self.0)
     }
 }
 
@@ -10418,6 +10393,27 @@ impl Default for MessageCache {
 }
 
 impl MessageCache {
+    pub(crate) fn pack_signatures(&self, signatures: &[Box<[u8]>]) -> Box<[PreviousMessage]> {
+        signatures
+            .iter()
+            .map(|signature| {
+                self.full_cache
+                    .iter()
+                    .position(|cached| cached == signature)
+                    .map_or_else(
+                        || PreviousMessage {
+                            id: VarInt(0),
+                            signature: Some(signature.clone()),
+                        },
+                        |index| PreviousMessage {
+                            id: VarInt(1 + index as i32),
+                            signature: None,
+                        },
+                    )
+            })
+            .collect()
+    }
+
     /// Not used for caching seen messages. Only for non-indexed signatures from senders.
     pub fn cache_signatures(&mut self, signatures: &[Box<[u8]>]) {
         for sig in signatures.iter().rev() {
