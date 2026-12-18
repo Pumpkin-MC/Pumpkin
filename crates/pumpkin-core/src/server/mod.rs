@@ -37,7 +37,7 @@ use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
 use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
-use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -52,6 +52,7 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
+use rustc_hash::FxHashSet;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -1544,6 +1545,14 @@ impl Server {
         }
     }
 
+    pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java: &J,
+        bedrock: &B,
+    ) {
+        World::broadcast_editioned_to(java, bedrock, self.player_list().iter());
+    }
+
     /// Broadcasts custom server links to all players on the server.
     pub fn broadcast_server_links(&self, links: &[pumpkin_protocol::Link<'_>]) {
         let packet = pumpkin_protocol::java::client::play::CPlayServerLinks::new(links);
@@ -1596,16 +1605,15 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
-        for world in self.worlds.load().iter() {
-            world.broadcast_chat_message(
-                message,
-                &is_filtered,
-                sender_player,
-                chat_type,
-                sender_name,
-                target_name,
-            );
-        }
+        World::send_chat_message_to(
+            self.player_list().iter(),
+            message,
+            is_filtered,
+            sender_player,
+            chat_type,
+            sender_name,
+            target_name,
+        );
     }
 
     /// Gets the current difficulty of the server.
@@ -1724,6 +1732,15 @@ impl Server {
         }
         players.extend(self.players_in_credits());
 
+        players
+    }
+
+    pub(crate) fn player_list(&self) -> Vec<Arc<Player>> {
+        let mut players = self.get_all_players();
+        let mut seen = FxHashSet::default();
+        // Scoreboard recipients remain registered while a dimension change detaches them.
+        players.extend(self.players.load().iter().cloned());
+        players.retain(|player| !player.client.closed() && seen.insert(player.gameprofile.id));
         players
     }
 

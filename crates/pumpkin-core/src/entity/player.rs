@@ -1371,15 +1371,10 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = display_name;
-        // Update the tab list for everyone
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
@@ -1395,38 +1390,26 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = name;
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateDisplayName(guard.as_ref())],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_DISPLAY_NAME,
+            PlayerAction::UpdateDisplayName(guard.as_ref()),
+        );
     }
 
     pub fn set_tab_list_order(&self, order: i32) {
         self.tab_list_order.store(order, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListOrder(VarInt(order))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LIST_PRIORITY,
+            PlayerAction::UpdateListOrder(VarInt(order)),
+        );
     }
 
     pub fn set_tab_list_latency(&self, latency: i32) {
         self.tab_list_latency.store(latency, Ordering::Relaxed);
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LATENCY.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateLatency(VarInt(latency))],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LATENCY,
+            PlayerAction::UpdateLatency(VarInt(latency)),
+        );
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
@@ -1438,16 +1421,27 @@ impl Player {
         self.tab_list_listed.store(listed, Ordering::Relaxed);
         drop(visibility);
 
-        let world = self.world();
-        world.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            PlayerInfoFlags::UPDATE_LISTED.bits(),
-            &[pumpkin_protocol::java::client::play::Player {
-                uuid: self.gameprofile.id,
-                actions: &[PlayerAction::UpdateListed(listed)],
-            }],
-        ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_LISTED,
+            PlayerAction::UpdateListed(listed),
+        );
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            world.broadcast_simulated_player_tab_list_visibility(self);
+            self.world()
+                .broadcast_simulated_player_tab_list_visibility(self);
+        }
+    }
+
+    fn broadcast_player_info(&self, flag: PlayerInfoFlags, action: PlayerAction<'_>) {
+        let entries = [pumpkin_protocol::java::client::play::Player {
+            uuid: self.gameprofile.id,
+            actions: &[action],
+        }];
+        let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
+        let world = self.world();
+        if let Some(server) = world.server.upgrade() {
+            World::broadcast_java_players(&packet, server.player_list().iter());
+        } else {
+            world.broadcast_packet_all(&packet);
         }
     }
 
@@ -1706,7 +1700,10 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        world.remove_player(self, true).await;
+        if world.remove_player(self, true).await.is_none() {
+            // A dimension change can detach the player before disconnect.
+            world.broadcast_player_list_removal(self);
+        }
 
         let entity = &self.living_entity.entity;
         if entity
@@ -7356,17 +7353,10 @@ impl Player {
             .entity
             .no_physics
             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
-        self.living_entity
-            .entity
-            .world
-            .load()
-            .broadcast_packet_all(&CPlayerInfoUpdate::new(
-                PlayerInfoFlags::UPDATE_GAME_MODE.bits(),
-                &[pumpkin_protocol::java::client::play::Player {
-                    uuid: self.gameprofile.id,
-                    actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
-                }],
-            ));
+        self.broadcast_player_info(
+            PlayerInfoFlags::UPDATE_GAME_MODE,
+            PlayerAction::UpdateGameMode((gamemode as i32).into()),
+        );
         self.world().update_sleeping_player_list();
 
         self.client.try_enqueue_packet_editioned(

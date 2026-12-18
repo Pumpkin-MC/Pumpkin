@@ -34,11 +34,7 @@ impl BedrockClient {
                     &message,
                 );
 
-                let entity = &player.get_entity();
-                if server.basic_config.allow_chat_reports {
-                    //TODO Alex help, what is this?
-                    //world.broadcast_secure_player_chat(player, &message, decorated_message).await;
-                } else {
+                if !server.basic_config.allow_chat_reports {
                     let je_packet = CSystemChatMessage::new(
                         &decorated_message,
                         false,
@@ -51,7 +47,7 @@ impl BedrockClient {
                         packet.filtered_message.map(std::borrow::Cow::into_owned),
                     );
 
-                    entity.world.load().broadcast_editioned(&je_packet, &be_packet);
+                    server.broadcast_editioned(&je_packet, &be_packet);
                 }
             }
         }}

@@ -65,13 +65,11 @@ impl JavaClient {
                     &message,
                 );
 
-                let entity = &player.get_entity();
-                let world = entity.world.load_full();
                 if server.basic_config.allow_chat_reports {
-                    world.broadcast_secure_player_chat(player, &chat_message, &decorated_message);
+                    player.world().broadcast_secure_player_chat(player, &chat_message, &decorated_message);
                 } else {
                     let outgoing = crate::net::chat::PlayerChatMessage::system(message).with_unsigned_content(decorated_message);
-                    world.broadcast_chat_message(
+                    server.broadcast_chat_message(
                         &outgoing,
                         Player::is_text_filtering_enabled,
                         Some(player),

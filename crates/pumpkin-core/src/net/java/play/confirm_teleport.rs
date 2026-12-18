@@ -110,10 +110,11 @@ mod view_tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::java::client::play::{
-        CGameEvent, CKeepAlive, CPlayerPosition, CRespawn, GameEvent,
+        CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerInfoUpdate, CPlayerPosition,
+        CRemovePlayerInfo, CRespawn, GameEvent, PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-    use pumpkin_protocol::java::server::play::{SClientCommand, SConfirmTeleport};
+    use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
     use pumpkin_protocol::packet::MultiVersionJavaPacket;
     use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
@@ -201,6 +202,15 @@ mod view_tests {
         )
         .await?;
         let world = server.get_loaded_world(dimension).ok_or("No world")?;
+        let (player, peer) = join_test_player(&server, &world, "TeleportTest")?;
+        Ok((directory, server, world, player, peer))
+    }
+
+    fn join_test_player(
+        server: &Arc<Server>,
+        world: &Arc<World>,
+        name: &str,
+    ) -> TestResult<(Arc<Player>, Peer)> {
         let (transport, peer) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
@@ -209,11 +219,11 @@ mod view_tests {
             "127.0.0.1:25565".parse()?,
             0,
             PacketRateLimiter::new(false, 0.0, 0.0),
-            Arc::downgrade(&server),
+            Arc::downgrade(server),
         );
         let profile = GameProfile {
             id: Uuid::new_v4(),
-            name: "TeleportTest".into(),
+            name: name.into(),
             properties: ArcSwap::from_pointee(vec![]),
             profile_actions: None,
         };
@@ -225,14 +235,14 @@ mod view_tests {
             Arc::new(ClientPlatform::Java(client)),
             profile,
             PlayerConfig::default(),
-            &world,
+            world,
             GameMode::Creative,
         ));
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             client.set_player(player.clone());
         }
         world.add_player(&player)?;
-        Ok((directory, server, world, player, peer))
+        Ok((player, peer))
     }
 
     type Decoder = TCPNetworkDecoder<tokio::io::BufReader<Peer>>;
@@ -508,6 +518,86 @@ mod view_tests {
         assert_eq!(left.load(Ordering::Relaxed), 1);
         assert!(end.players_in_credits.load().is_empty());
         assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_and_tab_list_span_dimensions() -> TestResult<()> {
+        let (_directory, server, end, sender, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = join_test_player(&server, &overworld, "OverworldViewer")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let java = sender.client.java().ok_or("a Java client")?;
+        let message = "across dimensions";
+        java.handle_chat_message(
+            &server,
+            &sender,
+            SChatMessage {
+                message,
+                timestamp: 0,
+                salt: 0,
+                signature: None,
+                message_count: VarInt(0),
+                acknowledged: &[],
+                checksum: 0,
+            },
+        )
+        .await;
+        sender.set_tab_list_latency(42);
+
+        let chat_id = CDisguisedChatMessage::to_id(CURRENT_MC_VERSION);
+        let update_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|(id, payload)| {
+                    *id == chat_id
+                        && payload
+                            .windows(message.len())
+                            .any(|bytes| bytes == message.as_bytes())
+                })
+                .count(),
+            1
+        );
+        let mut updates = packets.iter().filter(|(id, _)| *id == update_id);
+        let (_, payload) = updates
+            .next()
+            .ok_or("cross-dimension tab update was missing")?;
+        let mut payload = payload.as_slice();
+        assert_eq!(payload.get_u8()?, PlayerInfoFlags::UPDATE_LATENCY.bits());
+        assert_eq!(payload.get_var_int()?.0, 1);
+        assert_eq!(payload.get_uuid()?, sender.gameprofile.id);
+        assert_eq!(payload.get_var_int()?.0, 42);
+        assert!(updates.next().is_none());
+
+        // Removing the entity for a transfer leaves the online player's tab entry intact.
+        let remove_id = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+        end.remove_player(&sender, false)
+            .await
+            .ok_or("sender left the End early")?;
+        sender.get_entity().set_world(overworld.clone());
+        overworld.add_player(&sender)?;
+        overworld.add_arriving_player(&sender);
+        assert!(
+            received_packets(&viewer, &mut decoder)
+                .await?
+                .iter()
+                .all(|(id, _)| *id != update_id && *id != remove_id)
+        );
+
+        overworld
+            .remove_player(&sender, true)
+            .await
+            .ok_or("sender left early")?;
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        let (_, payload) = packets
+            .iter()
+            .find(|(id, _)| *id == remove_id)
+            .ok_or("disconnect did not remove the tab entry")?;
+        let mut payload = payload.as_slice();
+        assert_eq!(payload.get_var_int()?.0, 1);
+        assert_eq!(payload.get_uuid()?, sender.gameprofile.id);
         Ok(())
     }
 
