@@ -15,6 +15,8 @@ const SIZE: usize = 6;
 const CELLS: usize = 5;
 
 pub struct CachedChunkBiomeResolver {
+    /// Set when the chunk stores the biome of every block, which leaves nothing to resolve.
+    block_biomes: Option<Box<[SectionBiomePalette]>>,
     noise_biomes: Box<[u8]>,
     fiddle: Box<[[f64; 3]]>,
     y_size: usize,
@@ -38,6 +40,24 @@ impl CachedChunkBiomeResolver {
         let min_quart_y = (chunk.section.min_y >> 2) - MARGIN;
         let min_quart_z = chunk_min_quart_z - MARGIN;
         let y_size = chunk.section.count * QUART_PER_SECTION + 2 * MARGIN as usize;
+        let block_biomes = chunk
+            .section
+            .block_biome_sections
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|sections| sections.len() == chunk.section.count);
+        if block_biomes.is_some() {
+            return Self {
+                block_biomes,
+                noise_biomes: Box::default(),
+                fiddle: Box::default(),
+                y_size,
+                min_quart_x,
+                min_quart_y,
+                min_quart_z,
+            };
+        }
         let len = SIZE * y_size * SIZE;
         let mut noise_biomes = vec![0u8; len].into_boxed_slice();
         let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
@@ -89,6 +109,7 @@ impl CachedChunkBiomeResolver {
         }
 
         Self {
+            block_biomes,
             noise_biomes,
             fiddle,
             y_size,
@@ -108,6 +129,9 @@ impl CachedChunkBiomeResolver {
 
     #[must_use]
     pub fn fill_section(&self, section_index: usize) -> SectionBiomePalette {
+        if let Some(block_biomes) = &self.block_biomes {
+            return block_biomes[section_index].clone();
+        }
         let min_quart_y_in_section = section_index * QUART_PER_SECTION + MARGIN as usize;
         let noise_biome = self.noise_biome(1, min_quart_y_in_section, 1);
         if !self.has_several_possible_biomes(min_quart_y_in_section, noise_biome) {

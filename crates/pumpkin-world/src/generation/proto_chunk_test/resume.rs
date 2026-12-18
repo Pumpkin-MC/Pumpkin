@@ -421,3 +421,37 @@ fn blocks_and_ocean_floor_survive_chunk_data_resume() {
     );
     assert_eq!(resumed.flat_ocean_floor_height_map, expected_ocean_floor);
 }
+
+/// An official full chunk can end with a light-only section above the world.
+#[test]
+fn relight_keeps_block_biomes_past_an_extra_top_section() {
+    use crate::chunk::{ChunkData, palette::SectionBiomePalette};
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::chunk::Biome;
+
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let chunk_data = ChunkData::empty(0, 0);
+    let mut stored =
+        vec![SectionBiomePalette::Homogeneous(Biome::PLAINS.id); chunk_data.section.count + 1];
+    stored[0].set(5, 0, 0, Biome::FOREST.id);
+    *chunk_data.section.block_biome_sections.write().unwrap() = Some(stored.into_boxed_slice());
+
+    let mut staged = Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(
+        &chunk_data,
+        &world_gen,
+    )));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(relit) = staged else {
+        unreachable!()
+    };
+    assert_eq!(
+        relit.section.get_block_biome(5, relit.section.min_y, 0),
+        Some(Biome::FOREST.id)
+    );
+}

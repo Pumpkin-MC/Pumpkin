@@ -29,7 +29,7 @@ use pumpkin_util::math::vector2::Vector2;
 
 use super::{
     ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
-    palette::{BiomePalette, BlockPalette},
+    palette::{BiomePalette, BlockPalette, SectionBiomePalette},
 };
 pub mod anvil;
 pub mod linear;
@@ -273,6 +273,26 @@ fn extract_u8_array(
     }
 }
 
+fn read_section_biomes(
+    section: &NbtCompound,
+    key: &str,
+) -> Result<Option<ChunkSectionBiomes>, ChunkParsingError> {
+    let Some(compound) = section.get_compound(key) else {
+        return Ok(None);
+    };
+    let data = compound
+        .get_long_array("data")
+        .map(|arr| arr.to_vec().into_boxed_slice());
+    let palette = compound
+        .get("palette")
+        .map(extract_u8_array)
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(|| vec![0].into_boxed_slice());
+
+    Ok(Some(ChunkSectionBiomes { data, palette }))
+}
+
 fn parse_scheduled_tick<T>(nbt: &pumpkin_nbt::compound::NbtCompound) -> Option<ScheduledTick<T>>
 where
     T: FromResourceLocation,
@@ -344,6 +364,10 @@ const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
 
 /// Current native `PCHK` chunk payload schema version (PUMP 1.1.0).
 pub(crate) const PUMP_CHUNK_VERSION: u8 = 4;
+/// Written for a chunk that carries per-block biomes, so a build that can't read them rejects
+/// the chunk instead of misreading it.
+const PUMP_CHUNK_VERSION_BLOCK_BIOMES: u8 = 5;
+const PUMP_HAS_BLOCK_BIOMES: u8 = 1 << 6;
 
 const PUMP_HEIGHTMAP_WORLD_SURFACE: u8 = 0;
 const PUMP_HEIGHTMAP_MOTION_BLOCKING: u8 = 4;
@@ -656,6 +680,9 @@ impl ChunkData {
         let mut sky_lights = vec![LightContainer::Empty(0); section_count];
         let mut block_palettes = vec![BlockPalette::default(); section_count];
         let mut biome_palettes = vec![BiomePalette::default(); section_count];
+        let mut block_biome_palettes = vec![SectionBiomePalette::default(); section_count];
+        let mut has_block_biomes = false;
+        let mut has_noise_only_section = false;
 
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
@@ -720,28 +747,47 @@ impl ChunkData {
                         block_palettes[index] = BlockPalette::default();
                     }
 
-                    if let Some(b_compound) = section_compound
-                        .get_compound("biomes")
-                        .or_else(|| section_compound.get_compound("noise_biomes"))
-                    {
-                        let data = b_compound
-                            .get_long_array("data")
-                            .map(|arr| arr.to_vec().into_boxed_slice());
-                        let palette = b_compound
-                            .get("palette")
-                            .map(extract_u8_array)
-                            .transpose()?
-                            .flatten()
-                            .unwrap_or_else(|| vec![0].into_boxed_slice());
-
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
-                    } else {
-                        biome_palettes[index] = BiomePalette::default();
+                    let noise_biomes = read_section_biomes(section_compound, "noise_biomes")?
+                        .map(BiomePalette::from_disk_nbt);
+                    match read_section_biomes(section_compound, "biomes")? {
+                        Some(biomes) if SectionBiomePalette::is_stored_per_block(&biomes) => {
+                            let block_biomes = SectionBiomePalette::from_disk_nbt(biomes);
+                            biome_palettes[index] = noise_biomes
+                                .unwrap_or_else(|| BiomePalette::from_block_biomes(&block_biomes));
+                            block_biome_palettes[index] = block_biomes;
+                            has_block_biomes = true;
+                        }
+                        Some(biomes) => {
+                            let biomes = BiomePalette::from_disk_nbt(biomes);
+                            match biomes {
+                                BiomePalette::Homogeneous(id) => {
+                                    block_biome_palettes[index] =
+                                        SectionBiomePalette::Homogeneous(id);
+                                }
+                                BiomePalette::Heterogeneous(_) => has_noise_only_section = true,
+                            }
+                            biome_palettes[index] = noise_biomes.unwrap_or(biomes);
+                        }
+                        None => {
+                            let biomes = noise_biomes.unwrap_or_default();
+                            match biomes {
+                                BiomePalette::Homogeneous(id) => {
+                                    block_biome_palettes[index] =
+                                        SectionBiomePalette::Homogeneous(id);
+                                }
+                                BiomePalette::Heterogeneous(_) => has_noise_only_section = true,
+                            }
+                            biome_palettes[index] = biomes;
+                        }
                     }
                 }
             }
         }
+
+        // A section with one biome is saved the same way in both layouts, so only a mixed
+        // section tells which one the chunk uses.
+        let block_biome_sections = (has_block_biomes && !has_noise_only_section)
+            .then(|| block_biome_palettes.into_boxed_slice());
 
         restore_open_sky(&mut sky_lights);
 
@@ -761,6 +807,7 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            block_biome_sections: RwLock::new(block_biome_sections),
             min_y,
         };
 
@@ -925,6 +972,14 @@ impl ChunkData {
             .biome_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biome_lock = self
+            .section
+            .block_biome_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biomes = block_biome_lock
+            .as_deref()
+            .filter(|sections| sections.len() == self.section.count);
 
         let min_section_y = (self.section.min_y >> 4) as i8;
 
@@ -1016,7 +1071,10 @@ impl ChunkData {
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes
-            let biomes_nbt = biome_lock[i].to_disk_nbt();
+            let biomes_nbt = block_biomes.map_or_else(
+                || biome_lock[i].to_disk_nbt(),
+                |block_biomes| block_biomes[i].to_disk_nbt(),
+            );
             let mut b_comp = NbtCompound::new();
             if let Some(ref data_arr) = biomes_nbt.data {
                 b_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
@@ -1155,6 +1213,14 @@ impl ChunkData {
             .biome_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biome_lock = self
+            .section
+            .block_biome_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biomes = block_biome_lock
+            .as_deref()
+            .filter(|sections| sections.len() == self.section.count);
         let mut custom_data = self
             .custom_data
             .lock()
@@ -1188,6 +1254,9 @@ impl ChunkData {
         if has_preserved {
             flags |= 1 << 5;
         }
+        if block_biomes.is_some() {
+            flags |= PUMP_HAS_BLOCK_BIOMES;
+        }
 
         let status_u8 = match self.status {
             ChunkStatus::Empty => 0,
@@ -1215,6 +1284,9 @@ impl ChunkData {
             block_lock[i].collect_pump_v4_states(&mut block_state_table, &mut block_state_index);
             biome_lock[i].collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
         }
+        for section in block_biomes.unwrap_or_default() {
+            section.collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+        }
 
         let mut block_tick_table: Vec<&'static Block> = Vec::new();
         let mut block_tick_index: FxHashMap<BlockId, u16> = FxHashMap::default();
@@ -1240,7 +1312,11 @@ impl ChunkData {
 
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
-        out.put_u8(PUMP_CHUNK_VERSION);
+        out.put_u8(if block_biomes.is_some() {
+            PUMP_CHUNK_VERSION_BLOCK_BIOMES
+        } else {
+            PUMP_CHUNK_VERSION
+        });
         out.put_i32(WORLD_DATA_VERSION);
         out.put_i32(self.x);
         out.put_i32(self.z);
@@ -1305,6 +1381,9 @@ impl ChunkData {
         for i in 0..self.section.count {
             block_lock[i].write_pump_binary_v4(&mut out, &block_state_index);
             biome_lock[i].write_pump_binary_v4(&mut out, &biome_index);
+            if let Some(block_biomes) = block_biomes {
+                block_biomes[i].write_pump_binary_v4(&mut out, &biome_index);
+            }
 
             let bl = pump_light_payload(light_lock.block_light.get(i));
             let sl = pump_light_payload(light_lock.sky_light.get(i));
@@ -1429,7 +1508,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
+        if !matches!(version, 1..=PUMP_CHUNK_VERSION_BLOCK_BIOMES) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -1470,6 +1549,8 @@ impl ChunkData {
             _ => ChunkStatus::Empty,
         };
         let light_correct = (flags & 1) != 0;
+        let has_block_biomes =
+            version >= PUMP_CHUNK_VERSION_BLOCK_BIOMES && (flags & PUMP_HAS_BLOCK_BIOMES) != 0;
 
         let heightmaps = if is_v4 {
             if !buf.has_remaining() {
@@ -1585,6 +1666,7 @@ impl ChunkData {
 
         let mut block_palettes = Vec::with_capacity(section_count);
         let mut biome_palettes = Vec::with_capacity(section_count);
+        let mut block_biome_palettes = Vec::new();
         let mut block_lights = Vec::with_capacity(section_count);
         let mut sky_lights = Vec::with_capacity(section_count);
 
@@ -1595,6 +1677,12 @@ impl ChunkData {
                     block_state_table,
                 )?);
                 biome_palettes.push(BiomePalette::read_pump_binary_v4(&mut buf, biome_table)?);
+                if has_block_biomes {
+                    block_biome_palettes.push(SectionBiomePalette::read_pump_binary_v4(
+                        &mut buf,
+                        biome_table,
+                    )?);
+                }
             } else {
                 block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
                 biome_palettes.push(BiomePalette::read_pump_binary(
@@ -1637,6 +1725,9 @@ impl ChunkData {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            block_biome_sections: RwLock::new(
+                has_block_biomes.then(|| block_biome_palettes.into_boxed_slice()),
+            ),
             min_y,
         };
         let light_engine = ChunkLight {
@@ -2205,6 +2296,8 @@ impl Default for LightContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
+    use dashmap::DashMap;
     use pumpkin_data::Block;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_nbt::tag::NbtTag;
@@ -2283,6 +2376,133 @@ mod tests {
             reloaded.section.get_rough_biome_absolute_y(0, -64, 0),
             Some(41)
         );
+    }
+
+    fn biome_section(y: i32, palette: &[&str], data: Vec<i64>) -> NbtCompound {
+        let mut biomes = NbtCompound::new();
+        biomes.put(
+            "palette",
+            NbtTag::List(
+                palette
+                    .iter()
+                    .map(|name| NbtTag::String((*name).into()))
+                    .collect(),
+            ),
+        );
+        biomes.put("data", NbtTag::LongArray(data));
+        let mut section = test_section(y, "minecraft:stone", false);
+        section.put("biomes", NbtTag::Compound(biomes));
+        section
+    }
+
+    fn saved_biome_data(bytes: &Bytes, y: i32) -> Vec<i64> {
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read(&mut reader)
+            .expect("saved chunk parses")
+            .root_tag
+            .get_list("sections")
+            .expect("sections are saved")
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .find(|section| section_y(section) == y)
+            .and_then(|section| section.get_compound("biomes"))
+            .and_then(|biomes| biomes.get_long_array("data"))
+            .expect("section has biome data")
+            .to_vec()
+    }
+
+    /// Vanilla 26.4 stores a biome for each of the 4096 blocks, ordered y, z, x.
+    #[test]
+    fn per_block_biomes_survive_anvil_and_pump_round_trips() {
+        const PLAINS: i64 = 0;
+        const DESERT: i64 = 1;
+        const FOREST: i64 = 2;
+        // Two bits per entry, 32 entries per long. Desert from x = 4 on, and two forest blocks:
+        // (x 5, y 0, z 0) and (x 0, y 2, z 1), which is entry (2 << 4 | 1) << 4.
+        let mut data = vec![0i64; 128];
+        for index in 0..4096 {
+            let x = index & 15;
+            let biome = match (x, index >> 4) {
+                (5, 0) | (0, 33) => FOREST,
+                (4.., _) => DESERT,
+                _ => PLAINS,
+            };
+            data[index / 32] |= biome << (2 * (index % 32));
+        }
+        let palette = ["minecraft:plains", "minecraft:desert", "minecraft:forest"];
+        let nbt = test_chunk(vec![
+            biome_section(-4, &palette, data.clone()),
+            test_section(-3, "minecraft:stone", true),
+        ]);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let section = &chunk.section;
+        assert_eq!(
+            section.get_block_biome(5, section.min_y, 0),
+            Some(Biome::FOREST.id)
+        );
+        // Swapping y and z would find it at the other spot instead.
+        assert_eq!(
+            section.get_block_biome(0, section.min_y + 2, 1),
+            Some(Biome::FOREST.id)
+        );
+        assert_eq!(
+            section.get_block_biome(0, section.min_y + 1, 2),
+            Some(Biome::PLAINS.id)
+        );
+        // Each 4x4x4 cell takes its first block, so the forest block at x = 5 isn't sampled.
+        assert_eq!(section.get_noise_biome(0, 0, 0, 0), Some(Biome::PLAINS.id));
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+        let sent = CachedChunkBiomeResolver::new(&chunk, &DashMap::default(), 0).fill_sections();
+        assert_eq!(sent[0].get(5, 0, 0), Biome::FOREST.id);
+
+        let anvil = chunk.to_bytes().expect("chunk serializes");
+        assert_eq!(saved_biome_data(&anvil, -4), data);
+
+        let pump = chunk.to_pump_bytes().expect("chunk serializes");
+        assert_eq!(pump[4], PUMP_CHUNK_VERSION_BLOCK_BIOMES);
+        let reloaded = ChunkData::from_bytes(&pump, Vector2::new(0, 0)).expect("pump chunk parses");
+        let anvil = reloaded.to_bytes().expect("chunk serializes");
+        assert_eq!(saved_biome_data(&anvil, -4), data);
+    }
+
+    /// Pumpkin's own chunks store one biome per 4x4x4 cell, 64 a section.
+    #[test]
+    fn noise_biome_sections_keep_their_layout() {
+        // One bit per entry: only the cell at x = 1 is desert.
+        let data = vec![0b10];
+        let palette = ["minecraft:plains", "minecraft:desert"];
+        let nbt = test_chunk(vec![biome_section(-4, &palette, data.clone())]);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let section = &chunk.section;
+        assert_eq!(section.get_block_biome(4, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(0, 1, 0, 0), Some(Biome::DESERT.id));
+
+        let anvil = chunk.to_bytes().expect("chunk serializes");
+        assert_eq!(saved_biome_data(&anvil, -4), data);
+        let pump = chunk.to_pump_bytes().expect("chunk serializes");
+        assert_eq!(pump[4], PUMP_CHUNK_VERSION);
+    }
+
+    /// One mixed section without per-block biomes is enough to leave the chunk on noise biomes.
+    #[test]
+    fn a_section_with_only_noise_biomes_keeps_the_chunk_on_noise_biomes() {
+        let palette = ["minecraft:plains", "minecraft:desert"];
+        let per_block = biome_section(-4, &palette, vec![1i64; 64]);
+        let noise_biomes = biome_section(-3, &palette, vec![0b10])
+            .get_compound("biomes")
+            .expect("helper writes biomes")
+            .clone();
+        let mut noise_only = test_section(-3, "minecraft:stone", false);
+        noise_only.put_compound("noise_biomes", noise_biomes);
+        let nbt = test_chunk(vec![per_block, noise_only]);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let section = &chunk.section;
+        assert_eq!(section.get_block_biome(0, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(1, 1, 0, 0), Some(Biome::DESERT.id));
     }
 
     #[test]
@@ -2639,7 +2859,7 @@ mod tests {
         assert_eq!(sky_levels(&reloaded), before);
 
         let mut future_bytes = v4_bytes.to_vec();
-        future_bytes[4] = PUMP_CHUNK_VERSION + 1;
+        future_bytes[4] = PUMP_CHUNK_VERSION_BLOCK_BIOMES + 1;
         assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
     }
 

@@ -747,29 +747,15 @@ impl BiomePalette {
         }
     }
 
+    /// Takes the first block of each 4x4x4 cell, like vanilla does for a neighbour that has no
+    /// noise biomes of its own.
     #[must_use]
-    pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
-        let palette = nbt.palette;
-
-        Self::from_palette_and_packed_data(
-            &palette,
-            nbt.data.as_ref().unwrap_or(&Box::default()),
-            BIOME_DISK_MIN_BITS,
-        )
-    }
-
-    #[must_use]
-    pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
-        #[expect(clippy::unnecessary_min_or_max)]
-        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
-        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
-        ChunkSectionBiomes {
-            data: if packed_data.is_empty() {
-                None
-            } else {
-                Some(packed_data)
-            },
-            palette,
+    pub fn from_block_biomes(block_biomes: &SectionBiomePalette) -> Self {
+        match block_biomes {
+            SectionBiomePalette::Homogeneous(id) => Self::Homogeneous(*id),
+            SectionBiomePalette::Heterogeneous(_) => {
+                Self::from_fn(|x, y, z| block_biomes.get(x << 2, y << 2, z << 2))
+            }
         }
     }
 }
@@ -1335,7 +1321,33 @@ impl BlockPalette {
     }
 }
 
-impl BiomePalette {
+impl<const DIM: usize> PalettedContainer<u8, DIM> {
+    #[must_use]
+    pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
+        let palette = nbt.palette;
+
+        Self::from_palette_and_packed_data(
+            &palette,
+            nbt.data.as_ref().unwrap_or(&Box::default()),
+            BIOME_DISK_MIN_BITS,
+        )
+    }
+
+    #[must_use]
+    pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
+        #[expect(clippy::unnecessary_min_or_max)]
+        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
+        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+        ChunkSectionBiomes {
+            data: if packed_data.is_empty() {
+                None
+            } else {
+                Some(packed_data)
+            },
+            palette,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
@@ -1405,6 +1417,8 @@ impl BiomePalette {
             }
             Self::Heterogeneous(data) => {
                 out.put_u8(1);
+                // A section of 4096 can hold all 256 ids, which wraps to 0 here. The reader
+                // turns it back.
                 out.put_u8(data.palette.len() as u8);
                 for &id in &data.palette {
                     out.put_u16(idx_of(id));
@@ -1460,7 +1474,10 @@ impl BiomePalette {
                         "Unexpected EOF reading indexed biome palette length".into(),
                     ));
                 }
-                let palette_len = buf.get_u8() as usize;
+                let palette_len = match buf.get_u8() {
+                    0 if Self::VOLUME > usize::from(u8::MAX) => usize::from(u8::MAX) + 1,
+                    len => usize::from(len),
+                };
                 if !(1..=Self::VOLUME).contains(&palette_len)
                     || buf.remaining() < palette_len * 2 + Self::VOLUME
                 {
@@ -1477,7 +1494,7 @@ impl BiomePalette {
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
                 }
-                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut cube = Box::new([[[0u8; DIM]; DIM]; DIM]);
                 let mut counts = vec![0u16; palette_len];
                 for (slot, &idx) in cube
                     .as_flattened_mut()
@@ -1549,7 +1566,7 @@ impl BiomePalette {
                     counts.push(c);
                     count_sum += u32::from(c);
                 }
-                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut cube = Box::new([[[0u8; DIM]; DIM]; DIM]);
                 cube.as_flattened_mut()
                     .as_flattened_mut()
                     .copy_from_slice(&buf[..Self::VOLUME]);
@@ -1634,6 +1651,23 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
+    /// Whether the saved biomes hold one entry per block, like vanilla 26.4, and not one per
+    /// 4x4x4 cell. A section with a single biome has no data, so it's never counted as per block.
+    #[must_use]
+    pub fn is_stored_per_block(nbt: &ChunkSectionBiomes) -> bool {
+        if nbt.palette.len() >= 2
+            && let Some(data) = &nbt.data
+        {
+            let bits = encompassing_bits(nbt.palette.len());
+            let entries_per_long = 64 / bits;
+            let longs = Self::VOLUME.div_ceil(usize::from(entries_per_long));
+
+            data.len() == longs
+        } else {
+            false
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u8> {
         match self {
@@ -1839,5 +1873,20 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn pump_block_biomes_round_trip_a_256_entry_palette() {
+        let palette = SectionBiomePalette::from_fn(|x, y, _| (y * 16 + x) as u8);
+        let index_map = (0..=u8::MAX).map(|id| (id, u16::from(id))).collect();
+        let table: Vec<u8> = (0..=u8::MAX).collect();
+
+        let mut out = Vec::new();
+        palette.write_pump_binary_v4(&mut out, &index_map);
+        let read = SectionBiomePalette::read_pump_binary_v4(&mut out.as_slice(), &table)
+            .expect("a full palette reads back");
+
+        assert_eq!(read.get(3, 9, 0), 147);
+        assert_eq!(read.get(15, 15, 7), 255);
     }
 }
