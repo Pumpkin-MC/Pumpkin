@@ -181,6 +181,29 @@ impl BlockBehaviour for FireBlock {
             return;
         }
 
+        // Vanilla `BaseFireBlock.onPlace` removes fire that cannot survive at the placement
+        // position. Without this, fire placed on an invalid position (e.g. via flint & steel on
+        // a block with no sturdy support and no flammable neighbours) would persist and later
+        // reappear after being extinguished, because the placement path never rejected it.
+        if !self.can_place_at(CanPlaceAtArgs {
+            server: None,
+            world: Some(args.world),
+            block_accessor: args.world.as_ref(),
+            block: &Block::FIRE,
+            state: Block::FIRE.default_state,
+            position: args.position,
+            direction: None,
+            player: None,
+            use_item_on: None,
+        }) {
+            args.world.set_block_state(
+                args.position,
+                Block::AIR.default_state.id,
+                BlockFlags::NOTIFY_NEIGHBORS,
+            );
+            return;
+        }
+
         args.world.schedule_block_tick(
             args.block,
             *args.position,

@@ -258,6 +258,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:fence_horizontal_connections" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fence_horizontal_connections.json"
         )),
+        "pumpkin:fire_cannot_be_placed_on_invalid_position" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fire_cannot_be_placed_on_invalid_position.json"
+        )),
         "pumpkin:fox_berry_harvesting_and_bush_immunity" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_berry_harvesting_and_bush_immunity.json"
         )),
@@ -1021,6 +1024,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:fence_gate_in_wall_neighbor_update",
         "pumpkin:fence_gate_wooden_variants_redstone",
         "pumpkin:fence_horizontal_connections",
+        "pumpkin:fire_cannot_be_placed_on_invalid_position",
         "pumpkin:fox_berry_harvesting_and_bush_immunity",
         "pumpkin:fox_defends_trusted_player_from_arrow",
         "pumpkin:fox_defends_trusted_player_from_wind_charge",
