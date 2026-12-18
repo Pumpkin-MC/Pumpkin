@@ -5967,8 +5967,7 @@ impl World {
                         }
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.insert_player(player);
+                        destination.insert_transferred_player(player, position, yaw, pitch);
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -6897,6 +6896,23 @@ impl World {
         Ok(())
     }
 
+    pub(crate) fn insert_transferred_player(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        // The destination can tick this player as soon as it sees the list.
+        // Install the new coordinates before publishing the player or sending packets.
+        let entity = player.get_entity();
+        entity.set_world(self.clone());
+        entity.set_pos(position);
+        entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
+        self.insert_player(player);
+    }
+
     pub(crate) fn insert_player(&self, player: &Arc<Player>) {
         let registration = self
             .entity_registration
@@ -6988,10 +7004,16 @@ impl World {
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
-        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
+        let chunk = BlockPos::floored_v(position).chunk_position();
+        let needs_region = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+            && self.regions().region_at(chunk).is_none();
+        (!matches!(player.client.as_ref(), ClientPlatform::Java(_)) && !needs_region)
             || self
                 .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
+                .try_get_or_fetch_chunk(chunk, |_| ())
                 .await
                 .is_some()
     }

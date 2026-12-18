@@ -5607,6 +5607,9 @@ impl Entity {
                 .map(Teleported::ToWorld);
         }
 
+        if cause == TeleportCause::Plugin && !world.permits_plugin_teleport(position) {
+            return None;
+        }
         self.apply_teleport_transform(position, yaw, pitch);
         // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
         // for a hanging entity is its block.

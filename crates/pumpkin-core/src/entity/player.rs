@@ -5946,7 +5946,7 @@ impl Player {
         mount_vehicle_id: Option<i32>,
         expected_world: Option<Arc<World>>,
     ) -> bool {
-        loop {
+        let (source, prepared) = loop {
             let source = self.world();
             if self.client.closed()
                 || source
@@ -5966,10 +5966,8 @@ impl Player {
                 .upgrade()
                 .is_some_and(|server| server.advanced_config.world.region_tick_scheduler);
             if !regional {
-                return self
-                    .change_world(&transition, cause, mount_vehicle_id)
-                    .await
-                    .unwrap_or(false);
+                let prepared = self.prepare_world_change(&transition, cause).await;
+                break (source, prepared);
             }
             let member = self.get_entity().region_member();
             let route = source
@@ -6021,14 +6019,12 @@ impl Player {
                     {
                         return Ok(None);
                     }
-                    self.change_world(request, cause, mount_vehicle_id)
-                        .await
-                        .map(Some)
+                    Ok(Some(self.prepare_world_change(request, cause).await))
                 })
                 .await;
             match result {
                 Ok(None) => (),
-                Ok(Some(moved)) => return moved,
+                Ok(Some(prepared)) => break (source, prepared),
                 Err(error) => {
                     if source.regions().is_closed() {
                         return false;
@@ -6047,16 +6043,33 @@ impl Player {
                     return false;
                 }
             }
+        };
+        let Some(transition) = prepared else {
+            return false;
+        };
+        // The events may have changed the destination. Let any enclosing
+        // callback release the source before we acquire both regions in order.
+        if pumpkin_scheduler::RegionContext::current()
+            .is_some_and(|context| source.regions().contains_context(&context))
+        {
+            let player = self.clone();
+            return self
+                .spawn_task(async move {
+                    player
+                        .change_world(source, transition, mount_vehicle_id)
+                        .await;
+                })
+                .is_some();
         }
+        self.change_world(source, transition, mount_vehicle_id)
+            .await
     }
 
-    #[expect(clippy::too_many_lines)]
-    async fn change_world(
+    async fn prepare_world_change(
         self: &Arc<Self>,
         transition: &TeleportTransition,
         cause: TeleportCause,
-        mount_vehicle_id: Option<i32>,
-    ) -> Result<bool, pumpkin_scheduler::SchedulerError> {
+    ) -> Option<TeleportTransition> {
         let TeleportTransition {
             ref new_world,
             position,
@@ -6075,9 +6088,7 @@ impl Player {
         let yaw = yaw.unwrap_or(current_yaw);
         let pitch = pitch.unwrap_or(current_pitch);
 
-        let Some(server) = new_world.server.upgrade() else {
-            return Ok(false);
-        };
+        let server = new_world.server.upgrade()?;
 
         send_cancellable! {{
             server;
@@ -6092,7 +6103,6 @@ impl Player {
             };
 
             'after: {
-                // TODO: this is duplicate code from world
                 let position = event.position;
                 let yaw = (requested_yaw.is_some() || event.yaw != current_yaw).then_some(event.yaw);
                 let pitch = (requested_pitch.is_some() || event.pitch != current_pitch)
@@ -6100,202 +6110,236 @@ impl Player {
                 let new_world = event.new_world;
 
                 // Fired before anything moves, so a cancel leaves the player where they are.
-                let Some((position, yaw, pitch)) =
-                    self.fire_teleport_event(position, yaw, pitch, cause)
-                else {
-                    return Ok(false);
-                };
-                if !new_world.can_enter_chunk(self, position).await {
-                    return Ok(false);
-                }
-                // Another transfer may have taken the player out of `current_world`
-                // while the events ran; then this one must leave its links alone.
-                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
-                    || current_world
-                        .get_online_player_by_uuid(self.gameprofile.id)
-                        .is_none()
-                {
-                    return Ok(false);
-                }
-                let source = current_world.clone();
-                let target = new_world.clone();
-                let block_pos = pumpkin_util::math::position::BlockPos::new(position.x.floor() as i32, position.y.floor() as i32, position.z.floor() as i32);
-                let regional = server.advanced_config.world.region_tick_scheduler;
-                let transfer = || async {
-                // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
-                if self.is_sleeping() {
-                    self.stop_sleep_in_bed(true, true);
-                }
-                // An axis a plugin cleared stays relative to the view after waking.
-                let (event_yaw, event_pitch) = (yaw, pitch);
-                let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
-                let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+                let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+                return Some(TeleportTransition {
+                    new_world, position, yaw, pitch, missing_respawn_block, relative_rotation: false,
+                });
+            }
+        }}
+        None
+    }
 
-                self.reset_mining();
-                self.set_client_loaded(false);
-                // The client rebuilds its player on respawn, so health, hunger
-                // and experience go out again once the client has loaded.
-                self.last_sent_health.store(-1, Ordering::Relaxed);
-                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
-                self.last_sent_xp.store(-1, Ordering::Relaxed);
-                self.leave_vehicle_and_passengers_for_world_change();
-                let Some(player) = current_world.remove_player(self, false).await else {
-                    return false;
-                };
-                if missing_respawn_block {
-                    self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
-                }
-                // A late confirmation of a teleport sent before the transfer must not end it.
-                // Both under the lock, so a racing confirm sees a stale id, not a kick.
-                {
-                    let mut awaiting = self
-                        .awaiting_teleport
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    self.next_teleport_id();
-                    awaiting.take()
-                };
-                // Clients without teleport confirmation would never clear it.
-                let confirms_teleport = match self.client.as_ref() {
-                    ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
-                    ClientPlatform::Bedrock(_) => true,
-                    ClientPlatform::SimulatedPlayer(_) => false,
-                };
-                if confirms_teleport {
-                    self.is_changing_dimension.store(true, Ordering::Relaxed);
-                }
-                new_world.insert_player(&player);
-                self.unload_watched_chunks(&current_world).await;
+    #[expect(clippy::too_many_lines)]
+    async fn change_world(
+        self: &Arc<Self>,
+        current_world: Arc<World>,
+        transition: TeleportTransition,
+        mount_vehicle_id: Option<i32>,
+    ) -> bool {
+        let TeleportTransition {
+            new_world,
+            position,
+            yaw: event_yaw,
+            pitch: event_pitch,
+            missing_respawn_block,
+            ..
+        } = transition;
+        let Some(server) = new_world.server.upgrade() else {
+            return false;
+        };
+        if !new_world.can_enter_chunk(self, position).await {
+            return false;
+        }
+        let source = current_world.clone();
+        let target = new_world.clone();
+        let block_pos = pumpkin_util::math::position::BlockPos::floored_v(position);
+        let regional = server.advanced_config.world.region_tick_scheduler;
+        let transfer = || async {
+            if self.client.closed()
+                || !Arc::ptr_eq(&self.world(), &current_world)
+                || current_world
+                    .get_online_player_by_uuid(self.gameprofile.id)
+                    .is_none_or(|player| !Arc::ptr_eq(&player, self))
+            {
+                return false;
+            }
+            // The bed belongs to the old world. Waking up can change the player's rotation.
+            if self.is_sleeping() {
+                self.stop_sleep_in_bed(true, true);
+            }
+            let yaw = event_yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
+            let pitch = event_pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+            self.reset_mining();
+            self.set_client_loaded(false);
+            // The client rebuilds its player on respawn, so health, hunger
+            // and experience go out again once the client has loaded.
+            self.last_sent_health.store(-1, Ordering::Relaxed);
+            self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+            self.last_sent_xp.store(-1, Ordering::Relaxed);
+            self.leave_vehicle_and_passengers_for_world_change();
+            let Some(player) = current_world.remove_player(self, false).await else {
+                return false;
+            };
+            if missing_respawn_block {
+                self.try_send_client_packet(&CGameEvent::new(
+                    GameEvent::NoRespawnBlockAvailable,
+                    0.0,
+                ));
+            }
+            // A late confirmation of a teleport sent before the transfer must not end it.
+            // Both under the lock, so a racing confirm sees a stale id, not a kick.
+            {
+                let mut awaiting = self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.next_teleport_id();
+                awaiting.take()
+            };
+            // Clients without teleport confirmation would never clear it.
+            let confirms_teleport = match self.client.as_ref() {
+                ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
+                ClientPlatform::Bedrock(_) => true,
+                ClientPlatform::SimulatedPlayer(_) => false,
+            };
+            if confirms_teleport {
+                self.is_changing_dimension.store(true, Ordering::Relaxed);
+            }
+            self.unload_watched_chunks(&current_world).await;
 
-                self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
+            if self.client.closed() || self.get_entity().is_removed() {
+                return false;
+            }
+            self.change_world_chunks(&current_world.level, &new_world);
+            new_world.insert_transferred_player(&player, position, yaw, pitch);
 
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+            if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
                         dimension: "the_nether".to_string(),
                     });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+            } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+                self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
                         dimension: "the_end".to_string(),
                     });
-                }
+            }
 
-                let last_death_location = self
-                    .last_death_location
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                match self.client.as_ref() {
-                    ClientPlatform::Java(java) => {
-                        let packet = CRespawn::new(
-                            PlayerSpawnData::new(
-                                new_world.dimension.clone(),
-                                biome::hash_seed(new_world.level.seed.0), // seed
-                                self.gamemode.load() as u8,
-                                self.previous_gamemode.load().unwrap_or(self.gamemode.load()) as i8,
-                                false,
-                                new_world.is_flat(),
-                                last_death_location,
-                                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                                new_world.sea_level.into(),
-                            ),
-                            CRespawn::KEEP_ALL_DATA,
-                        );
-                        if let Ok(data) = java.serialize_packet(&packet) {
-                            // Waiting for the writer here would deadlock if PacketSentEvent
-                            // tried to access either region in this transfer.
-                            if regional {
-                                java.try_enqueue_packet(data);
-                            } else {
-                                java.send_packet_now(data).await;
-                            }
-                        }
-                    }
-                    ClientPlatform::Bedrock(bedrock) => {
-                        let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                            0
-                        } else if new_world.dimension == Dimension::THE_NETHER {
-                            1
-                        } else if new_world.dimension == Dimension::THE_END {
-                            2
+            let last_death_location = self
+                .last_death_location
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match self.client.as_ref() {
+                ClientPlatform::Java(java) => {
+                    let packet = CRespawn::new(
+                        PlayerSpawnData::new(
+                            new_world.dimension.clone(),
+                            biome::hash_seed(new_world.level.seed.0), // seed
+                            self.gamemode.load() as u8,
+                            self.previous_gamemode
+                                .load()
+                                .unwrap_or(self.gamemode.load()) as i8,
+                            false,
+                            new_world.is_flat(),
+                            last_death_location,
+                            VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                            new_world.sea_level.into(),
+                        ),
+                        CRespawn::KEEP_ALL_DATA,
+                    );
+                    if let Ok(data) = java.serialize_packet(&packet) {
+                        // Waiting for the writer here would deadlock if PacketSentEvent
+                        // tried to access either region in this transfer.
+                        if regional {
+                            java.try_enqueue_packet(data);
                         } else {
-                            0
-                        };
-                        let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                        let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                            dimension_id: bedrock_dimension.into(),
-                            position: pos_f32,
-                            respawn: false,
-                            loading_screen_id: None
-                        };
-                        if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                            bedrock.enqueue_packet(data).await;
+                            java.send_packet_now(data).await;
                         }
-                        self.bedrock_spawned.store(false, Ordering::Relaxed);
                     }
-
-                    ClientPlatform::SimulatedPlayer(_) => {}
+                }
+                ClientPlatform::Bedrock(bedrock) => {
+                    let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
+                        0
+                    } else if new_world.dimension == Dimension::THE_NETHER {
+                        1
+                    } else if new_world.dimension == Dimension::THE_END {
+                        2
+                    } else {
+                        0
+                    };
+                    let pos_f32 =
+                        Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+                    let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
+                        dimension_id: bedrock_dimension.into(),
+                        position: pos_f32,
+                        respawn: false,
+                        loading_screen_id: None,
+                    };
+                    if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                        bedrock.enqueue_packet(data).await;
+                    }
+                    self.bedrock_spawned.store(false, Ordering::Relaxed);
                 }
 
-                self.send_permission_lvl_update();
+                ClientPlatform::SimulatedPlayer(_) => {}
+            }
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
+            self.send_permission_lvl_update();
 
-                // Registered after positioning, so spawns carry the new position.
-                new_world.add_arriving_player(&player);
+            if self.client.closed() || !Arc::ptr_eq(&self.world(), &new_world) {
+                return false;
+            }
+            new_world.add_arriving_player(&player);
 
-                self.send_abilities_update();
+            self.send_abilities_update();
 
-                self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
-                    self.get_inventory().get_selected_slot() as i8,
-                ));
+            self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+                self.get_inventory().get_selected_slot() as i8,
+            ));
 
-                self.on_screen_handler_opened(&self.player_screen_handler);
+            self.on_screen_handler_opened(&self.player_screen_handler);
 
-                new_world.send_world_info(&player);
-                if !new_world.send_center_chunk(&player).await {
-                    return false;
-                }
+            new_world.send_world_info(&player);
+            if !new_world.send_center_chunk(&player).await {
+                return false;
+            }
 
-                // TODO: a world change fires both `PlayerChangeWorldEvent` and
-                // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch);
+            // TODO: a world change fires both `PlayerChangeWorldEvent` and
+            // `PlayerTeleportEvent`, so plugins see two events for one teleport.
+            player.send_teleport(position, event_yaw, event_pitch);
 
-                if let Some(vehicle_id) = mount_vehicle_id {
-                    new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
-                }
+            if let Some(vehicle_id) = mount_vehicle_id {
+                new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
+            }
 
-                let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
+            let changed_world_event =
+                crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
                     to_world: new_world,
                     cancelled: false,
                 };
-                server.plugin_manager.fire(&server, changed_world_event).await;
-                true
-                };
-                if !regional {
-                    return Ok(transfer().await);
+            server
+                .plugin_manager
+                .fire(&server, changed_world_event)
+                .await;
+            true
+        };
+        if !regional {
+            return transfer().await;
+        }
+        let entity: Arc<dyn EntityBase> = self.clone();
+        let transfer = source.with_entity_transition(
+            entity,
+            target,
+            block_pos,
+            Vec::new(),
+            |_, invocation| async move {
+                let _invocation = invocation;
+                transfer().await
+            },
+        );
+        match Box::pin(transfer).await {
+            Ok(moved) => moved.unwrap_or(false),
+            Err(error) => {
+                if !error.is_owner_unavailable() {
+                    warn!(
+                        "Failed to apply world change for player {}: {error}",
+                        self.gameprofile.name
+                    );
                 }
-                let entity: Arc<dyn EntityBase> = self.clone();
-                // Keep the region locks and the respawn sequence out of each caller's future.
-                let transfer = source.with_entity_transition(entity, target.clone(), block_pos, Vec::new(), transfer);
-                match Box::pin(transfer).await {
-                    Ok(moved) => return Ok(moved.unwrap_or(false)),
-                    // A stale region can only fail before the transfer starts.
-                    Err(crate::world::region::RegionAccessError::Scheduler(error @ (
-                        pumpkin_scheduler::SchedulerError::Stopped | pumpkin_scheduler::SchedulerError::StaleRegion { .. }
-                    ))) if !source.regions().is_closed() && !target.regions().is_closed() => return Err(error),
-                    Err(error) if !error.is_owner_unavailable() => {
-                        warn!("Failed to apply world change for player {}: {error}", self.gameprofile.name);
-                    }
-                    Err(_) => {}
-                }
+                false
             }
-        }}
-        Ok(false)
+        }
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
@@ -6469,9 +6513,23 @@ impl Player {
         Some((position, yaw, pitch))
     }
 
+    fn prepare_same_world_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
+        let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+        if cause == TeleportCause::Plugin && !self.world().permits_plugin_teleport(position) {
+            return None;
+        }
+        Some((position, yaw, pitch))
+    }
+
     /// Teleports to `position`. A `None` rotation axis is sent as relative, so
     /// the client keeps looking where it currently looks.
-    /// Returns false if a plugin cancelled it.
+    /// Returns false if the event was cancelled or the plugin cannot access the destination.
     pub fn request_teleport_to(
         &self,
         position: Vector3<f64>,
@@ -6479,7 +6537,8 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
-        let Some((position, yaw, pitch)) = self.fire_teleport_event(position, yaw, pitch, cause)
+        let Some((position, yaw, pitch)) =
+            self.prepare_same_world_teleport(position, yaw, pitch, cause)
         else {
             return false;
         };
@@ -9732,8 +9791,8 @@ impl EntityBase for Player {
     ) -> Option<Vector3<f64>> {
         let source = self.world();
         if Arc::ptr_eq(&world, &source) {
-            // Same world
-            let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            let (position, yaw, pitch) =
+                self.prepare_same_world_teleport(position, yaw, pitch, cause)?;
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
