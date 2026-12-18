@@ -889,6 +889,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             Ok((server, native_sender))
         })?;
 
+        crate::commands::check_command_access(&server)?;
         run_blocking(accessor, move || {
             let dispatcher = server.command_dispatcher.load();
             dispatcher.handle_command(&native_sender.into_source(&server), &command);

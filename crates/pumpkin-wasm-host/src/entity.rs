@@ -416,6 +416,11 @@ impl HostEntity for PluginHostState {
             Vector3::new(pos.x + x, pos.y + y, pos.z + z),
         );
         let world = entity.get_entity().world.load_full();
+        crate::world::check_area(
+            &world,
+            pumpkin_util::math::position::BlockPos::floored_v(box_range.min),
+            pumpkin_util::math::position::BlockPos::floored_v(box_range.max),
+        )?;
         // Players are kept in their own list, outside the entity query.
         let mut added = std::collections::HashSet::from([entity.get_entity().entity_id]);
 
@@ -696,6 +701,7 @@ impl HostEntity for PluginHostState {
         let end = start + direction * max_distance;
         let world = entity.get_entity().world.load_full();
 
+        crate::world::check_trace(&world, start, end)?;
         let hit = world.ray_trace_block(start, end, fluid_handling);
 
         Ok(hit.map(|(pos, face, _)| WitRaycastResult {
@@ -720,6 +726,7 @@ impl HostEntity for PluginHostState {
         let end = start + direction * max_distance;
         let world = entity.get_entity().world.load_full();
 
+        crate::world::check_trace(&world, start, end)?;
         let hit = world.ray_trace_block(start, end, include_fluids);
 
         Ok(hit.map(|(pos, face, hit_pos)| WitRayTraceBlockResult {
@@ -745,6 +752,7 @@ impl HostEntity for PluginHostState {
         let world = entity_base.get_entity().world.load_full();
         let self_id = entity_base.get_entity().entity_id;
 
+        crate::world::check_trace(&world, start, end)?;
         let hits = world.ray_trace_entities(start, end);
         for (hit_entity, hit_pos, distance) in hits {
             if hit_entity.get_entity().entity_id != self_id {
@@ -913,21 +921,18 @@ async fn teleport_entity(
         ));
     }
     let pos = Vector3::new(pos.0, pos.1, pos.2);
+    if !pos.is_finite() {
+        return Err(wasmtime::Error::msg("Teleport position must be finite"));
+    }
     run_blocking(accessor, move || {
-        entity.teleport_with_cause(
-            pos,
-            yaw,
-            pitch,
-            world,
-            pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
-        );
+        world.request_plugin_teleport(entity, pos, yaw, pitch)
     })
-    .await
+    .await??;
+    Ok(())
 }
 
 #[pumpkin_macros::owner_access]
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
-    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
@@ -937,7 +942,6 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         teleport_entity(accessor, entity, pos, None, None, world).await
     }
 
-    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32))]
     async fn teleport_with_rotation(
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,

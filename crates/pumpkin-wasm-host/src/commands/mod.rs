@@ -45,6 +45,17 @@ use pumpkin_core::command::{
 
 pub mod executor;
 
+/// A command can start a task or run a function whose writes outlive the caller's
+/// region locks. The dispatcher cannot describe those destinations up front.
+pub(crate) fn check_command_access(server: &pumpkin_core::server::Server) -> wasmtime::Result<()> {
+    if server.advanced_config.world.region_tick_scheduler {
+        return Err(wasmtime::Error::msg(
+            "Wasm plugins cannot dispatch commands while regional ticking is enabled",
+        ));
+    }
+    Ok(())
+}
+
 #[pumpkin_macros::owner_access]
 impl pumpkin::plugin::command::Host for PluginHostState {}
 

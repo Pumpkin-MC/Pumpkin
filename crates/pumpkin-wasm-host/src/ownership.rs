@@ -434,6 +434,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = regional_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(crate::commands::check_command_access(&server).is_err());
         let a = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(8.0, 64.0, 8.0),
@@ -463,6 +464,43 @@ mod tests {
         let owner = world.regions().owner(route)?;
         owner
             .run(route, |_| async {
+                assert!(
+                    HostEntity::raycast(
+                        &mut state,
+                        Resource::new_borrow(a_resource.rep()),
+                        4096.0,
+                        false
+                    )
+                    .is_err()
+                );
+                assert!(
+                    HostEntity::ray_trace_entity(
+                        &mut state,
+                        Resource::new_borrow(a_resource.rep()),
+                        4096.0
+                    )
+                    .is_err()
+                );
+                assert!(
+                    HostEntity::get_nearby_entities(
+                        &mut state,
+                        Resource::new_borrow(a_resource.rep()),
+                        4100.0,
+                        1.0,
+                        1.0
+                    )
+                    .is_err()
+                );
+                assert!(
+                    HostEntity::get_nearby_entities(
+                        &mut state,
+                        Resource::new_borrow(a_resource.rep()),
+                        1.0,
+                        1.0,
+                        1.0
+                    )
+                    .is_ok()
+                );
                 assert!(
                     HostEntity::set_velocity(
                         &mut state,

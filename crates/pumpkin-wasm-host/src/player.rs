@@ -2296,6 +2296,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let end = start + direction * max_distance;
         let world = player.living_entity.entity.world.load_full();
 
+        crate::world::check_trace(&world, start, end)?;
         let hit = world.ray_trace_block(start, end, include_fluids);
 
         Ok(hit.map(
@@ -2323,6 +2324,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let world = player.living_entity.entity.world.load_full();
         let self_id = player.living_entity.entity.entity_id;
 
+        crate::world::check_trace(&world, start, end)?;
         let hits = world.ray_trace_entities(start, end);
         for (hit_entity, hit_pos, distance) in hits {
             if hit_entity.get_entity().entity_id != self_id {
@@ -2355,10 +2357,12 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         max_distance: u32,
     ) -> wasmtime::Result<Option<crate::pumpkin::plugin::common::Position>> {
         let player = self.get(&player)?;
-        let res = player.get_target_block(
-            &player.living_entity.entity.world.load_full(),
-            f64::from(max_distance),
-        );
+        let entity = &player.living_entity.entity;
+        let world = entity.world.load_full();
+        let start = entity.get_eye_pos();
+        let end = player.target_block_endpoint(f64::from(max_distance));
+        crate::world::check_trace(&world, start, end)?;
+        let res = player.get_target_block(&world, f64::from(max_distance));
         Ok(res.map(|p| {
             let vec3 = pumpkin_util::math::vector3::Vector3::new(
                 f64::from(p.0.x),
@@ -3188,6 +3192,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             ))
         })?;
 
+        crate::commands::check_command_access(&server)?;
         let command_str = command.strip_prefix('/').unwrap_or(&command);
         let dispatcher = server.command_dispatcher.load();
         let source = player.get_command_source(&server);
@@ -3209,6 +3214,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
 
         if let Some(command) = message.strip_prefix('/') {
+            crate::commands::check_command_access(&server)?;
             let dispatcher = server.command_dispatcher.load();
             let source = player.get_command_source(&server);
             dispatcher.handle_command(&source, command);
@@ -3657,7 +3663,6 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         run_blocking(accessor, move || player.kill()).await
     }
 
-    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(position.0.floor() as i32, position.1.floor() as i32, position.2.floor() as i32))]
     async fn teleport(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3672,20 +3677,16 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
 
-        // TODO: relative teleport flags and taking passengers along.
+        if !position.is_finite() {
+            return Err(wasmtime::Error::msg("Teleport position must be finite"));
+        }
         run_blocking(accessor, move || {
-            player.teleport_with_cause(
-                position,
-                yaw,
-                pitch,
-                world,
-                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
-            );
+            world.request_plugin_teleport(player, position, yaw, pitch)
         })
-        .await
+        .await??;
+        Ok(())
     }
 
-    #[owner_at(world, pumpkin_util::math::position::BlockPos::new(position.0.floor() as i32, position.1.floor() as i32, position.2.floor() as i32))]
     async fn teleport_world(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3699,6 +3700,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             Ok((state.get(&player)?.clone(), state.take(world)?))
         })?;
         let position = from_wasm_position(position);
+        if !position.is_finite() {
+            return Err(wasmtime::Error::msg("Teleport position must be finite"));
+        }
         let level_info = world.level_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);

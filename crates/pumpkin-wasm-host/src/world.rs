@@ -187,6 +187,33 @@ const fn position_block(pos: WitPosition) -> BlockPos {
     )
 }
 
+pub(crate) fn check_trace(
+    world: &Arc<pumpkin_core::world::World>,
+    start: pumpkin_util::math::vector3::Vector3<f64>,
+    end: pumpkin_util::math::vector3::Vector3<f64>,
+) -> wasmtime::Result<()> {
+    if !start.is_finite() || !end.is_finite() {
+        return Err(wasmtime::Error::msg("Ray endpoints must be finite"));
+    }
+    let (min, max) = trace_bounds((start.x, start.y, start.z), (end.x, end.y, end.z));
+    check_area(world, min, max)
+}
+
+pub(crate) fn check_area(
+    world: &Arc<pumpkin_core::world::World>,
+    min: BlockPos,
+    max: BlockPos,
+) -> wasmtime::Result<()> {
+    if world
+        .server
+        .upgrade()
+        .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)
+    {
+        crate::ownership::ResourceOwner::area(world, min, max).validate()?;
+    }
+    Ok(())
+}
+
 fn trace_bounds(start: WitPosition, end: WitPosition) -> (BlockPos, BlockPos) {
     (
         position_block((
@@ -2813,6 +2840,11 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         let Some(chunk_data) = chunk_data.upgrade() else {
             return Err(wasmtime::Error::msg("Chunk unloaded"));
         };
+        if !(0..16).contains(&pos.x) || !(0..16).contains(&pos.z) {
+            return Err(wasmtime::Error::msg(
+                "Chunk-relative X and Z must be between 0 and 15",
+            ));
+        }
         let absolute_pos =
             BlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
         let block_entity = world.get_block_entity(&absolute_pos);
