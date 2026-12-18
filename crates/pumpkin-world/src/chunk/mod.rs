@@ -41,6 +41,16 @@ pub enum ChunkReadingError {
     ParsingError(ChunkParsingError),
 }
 
+impl ChunkReadingError {
+    #[must_use]
+    pub const fn is_unsupported_data_version(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::UnsupportedDataVersion(_))
+        )
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ChunkWritingError {
     #[error("Io error: {0}")]
@@ -137,6 +147,14 @@ impl ChunkStructureBounds {
     }
 }
 
+pub type StructureSpawnCache = arc_swap::ArcSwapOption<StructureSpawnBounds>;
+
+pub struct StructureSpawnBounds {
+    // Generated bounds describe actual pieces. Reconstructed bounds depend on the active generator.
+    pub(crate) source: Option<std::sync::Weak<crate::generation::generator::WorldGenerator>>,
+    pub(crate) bounds: Box<[ChunkStructureBounds]>,
+}
+
 // Clone here cause we want to clone a snapshot of the chunk so we don't block writing for too long
 pub struct ChunkData {
     pub section: ChunkSections,
@@ -146,6 +164,8 @@ pub struct ChunkData {
     pub z: i32,
     pub block_ticks: ChunkTickScheduler<&'static Block>,
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
+    /// Incremented under the pending block entities lock when new live snapshots are installed.
+    pub block_entity_snapshot_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -154,12 +174,13 @@ pub struct ChunkData {
     pub dirty: AtomicBool,
     pub inhabited_time: AtomicU64,
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    pub sky_light_height_cache: std::sync::atomic::AtomicU32,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
     /// `carving_mask` and others; writing the chunk back without them loses
     /// map data that nothing here can regenerate.
     pub preserved_tags: std::sync::Mutex<NbtCompound>,
-    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    pub structure_spawn_bounds: StructureSpawnCache,
 }
 
 pub struct ChunkEntityData {
@@ -173,6 +194,21 @@ pub struct ChunkEntityData {
     pub live: AtomicBool,
 
     pub dirty: AtomicBool,
+}
+
+impl ChunkEntityData {
+    /// Activation publishes entities under the data lock before setting the live flag.
+    #[must_use]
+    pub fn is_live_for_save(&self) -> bool {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        let _data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.live.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// Represents pure block data for a chunk.
@@ -253,6 +289,12 @@ impl TryFrom<usize> for ChunkHeightmapType {
 }
 
 impl ChunkHeightmapType {
+    pub const ALL: [Self; 3] = [
+        Self::WorldSurface,
+        Self::MotionBlocking,
+        Self::MotionBlockingNoLeaves,
+    ];
+
     #[must_use]
     pub fn is_opaque(&self, block_state: &BlockState) -> bool {
         let block = block_state.id.to_block_id();
@@ -331,43 +373,76 @@ impl ChunkHeightmaps {
         (val as i32) + min_y - 1
     }
 
-    #[expect(clippy::too_many_arguments)]
-    pub fn update<F>(
+    /// Whether both hold the same height in every column of every map. A missing map
+    /// reads as all columns empty, so it equals an all-empty one.
+    #[must_use]
+    pub fn same_columns(&self, other: &Self, min_y: i32) -> bool {
+        ChunkHeightmapType::ALL.iter().all(|&hm_type| {
+            (0..16).all(|x| {
+                (0..16).all(|z| self.get(hm_type, x, z, min_y) == other.get(hm_type, x, z, min_y))
+            })
+        })
+    }
+
+    /// Applies a block change to every heightmap in a single downward walk.
+    ///
+    /// Each map settles on its own predicate, so one walk reads and unpacks a column block
+    /// once instead of once per map.
+    pub fn update_all<F>(
         &mut self,
-        heightmap_type: ChunkHeightmapType,
         local_x: i32,
         local_y: i32,
         local_z: i32,
         block_state: &BlockState,
         min_y: i32,
         get_block: F,
-    ) -> bool
-    where
+    ) where
         F: Fn(i32) -> &'static BlockState,
     {
-        let first_available = self.get(heightmap_type, local_x, local_z, min_y) + 1;
-        if local_y <= first_available - 2 {
-            return false;
+        let mut searching = [None; ChunkHeightmapType::ALL.len()];
+        let mut remaining = 0usize;
+
+        for &heightmap_type in &ChunkHeightmapType::ALL {
+            let first_available = self.get(heightmap_type, local_x, local_z, min_y) + 1;
+            if local_y <= first_available - 2 {
+                continue;
+            }
+
+            if heightmap_type.is_opaque(block_state) {
+                if local_y >= first_available {
+                    self.set(heightmap_type, local_x, local_z, local_y, min_y);
+                }
+            } else if first_available - 1 == local_y {
+                searching[remaining] = Some(heightmap_type);
+                remaining += 1;
+            }
         }
 
-        if heightmap_type.is_opaque(block_state) {
-            if local_y >= first_available {
-                self.set(heightmap_type, local_x, local_z, local_y, min_y);
-                return true;
-            }
-        } else if first_available - 1 == local_y {
-            for y in (min_y..local_y).rev() {
-                let state = get_block(y);
-                if heightmap_type.is_opaque(state) {
+        if remaining == 0 {
+            return;
+        }
+
+        let mut open = remaining;
+        for y in (min_y..local_y).rev() {
+            let state = get_block(y);
+            for slot in &mut searching[..remaining] {
+                if let Some(heightmap_type) = *slot
+                    && heightmap_type.is_opaque(state)
+                {
                     self.set(heightmap_type, local_x, local_z, y, min_y);
-                    return true;
+                    *slot = None;
+                    open -= 1;
                 }
             }
-            self.set(heightmap_type, local_x, local_z, min_y - 1, min_y);
-            return true;
+            if open == 0 {
+                return;
+            }
         }
 
-        false
+        // Nothing opaque below, so whatever is still searching bottoms out.
+        for slot in searching[..remaining].iter().flatten() {
+            self.set(*slot, local_x, local_z, min_y - 1, min_y);
+        }
     }
 }
 
@@ -506,6 +581,39 @@ impl ChunkSections {
                 relative_z >> 2 & 3,
             )
         }
+    }
+
+    /// Reads the biome at world quart coordinates, clamping `quart_y` to this chunk's height
+    /// like vanilla `ChunkAccess.getNoiseBiome`.
+    #[must_use]
+    pub fn get_noise_biome_quart(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u8> {
+        if self.count == 0 {
+            return None;
+        }
+        let min_quart = self.min_y >> 2;
+        let max_quart = min_quart + (self.count as i32) * 4 - 1;
+        let clamped_y = quart_y.clamp(min_quart, max_quart);
+        let rel_quart_y = (clamped_y - min_quart) as usize;
+        self.get_noise_biome(
+            rel_quart_y / 4,
+            (quart_x & 3) as usize,
+            rel_quart_y & 3,
+            (quart_z & 3) as usize,
+        )
+    }
+
+    /// Runs `f` with the block sections read guard held once.
+    ///
+    /// `get_relative_block` takes and releases that guard per block. A caller walking a
+    /// whole column pays it per step for one and the same chunk, which for a full-height
+    /// scan is a few hundred lock round trips that all protect the same data. Taking the
+    /// guard once and indexing inside is the same work minus the lock traffic.
+    pub fn with_blocks<R>(&self, f: impl FnOnce(&[BlockPalette]) -> R) -> R {
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&sections)
     }
 
     /// Gets the given block in the chunk
@@ -715,6 +823,7 @@ impl ChunkData {
             z,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -723,8 +832,9 @@ impl ChunkData {
             dirty: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         }
     }
 
@@ -878,10 +988,7 @@ impl ChunkData {
                 .heightmap
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
-            for (x, z) in changed_columns {
-                self.populate_heightmaps(&mut heightmap, highest_non_empty_subchunk, x, z);
-            }
+            self.scan_heightmap_columns(&mut heightmap, changed_columns);
         }
 
         results
@@ -903,19 +1010,18 @@ impl ChunkData {
         let y = relative_y as i32 + min_y;
         let z = relative_z as i32;
 
-        for &hm_type in &[
-            ChunkHeightmapType::WorldSurface,
-            ChunkHeightmapType::MotionBlocking,
-            ChunkHeightmapType::MotionBlockingNoLeaves,
-        ] {
-            heightmap.update(hm_type, x, y, z, block_state, min_y, |y_at| {
-                let id = self
-                    .section
-                    .get_block_absolute_y(relative_x, y_at, relative_z)
-                    .unwrap_or(BlockStateId::AIR);
+        // One sections guard for the walk, instead of one per block read.
+        self.section.with_blocks(|sections| {
+            heightmap.update_all(x, y, z, block_state, min_y, |y_at| {
+                let local_y = (y_at - min_y) as usize;
+                let id = sections
+                    .get(local_y / BlockPalette::SIZE)
+                    .map_or(BlockStateId::AIR, |section| {
+                        section.get(relative_x, local_y % BlockPalette::SIZE, relative_z)
+                    });
                 BlockState::from_id(id)
             });
-        }
+        });
     }
 
     /// Gets the given block in the chunk
@@ -963,83 +1069,67 @@ impl ChunkData {
             .set_relative_block(relative_x, relative_y, relative_z, block_state_id);
     }
 
-    //TODO: Tracking heightmaps update.
+    /// Rebuilds every heightmap from the blocks.
     pub fn calculate_heightmap(&self) -> ChunkHeightmaps {
-        let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
         let mut heightmaps = ChunkHeightmaps::default();
-
-        for x in 0..16 {
-            for z in 0..16 {
-                self.populate_heightmaps(&mut heightmaps, highest_non_empty_subchunk, x, z);
-            }
-        }
-
-        // log::info!("WorldSurface:");
-        // heightmaps.log_heightmap(ChunkHeightmapType::WorldSurface, self.section.min_y);
-        // log::info!("MotionBlocking:");
-        // heightmaps.log_heightmap(ChunkHeightmapType::MotionBlocking, self.section.min_y);
-        // log::info!("min_y: {}", self.section.min_y);
+        self.scan_heightmap_columns(
+            &mut heightmaps,
+            (0..16).flat_map(|x| (0..16).map(move |z| (x, z))),
+        );
         heightmaps
     }
 
-    #[inline]
-    fn populate_heightmaps(
+    /// Sets every heightmap of the given columns from their highest matching block.
+    fn scan_heightmap_columns(
         &self,
         heightmaps: &mut ChunkHeightmaps,
-        start_sub_chunk: usize,
-        x: usize,
-        z: usize,
+        columns: impl IntoIterator<Item = (usize, usize)>,
     ) {
-        let start_height = (start_sub_chunk as i32) * 16 - self.section.min_y.abs() + 15;
-        let mut has_found = [false, false, false];
+        let min_y = self.section.min_y;
+        self.section.with_blocks(|sections| {
+            // Top down. An all-air section holds no column top, so it is never walked.
+            let filled: Vec<(i32, &BlockPalette)> = sections
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, section)| !section.has_only_air())
+                .map(|(index, section)| (min_y + (index * BlockPalette::SIZE) as i32, section))
+                .collect();
 
-        for y in (self.section.min_y..=start_height).rev() {
-            let Some(state_id) = self.section.get_block_absolute_y(x, y, z) else {
-                continue;
-            };
-            let block_state = BlockState::from_id(state_id);
-
-            for hm_type in [
-                ChunkHeightmapType::WorldSurface,
-                ChunkHeightmapType::MotionBlocking,
-                ChunkHeightmapType::MotionBlockingNoLeaves,
-            ] {
-                let idx = hm_type as usize;
-                if !has_found[idx] && hm_type.is_opaque(block_state) {
-                    heightmaps.set(hm_type, x as i32, z as i32, y, self.section.min_y);
-                    has_found[idx] = true;
+            for (x, z) in columns {
+                let mut found = [false; ChunkHeightmapType::ALL.len()];
+                'column: for &(base_y, section) in &filled {
+                    for y in (0..BlockPalette::SIZE).rev() {
+                        let state_id = section.get(x, y, z);
+                        if is_air(state_id) {
+                            continue;
+                        }
+                        let state = BlockState::from_id(state_id);
+                        for hm_type in ChunkHeightmapType::ALL {
+                            let idx = hm_type as usize;
+                            if !found[idx] && hm_type.is_opaque(state) {
+                                heightmaps.set(
+                                    hm_type,
+                                    x as i32,
+                                    z as i32,
+                                    base_y + y as i32,
+                                    min_y,
+                                );
+                                found[idx] = true;
+                            }
+                        }
+                        if found.iter().all(|&f| f) {
+                            break 'column;
+                        }
+                    }
+                }
+                for hm_type in ChunkHeightmapType::ALL {
+                    if !found[hm_type as usize] {
+                        heightmaps.set(hm_type, x as i32, z as i32, min_y - 1, min_y);
+                    }
                 }
             }
-
-            if has_found.iter().all(|&found| found) {
-                return;
-            }
-        }
-
-        for (idx, is_set) in has_found.iter().enumerate() {
-            if !(*is_set) && let Ok(hm_type) = idx.try_into() {
-                heightmaps.set(
-                    hm_type,
-                    x as i32,
-                    z as i32,
-                    self.section.min_y - 1,
-                    self.section.min_y,
-                );
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn get_highest_non_empty_subchunk(&self) -> usize {
-        self.section
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, sub)| !sub.has_only_air())
-            .map_or(0, |(idx, _)| idx)
+        });
     }
 }
 
@@ -1049,6 +1139,14 @@ pub enum ChunkParsingError {
     FailedReadStatus(pumpkin_nbt::Error),
     #[error("The chunk isn't generated yet")]
     ChunkNotGenerated,
+    #[error("Custom biome {0} is not registered")]
+    MissingCustomBiome(Box<str>),
+    #[error(
+        "Unsupported chunk DataVersion {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        expected = crate::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        mc_version = crate::CURRENT_MC_VERSION
+    )]
+    UnsupportedDataVersion(i32),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1057,6 +1155,8 @@ pub enum ChunkParsingError {
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
     ErrorSerializingChunk(pumpkin_nbt::Error),
+    #[error("The name of biome raw ID {0} is too long for Pump")]
+    BiomeNameTooLong(u8),
 }
 
 #[cfg(test)]
@@ -1180,6 +1280,31 @@ mod tests {
         assert!(ChunkHeightmapType::MotionBlockingNoLeaves.is_opaque(water)); // Water is liquid
     }
 
+    /// An empty column has nothing opaque to find, so every searching map bottoms out.
+    #[test]
+    fn a_column_with_nothing_below_bottoms_out() {
+        use crate::chunk::{ChunkData, ChunkHeightmapType};
+
+        let chunk = ChunkData::empty(0, 0);
+        let (x, z) = (1usize, 2usize);
+        let min_y = chunk.section.min_y;
+
+        chunk.set_block_absolute_y(x, 40, z, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(x, 40, z, Block::AIR.default_state.id);
+
+        for kind in ChunkHeightmapType::ALL {
+            assert_eq!(
+                chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(kind, x as i32, z as i32, min_y),
+                min_y - 1,
+                "{kind:?} should report an empty column"
+            );
+        }
+    }
+
     #[test]
     fn chunk_custom_data() {
         use pumpkin_nbt::tag::NbtTag;
@@ -1208,5 +1333,39 @@ mod tests {
         chunk.remove_custom_data("my_plugin", "test_key");
         assert!(!chunk.has_custom_data("my_plugin", "test_key"));
         assert!(chunk.has_custom_data("my_plugin", "number_key"));
+    }
+
+    #[test]
+    fn get_noise_biome_quart_clamps_y_and_wraps_negative_xz() {
+        let chunk = super::ChunkData::empty(-1, -1);
+        let min_quart = chunk.section.min_y >> 2;
+        let max_quart = min_quart + (chunk.section.count as i32) * 4 - 1;
+        {
+            let mut biomes = chunk
+                .section
+                .biome_sections
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            biomes[0].set(3, 0, 3, 7);
+            biomes[chunk.section.count - 1].set(3, 3, 3, 19)
+        };
+
+        // Negative world quart (-1, _, -1) masks to local quart (3, _, 3) and clamps Y.
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart - 10, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, min_quart, -1),
+            Some(7)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart, -1),
+            Some(19)
+        );
+        assert_eq!(
+            chunk.section.get_noise_biome_quart(-1, max_quart + 10, -1),
+            Some(19)
+        );
     }
 }

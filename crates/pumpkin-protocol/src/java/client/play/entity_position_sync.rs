@@ -26,6 +26,8 @@ pub struct CEntityPositionSync {
     pub yaw: f32,
     /// The absolute pitch (vertical rotation) in degrees.
     pub pitch: f32,
+    /// The absolute head yaw in degrees.
+    pub head_yaw: f32,
     /// Whether the entity is currently touching the ground.
     pub on_ground: bool,
 }
@@ -38,6 +40,7 @@ impl CEntityPositionSync {
         delta: Vector3<f64>,
         yaw: f32,
         pitch: f32,
+        head_yaw: f32,
         on_ground: bool,
     ) -> Self {
         Self {
@@ -46,6 +49,7 @@ impl CEntityPositionSync {
             delta,
             yaw,
             pitch,
+            head_yaw,
             on_ground,
         }
     }
@@ -84,6 +88,9 @@ impl ClientPacket for CEntityPositionSync {
             }
             write.write_f32_be(self.yaw)?;
             write.write_f32_be(self.pitch)?;
+            if version >= &JavaMinecraftVersion::V_26_4 {
+                write.write_f32_be(self.head_yaw)?;
+            }
         } else {
             write.write_u8((self.yaw.rem_euclid(360.0) * 256.0 / 360.0).floor() as u8)?;
             write.write_u8((self.pitch.rem_euclid(360.0) * 256.0 / 360.0).floor() as u8)?;

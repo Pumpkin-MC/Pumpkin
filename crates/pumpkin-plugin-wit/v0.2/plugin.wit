@@ -1,9 +1,10 @@
-/// The main entry point for a Pumpkin plugin using the v0.2 async ABI.
+/// The main entry point for a Pumpkin plugin.
 ///
 /// This world defines the callbacks the plugin exports and the host functions
 /// it imports. The host selects this ABI by the package version.
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 world plugin {
     use context.{context};
     use event.{event};
@@ -110,7 +111,7 @@ world plugin {
     /// For blocking handlers, the event is mutable (`event.set-*` works).
     /// For nonblocking handlers, the event is read-only and will reject
     /// `set` attempts (with an error result).
-    /// 
+    ///
     /// Attempts to `get-*` or `set-*` the a different type than the handler was
     /// registered with will return an error result.
     export handle-event: async func(event-id: u32, server: server-instance, event: borrow<event>);

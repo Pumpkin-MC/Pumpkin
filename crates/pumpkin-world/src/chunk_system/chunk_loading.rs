@@ -1,5 +1,7 @@
 use super::{ChunkLevel, ChunkPos, HashMapType, LevelChannel};
 use crate::chunk_system::chunk_state::StagedChunkEnum; // Fixed path
+use pumpkin_data::chunk_view_lut::{MAX_CHEBYSHEV_RADIUS, get_chebyshev_ring};
+use rayon::iter::Either;
 use std::cmp::min;
 use std::collections::hash_map::Entry;
 use std::fmt::Write;
@@ -19,6 +21,19 @@ pub struct ChunkLoading {
     pub sender: Arc<LevelChannel>,
 }
 
+// Wide views need generation dependencies beyond the last precomputed ring.
+fn ticket_ring(radius: u8) -> impl Iterator<Item = (i32, i32)> {
+    if radius <= MAX_CHEBYSHEV_RADIUS {
+        return Either::Left(
+            get_chebyshev_ring(radius)
+                .iter()
+                .map(|&(x, z)| (i32::from(x), i32::from(z))),
+        );
+    }
+    let r = i32::from(radius);
+    Either::Right((-r..r).flat_map(move |i| [(i, -r), (r, i), (-i, r), (-r, -i)]))
+}
+
 impl ChunkLoading {
     // pub const FULL_CHUNK_LEVEL: i8 = 33;
     pub const FULL_CHUNK_LEVEL: i8 = 43;
@@ -32,8 +47,8 @@ impl ChunkLoading {
             let range = (Self::MAX_LEVEL - level - 1).max(0) as u8;
             for r in 0..=range {
                 let ring_level = level + r as i8;
-                for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
-                    let new_pos = ticket_pos.add_raw(dx as i32, dy as i32);
+                for (dx, dy) in ticket_ring(r) {
+                    let new_pos = ticket_pos.add_raw(dx, dy);
                     let i = temp.entry(new_pos).or_insert(Self::MAX_LEVEL);
                     *i = min(*i, ring_level);
                 }
@@ -84,24 +99,22 @@ impl ChunkLoading {
             let _ = write!(header, "{y:4}");
         }
 
-        let grid: String = (sx..=tx)
-            .map(|x| {
-                let mut row = format!("{x:3}");
-                let mut cols = String::new();
-                for y in sy..=ty {
-                    let _ = write!(
-                        cols,
-                        "{:4}",
-                        map.get(&ChunkPos::new(x, y)).unwrap_or(&Self::MAX_LEVEL)
-                    );
-                }
-                row.push_str(&cols);
-                row
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // One event per line: the file logger keeps a message on a single record, so a grid
+        // joined into one message would lose its rows.
+        debug!("loading level:");
+        debug!("{header}");
 
-        debug!("\nloading level:\n{header}\n{grid}");
+        for x in sx..=tx {
+            let mut row = format!("{x:3}");
+            for y in sy..=ty {
+                let _ = write!(
+                    row,
+                    "{:4}",
+                    map.get(&ChunkPos::new(x, y)).unwrap_or(&Self::MAX_LEVEL)
+                );
+            }
+            debug!("{row}");
+        }
     }
 
     #[inline]
@@ -214,8 +227,8 @@ impl ChunkLoading {
         let max_range = (Self::MAX_LEVEL - level - 1).max(0) as u8;
         for r in 0..=max_range {
             let ring_level = level + r as i8;
-            for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
-                let p = pos.add_raw(dx as i32, dy as i32);
+            for (dx, dy) in ticket_ring(r) {
+                let p = pos.add_raw(dx, dy);
                 match self.pos_level.entry(p) {
                     Entry::Occupied(mut entry) => {
                         let cur = *entry.get();
@@ -285,16 +298,17 @@ impl ChunkLoading {
 
         for r in 0..=range {
             let removed_contrib = old_level + r as i8;
-            for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
-                let p = pos.add_raw(dx as i32, dy as i32);
+            for (dx, dy) in ticket_ring(r) {
+                let p = pos.add_raw(dx, dy);
                 let cur = *self.pos_level.get(&p).unwrap_or(&Self::MAX_LEVEL);
                 if cur == removed_contrib {
                     let mut new_level = Self::MAX_LEVEL;
                     for &(t_pos, t_level) in &nearby_tickets {
-                        let dist = (p.x - t_pos.x).abs().max((p.y - t_pos.y).abs()) as i8;
-                        let lvl = t_level + dist;
-                        if lvl < new_level {
-                            new_level = lvl;
+                        // Opposite edges of overlapping views can be more than 127 chunks apart.
+                        let dist = (p.x - t_pos.x).abs().max((p.y - t_pos.y).abs());
+                        let lvl = i32::from(t_level) + dist;
+                        if lvl < i32::from(new_level) {
+                            new_level = lvl as i8;
                         }
                     }
                     if new_level != cur {
@@ -434,4 +448,26 @@ fn canceled_stage_changes_still_send_levels() {
     assert!(stages.is_empty());
     assert!(!levels.is_empty());
     assert!(loading.level_change.is_empty());
+}
+
+#[test]
+fn large_view_tickets_restore_overlapping_levels_on_removal() {
+    let mut loading = ChunkLoading::new(Arc::new(LevelChannel::new()));
+    let level = ChunkLoading::get_level_from_view_distance(65);
+    let first = ChunkPos::new(0, 0);
+    let second = ChunkPos::new(130, 0);
+    loading.add_ticket(first, level);
+    assert_eq!(
+        loading.pos_level.get(&ChunkPos::new(65, 0)),
+        Some(&ChunkLoading::FULL_CHUNK_LEVEL)
+    );
+    loading.add_ticket(second, level);
+    loading.remove_ticket(first, level);
+    assert!(!loading.pos_level.contains_key(&first));
+    assert_eq!(
+        loading.pos_level.get(&ChunkPos::new(60, 0)),
+        Some(&(ChunkLoading::MAX_LEVEL - 1))
+    );
+    loading.remove_ticket(second, level);
+    assert!(loading.pos_level.is_empty());
 }

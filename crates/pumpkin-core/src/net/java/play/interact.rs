@@ -31,7 +31,7 @@ impl JavaClient {
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id.0));
+            .or_else(|| world.get_entity_or_part(entity_id.0));
 
         if let Some(target) = target {
             if !player.can_interact_with_entity(target.as_ref(), 1.0) {
@@ -53,6 +53,9 @@ impl JavaClient {
                 );
 
                 'after: {
+                    if event.target.get_entity().is_removed() {
+                        return;
+                    }
                     match event.action {
                         ActionType::Attack => {
                             let config = &server.advanced_config.pvp;
@@ -106,6 +109,13 @@ impl JavaClient {
                                 return;
                             };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
+                            let group = stack
+                                .get_use_cooldown()
+                                .and_then(|c| c.cooldown_group.clone())
+                                .unwrap_or_else(|| stack.item.registry_key.to_string());
+                            if player.is_on_cooldown(&group) {
+                                return;
+                            }
                             let before = stack.clone();
                             let native_interaction =
                                 event.target.interact_with_hand(player, &mut stack, hand);
@@ -118,22 +128,9 @@ impl JavaClient {
                                     .use_on_entity(&mut stack, player, event.target.clone());
                             }
                             if interacted || !stack.are_equal(&before) {
-                                let is_baby =
-                                    event.target.get_entity().age.load(Ordering::Relaxed) < 0;
-                                let player_wearing_safe_armor =
-                                    crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(
-                                        &player.living_entity,
-                                    );
-                                player.trigger_advancement(
-                                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerInteractedWithEntity {
-                                        entity_type: format!(
-                                            "minecraft:{}",
-                                            event.target.get_entity().entity_type.resource_name
-                                        ),
-                                        item_id: before.item.registry_key.to_string(),
-                                        is_baby,
-                                        player_wearing_safe_armor,
-                                    },
+                                player.trigger_interacted_with_entity(
+                                    event.target.get_entity(),
+                                    &before,
                                 );
                             }
                             if native_interaction.is_none() && !stack.are_equal(&before) {

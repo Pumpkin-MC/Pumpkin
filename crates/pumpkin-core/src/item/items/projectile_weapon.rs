@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
@@ -7,6 +6,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::sound::Sound;
 
 /// Abstraction for projectile-firing weapons (Bow, Crossbow), matching vanilla `ProjectileWeaponItem`.
 pub struct ProjectileWeaponItem;
@@ -40,27 +40,16 @@ impl ProjectileWeaponItem {
             shooter.pos.load(),
             ArrowEntity::entity_type_for_item(projectile.item),
         );
-        let is_intangible = projectile
-            .get_data_component::<pumpkin_data::data_component_impl::IntangibleProjectileImpl>()
-            .is_some();
-        let pickup = if is_creative || is_intangible {
+        let pickup = if is_creative {
             ArrowPickup::CreativeOnly
         } else {
             ArrowPickup::Allowed
         };
         let arrow =
             ArrowEntity::new_shot_with_weapon(arrow_entity, shooter, projectile, weapon, pickup);
-
-        // Apply data-driven weapon enchantment modifications
-        arrow.set_base_damage(EnchantmentHelper::modify_damage(
-            weapon,
-            arrow.get_base_damage(),
-        ));
-        arrow.punch_level.store(
-            EnchantmentHelper::modify_knockback(weapon, 0.0) as u8,
-            Ordering::Relaxed,
-        );
-        arrow.set_pierce_level(EnchantmentHelper::process_projectile_piercing(weapon, 0));
+        if weapon.item.id == Item::CROSSBOW.id {
+            arrow.set_sound_event(Sound::ItemCrossbowHit);
+        }
 
         // Data-driven PROJECTILE_SPAWNED effects (e.g. Flame enchantment -> Ignite effect)
         arrow.apply_on_projectile_spawned(projectile);

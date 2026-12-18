@@ -76,9 +76,8 @@ async fn main() {
 fn initialize_runtime() {
     let _ = MAIN_THREAD.set(thread::current().id());
 
-    // reqwest is built with `rustls-no-provider`, so pick the ring provider (the one
-    // wasmtime-wasi-http/rtc already force) before any client can be constructed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Initialize global Rayon thread pool with named worker threads
     let _ = rayon::ThreadPoolBuilder::new()

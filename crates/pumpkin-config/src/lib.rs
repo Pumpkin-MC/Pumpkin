@@ -109,6 +109,9 @@ impl<'de> FromToml<'de> for PumpkinConfig {
     }
 }
 
+/// Largest chunk view accepted for Java and Bedrock players.
+pub const MAX_VIEW_DISTANCE: u8 = 64;
+
 impl LoadConfiguration for PumpkinConfig {
     fn get_path() -> &'static Path {
         Path::new("pumpkin.toml")
@@ -122,7 +125,7 @@ impl LoadConfiguration for PumpkinConfig {
         let Some(min_vd) = NonZero::new(2) else {
             return;
         };
-        let Some(max_vd) = NonZero::new(64) else {
+        let Some(max_vd) = NonZero::new(MAX_VIEW_DISTANCE) else {
             return;
         };
 
@@ -137,7 +140,7 @@ impl LoadConfiguration for PumpkinConfig {
         );
         assert!(
             self.advanced.networking.java.view_distance <= max_vd,
-            "Java View distance must be less than 64"
+            "Java View distance must be at most {MAX_VIEW_DISTANCE}"
         );
         if self.advanced.networking.java.online_mode {
             assert!(
@@ -153,7 +156,7 @@ impl LoadConfiguration for PumpkinConfig {
         );
         assert!(
             self.advanced.networking.bedrock.view_distance <= max_vd,
-            "Bedrock View distance must be less than 64"
+            "Bedrock View distance must be at most {MAX_VIEW_DISTANCE}"
         );
         if self.basic.allow_chat_reports {
             assert!(
@@ -286,6 +289,10 @@ pub struct BasicConfiguration {
     /// Set to 0 to disable spawn protection.
     #[toml(default = Self::default().spawn_protection)]
     pub spawn_protection: u32,
+    /// Contact details shown in the server list (vanilla `status-contact-details`).
+    /// Left out of the status response when empty.
+    #[toml(default = Self::default().status_contact_details)]
+    pub status_contact_details: String,
     /// Data packs a new world starts with, like vanilla's `initial-enabled-packs`.
     /// Add `minecart_improvements`, `redstone_experiments` or `trade_rebalance` to create an
     /// experimental world. Existing worlds keep the packs in their `level.dat`.
@@ -318,6 +325,7 @@ impl Default for BasicConfiguration {
             accepts_transfers: true,
             allow_flight: false,
             spawn_protection: 16,
+            status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),
         }

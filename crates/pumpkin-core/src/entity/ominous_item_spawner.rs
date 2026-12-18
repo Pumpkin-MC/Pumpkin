@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI64, Ordering},
@@ -16,9 +17,11 @@ use pumpkin_data::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
 use rand::RngExt;
 
 use crate::{
+    block::blocks::redstone::dispenser::DispenserBlock,
     entity::{
         Entity, EntityBase,
         item::ItemEntity,
@@ -47,15 +50,6 @@ const SPAWN_ITEM_DELAY_MAX: i64 = 120;
 const TAG_SPAWN_ITEM_AFTER_TICKS: &str = "spawn_item_after_ticks";
 const TAG_ITEM: &str = "item";
 pub const TICKS_BEFORE_ABOUT_TO_SPAWN_SOUND: i64 = 36;
-
-const DEFAULT_PROJECTILE_POWER: f64 = 1.1;
-const DEFAULT_PROJECTILE_UNCERTAINTY: f64 = 6.0;
-const POTION_PROJECTILE_POWER: f64 = 1.375;
-const POTION_PROJECTILE_UNCERTAINTY: f64 = 3.0;
-const CHARGE_PROJECTILE_POWER: f64 = 1.0;
-const CHARGE_PROJECTILE_UNCERTAINTY: f64 = 6.666_666_5;
-const FIREWORK_PROJECTILE_POWER: f64 = 0.5;
-const FIREWORK_PROJECTILE_UNCERTAINTY: f64 = 1.0;
 
 pub struct OminousItemSpawnerEntity {
     pub entity: Entity,
@@ -132,21 +126,27 @@ impl OminousItemSpawnerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             pos,
-            &GameEventContext {
-                source_entity: Some(spawned_entity.as_ref()),
-            },
+            &GameEventContext::new(Some(spawned_entity.as_ref()), None),
         );
         self.set_item(ItemStack::EMPTY.clone());
     }
 
-    /// Mirrors `OminousItemSpawner.spawnProjectile`: shoots downward `(0, -1, 0)` using each
-    /// `ProjectileItem`'s `DispenseConfig` and assigns `this` as owner.
+    /// Mirrors `OminousItemSpawner.spawnProjectile`: shoots downward `(0, -1, 0)` with the
+    /// item's `ShootProjectileDispenseBehavior` and assigns `this` as owner.
     fn spawn_projectile(
         &self,
         world: &Arc<World>,
         pos: Vector3<f64>,
         item: &ItemStack,
     ) -> Option<Arc<dyn EntityBase>> {
+        let config = DispenserBlock::shoot_config(item);
+        if let Some(sound) = &config.sound {
+            let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+            let volume = sound.volume.get(&mut random);
+            let pitch = sound.pitch.get(&mut random);
+            world.play_sound_fine(sound.sound, self.sound_source(), &pos, volume, pitch);
+        }
+        let (power, uncertainty) = (f64::from(config.power), f64::from(config.uncertainty));
         let id = item.item.id;
         if id == Item::ARROW.id || id == Item::TIPPED_ARROW.id || id == Item::SPECTRAL_ARROW.id {
             let entity = Entity::new(
@@ -154,15 +154,13 @@ impl OminousItemSpawnerEntity {
                 pos,
                 ArrowEntity::entity_type_for_item(item.item),
             );
-            let arrow =
-                ArrowEntity::new_with_item(entity, Some(&self.entity), item, ArrowPickup::Allowed);
-            arrow.set_velocity(
-                0.0,
-                -1.0,
-                0.0,
-                DEFAULT_PROJECTILE_POWER,
-                DEFAULT_PROJECTILE_UNCERTAINTY,
+            let arrow = ArrowEntity::new_with_item(
+                entity,
+                Some(&self.entity),
+                item,
+                ArrowPickup::Disallowed,
             );
+            arrow.set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             let arc: Arc<dyn EntityBase> = Arc::new(arrow);
             world.spawn_entity(arc.clone());
             if let Some(arrow_ref) = arc.cast_any().downcast_ref::<ArrowEntity>() {
@@ -177,13 +175,7 @@ impl OminousItemSpawnerEntity {
                 item.copy_with_count(1),
                 ArrowPickup::Allowed,
             );
-            trident.set_velocity(
-                0.0,
-                -1.0,
-                0.0,
-                DEFAULT_PROJECTILE_POWER,
-                DEFAULT_PROJECTILE_UNCERTAINTY,
-            );
+            trident.set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             let arc: Arc<dyn EntityBase> = Arc::new(trident);
             world.spawn_entity(arc.clone());
             if let Some(trident_ref) = arc.cast_any().downcast_ref::<TridentEntity>() {
@@ -191,8 +183,10 @@ impl OminousItemSpawnerEntity {
             }
             Some(arc)
         } else {
-            self.spawn_thrown_projectile(world, pos, item)
-                .or_else(|| self.spawn_charge_or_rocket_projectile(world, pos, item))
+            self.spawn_thrown_projectile(world, pos, item, (power, uncertainty))
+                .or_else(|| {
+                    self.spawn_charge_or_rocket_projectile(world, pos, item, (power, uncertainty))
+                })
         }
     }
 
@@ -201,25 +195,18 @@ impl OminousItemSpawnerEntity {
         world: &Arc<World>,
         pos: Vector3<f64>,
         item: &ItemStack,
+        (power, uncertainty): (f64, f64),
     ) -> Option<Arc<dyn EntityBase>> {
         let id = item.item.id;
         let arc: Arc<dyn EntityBase> = if id == Item::SNOWBALL.id {
             let mut snowball =
                 SnowballEntity::new(Entity::new(world.clone(), pos, &EntityType::SNOWBALL));
-            self.aim_thrown_downward(
-                &mut snowball.thrown,
-                DEFAULT_PROJECTILE_POWER,
-                DEFAULT_PROJECTILE_UNCERTAINTY,
-            );
+            self.aim_thrown_downward(&mut snowball.thrown, power, uncertainty);
             Arc::new(snowball)
         } else if id == Item::EGG.id || id == Item::BLUE_EGG.id || id == Item::BROWN_EGG.id {
             let mut egg = EggEntity::new(Entity::new(world.clone(), pos, &EntityType::EGG));
             egg.set_item_stack(item.clone());
-            self.aim_thrown_downward(
-                &mut egg.thrown,
-                DEFAULT_PROJECTILE_POWER,
-                DEFAULT_PROJECTILE_UNCERTAINTY,
-            );
+            self.aim_thrown_downward(&mut egg.thrown, power, uncertainty);
             Arc::new(egg)
         } else if id == Item::SPLASH_POTION.id {
             let mut potion = SplashPotionEntity::new(Entity::new(
@@ -228,11 +215,7 @@ impl OminousItemSpawnerEntity {
                 &EntityType::SPLASH_POTION,
             ));
             potion.set_item_stack(item.clone());
-            self.aim_thrown_downward(
-                &mut potion.thrown,
-                POTION_PROJECTILE_POWER,
-                POTION_PROJECTILE_UNCERTAINTY,
-            );
+            self.aim_thrown_downward(&mut potion.thrown, power, uncertainty);
             Arc::new(potion)
         } else if id == Item::LINGERING_POTION.id {
             let mut potion = LingeringPotionEntity::new(Entity::new(
@@ -241,11 +224,7 @@ impl OminousItemSpawnerEntity {
                 &EntityType::LINGERING_POTION,
             ));
             potion.set_item_stack(item.clone());
-            self.aim_thrown_downward(
-                &mut potion.thrown,
-                POTION_PROJECTILE_POWER,
-                POTION_PROJECTILE_UNCERTAINTY,
-            );
+            self.aim_thrown_downward(&mut potion.thrown, power, uncertainty);
             Arc::new(potion)
         } else if id == Item::EXPERIENCE_BOTTLE.id {
             let mut bottle = ExperienceBottleEntity::new(Entity::new(
@@ -254,11 +233,7 @@ impl OminousItemSpawnerEntity {
                 &EntityType::EXPERIENCE_BOTTLE,
             ));
             bottle.set_item_stack(item.clone());
-            self.aim_thrown_downward(
-                &mut bottle.thrown,
-                POTION_PROJECTILE_POWER,
-                POTION_PROJECTILE_UNCERTAINTY,
-            );
+            self.aim_thrown_downward(&mut bottle.thrown, power, uncertainty);
             Arc::new(bottle)
         } else {
             return None;
@@ -273,55 +248,38 @@ impl OminousItemSpawnerEntity {
         world: &Arc<World>,
         pos: Vector3<f64>,
         item: &ItemStack,
+        (power, uncertainty): (f64, f64),
     ) -> Option<Arc<dyn EntityBase>> {
-        let block_pos = self.entity.block_pos.load();
         let id = item.item.id;
         let arc: Arc<dyn EntityBase> = if id == Item::FIREWORK_ROCKET.id {
-            world.sync_world_event(WorldEvent::SoundFireworkShoot, block_pos, 0);
             let rocket = FireworkRocketEntity::new_with_owner(
                 Entity::new(world.clone(), pos, &EntityType::FIREWORK_ROCKET),
                 &self.entity,
                 item.copy_with_count(1),
             );
             rocket.set_shot_at_angle(true);
-            rocket.entity.set_velocity(
-                0.0,
-                -1.0,
-                0.0,
-                FIREWORK_PROJECTILE_POWER,
-                FIREWORK_PROJECTILE_UNCERTAINTY,
-            );
+            rocket
+                .entity
+                .set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             Arc::new(rocket)
         } else if id == Item::FIRE_CHARGE.id {
-            world.sync_world_event(WorldEvent::SoundBlazeFireball, block_pos, 0);
             let mut fireball = SmallFireballEntity::new(Entity::new(
                 world.clone(),
                 pos,
                 &EntityType::SMALL_FIREBALL,
             ));
             fireball.thrown.projectile.owner = ProjectileOwner::new(Some(&self.entity));
-            fireball.thrown.set_velocity(
-                0.0,
-                -1.0,
-                0.0,
-                CHARGE_PROJECTILE_POWER,
-                CHARGE_PROJECTILE_UNCERTAINTY,
-            );
+            fireball
+                .thrown
+                .set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             Arc::new(fireball)
         } else if id == Item::WIND_CHARGE.id {
-            world.sync_world_event(WorldEvent::SoundWindChargeShoot, block_pos, 0);
             let thrown = ThrownItemEntity::owned(
                 Entity::new(world.clone(), pos, &EntityType::WIND_CHARGE),
                 &self.entity,
                 WIND_CHARGE_GRAVITY,
             );
-            thrown.set_velocity(
-                0.0,
-                -1.0,
-                0.0,
-                CHARGE_PROJECTILE_POWER,
-                CHARGE_PROJECTILE_UNCERTAINTY,
-            );
+            thrown.set_velocity(0.0, -1.0, 0.0, power, uncertainty);
             Arc::new(WindChargeEntity::new_normal(thrown))
         } else {
             return None;
@@ -338,6 +296,10 @@ impl OminousItemSpawnerEntity {
 }
 
 impl EntityBase for OminousItemSpawnerEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn init_data_tracker(&self) {
         let item = self.get_item();
         if !item.is_empty() {
@@ -403,7 +365,11 @@ impl EntityBase for OminousItemSpawnerEntity {
         false
     }
 
-    fn is_immune_to_explosion(&self) -> bool {
+    fn ignore_explosion(
+        &self,
+        _explosion: &crate::world::Explosion<'_>,
+        _world: &crate::world::World,
+    ) -> bool {
         true
     }
 

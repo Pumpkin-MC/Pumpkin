@@ -1,3 +1,4 @@
+@since(version = 0.1.0)
 interface %world {
     use common.{position, entity-pose, block-pos, nbt-tree, hand};
     use block-entity.{block-entity, command-block-entity, block-entity-type};
@@ -414,14 +415,21 @@ interface %world {
         get-yaw: func() -> f32;
         get-pitch: func() -> f32;
         get-head-yaw: func() -> f32;
+        /// The direction the body faces, which can lag behind the head and movement yaw.
+        /// Entities that aren't living have no body rotation and return their yaw.
+        /// The server does not track it for players, so it is not meaningful for them.
+        get-body-yaw: func() -> f32;
 
         teleport: async func(pos: position, world-ref: %world);
+        teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
 
         get-pose: func() -> entity-pose;
+        set-pose: async func(pose: entity-pose);
         get-name: func() -> text-component;
         set-custom-name: func(name: text-component);
+        clear-custom-name: func();
         get-custom-name: func() -> option<text-component>;
         set-custom-name-visible: func(visible: bool);
         is-custom-name-visible: func() -> bool;
@@ -764,7 +772,12 @@ interface %world {
 
         /// Gets the biome at the specified position relative to the chunk.
         /// X and Z must be in the range [0, 15].
+        /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
         get-biome: func(pos: block-pos) -> biome;
+
+        /// Returns the actual network ID, including custom biomes, when loaded.
+        @since(version = 0.2.1)
+        get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position relative to the chunk.
         /// X and Z must be in the range [0, 15].
@@ -852,8 +865,28 @@ interface %world {
         /// Returns whether the specified position is within the border.
         contains-pos: func(pos: position) -> bool;
 
+        /// Gets the portal teleport boundary / max center coordinate of the border.
+        get-max-center-coordinate: func() -> s32;
+        /// Sets the portal teleport boundary / max center coordinate of the border.
+        set-max-center-coordinate: func(max: s32);
+
         /// Resets the world border to vanilla default settings.
         reset: func();
+    }
+
+    /// World difficulty level.
+    enum world-difficulty {
+        peaceful,
+        easy,
+        normal,
+        hard,
+    }
+
+    /// Heightmap type for querying column surface heights.
+    enum heightmap-type {
+        world-surface,
+        motion-blocking,
+        motion-blocking-no-leaves,
     }
 
     /// Represents an axis-aligned bounding box.
@@ -985,7 +1018,7 @@ interface %world {
         set-time-of-day: func(time: u64);
 
         /// Returns the total age of the world in ticks.
-        get-world-age: func() -> u64;
+        get-world-age: func() -> s64;
 
         /// Returns the dimension type (e.g., \"minecraft:overworld\").
         get-dimension: func() -> string;
@@ -1078,7 +1111,12 @@ interface %world {
         set-block-light: func(pos: block-pos, level: u8);
 
         /// Returns the biome at the specified position.
+        /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
         get-biome: func(pos: block-pos) -> biome;
+
+        /// Returns the actual network ID, including custom biomes, when loaded.
+        @since(version = 0.2.1)
+        get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position (if the chunk is loaded).
         set-biome: func(pos: block-pos, biome: biome);
@@ -1144,6 +1182,33 @@ interface %world {
         /// Sets a custom chunk generator for this world using a registered generator ID.
         set-chunk-generator: func(generator-id: u32);
 
+        /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
+        /// It replaces the world's base generator and keeps its overlays.
+        /// Chunks that are already generated keep their terrain. Chunks still generating run their
+        /// remaining phases on the new worker, on top of what earlier phases wrote. Prefer
+        /// `server.create-world-with-worker` for new worlds.
+        @since(version = 0.2.1)
+        set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
+
+        /// Adds a worldgen worker as an overlay and returns its ID.
+        /// The world's base generator still decides every phase, including vanilla ones. Overlays
+        /// run after it in the phases they pick, lowest `priority` first, ties in the order added.
+        /// Their `run-vanilla` always returns false. Fails on flat worlds.
+        /// Vanilla structures are placed on the base generator's terrain and biomes, not on what
+        /// overlays change. Chunks that are already generated don't get the overlay. Overlays are removed when the
+        /// plugin that added them unloads.
+        @since(version = 0.2.1)
+        add-worldgen-worker: async func(
+            priority: s32,
+            wasm-bytes: list<u8>,
+            config: list<u8>,
+            phases: overlay-phases,
+        ) -> result<u32, string>;
+
+        /// Removes an overlay this plugin added with `add-worldgen-worker`.
+        @since(version = 0.2.1)
+        remove-worldgen-worker: async func(id: u32) -> result<_, string>;
+
         /// Sets a namespaced custom data value on this world.
         set-custom-data: func(namespace: string, key: string, value: nbt-tree);
         /// Returns a namespaced custom data value from this world, if set.
@@ -1157,6 +1222,69 @@ interface %world {
         get-game-rule: func(rule: game-rule) -> game-rule-value;
         /// Sets the value of a game rule in this world.
         set-game-rule: func(rule: game-rule, value: game-rule-value);
+
+        /// Sets the total age of the world in ticks.
+        set-world-age: func(age: s64);
+
+        /// Returns this world's difficulty level.
+        get-difficulty: func() -> world-difficulty;
+
+        /// Sets this world's difficulty level.
+        set-difficulty: func(difficulty: world-difficulty);
+
+        /// Gets the heightmap Y coordinate at `(x, z)` for the requested heightmap type.
+        get-heightmap-height: func(heightmap: heightmap-type, x: s32, z: s32) -> s32;
+
+        /// Removes the block entity at the specified position, if any.
+        remove-block-entity: func(pos: block-pos);
+
+        /// Plays a sound with an explicit random seed for audible players in the world (Java Edition only).
+        play-sound-with-seed: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);
+
+        /// Spawns particles with Java `CParticle` extra data bytes and long-distance force flag (Java Edition only).
+        spawn-particle-raw: func(particle: particle, force: bool, pos: position, offset: position, max-speed: f32, count: s32, data: list<u8>);
+
+        /// Spawns an entity of the specified type at the given position and rotation using an explicit UUID.
+        spawn-entity-with-uuid: async func(entity-type: entity-type, pos: position, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+
+        /// Spawns a dropped item entity with an explicit UUID, position, and rotation.
+        spawn-item-with-uuid: async func(pos: position, item: item-stack, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+
+        /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
+        spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+    }
+
+    /// Controls how a chunk generation stage is executed.
+    @since(version = 0.2.1)
+    enum phase-mode {
+        /// Run vanilla generation directly without invoking the worker.
+        vanilla,
+        /// Delegate to the worker, which may optionally call `chunk.run-vanilla()`.
+        custom,
+        /// Skip this stage completely.
+        skip,
+    }
+
+    /// Phases a worldgen overlay runs in, after the world's base generator.
+    @since(version = 0.2.1)
+    flags overlay-phases {
+        biomes,
+        noise,
+        surface,
+        carvers,
+        features,
+    }
+
+    /// Per-stage routing configuration for a hybrid chunk generator.
+    @since(version = 0.2.1)
+    record generator-phases {
+        biomes: phase-mode,
+        noise: phase-mode,
+        surface: phase-mode,
+        carvers: phase-mode,
+        features: phase-mode,
+        /// Whether vanilla structure placement runs for this world.
+        vanilla-structures: bool,
     }
 
     /// Generation phase for custom chunk generation.

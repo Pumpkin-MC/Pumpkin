@@ -96,8 +96,8 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_at_26_3() {
-        round_trip(JavaMinecraftVersion::V_26_3);
+    fn round_trips_at_26_4() {
+        round_trip(JavaMinecraftVersion::V_26_4);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::command::node::Redirection;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
+use tracing::info;
 
 const NAMES: [&str; 3] = ["msg", "tell", "w"];
 const DESCRIPTION: &str = "Sends a private message to one or more players.";
@@ -44,12 +45,25 @@ impl CommandExecutor for MsgExecutor {
             }
         } else {
             for target in &targets {
+                let target_name = target.get_display_name();
                 target.send_message(
                     &msg_text,
                     MSG_COMMAND_INCOMING,
                     sender_name,
-                    Some(&target.get_display_name()),
+                    Some(&target_name),
                 );
+                let outgoing = TextComponent::translate_cross(
+                    "commands.message.display.outgoing",
+                    "commands.message.display.outgoing",
+                    [target_name, msg_text.clone()],
+                );
+                // Vanilla sends the outgoing line to the command source. The console keeps its
+                // feedback in the server log, so it goes through the logger like `/say` does.
+                if context.source.output.is_console() && !context.source.silent {
+                    info!("{}", outgoing.to_pretty_console());
+                } else {
+                    context.source.send_feedback(outgoing, false);
+                }
             }
         }
 

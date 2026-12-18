@@ -1,4 +1,5 @@
 /// The core context provided to a plugin during initialization and event handling.
+@since(version = 0.1.0)
 interface context {
     use server.{server};
     use event.{event-type, event-priority};
@@ -46,7 +47,10 @@ interface context {
         ///
         /// * `command`: The command definition.
         /// * `permission`: The required permission node to execute this command.
-        register-command: func(command: command, permission: string);
+        register-command: async func(command: command, permission: string);
+
+        /// Resends the command tree to all currently connected players.
+        reload-commands-for-everyone: async func();
 
         /// Registers a permission node with the server.
         register-permission: func(permission: permission) -> result<_, string>;

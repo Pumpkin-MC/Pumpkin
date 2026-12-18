@@ -22,6 +22,8 @@ struct Effect {
     instantaneous: bool,
     /// Sound played when the effect is first added (`MobEffect.soundOnAdded`).
     apply_sound: Option<String>,
+    /// Its own particle (`MobEffect.particleFactory`); absent for a tinted `entity_effect`.
+    particle: Option<String>,
     /// Blend fade-in duration in ticks (`MobEffect.blendInDurationTicks`).
     #[serde(default)]
     fade_in_ticks: i32,
@@ -50,7 +52,7 @@ pub struct Modifiers {
     /// Unique resource location ID for this modifier (used for stacking prevention).
     id: String,
     /// The base numeric value applied by this modifier.
-    #[serde(rename = "baseValue")]
+    #[serde(rename = "amount")]
     base_value: f64,
     /// The operation used to combine this modifier with the base attribute value.
     operation: String,
@@ -96,6 +98,7 @@ pub fn build() -> TokenStream {
     let mut name_to_type = TokenStream::new();
     let mut minecraft_name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
+    let mut all_effects = TokenStream::new();
 
     for (name, effect) in effects {
         let format_name = format_ident!("{}", name.to_shouty_snake_case());
@@ -108,6 +111,15 @@ pub fn build() -> TokenStream {
             let stripped = sound_key.strip_prefix("minecraft:").unwrap_or(&sound_key);
             let sound_ident = format_ident!("{}", stripped.to_pascal_case());
             quote! { Some(Sound::#sound_ident) }
+        } else {
+            quote! { None }
+        };
+        let particle = if let Some(particle_key) = effect.particle {
+            let stripped = particle_key
+                .strip_prefix("minecraft:")
+                .unwrap_or(&particle_key);
+            let particle_ident = format_ident!("{}", stripped.to_pascal_case());
+            quote! { Some(Particle::#particle_ident) }
         } else {
             quote! { None }
         };
@@ -129,12 +141,14 @@ pub fn build() -> TokenStream {
                 attribute_modifiers: &[#(#slots),*],
                 instantaneous: #instantaneous,
                 apply_sound: #apply_sound,
+                particle: #particle,
                 fade_in_ticks: #fade_in_ticks,
                 fade_out_ticks: #fade_out_ticks,
                 fade_out_threshold_ticks: #fade_out_threshold_ticks,
             };
         }]);
 
+        all_effects.extend(quote! { &Self::#format_name, });
         name_to_type.extend(quote! { #name => Some(&Self::#format_name), });
 
         minecraft_name_to_type.extend(quote! { #minecraft_name => Some(&Self::#format_name), });
@@ -143,7 +157,7 @@ pub fn build() -> TokenStream {
 
     quote! {
         use std::hash::{Hash, Hasher};
-        use crate::{attributes::Attributes, data_component_impl::{Operation, IDSetContent}, sound::Sound};
+        use crate::{attributes::Attributes, data_component_impl::{Operation, IDSetContent}, particle::Particle, sound::Sound};
         #[derive(Clone, Debug)]
         pub struct StatusEffect {
             pub minecraft_name: &'static str,
@@ -154,6 +168,8 @@ pub fn build() -> TokenStream {
             pub attribute_modifiers: &'static [Modifiers],
             pub instantaneous: bool,
             pub apply_sound: Option<Sound>,
+            /// Its own particle; `None` shows a tinted `entity_effect`.
+            pub particle: Option<Particle>,
             pub fade_in_ticks: i32,
             pub fade_out_ticks: i32,
             pub fade_out_threshold_ticks: i32,
@@ -190,6 +206,8 @@ pub fn build() -> TokenStream {
 
         impl StatusEffect {
             #variants
+
+            pub const ALL: &'static [&'static Self] = &[#all_effects];
 
             #[must_use]
             pub const fn to_bedrock_id(&self) -> i32 {

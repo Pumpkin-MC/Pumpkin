@@ -105,9 +105,7 @@ impl Goal for PickUpBlockGoal {
         world.emit_game_event_with_context(
             GameEvent::BlockDestroy.name(),
             target_pos.to_f64(),
-            &GameEventContext {
-                source_entity: Some(source),
-            },
+            &GameEventContext::new(Some(source), None),
         );
         enderman.set_carried_block(Some(block.default_state.id));
     }

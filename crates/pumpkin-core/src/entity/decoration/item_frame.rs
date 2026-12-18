@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
@@ -10,9 +12,11 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 /// An item frame or glow item frame.
@@ -21,6 +25,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// frame's analog output and so frames from vanilla worlds keep their data
 /// across save cycles.
 pub struct ItemFrameEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     entity: Entity,
     item_stack: Mutex<ItemStack>,
     /// Rotation of the displayed item, always in `0..8`.
@@ -44,6 +49,7 @@ impl ItemFrameEntity {
         // it has to agree with `facing` or the frame spawns facing elsewhere.
         entity.data.store(i32::from(facing), Ordering::Relaxed);
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
             item_stack: Mutex::new(ItemStack::EMPTY.clone()),
             rotation: AtomicU8::new(0),
@@ -249,27 +255,49 @@ impl ItemFrameEntity {
                 .is_some_and(Player::is_creative)
         });
 
-        if is_creative_player {
+        if is_creative_player
+            || !self
+                .entity
+                .world
+                .load()
+                .level_info
+                .load()
+                .game_rules
+                .entity_drops
+        {
             return;
         }
 
-        let world = self.entity.world.load();
-        let pos = self.entity.block_pos.load();
-
+        let y_item_offset = if self.get_facing() == BlockDirection::Down {
+            -0.25
+        } else {
+            0.0
+        };
+        let offset = Vector3::new(0.0, y_item_offset, 0.0);
         if with_frame {
-            world.drop_stack(&pos, self.get_frame_item_stack_with_data());
+            self.entity
+                .spawn_at_location_with_offset(self.get_frame_item_stack_with_data(), offset);
         }
 
         if !item_stack.is_empty() {
             let drop_chance = self.item_drop_chance.load();
             if rand::random::<f32>() < drop_chance {
-                world.drop_stack(&pos, item_stack);
+                self.entity
+                    .spawn_at_location_with_offset(item_stack, offset);
             }
         }
     }
 }
 
 impl EntityBase for ItemFrameEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        super::attachment_ignores_explosion(explosion, world)
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
@@ -320,6 +348,32 @@ impl EntityBase for ItemFrameEntity {
         &self.entity
     }
 
+    /// Vanilla `HangingEntity.trackingPosition` (MC-311788): the block the frame
+    /// hangs in. The client places the frame from it.
+    fn tracking_position(&self) -> Vector3<f64> {
+        super::hanging_block(self.entity.pos.load(), self.get_facing(), 1, 1)
+            .0
+            .to_f64()
+    }
+
+    /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
+    /// target and takes its place there.
+    fn teleport_with_cause(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
+        let position =
+            super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
+        self.entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?;
+        Some(position)
+    }
+
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
     }
@@ -341,10 +395,14 @@ impl EntityBase for ItemFrameEntity {
             .set_synced_data(pumpkin_data::tracked_data::item_frame::ROTATION, rotation);
     }
 
-    fn send_java_spawn_packet(&self, client: &crate::net::java::JavaClient) {
+    fn send_java_spawn_packets(
+        &self,
+        client: &crate::net::java::JavaClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let spawn_packet = self.entity.create_spawn_packet();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
 
         let ver = pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -367,7 +425,7 @@ impl EntityBase for ItemFrameEntity {
             data.push(255);
             let meta_packet = CSetEntityMetadata::new(self.entity.entity_id.into(), data.into());
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
     }
@@ -405,38 +463,40 @@ impl EntityBase for ItemFrameEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
         let fixed = self.is_fixed();
-        let is_creative_player = source.is_some_and(|s| {
-            s.cast_any()
-                .downcast_ref::<Player>()
-                .is_some_and(Player::is_creative)
-        });
-        let bypasses_invuln =
-            damage_type == DamageType::OUT_OF_WORLD || damage_type == DamageType::GENERIC_KILL;
-
-        if fixed {
-            if !bypasses_invuln && !is_creative_player {
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || (fixed
+                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
+                && !cause
+                    .and_then(EntityBase::get_player)
+                    .is_some_and(Player::is_creative))
+        {
+            return false;
+        }
+        let remove_item = !fixed
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
+            && !self.get_item().is_empty();
+        if remove_item {
+            self.drop_item(cause, false);
+        } else {
+            if super::mob_damage_blocked(&self.entity, cause)
+                || !super::kill_with_damage(self, &self.last_damage, cause)
+            {
                 return false;
             }
-            self.drop_item(source, true);
-            self.entity.remove();
-            return true;
-        }
-
-        let has_item = !self.get_item().is_empty();
-        let is_explosion =
-            damage_type == DamageType::EXPLOSION || damage_type == DamageType::PLAYER_EXPLOSION;
-
-        if !is_explosion && has_item {
-            self.drop_item(source, false);
-            self.entity.play_sound(self.get_remove_item_sound());
-        } else {
-            self.drop_item(source, true);
             self.entity.play_sound(self.get_break_sound());
-            self.entity.remove();
+            self.drop_item(cause, true);
+        }
+        self.entity.world.load().emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            self.entity.pos.load(),
+            &crate::world::game_event::GameEventContext::new(cause, None),
+        );
+        if remove_item {
+            self.entity.play_sound(self.get_remove_item_sound());
         }
         true
     }

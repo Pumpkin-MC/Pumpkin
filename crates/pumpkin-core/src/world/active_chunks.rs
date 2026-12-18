@@ -11,7 +11,6 @@ pub(super) struct ActivePlayerArea {
 #[derive(Default)]
 pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
-    pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
     forced_chunks: FxHashSet<Vector2<i32>>,
 }
@@ -38,7 +37,6 @@ impl ActiveChunkTracker {
         *count -= 1;
         if *count == 0 {
             self.watcher_counts.remove(&pos);
-            self.loaded_active_chunks.remove(&pos);
             active_chunks.remove(&pos);
         }
     }

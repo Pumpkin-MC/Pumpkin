@@ -80,6 +80,8 @@ pub enum JavaMinecraftVersion {
     V_26_2,
     /// 26.3: Wilderness Bound
     V_26_3,
+    /// 26.4: Deep Freeze
+    V_26_4,
     /// Fallback for unrecognized protocol versions.
     Unknown,
 }
@@ -143,6 +145,7 @@ impl JavaMinecraftVersion {
             Self::V_26_1 => 775,
             Self::V_26_2 => 776,
             Self::V_26_3 => 777,
+            Self::V_26_4 => 778,
             Self::Unknown => -1,
         }
     }
@@ -205,6 +208,7 @@ impl JavaMinecraftVersion {
             775 => Self::V_26_1,
             776 => Self::V_26_2,
             777 => Self::V_26_3,
+            778 => Self::V_26_4,
             _ => Self::Unknown,
         }
     }
@@ -283,6 +287,7 @@ impl std::fmt::Display for JavaMinecraftVersion {
             Self::V_26_1 => write!(f, "26.1"),
             Self::V_26_2 => write!(f, "26.2"),
             Self::V_26_3 => write!(f, "26.3"),
+            Self::V_26_4 => write!(f, "26.4"),
             Self::Unknown => write!(f, "unknown"),
         }
     }
@@ -298,6 +303,8 @@ pub enum BedrockMinecraftVersion {
     V_1_26_51,
     /// 1.26.60. Shares its protocol version with 1.26.61 through 1.26.63.
     V_1_26_60,
+    /// 1.26.70.
+    V_1_26_70,
     /// Fallback for unrecognized protocol versions.
     Unknown,
 }
@@ -312,6 +319,7 @@ impl BedrockMinecraftVersion {
             Self::V_1_21 => 671,
             Self::V_1_26_51 => 2193,
             Self::V_1_26_60 => 2225,
+            Self::V_1_26_70 => 2259,
             Self::Unknown => -1,
         }
     }
@@ -325,6 +333,7 @@ impl BedrockMinecraftVersion {
             671 => Self::V_1_21,
             2193 => Self::V_1_26_51,
             2225 => Self::V_1_26_60,
+            2259 => Self::V_1_26_70,
             _ => Self::Unknown,
         }
     }
@@ -336,6 +345,7 @@ impl std::fmt::Display for BedrockMinecraftVersion {
             Self::V_1_21 => write!(f, "1.21"),
             Self::V_1_26_51 => write!(f, "1.26.51"),
             Self::V_1_26_60 => write!(f, "1.26.60"),
+            Self::V_1_26_70 => write!(f, "1.26.70"),
             Self::Unknown => write!(f, "unknown"),
         }
     }
@@ -344,6 +354,15 @@ impl std::fmt::Display for BedrockMinecraftVersion {
 #[cfg(test)]
 mod tests {
     use super::BedrockMinecraftVersion;
+
+    #[test]
+    fn resolves_bedrock_26_70_protocol() {
+        let version = BedrockMinecraftVersion::from_protocol(2259);
+
+        assert_eq!(version, BedrockMinecraftVersion::V_1_26_70);
+        assert_eq!(version.protocol_version(), 2259);
+        assert_eq!(version.to_string(), "1.26.70");
+    }
 
     #[test]
     fn resolves_bedrock_26_60_protocol() {

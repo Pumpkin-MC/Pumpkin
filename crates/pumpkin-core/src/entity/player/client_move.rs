@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::block::entities::piston::PistonBlockEntity;
+use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
@@ -12,7 +14,7 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::EntityBase;
+use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
@@ -147,23 +149,16 @@ impl Player {
 
     /// Snap the client back. Vanilla `ServerGamePacketListenerImpl.teleport` used when a move is refused.
     pub fn reject_client_move(&self) {
+        self.send_position_correction();
+    }
+
+    pub(super) fn send_position_correction(&self) {
         let entity = self.get_entity();
         let position = entity.pos.load();
-        let teleport_id = self.teleport_id_count.fetch_add(1, Ordering::Relaxed) + 1;
-        if !matches!(
-            self.client.as_ref(),
-            ClientPlatform::Java(c)
-                if c.version.load() < pumpkin_util::version::JavaMinecraftVersion::V_1_9
-        ) {
-            *self
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((teleport_id.into(), position));
-        }
+        let teleport_id = self.start_teleport(position);
         match self.client.as_ref() {
             ClientPlatform::Java(_) => {
-                self.try_send_client_packet(&CPlayerPosition::new(
+                self.send_teleport_packet(&CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
@@ -207,13 +202,13 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
+        // Vanilla `handleMovePlayer` ignores moves while `wonGame`.
+        if self.is_out_of_level() {
+            return ClientMoveOutcome::Ignored;
+        }
+
         // Vanilla `absSnapRotationTo` while awaiting a teleport: look only.
-        if self
-            .awaiting_teleport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-        {
+        if self.is_awaiting_teleport() {
             self.apply_and_broadcast_look(requested);
             return ClientMoveOutcome::Ignored;
         }
@@ -368,6 +363,63 @@ impl Player {
         ClientMoveOutcome::Applied
     }
 
+    /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a
+    /// shulker pushed this player. The server copy moves and watchers see it, so the next client
+    /// move continues from here. Java clients run the same move themselves; Bedrock clients get
+    /// no moving blocks, so they get a piston push as motion.
+    pub fn apply_pushed_move(&self, mover: MoverType, movement: Vector3<f64>) {
+        let entity = self.get_entity();
+        if entity.has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let movement = if mover == MoverType::Piston {
+            entity.limit_piston_movement(movement)
+        } else {
+            movement
+        };
+        if movement == Vector3::default() {
+            return;
+        }
+        // Keeps the client's ground and support on a sideways push, which honey drags need.
+        let movement = entity.adjust_movement_for_collisions(movement, self);
+        let last_pos = entity.pos.load();
+        let pos = last_pos + movement;
+        entity.set_pos(pos);
+        self.broadcast_client_move(
+            last_pos,
+            pos,
+            entity.on_ground.load(Ordering::Relaxed),
+            true,
+            false,
+        );
+        // The client's next move can repeat this position, which skips the update there.
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            chunker::update_position(&player);
+        }
+        // TODO: The client keeps this displacement as velocity and slides on with friction.
+        // It needs a correction that moves the player once, like `CCorrectPlayerMovePrediction`.
+        if mover == MoverType::Piston && self.client.bedrock().is_some() {
+            entity
+                .push_impulse
+                .store(entity.push_impulse.load() + movement);
+        }
+    }
+
+    /// A moving slime block launched this player along `direction`. Java clients launch
+    /// themselves, Bedrock clients get the velocity vanilla's client would set.
+    pub fn apply_piston_launch(&self, direction: BlockDirection) {
+        let Some(client) = self.client.bedrock() else {
+            return;
+        };
+        if self.get_entity().has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let velocity = PistonBlockEntity::launched_velocity(client.client_delta.load(), direction);
+        if let Some(velocity) = self.fire_velocity_event(velocity) {
+            self.send_own_velocity(velocity);
+        }
+    }
+
     fn look_changed(&self, requested: ClientMove) -> bool {
         let entity = self.get_entity();
         requested
@@ -448,6 +500,7 @@ impl Player {
                     Vector3::new(0.0, 0.0, 0.0),
                     entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.head_yaw.load(),
                     on_ground,
                 ),
                 &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),

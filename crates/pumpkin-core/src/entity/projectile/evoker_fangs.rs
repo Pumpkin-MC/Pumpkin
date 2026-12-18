@@ -82,14 +82,21 @@ impl EntityBase for EvokerFangsEntity {
                         if owner.as_ref().is_allied_to(cand.as_ref()) {
                             continue;
                         }
-                        cand.damage_with_context(
+                        if cand.damage_with_context(
                             cand.as_ref(),
                             6.0,
                             DamageType::INDIRECT_MAGIC,
                             Some(entity.pos.load()),
                             Some(self),
                             Some(owner.as_ref()),
-                        );
+                        ) {
+                            crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                                cand.as_ref(),
+                                Some(owner.as_ref()),
+                                Some(self),
+                                DamageType::INDIRECT_MAGIC,
+                            );
+                        }
                     } else {
                         cand.damage(cand.as_ref(), 6.0, DamageType::MAGIC);
                     }
