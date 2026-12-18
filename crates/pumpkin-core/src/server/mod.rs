@@ -37,8 +37,10 @@ use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CGameEvent, CTabList, GameEvent};
-use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::java::client::play::{
+    CChangeDifficulty, CGameEvent, CPlayerInfoUpdate, CTabList, GameEvent,
+};
+use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -53,6 +55,7 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
+use rustc_hash::FxHashSet;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -85,6 +88,25 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// Spawn options for a simulated player.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulatedPlayerOptions {
+    /// Persistent players use a stable UUID based on their name and restore saved data, subject
+    /// to the server's save settings. The supplied world and position are used on each spawn.
+    pub persistent: bool,
+    /// Whether the player counts toward the `players_sleeping_percentage` game rule.
+    pub counts_toward_sleep: bool,
+}
+
+impl Default for SimulatedPlayerOptions {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            counts_toward_sleep: true,
+        }
+    }
+}
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
@@ -1262,9 +1284,6 @@ impl Server {
     }
 
     /// Admits a simulated player with optional persistence.
-    ///
-    /// Persistent players use a stable UUID based on their name and restore saved data, subject
-    /// to the server's save settings. The supplied world and position are used on each spawn.
     pub async fn spawn_simulated_player_with_persistence(
         self: &Arc<Self>,
         world: &Arc<World>,
@@ -1273,6 +1292,27 @@ impl Server {
         gamemode: GameMode,
         persistent: bool,
     ) -> Result<Arc<SimulatedPlayer>, String> {
+        let options = SimulatedPlayerOptions {
+            persistent,
+            ..SimulatedPlayerOptions::default()
+        };
+        self.spawn_simulated_player_with_options(world, name, position, gamemode, options)
+            .await
+    }
+
+    /// Admits a simulated player with the given spawn options.
+    pub async fn spawn_simulated_player_with_options(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        options: SimulatedPlayerOptions,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        let SimulatedPlayerOptions {
+            persistent,
+            counts_toward_sleep,
+        } = options;
         if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
             return Err("Invalid simulated player name".to_string());
         }
@@ -1338,6 +1378,9 @@ impl Server {
         }
         let player = Arc::new(player);
         player.tab_list_listed.store(false, Ordering::Relaxed);
+        player
+            .sleeping_ignored
+            .store(!counts_toward_sleep, Ordering::Relaxed);
         player.living_entity.entity.set_pos(position);
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);
@@ -1434,7 +1477,7 @@ impl Server {
     }
 
     /// Takes `player` out of the server's players.
-    fn forget_player(&self, player: &Player) {
+    pub(crate) fn forget_player(&self, player: &Player) {
         self.players.rcu(|players| {
             players
                 .iter()
@@ -1508,6 +1551,18 @@ impl Server {
         }
     }
 
+    pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
+        World::broadcast_java_players(packet, self.player_list().iter());
+    }
+
+    pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java: &J,
+        bedrock: &B,
+    ) {
+        World::broadcast_editioned_to(java, bedrock, self.player_list().iter());
+    }
+
     /// Broadcasts custom server links to all players on the server.
     pub fn broadcast_server_links(&self, links: &[pumpkin_protocol::Link<'_>]) {
         let packet = pumpkin_protocol::java::client::play::CPlayServerLinks::new(links);
@@ -1560,16 +1615,15 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
-        for world in self.worlds.load().iter() {
-            world.broadcast_chat_message(
-                message,
-                &is_filtered,
-                sender_player,
-                chat_type,
-                sender_name,
-                target_name,
-            );
-        }
+        World::send_chat_message_to(
+            self.player_list().iter(),
+            message,
+            is_filtered,
+            sender_player,
+            chat_type,
+            sender_name,
+            target_name,
+        );
     }
 
     /// Gets the current difficulty of the server.
@@ -1761,6 +1815,24 @@ impl Server {
         players.extend(self.players_in_credits());
 
         players
+    }
+
+    pub(crate) fn player_list(&self) -> Vec<Arc<Player>> {
+        let mut players = self.get_all_players();
+        let mut seen = FxHashSet::default();
+        // Scoreboard recipients remain registered while a dimension change detaches them.
+        players.extend(self.players.load().iter().cloned());
+        players.retain(|player| !player.client.closed() && seen.insert(player.gameprofile.id));
+        players
+    }
+
+    pub(crate) fn is_player_list_entry_current(&self, player: &Player) -> bool {
+        !player.client.closed()
+            && (self.has_scoreboard_recipient(player)
+                || player
+                    .world()
+                    .get_online_player_by_uuid(player.gameprofile.id)
+                    .is_some_and(|online| std::ptr::eq(online.as_ref(), player)))
     }
 
     /// Players out of every level while they watch the end credits, but still online
