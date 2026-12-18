@@ -33,6 +33,16 @@ pub fn create(
     predicate: impl Fn(&Arc<dyn EntityBase>) -> bool + Send + Sync + 'static,
     max_dist: f32,
 ) -> OneShot {
+    create_with_state(move |_, entity| predicate(entity), max_dist)
+}
+
+pub(crate) fn create_with_state(
+    predicate: impl Fn(&super::super::super::BrainState, &Arc<dyn EntityBase>) -> bool
+    + Send
+    + Sync
+    + 'static,
+    max_dist: f32,
+) -> OneShot {
     let max_dist_sqr = f64::from(max_dist * max_dist);
     OneShot::new(
         "SetEntityLookTarget",
@@ -51,7 +61,7 @@ pub fn create(
                     .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
                     .and_then(|entities| {
                         entities.find_closest(&ctx, |entity| {
-                            predicate(entity)
+                            predicate(tick.state, entity)
                                 && entity
                                     .get_entity()
                                     .pos

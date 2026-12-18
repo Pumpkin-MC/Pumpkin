@@ -1,3 +1,4 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3448,12 +3449,6 @@ impl LivingEntity {
                     direct_entity_type: source
                         .map(|entity| entity.get_entity().entity_type.resource_name),
                 });
-                if resource_name == "phantom" {
-                    credit(AdvancementTrigger::TwoBirdsOneArrow);
-                }
-                if killer_player.inventory().held_item().item.registry_key == "crossbow" {
-                    credit(AdvancementTrigger::Arbalistic);
-                }
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
@@ -5085,7 +5080,9 @@ impl EntityBase for LivingEntity {
         }
         if (is_alive || in_death_animation) && !is_player {
             let before_travel_box = self.entity.bounding_box.load();
-            self.tick_movement(caller);
+            if !caller.get_mob().is_some_and(Mob::override_ai_step) {
+                self.tick_movement(caller);
+            }
             if self.entity.is_removed() {
                 return;
             }
@@ -5300,7 +5297,7 @@ impl EntityBase for LivingEntity {
 
         self.refresh_dirty_attributes(caller);
 
-        if self.health.load() <= 0.0 {
+        if self.health.load() <= 0.0 && caller.get_mob().is_none_or(Mob::uses_default_death_timer) {
             let time = self
                 .death_time
                 .fetch_update(Relaxed, Relaxed, |time| Some(time.saturating_add(1)))
@@ -5594,9 +5591,15 @@ impl LivingEntity {
                     };
                     let (yaw, pitch) = (self.entity.yaw.load(), self.entity.pitch.load());
                     let world = self.entity.world.load_full();
-                    caller.teleport(pos, Some(yaw), Some(pitch), world.clone());
-
-                    let destination = self.entity.pos.load();
+                    let Some(destination) = caller.teleport_with_cause(
+                        pos,
+                        Some(yaw),
+                        Some(pitch),
+                        world.clone(),
+                        TeleportCause::ConsumableEffect,
+                    ) else {
+                        continue;
+                    };
                     if destination != center {
                         self.entity.fall_distance.store(0.0);
                         self.reset_current_impulse_context();
@@ -5607,13 +5610,16 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
+                        // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
+                        if !self.entity.is_silent() {
+                            let (sound, category) =
+                                if caller.get_entity().entity_type == &EntityType::FOX {
+                                    (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                                } else {
+                                    (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                                };
+                            world.play_sound(sound, category, &destination);
+                        }
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {

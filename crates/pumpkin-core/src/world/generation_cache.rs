@@ -70,11 +70,21 @@ impl WorldGenerationCache {
     }
 
     pub fn apply(self) {
+        self.apply_while(|| true);
+    }
+
+    pub(super) fn apply_while(self, current: impl Fn() -> bool) {
         for (pos, state_id) in self.pending {
+            if !current() {
+                return;
+            }
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
         for nbt in self.block_entities {
+            if !current() {
+                return;
+            }
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
                 self.world.add_block_entity(block_entity);
             }

@@ -362,16 +362,30 @@ impl ClientPlatform {
     }
 
     pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
+        self.try_enqueue_editioned_tracked(
+            &pumpkin_protocol::java::client::play::CTransfer::new(host, i32::from(port).into()),
+            &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                host.to_owned(),
+                port,
+                false,
+            ),
+        )
+    }
+
+    pub(crate) fn try_enqueue_editioned_tracked<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java_packet: &J,
+        bedrock_packet: &B,
+    ) -> Enqueued {
         match self {
-            Self::Java(java) => java.try_enqueue_transfer(host, port),
+            Self::Java(java) => java
+                .serialize_packet(java_packet)
+                .map_or(Enqueued::Dropped, |data| {
+                    java.try_enqueue_packet_data_tracked(data, None)
+                }),
             Self::Bedrock(bedrock) => {
-                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
-                    host.to_owned(),
-                    port,
-                    false,
-                );
                 if bedrock
-                    .serialize_packet(&packet)
+                    .serialize_packet(bedrock_packet)
                     .is_ok_and(|data| bedrock.try_queue_packet_data(data))
                 {
                     Enqueued::Queued

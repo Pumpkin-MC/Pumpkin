@@ -543,6 +543,7 @@ impl Generator<'_, '_> {
             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
         }
     }
+    #[allow(clippy::too_many_lines)]
     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
         for functions in functions {
             for (kind, condition, enchantment) in functions.iter() {
@@ -633,9 +634,453 @@ impl Generator<'_, '_> {
                         add_stew_effect(&mut template, effect, duration);
                         stack.patch = template.patch;
                     }
+                    LootFunctionKind::ExplorationMap {
+                        destination,
+                        decoration,
+                        zoom,
+                        search_radius,
+                        skip_existing_chunks: _,
+                    } => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{DataComponentImpl, MapIdImpl};
+                        use pumpkin_data::map_decoration::MapDecorationType;
+                        use pumpkin_util::math::position::BlockPos;
+
+                        if stack.count <= 0 {
+                            continue;
+                        }
+                        let (Some(world), Some(position)) =
+                            (self.params.world, self.params.position)
+                        else {
+                            continue;
+                        };
+                        let origin = BlockPos::floored_v(position);
+                        let Some(target) =
+                            crate::world::map::find_nearest_structure_for_destination(
+                                world,
+                                origin,
+                                &destination,
+                                search_radius.max(0),
+                            )
+                        else {
+                            continue;
+                        };
+                        let decoration_key =
+                            decoration.strip_prefix("minecraft:").unwrap_or(&decoration);
+                        let decoration_id = MapDecorationType::from_name(decoration_key)
+                            .map_or(MapDecorationType::MANSION.id, |d| d.id)
+                            as i32;
+                        if let Some(map_id) = crate::world::map::create_exploration_map(
+                            world,
+                            target,
+                            zoom,
+                            decoration_id,
+                        ) {
+                            stack.patch.retain(|(id, _)| *id != DataComponent::MapId);
+                            stack.patch.push((
+                                DataComponent::MapId,
+                                Some(MapIdImpl { id: map_id }.to_dyn()),
+                            ));
+                        }
+                    }
+                    LootFunctionKind::DiscardWithoutMapId => {
+                        use pumpkin_data::data_component::DataComponent;
+                        let has_map_id = stack
+                            .patch
+                            .iter()
+                            .any(|(id, val)| *id == DataComponent::MapId && val.is_some());
+                        if !has_map_id {
+                            return;
+                        }
+                    }
+                    LootFunctionKind::SetPotion(potion_name) => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{
+                            DataComponentImpl, PotionContentsImpl,
+                        };
+                        use pumpkin_data::potion::Potion;
+
+                        let key = potion_name
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(&potion_name);
+                        if let Some(potion) = Potion::from_name(key) {
+                            set_patch_component(
+                                &mut stack.patch,
+                                DataComponent::PotionContents,
+                                PotionContentsImpl {
+                                    potion_id: Some(i32::from(potion.id)),
+                                    custom_color: None,
+                                    custom_effects: Vec::new(),
+                                    custom_name: None,
+                                }
+                                .to_dyn(),
+                            );
+                        }
+                    }
+                    LootFunctionKind::SetDamage { damage, add } => {
+                        use pumpkin_data::data_component_impl::{DamageImpl, MaxDamageImpl};
+
+                        let mut template = ItemStack::new(1, stack.item);
+                        template.patch = std::mem::take(&mut stack.patch);
+                        let max_damage = template
+                            .get_data_component::<MaxDamageImpl>()
+                            .map_or(0, |d| d.max_damage);
+                        if max_damage > 0 {
+                            let base = if add {
+                                let cur = template
+                                    .get_data_component::<DamageImpl>()
+                                    .map_or(0, |d| d.damage);
+                                1.0 - (cur as f32 / max_damage as f32)
+                            } else {
+                                0.0
+                            };
+                            let remaining = (self.number_float(damage) + base).clamp(0.0, 1.0);
+                            let new_damage = ((1.0 - remaining) * max_damage as f32).floor() as i32;
+                            template.set_data_component(DamageImpl { damage: new_damage });
+                        }
+                        stack.patch = template.patch;
+                    }
+                    LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{
+                            DataComponentImpl, OminousBottleAmplifierImpl,
+                        };
+
+                        let amp = self.number_int(amplifier).clamp(0, 4);
+                        set_patch_component(
+                            &mut stack.patch,
+                            DataComponent::OminousBottleAmplifier,
+                            OminousBottleAmplifierImpl { amplifier: amp }.to_dyn(),
+                        );
+                    }
+                    LootFunctionKind::SetInstrument(options) => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{
+                            DataComponentImpl, InstrumentImpl,
+                        };
+                        use pumpkin_data::tag::{self, RegistryKey};
+
+                        let chosen = options.strip_prefix('#').map_or_else(
+                            || Some(options.as_ref().to_string()),
+                            |raw_tag| {
+                                let tag_key = if raw_tag.contains(':') {
+                                    raw_tag.to_string()
+                                } else {
+                                    format!("minecraft:{raw_tag}")
+                                };
+                                tag::get_tag_values(RegistryKey::Instrument, &tag_key)
+                                    .filter(|vals| !vals.is_empty())
+                                    .map(|vals| {
+                                        let idx =
+                                            self.rng.next_bounded_i32(vals.len() as i32) as usize;
+                                        let name = vals[idx];
+                                        if name.contains(':') {
+                                            name.to_string()
+                                        } else {
+                                            format!("minecraft:{name}")
+                                        }
+                                    })
+                            },
+                        );
+                        if let Some(instrument) = chosen {
+                            set_patch_component(
+                                &mut stack.patch,
+                                DataComponent::Instrument,
+                                InstrumentImpl {
+                                    instrument: std::borrow::Cow::Owned(instrument),
+                                }
+                                .to_dyn(),
+                            );
+                        }
+                    }
+                    LootFunctionKind::SetName {
+                        name,
+                        is_translate,
+                        target_item_name,
+                    } => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{
+                            CustomNameImpl, DataComponentImpl, ItemNameImpl,
+                        };
+                        use pumpkin_util::text::TextComponent;
+
+                        if target_item_name {
+                            set_patch_component(
+                                &mut stack.patch,
+                                DataComponent::ItemName,
+                                ItemNameImpl { name }.to_dyn(),
+                            );
+                        } else {
+                            let component = if is_translate {
+                                TextComponent::translate(name.into_owned(), [])
+                            } else {
+                                TextComponent::text(name.into_owned())
+                            };
+                            set_patch_component(
+                                &mut stack.patch,
+                                DataComponent::CustomName,
+                                CustomNameImpl { name: component }.to_dyn(),
+                            );
+                        }
+                    }
+                    LootFunctionKind::CopyState { block, properties } => {
+                        use pumpkin_data::data_component::DataComponent;
+                        use pumpkin_data::data_component_impl::{
+                            BlockStateImpl, DataComponentImpl,
+                        };
+
+                        let Some(state) = self.params.block_state else {
+                            continue;
+                        };
+                        let actual_block = state.id.to_block();
+                        let expected_block = block.strip_prefix("minecraft:").unwrap_or(&block);
+                        if actual_block.name != expected_block {
+                            continue;
+                        }
+                        let mut template = ItemStack::new(1, stack.item);
+                        template.patch = std::mem::take(&mut stack.patch);
+                        let mut copied: Vec<(
+                            std::borrow::Cow<'static, str>,
+                            std::borrow::Cow<'static, str>,
+                        )> = template
+                            .get_data_component::<BlockStateImpl>()
+                            .map(|existing| existing.properties.to_vec())
+                            .unwrap_or_default();
+                        for prop_name in properties.iter() {
+                            if let Some(prop) = actual_block
+                                .property_values(state.id)
+                                .find(|p| p.key_str() == prop_name.as_ref())
+                            {
+                                let key = std::borrow::Cow::Owned(prop.key_str().to_string());
+                                let val = std::borrow::Cow::Owned(prop.value_str().to_string());
+                                if let Some(existing) = copied.iter_mut().find(|(k, _)| *k == key) {
+                                    existing.1 = val;
+                                } else {
+                                    copied.push((key, val));
+                                }
+                            }
+                        }
+                        if !copied.is_empty() {
+                            set_patch_component(
+                                &mut template.patch,
+                                DataComponent::BlockState,
+                                BlockStateImpl {
+                                    properties: std::borrow::Cow::Owned(copied),
+                                }
+                                .to_dyn(),
+                            );
+                        }
+                        stack.patch = template.patch;
+                    }
+                    LootFunctionKind::EnchantRandomly {
+                        options,
+                        only_compatible,
+                    } => {
+                        let is_book = stack.item == &Item::BOOK;
+                        let candidates: Vec<&'static pumpkin_data::Enchantment> =
+                            resolve_enchantment_options(&options)
+                                .into_iter()
+                                .filter(|enc| {
+                                    is_book || !only_compatible || enc.can_enchant(stack.item)
+                                })
+                                .collect();
+                        if candidates.is_empty() {
+                            continue;
+                        }
+                        let enc =
+                            candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
+                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
+                        apply_loot_enchantment(&mut stack, enc, level, false);
+                    }
+                    LootFunctionKind::EnchantWithLevels { levels, options } => {
+                        use pumpkin_data::data_component_impl::EnchantableImpl;
+
+                        let mut template = ItemStack::new(1, stack.item);
+                        template.patch = std::mem::take(&mut stack.patch);
+                        let enchantability = template
+                            .get_data_component::<EnchantableImpl>()
+                            .map_or(0, |e| e.value);
+                        stack.patch = template.patch;
+                        if enchantability <= 0 {
+                            continue;
+                        }
+                        let base_cost = self.number_int(levels);
+                        let mut level = base_cost
+                            + 1
+                            + self.rng.next_bounded_i32(enchantability / 4 + 1)
+                            + self.rng.next_bounded_i32(enchantability / 4 + 1);
+                        let bonus = (self.rng.next_f32() + self.rng.next_f32() - 1.0) * 0.15;
+                        level = ((level as f32 + level as f32 * bonus).round() as i32).max(1);
+
+                        let is_book = stack.item == &Item::BOOK;
+                        let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
+                            resolve_enchantment_options(&options)
+                                .into_iter()
+                                .filter(|enc| is_book || enc.can_enchant(stack.item))
+                                .filter_map(|enc| {
+                                    (1..=enc.max_level)
+                                        .rev()
+                                        .find(|&cand_level| {
+                                            (enc.min_cost.calculate(cand_level)
+                                                ..=enc.max_cost.calculate(cand_level))
+                                                .contains(&level)
+                                        })
+                                        .map(|cand_level| (enc, cand_level))
+                                })
+                                .collect();
+                        if available.is_empty() {
+                            continue;
+                        }
+
+                        let mut chosen = Vec::new();
+                        while !available.is_empty() {
+                            let total_weight: i32 =
+                                available.iter().map(|(enc, _)| enc.weight).sum();
+                            if total_weight <= 0 {
+                                break;
+                            }
+                            let mut roll = self.rng.next_bounded_i32(total_weight);
+                            let idx = available
+                                .iter()
+                                .position(|(enc, _)| {
+                                    roll -= enc.weight;
+                                    roll < 0
+                                })
+                                .unwrap_or(0);
+                            let (enc, enc_level) = available[idx];
+                            chosen.push((enc, enc_level));
+                            if self.rng.next_bounded_i32(50) > level {
+                                break;
+                            }
+                            available.retain(|(cand, _)| cand.are_compatible(enc));
+                            level /= 2;
+                        }
+                        for (enc, enc_level) in chosen {
+                            apply_loot_enchantment(&mut stack, enc, enc_level, false);
+                        }
+                    }
+                    LootFunctionKind::SetEnchantments { enchantments, add } => {
+                        for (name, level_provider) in enchantments.iter() {
+                            let Some(enc) = pumpkin_data::Enchantment::from_name(name.as_ref())
+                            else {
+                                continue;
+                            };
+                            let delta = self.number_int(*level_provider);
+                            apply_loot_enchantment(&mut stack, enc, delta, add);
+                        }
+                    }
                 }
             }
         }
         output.push(stack);
     }
+}
+
+fn set_patch_component(
+    patch: &mut Vec<(
+        pumpkin_data::data_component::DataComponent,
+        Option<Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>>,
+    )>,
+    key: pumpkin_data::data_component::DataComponent,
+    value: Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>,
+) {
+    patch.retain(|(id, _)| *id != key);
+    patch.push((key, Some(value)));
+}
+
+fn resolve_enchantment_options(
+    options: &[std::borrow::Cow<'static, str>],
+) -> Vec<&'static pumpkin_data::Enchantment> {
+    use pumpkin_data::Enchantment;
+    use pumpkin_data::tag::{self, RegistryKey};
+
+    if options.is_empty() {
+        return Enchantment::ALL.to_vec();
+    }
+    let mut result = Vec::new();
+    for entry in options {
+        if let Some(raw_tag) = entry.strip_prefix('#') {
+            let tag_key = if raw_tag.contains(':') {
+                raw_tag.to_string()
+            } else {
+                format!("minecraft:{raw_tag}")
+            };
+            if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
+                for name in names {
+                    if let Some(enc) = Enchantment::from_name(name) {
+                        result.push(enc);
+                    }
+                }
+            }
+        } else if let Some(enc) = Enchantment::from_name(entry.as_ref()) {
+            result.push(enc);
+        }
+    }
+    result
+}
+
+fn apply_loot_enchantment(
+    stack: &mut Stack,
+    enchantment: &'static pumpkin_data::Enchantment,
+    level: i32,
+    add: bool,
+) {
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::{
+        DataComponentImpl, EnchantmentsImpl, StoredEnchantmentsImpl,
+    };
+
+    if stack.item == &Item::BOOK {
+        stack.item = &Item::ENCHANTED_BOOK;
+    }
+    let use_stored = stack.item == &Item::ENCHANTED_BOOK;
+    let mut template = ItemStack::new(1, stack.item);
+    template.patch = std::mem::take(&mut stack.patch);
+
+    let mut list: Vec<(&'static pumpkin_data::Enchantment, i32)> = if use_stored {
+        template
+            .get_data_component::<StoredEnchantmentsImpl>()
+            .map(|c| c.enchantment.to_vec())
+            .unwrap_or_default()
+    } else {
+        template
+            .get_data_component::<EnchantmentsImpl>()
+            .map(|c| c.enchantment.to_vec())
+            .unwrap_or_default()
+    };
+
+    if let Some(existing) = list.iter_mut().find(|(enc, _)| *enc == enchantment) {
+        let next = if add { existing.1 + level } else { level }.clamp(0, 255);
+        if next <= 0 {
+            list.retain(|(enc, _)| *enc != enchantment);
+        } else {
+            existing.1 = next;
+        }
+    } else {
+        let next = level.clamp(0, 255);
+        if next > 0 {
+            list.push((enchantment, next));
+        }
+    }
+
+    if use_stored {
+        set_patch_component(
+            &mut template.patch,
+            DataComponent::StoredEnchantments,
+            StoredEnchantmentsImpl {
+                enchantment: std::borrow::Cow::Owned(list),
+            }
+            .to_dyn(),
+        );
+    } else {
+        set_patch_component(
+            &mut template.patch,
+            DataComponent::Enchantments,
+            EnchantmentsImpl {
+                enchantment: std::borrow::Cow::Owned(list),
+            }
+            .to_dyn(),
+        );
+    }
+    stack.patch = template.patch;
 }
