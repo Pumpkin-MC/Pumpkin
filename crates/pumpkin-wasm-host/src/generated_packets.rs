@@ -3296,7 +3296,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CMobEffect(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CMobEffect {
-                target_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                target_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.target_runtime_id.try_into().unwrap(),
                 ),
                 event_id: data.event_id.try_into().unwrap(),
@@ -3304,7 +3304,9 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 effect_amplifier: VarInt(data.effect_amplifier),
                 show_particles: data.show_particles.try_into().unwrap(),
                 effect_duration_ticks: VarInt(data.effect_duration_ticks),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(
+                    data.tick.try_into().unwrap(),
+                ),
                 ambient: data.ambient.try_into().unwrap(),
             };
             let mut buf = Vec::new();
@@ -3324,18 +3326,20 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CMoveActorAbsolute(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CMoveActorAbsolute {
-                actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.actor_runtime_id.try_into().unwrap(),
-                ),
-                header: data.header.try_into().unwrap(),
-                position: pumpkin_util::math::vector3::Vector3::new(
-                    data.position.0 as _,
-                    data.position.1 as _,
-                    data.position.2 as _,
-                ),
-                rotation_x: data.rotation_x.try_into().unwrap(),
-                rotation_y: data.rotation_y.try_into().unwrap(),
-                rotation_y_head: data.rotation_y_head.try_into().unwrap(),
+                move_data: pumpkin_protocol::bedrock::types::MoveActorAbsoluteData {
+                    actor_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
+                        data.actor_runtime_id.try_into().unwrap(),
+                    ),
+                    header: data.header.try_into().unwrap(),
+                    position: pumpkin_util::math::vector3::Vector3::new(
+                        data.position.0 as _,
+                        data.position.1 as _,
+                        data.position.2 as _,
+                    ),
+                    rotation_x: data.rotation_x.try_into().unwrap(),
+                    rotation_y: data.rotation_y.try_into().unwrap(),
+                    rotation_y_head: data.rotation_y_head.try_into().unwrap(),
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
