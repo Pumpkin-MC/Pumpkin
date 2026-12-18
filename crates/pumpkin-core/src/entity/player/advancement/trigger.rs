@@ -1,10 +1,14 @@
+use crate::entity::Entity;
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
-use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+use crate::entity::player::advancement::predicate::{self, CriterionConditions, KilledArrowVictim};
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::position::BlockPos;
+use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AdvancementTrigger {
     InventoryChanged,
     PlayerKilledEntity {
@@ -14,8 +18,11 @@ pub enum AdvancementTrigger {
         damage_type: DamageType,
         direct_entity_type: Option<&'static str>,
     },
-    TwoBirdsOneArrow,
-    Arbalistic,
+    KilledByArrow {
+        origin: pumpkin_util::math::vector3::Vector3<f64>,
+        victims: Vec<KilledArrowVictim>,
+        fired_from_weapon: Option<ItemStack>,
+    },
     EnterDimension {
         dimension: String,
     },
@@ -295,8 +302,18 @@ impl Player {
         trigger: AdvancementTrigger,
     ) {
         match trigger {
-            AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
-                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |_cond| true);
+            AdvancementTrigger::KilledByArrow {
+                origin,
+                victims,
+                fired_from_weapon,
+            } => {
+                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |cond| match cond {
+                    CriterionConditions::KilledByArrow(pred) => {
+                        pred.matches(origin, &victims, fired_from_weapon.as_ref())
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
@@ -338,6 +355,15 @@ impl Player {
             }
             _ => (),
         }
+    }
+
+    pub(crate) fn trigger_interacted_with_entity(&self, entity: &Entity, stack: &ItemStack) {
+        self.trigger_advancement(AdvancementTrigger::PlayerInteractedWithEntity {
+            entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
+            item_id: stack.item.registry_key.to_string(),
+            is_baby: entity.age.load(Ordering::Relaxed) < 0,
+            player_wearing_safe_armor: PiglinAi::is_wearing_safe_armor(&self.living_entity),
+        });
     }
 
     /// Evaluates data-driven advancement triggers for the player.
@@ -442,8 +468,7 @@ impl Player {
             }
 
             AdvancementTrigger::PlayerKilledEntity { .. }
-            | AdvancementTrigger::TwoBirdsOneArrow
-            | AdvancementTrigger::Arbalistic
+            | AdvancementTrigger::KilledByArrow { .. }
             | AdvancementTrigger::KillMobNearSculkCatalyst => {
                 if let Some(pending) = self.begin_kill_credit() {
                     self.credit_kill(&pending, trigger);

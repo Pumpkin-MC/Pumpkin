@@ -11,7 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod data_files;
 
-pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
+pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
@@ -670,7 +670,8 @@ pub enum WorldInfoError {
     #[error("Serialization error: {0}")]
     SerializationError(String),
     #[error(
-        "Unsupported world data version {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        "Unsupported world data version {0} (supported: {min}..={expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
+        min = MINIMUM_SUPPORTED_WORLD_DATA_VERSION,
         expected = MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
         mc_version = CURRENT_MC_VERSION
     )]

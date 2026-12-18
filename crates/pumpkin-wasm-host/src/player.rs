@@ -1784,6 +1784,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
         player.sleeping_ignored.store(ignored, Ordering::Relaxed);
+        player.world().update_sleeping_player_list();
         Ok(())
     }
 
@@ -3139,7 +3140,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         player: Resource<Player>,
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
-        run_blocking(accessor, move || player.wake_up()).await
+        run_blocking(accessor, move || player.stop_sleep_in_bed(false, true)).await
     }
 
     async fn set_respawn_location_full(
