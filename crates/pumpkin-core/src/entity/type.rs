@@ -133,7 +133,7 @@ use crate::entity::projectile::trident::TridentEntity;
 use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::projectile::wither_skull::WitherSkullEntity;
 use crate::entity::tnt::TNTEntity;
-use crate::entity::vehicle::boat::BoatEntity;
+use crate::entity::vehicle::boat::AbstractBoat;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase, mob};
 use crate::world::World;
@@ -364,7 +364,7 @@ pub fn from_type(
             || id == EntityType::POPLAR_BOAT.id
             || id == EntityType::POPLAR_CHEST_BOAT.id =>
         {
-            Arc::new(BoatEntity::new(entity))
+            Arc::new(AbstractBoat::new(entity))
         }
         // Fallback Entity
         _ => {
@@ -450,17 +450,9 @@ pub fn load_static_entity_from_nbt(
 
 #[must_use]
 pub fn self_and_passengers(entity: &Arc<dyn EntityBase>) -> Vec<Arc<dyn EntityBase>> {
-    let mut stack = vec![entity.clone()];
-    let passengers = entity
-        .get_entity()
-        .passengers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    for passenger in &passengers {
-        stack.extend(self_and_passengers(passenger));
-    }
-    stack
+    std::iter::once(entity.clone())
+        .chain(entity.get_entity().get_indirect_passengers())
+        .collect()
 }
 
 #[expect(clippy::too_many_lines)]

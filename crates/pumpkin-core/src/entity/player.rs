@@ -8362,15 +8362,9 @@ impl Player {
 
     /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
-        let Some(vehicle) = self.get_entity().get_vehicle() else {
+        let Some(vehicle) = self.get_entity().get_controlled_vehicle() else {
             return;
         };
-        if vehicle
-            .get_controlling_passenger()
-            .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
-        {
-            return;
-        }
         let Some(mob) = vehicle.get_mob() else {
             return;
         };

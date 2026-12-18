@@ -1,0 +1,1645 @@
+use std::sync::{Arc, Mutex, PoisonError, atomic::AtomicBool, atomic::Ordering};
+
+use pumpkin_data::entity::{EntityPose, EntityType};
+use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag;
+use pumpkin_util::math::vector3::Vector3;
+
+use crate::{
+    entity::{
+        Entity, EntityBase,
+        ai::test_support::{self, java_sound_recipient as java_rider},
+        passive::pig::PigEntity,
+        vehicle::{
+            boat::BoatEntity,
+            minecart::{AbstractMinecart, MinecartType},
+        },
+    },
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        api::events::entity::{
+            entity_dismount::EntityDismountEvent, entity_mount::EntityMountEvent,
+        },
+    },
+    server::Server,
+};
+
+use super::World;
+use crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent;
+use crate::plugin::api::events::vehicle::vehicle_exit::VehicleExitEvent;
+use crate::plugin::api::events::world::generic_game::GenericGameEvent;
+use pumpkin_data::damage::DamageType;
+use pumpkin_data::{Block, game_event::GameEvent};
+use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::chunk::ChunkData;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const CENTER: Vector3<f64> = Vector3::new(8.5, 64.0, 8.5);
+
+async fn vehicle_world(
+    folder: &tempfile::TempDir,
+) -> Result<(Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
+    let server = test_support::server(folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("No world")?;
+    Ok((server, world))
+}
+
+fn mount_pig(world: &Arc<World>, vehicle: &Arc<dyn EntityBase>) -> Arc<PigEntity> {
+    let rider = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    world.spawn_entity(rider.clone());
+    vehicle
+        .get_entity()
+        .add_passenger(vehicle.clone(), rider.clone());
+    assert_mounted(vehicle.get_entity(), rider.get_entity());
+    rider
+}
+
+fn assert_mounted(vehicle: &Entity, rider: &Entity) {
+    assert!(vehicle.has_passenger(rider.entity_id));
+    assert_ne!(
+        rider.bedrock_flags.load(Ordering::Relaxed) & (1i64 << entity_data_flag::RIDING),
+        0
+    );
+    assert_eq!(
+        rider
+            .get_vehicle()
+            .map(|mount| mount.get_entity().entity_id),
+        Some(vehicle.entity_id)
+    );
+}
+
+struct RemountDuringExit {
+    vehicle: Arc<dyn EntityBase>,
+    rider: Arc<PigEntity>,
+    ran: AtomicBool,
+}
+
+impl EventRwHandler<EntityDismountEvent> for RemountDuringExit {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityDismountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let vehicle = self.vehicle.get_entity();
+            let rider = self.rider.get_entity();
+            if event.entity_id == rider.entity_id && event.dismounted_id == vehicle.entity_id {
+                self.ran.store(true, Ordering::Relaxed);
+                vehicle.remove_passenger_sync(rider.entity_id);
+                assert!(vehicle.add_passenger_forced(self.vehicle.clone(), self.rider.clone()));
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_exit_preserves_an_attachment_recreated_by_a_listener() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let vehicle: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(vehicle.clone());
+    let rider = mount_pig(&world, &vehicle);
+    let listener = Arc::new(RemountDuringExit {
+        vehicle: vehicle.clone(),
+        rider: rider.clone(),
+        ran: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityDismountEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    vehicle
+        .get_entity()
+        .remove_passenger(rider.get_entity().entity_id);
+    assert!(listener.ran.load(Ordering::Relaxed));
+    assert_mounted(vehicle.get_entity(), rider.get_entity());
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+async fn bedrock_rider(
+    server: &Arc<Server>,
+    world: &Arc<World>,
+    name: &str,
+) -> Result<Arc<crate::entity::player::Player>, Box<dyn std::error::Error>> {
+    use crate::entity::player::Player;
+    use crate::net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client};
+    use arc_swap::ArcSwap;
+    use pumpkin_util::GameMode;
+
+    let client = test_client(server).await?;
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Bedrock(client)),
+        GameProfile {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            properties: ArcSwap::from_pointee(vec![]),
+            profile_actions: None,
+        },
+        PlayerConfig::default(),
+        world,
+        GameMode::Survival,
+    ));
+    player.get_entity().set_pos(CENTER);
+    player.set_client_loaded(true);
+    world.add_player(&player)?;
+    Ok(player)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_vehicle_interaction_switches_mounts_after_an_allowed_exit() -> TestResult {
+    use pumpkin_data::item_stack::ItemStack;
+
+    struct VetoExit(AtomicBool);
+    impl EventRwHandler<EntityDismountEvent> for VetoExit {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityDismountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.cancelled = self.0.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    for cart_target in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (rider, _peer) = java_rider(&server, &world, "VehicleRider")?;
+        let player = rider.get_entity();
+        player.set_pos(CENTER);
+        let start = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        let destination = CENTER.add_raw(2.0, 0.0, 0.0);
+        let target: Arc<dyn EntityBase> = if cart_target {
+            Arc::new(AbstractMinecart::new(
+                world.clone(),
+                destination,
+                MinecartType::Rideable,
+            ))
+        } else {
+            Arc::new(BoatEntity::new(Entity::new(
+                world.clone(),
+                destination,
+                &EntityType::BAMBOO_CHEST_RAFT,
+            )))
+        };
+        world.spawn_entity(start.clone());
+        world.spawn_entity(target.clone());
+        let old = start.get_entity();
+        old.add_passenger(start.clone(), rider.clone());
+        assert_mounted(old, player);
+        let veto = Arc::new(VetoExit(AtomicBool::new(true)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityDismountEvent, _>(veto.clone(), EventPriority::Normal, None);
+        let mut hand = ItemStack::EMPTY.clone();
+        let old_id = rider.teleport_id_count.load(Ordering::Relaxed);
+
+        assert_eq!(target.interact(&rider, &mut hand), cart_target);
+        assert_mounted(old, player);
+        assert!(!target.get_entity().has_passengers());
+        assert_eq!(rider.teleport_id_count.load(Ordering::Relaxed), old_id);
+
+        veto.0.store(false, Ordering::Relaxed);
+        let veto_mount = Arc::new(VetoMount(AtomicBool::new(true)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityMountEvent, _>(
+                veto_mount.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let old_cooldown = player.riding_cooldown.load(Ordering::Relaxed);
+        assert_eq!(target.interact(&rider, &mut hand), cart_target);
+        assert_mounted(old, player);
+        assert!(!target.get_entity().has_passengers());
+        assert_eq!(player.riding_cooldown.load(Ordering::Relaxed), old_cooldown);
+        assert_eq!(rider.teleport_id_count.load(Ordering::Relaxed), old_id);
+
+        veto_mount.0.store(false, Ordering::Relaxed);
+        assert!(target.interact(&rider, &mut hand));
+        assert!(!old.has_passengers());
+        assert_mounted(target.get_entity(), player);
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_switch_keeps_source_when_destination_fills_during_mount_event() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (rider, _peer) = java_rider(&server, &world, "VehicleRider")?;
+    let source = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let position = CENTER.add_raw(2.0, 0.0, 0.0);
+    let target = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        position,
+        MinecartType::Rideable,
+    ));
+    assert!(world.spawn_entity(source.clone()));
+    assert!(world.spawn_entity(target.clone()));
+    rider.get_entity().set_pos(CENTER);
+    source
+        .get_entity()
+        .add_passenger(source.clone(), rider.clone());
+
+    assert_mounted(source.get_entity(), rider.get_entity());
+    let occupant = PigEntity::new(Entity::new(world.clone(), position, &EntityType::PIG));
+    assert!(world.spawn_entity(occupant.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(
+            Arc::new(FillLastSeat {
+                original: rider.entity_id(),
+                vehicle: target.clone(),
+                competitor: occupant.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    assert!(target.interact(
+        &rider,
+        &mut pumpkin_data::item_stack::ItemStack::EMPTY.clone()
+    ));
+    assert_mounted(source.get_entity(), rider.get_entity());
+    assert_mounted(target.get_entity(), occupant.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct FillLastSeat {
+    vehicle: Arc<dyn EntityBase>,
+    competitor: Arc<PigEntity>,
+    original: i32,
+}
+
+impl EventRwHandler<EntityMountEvent> for FillLastSeat {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.original
+                && event.mount_id == self.vehicle.get_entity().entity_id
+            {
+                self.vehicle
+                    .get_entity()
+                    .add_passenger(self.vehicle.clone(), self.competitor.clone());
+            }
+        })
+    }
+}
+
+struct InvertMountFromListener {
+    rider: Arc<dyn EntityBase>,
+    mount: Arc<dyn EntityBase>,
+}
+
+impl EventRwHandler<EntityMountEvent> for InvertMountFromListener {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.rider.get_entity().entity_id
+                && event.mount_id == self.mount.get_entity().entity_id
+            {
+                self.rider
+                    .get_entity()
+                    .add_passenger(self.rider.clone(), self.mount.clone());
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_mount_rechecks_ancestry_after_callbacks() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let rider = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let mount = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(rider.clone());
+    world.spawn_entity(mount.clone());
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(
+            Arc::new(InvertMountFromListener {
+                rider: rider.clone(),
+                mount: mount.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    mount
+        .get_entity()
+        .add_passenger(mount.clone(), rider.clone());
+    assert!(!rider.get_entity().has_vehicle());
+    assert!(!mount.get_entity().has_passengers());
+    assert_mounted(rider.get_entity(), mount.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn reject_changed_animal_mount<M: EntityBase + ?Sized + 'static>(
+    server: &Arc<Server>,
+    player: &Arc<crate::entity::player::Player>,
+    animal: &Arc<M>,
+    change: impl FnOnce(&Arc<M>, &Arc<crate::entity::player::Player>) + Send + 'static,
+) {
+    use crate::plugin::api::events::entity::entity_mount::EntityMountEvent;
+
+    struct ChangeOnMount {
+        target: i32,
+        change: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl EventRwHandler<EntityMountEvent> for ChangeOnMount {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityMountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.mount_id == self.target {
+                    let change = self
+                        .change
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some(change) = change {
+                        change();
+                    }
+                }
+            })
+        }
+    }
+
+    let target = animal.clone();
+    let rider = player.clone();
+    let listener = Arc::new(ChangeOnMount {
+        target: animal.get_entity().entity_id,
+        change: Mutex::new(Some(Box::new(move || change(&target, &rider)))),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(listener.clone(), EventPriority::Normal, None);
+    // Vanilla consumes the interaction even when startRiding fails.
+    assert!(animal.interact(
+        player,
+        &mut pumpkin_data::item_stack::ItemStack::EMPTY.clone()
+    ));
+    assert!(
+        listener
+            .change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
+    assert!(!player.get_entity().has_vehicle());
+    assert!(!animal.get_entity().has_passenger(player.entity_id()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn animal_mount_revalidates_both_sides_of_the_interaction() -> TestResult {
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (java, _peer) = java_rider(&server, &world, "JavaRider")?;
+    let bedrock = bedrock_rider(&server, &world, "BedrockRider").await?;
+    for player in [&java, &bedrock] {
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        assert!(world.spawn_entity(pig.clone()));
+        pig.mob_entity.read_legacy_saddle(true);
+        let rider = player.get_entity();
+        rider.set_pos(CENTER);
+
+        reject_changed_animal_mount(&server, player, &pig, |_, player| {
+            player.get_entity().set_pos(CENTER.add_raw(0.5, 0.0, 0.0));
+        });
+        assert_eq!(rider.pos.load(), CENTER.add_raw(0.5, 0.0, 0.0));
+        rider.set_pos(CENTER);
+        reject_changed_animal_mount(&server, player, &pig, |pig, _| {
+            pig.get_entity().set_pos(CENTER.add_raw(12.0, 0.0, 0.0));
+        });
+        pig.get_entity().set_pos(CENTER);
+        reject_changed_animal_mount(&server, player, &pig, |_, player| {
+            player.get_entity().set_pose(EntityPose::Crouching);
+        });
+        assert_eq!(rider.pose.load(), EntityPose::Crouching);
+        rider.set_pose(EntityPose::Standing);
+        reject_changed_animal_mount(&server, player, &pig, |_, player| {
+            player.request_teleport(CENTER, 0.0, 0.0);
+        });
+        reject_changed_animal_mount(&server, player, &pig, |pig, _| {
+            pig.mob_entity
+                .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone());
+        });
+        pig.mob_entity.read_legacy_saddle(true);
+        assert!(pig.interact(player, &mut ItemStack::EMPTY.clone()));
+        assert_mounted(pig.get_entity(), rider);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn animal_mount_rechecks_equipment_and_taming_after_callbacks() -> TestResult {
+    use crate::entity::passive::{
+        happy_ghast::HappyGhastEntity, nautilus::NautilusEntity, strider::StriderEntity,
+        tamable::TamableAnimal,
+    };
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let player = bedrock_rider(&server, &world, "Rider").await?;
+    let strider = StriderEntity::new(Entity::new(world.clone(), CENTER, &EntityType::STRIDER));
+    assert!(world.spawn_entity(strider.clone()));
+    strider.mob_entity.read_legacy_saddle(true);
+    reject_changed_animal_mount(&server, &player, &strider, |strider, _| {
+        strider
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::SADDLE, ItemStack::EMPTY.clone());
+    });
+
+    let ghast = HappyGhastEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HAPPY_GHAST));
+    assert!(world.spawn_entity(ghast.clone()));
+    ghast.mob_entity.set_item_slot(
+        &EquipmentSlot::BODY,
+        ItemStack::new(1, &Item::WHITE_HARNESS),
+    );
+    reject_changed_animal_mount(&server, &player, &ghast, |ghast, _| {
+        ghast
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::BODY, ItemStack::EMPTY.clone());
+    });
+
+    let nautilus = NautilusEntity::new(Entity::new(world.clone(), CENTER, &EntityType::NAUTILUS));
+    assert!(world.spawn_entity(nautilus.clone()));
+    nautilus.set_tame(true);
+    reject_changed_animal_mount(&server, &player, &nautilus, |nautilus, _| {
+        nautilus.set_tame(false);
+    });
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_boarding_an_occupied_boat_takes_the_controls() -> TestResult {
+    use pumpkin_data::item_stack::ItemStack;
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::BAMBOO_RAFT,
+    )));
+    world.spawn_entity(boat.clone());
+    let hull = boat.get_entity();
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    world.spawn_entity(pig.clone());
+    hull.add_passenger(boat.clone(), pig);
+    assert!(boat.get_controlling_passenger().is_none());
+    let (driver, _peer) = java_rider(&server, &world, "Notch")?;
+    driver.get_entity().set_pos(CENTER);
+    assert!(boat.interact(&driver, &mut ItemStack::EMPTY.clone()));
+    assert_eq!(
+        boat.get_controlling_passenger()
+            .map(|rider| rider.get_entity().entity_id),
+        Some(driver.entity_id())
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct VetoMount(AtomicBool);
+impl EventRwHandler<EntityMountEvent> for VetoMount {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = self.0.load(Ordering::Relaxed);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ride_mount_reports_failure_if_mount_listener_vetoes_attachment() -> TestResult {
+    use crate::command::CommandSender;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (rider, _peer) = java_rider(&server, &world, "Notch")?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let observer = Arc::new(VetoMount(AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(observer.clone(), EventPriority::Normal, None);
+    let source = CommandSender::Console.into_source(&server).with_silent();
+    let mount = || {
+        server.command_dispatcher.load().execute_input(
+            "ride Notch mount @e[type=minecraft:oak_boat,limit=1]",
+            &source,
+        )
+    };
+
+    assert!(mount().is_err());
+    assert!(!rider.get_entity().has_vehicle());
+    assert!(!boat.get_entity().has_passengers());
+
+    observer.0.store(false, Ordering::Relaxed);
+    assert_eq!(mount().map_err(|error| error.message.get_text())?, 1);
+    assert_mounted(boat.get_entity(), rider.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cushion_cannot_bypass_the_boarding_cooldown() -> TestResult {
+    use crate::entity::decoration::cushion::CushionEntity;
+    use pumpkin_data::item_stack::ItemStack;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _peer) = java_rider(&server, &world, "Rider")?;
+    let cushion = Arc::new(CushionEntity::new(
+        Entity::new(world.clone(), CENTER, &EntityType::CUSHION),
+        0,
+    ));
+    world.spawn_entity(cushion.clone());
+    player.get_entity().set_pos(CENTER);
+    let mut hand = ItemStack::EMPTY.clone();
+    assert!(cushion.interact(&player, &mut hand));
+    assert!(cushion.has_passenger(player.as_ref()));
+    assert!(!cushion.interact(&player, &mut hand));
+    assert!(player.get_entity().stop_riding());
+    assert!(cushion.interact(&player, &mut hand));
+    assert!(!player.get_entity().has_vehicle());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PortalRemount {
+    Teleport,
+    Exit,
+    Never,
+}
+
+struct CancelPassengerTeleport {
+    vehicle: Arc<dyn EntityBase>,
+    rider: Arc<crate::entity::player::Player>,
+    remount: PortalRemount,
+    cancelled: AtomicBool,
+    exit: AtomicBool,
+}
+
+impl CancelPassengerTeleport {
+    fn replace_attachment(&self) {
+        let vehicle = self.vehicle.get_entity();
+        vehicle.remove_passenger_sync(self.rider.entity_id());
+        assert!(vehicle.add_passenger_forced(self.vehicle.clone(), self.rider.clone()));
+    }
+}
+
+impl EventRwHandler<crate::plugin::api::events::player::player_teleport::PlayerTeleportEvent>
+    for CancelPassengerTeleport
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::player::player_teleport::PlayerTeleportEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if Arc::ptr_eq(&event.player, &self.rider) {
+                self.cancelled.store(true, Ordering::Relaxed);
+                event.cancelled = true;
+                if self.remount == PortalRemount::Teleport {
+                    self.replace_attachment();
+                }
+            }
+        })
+    }
+}
+
+impl EventRwHandler<EntityDismountEvent> for CancelPassengerTeleport {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityDismountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.rider.entity_id() {
+                self.exit.store(true, Ordering::Relaxed);
+                event.cancelled = true;
+                if self.remount == PortalRemount::Exit {
+                    self.replace_attachment();
+                }
+            }
+        })
+    }
+}
+
+async fn check_cancelled_passenger_teleport(remount: PortalRemount) -> TestResult {
+    use crate::{
+        plugin::api::events::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
+        world::portal::TeleportTransition,
+    };
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (rider, _peer) = java_rider(&server, &world, "PortalRider")?;
+    rider.get_entity().set_pos(CENTER);
+    let vehicle: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(vehicle.clone());
+    let carrier = vehicle.get_entity();
+    assert!(carrier.add_passenger(vehicle.clone(), rider.clone()));
+    assert_mounted(carrier, rider.get_entity());
+    let listener = Arc::new(CancelPassengerTeleport {
+        vehicle: vehicle.clone(),
+        rider: rider.clone(),
+        remount,
+        cancelled: AtomicBool::new(false),
+        exit: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<PlayerTeleportEvent, _>(listener.clone(), EventPriority::Normal, None);
+    server
+        .plugin_manager
+        .register_blocking::<EntityDismountEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    let destination = CENTER.add_raw(4.0, 0.0, 0.0);
+    Entity::complete_portal_teleport(
+        &world,
+        &vehicle,
+        TeleportCause::NetherPortal,
+        TeleportTransition {
+            new_world: world.clone(),
+            position: destination,
+            yaw: None,
+            pitch: None,
+            relative_rotation: false,
+            missing_respawn_block: false,
+        },
+    );
+
+    assert_eq!(carrier.pos.load(), destination);
+    assert!(listener.cancelled.load(Ordering::Relaxed));
+    assert_eq!(
+        listener.exit.load(Ordering::Relaxed),
+        remount != PortalRemount::Teleport
+    );
+    if remount == PortalRemount::Never {
+        assert!(!carrier.has_passengers());
+        assert!(!rider.get_entity().has_vehicle());
+    } else {
+        assert_mounted(carrier, rider.get_entity());
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_passenger_teleport_preserves_remount_in_teleport_event() -> TestResult {
+    check_cancelled_passenger_teleport(PortalRemount::Teleport).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_passenger_teleport_preserves_remount_in_exit_event() -> TestResult {
+    check_cancelled_passenger_teleport(PortalRemount::Exit).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_passenger_teleport_unlinks_original_ride_despite_exit_veto() -> TestResult {
+    check_cancelled_passenger_teleport(PortalRemount::Never).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mounted_players_reset_fall_distance_on_both_editions() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (driver, _peer) = java_rider(&server, &world, "Driver")?;
+    let rider = bedrock_rider(&server, &world, "Rider").await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    boat.get_entity()
+        .add_passenger_silently(boat.clone(), driver.clone());
+    boat.get_entity()
+        .add_passenger_silently(boat.clone(), rider.clone());
+    assert!(
+        driver
+            .get_entity()
+            .get_controlled_vehicle()
+            .is_some_and(|vehicle| std::ptr::eq(vehicle.get_entity(), boat.get_entity()))
+    );
+    assert!(rider.get_entity().get_controlled_vehicle().is_none());
+    for active in [false, true] {
+        for player in [&driver, &rider] {
+            assert_mounted(boat.get_entity(), player.get_entity());
+            player.get_entity().fall_distance.store(9.0);
+        }
+        if active {
+            super::tick_passengers(boat.as_ref(), &rustc_hash::FxHashSet::default(), &server);
+        } else {
+            crate::entity::ride_tick_riders(boat.as_ref());
+        }
+        let distances = [&driver, &rider].map(|player| {
+            assert_mounted(boat.get_entity(), player.get_entity());
+            player.get_entity().fall_distance.load()
+        });
+        assert_eq!(distances, [0.0, 0.0]);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_riders_follow_seat_order_and_cannot_carry_their_root() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&directory).await?;
+    let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let front = mount_pig(&world, &boat);
+    let back = mount_pig(&world, &boat);
+    let nested = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    world.spawn_entity(nested.clone());
+    assert!(Entity::start_riding(nested.clone(), front.clone(), true));
+    assert!(!Entity::start_riding(boat.clone(), nested.clone(), true));
+    assert_eq!(
+        nested.get_entity().root_vehicle_id(),
+        boat.get_entity().entity_id
+    );
+    assert_eq!(
+        boat.get_entity()
+            .get_indirect_passengers()
+            .map(|rider| rider.get_entity().entity_id)
+            .collect::<Vec<_>>(),
+        [
+            front.get_entity().entity_id,
+            nested.get_entity().entity_id,
+            back.get_entity().entity_id
+        ]
+    );
+    crate::entity::ride_tick_riders(boat.as_ref());
+    let before = nested.get_entity().pos.load();
+    boat.get_entity().set_pos(CENTER.add_raw(2.0, 0.0, 0.0));
+    crate::entity::ride_tick_riders(boat.as_ref());
+    assert_eq!(
+        nested.get_entity().pos.load(),
+        before.add_raw(2.0, 0.0, 0.0)
+    );
+    assert!(boat.get_entity().eject_passengers());
+    assert!(!boat.get_entity().has_passengers());
+    assert!(!front.get_entity().has_vehicle());
+    assert!(!back.get_entity().has_vehicle());
+    assert_mounted(front.get_entity(), nested.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn activate_origin_chunk(world: &World) {
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction() -> TestResult {
+    use crate::plugin::api::events::vehicle::{
+        vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
+    };
+
+    struct RemoveOnDamage(Arc<AbstractMinecart>);
+    impl EventRwHandler<VehicleDamageEvent> for RemoveOnDamage {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleDamageEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.vehicle_id == self.0.get_entity().entity_id {
+                    self.0.get_entity().remove();
+                }
+            })
+        }
+    }
+
+    struct DestroyOnce(Arc<AbstractMinecart>, AtomicBool);
+    impl EventRwHandler<VehicleDestroyEvent> for DestroyOnce {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleDestroyEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.vehicle_id == self.0.get_entity().entity_id
+                    && !self.1.swap(true, Ordering::Relaxed)
+                {
+                    self.0.damage(self.0.as_ref(), 5.0, DamageType::GENERIC);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let spawn = || {
+        let cart = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            CENTER,
+            MinecartType::Rideable,
+        ));
+        world.spawn_entity(cart.clone());
+        cart
+    };
+    let drops = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+            .count()
+    };
+    let removed = spawn();
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDamageEvent, _>(
+            Arc::new(RemoveOnDamage(removed.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    removed.damage(removed.as_ref(), 5.0, DamageType::GENERIC);
+    assert!(removed.get_entity().is_removed());
+    assert_eq!(removed.vehicle.get_hurt_time(), 0);
+    assert_eq!(drops(), 0);
+
+    let destroyed = spawn();
+    let listener = Arc::new(DestroyOnce(destroyed.clone(), AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDestroyEvent, _>(listener.clone(), EventPriority::Normal, None);
+    destroyed.damage(destroyed.as_ref(), 5.0, DamageType::GENERIC);
+    assert!(listener.1.load(Ordering::Relaxed));
+    assert!(destroyed.get_entity().is_removed());
+    assert_eq!(drops(), 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_vehicle_and_boat_ignore_mob_blast_damage_and_impulse_without_griefing()
+-> TestResult {
+    use super::{BlockInteraction, Explosion};
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER.add_raw(-1.6, 0.0, 0.0),
+        MinecartType::Rideable,
+    ));
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(1.6, 0.0, 0.0),
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(cart.clone());
+    world.spawn_entity(boat.clone());
+    let owner = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    let blast =
+        Explosion::new(1.0, CENTER, BlockInteraction::Keep).with_indirect_source(Some(owner));
+    let (player, _peer) = java_rider(&server, &world, "Shooter")?;
+    player.get_entity().set_pos(CENTER.add_raw(6.0, 0.0, 0.0));
+    let player_blast =
+        Explosion::new(1.0, CENTER, BlockInteraction::Keep).with_source(player.as_ref());
+    for enabled in [false, true] {
+        world.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.game_rules.mob_griefing = enabled;
+            info
+        });
+        assert!(!boat.ignore_explosion(&player_blast, &world));
+        assert!(!cart.ignore_explosion(&player_blast, &world));
+        blast.explode(&world);
+        for vehicle in [&cart.vehicle, &boat.vehicle] {
+            assert_eq!(vehicle.get_damage() > 0.0, enabled);
+            assert_eq!(
+                vehicle.entity.velocity.load() != Vector3::default(),
+                enabled
+            );
+        }
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn damaged_vehicles_drop_named_items_at_the_exact_vehicle_position() -> TestResult {
+    use crate::entity::{RemovalReason, item::ItemEntity};
+    use pumpkin_data::{damage::DamageType, data_component_impl::CustomNameImpl, item::Item};
+    use pumpkin_util::text::TextComponent;
+
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let pos = Vector3::new(8.99, 64.125, 8.01);
+    let vehicles: [(Arc<dyn EntityBase>, &Item); 2] = [
+        (
+            Arc::new(BoatEntity::new(Entity::new(
+                world.clone(),
+                pos,
+                &EntityType::OAK_BOAT,
+            ))),
+            &Item::OAK_BOAT,
+        ),
+        (
+            Arc::new(AbstractMinecart::new(
+                world.clone(),
+                pos,
+                MinecartType::Rideable,
+            )),
+            &Item::MINECART,
+        ),
+    ];
+    for (vehicle, expected) in vehicles {
+        assert!(world.spawn_entity(vehicle.clone()));
+        vehicle
+            .get_entity()
+            .set_custom_name(TextComponent::text("Ferry"));
+        vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC);
+        let entities = world.entities.load();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .filter(|item| {
+                item.get_item_stack()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_item()
+                    == expected
+            });
+        let drop = drops.next().ok_or("missing vehicle drop")?;
+        assert!(drops.next().is_none());
+        assert_eq!(drop.get_entity().pos.load(), pos);
+        let stack = drop
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let name = stack
+            .get_data_component::<CustomNameImpl>()
+            .ok_or("missing vehicle name")?;
+        assert_eq!(name.name.clone().get_text(), "Ferry");
+        assert!(vehicle.get_entity().removal_reason.load() == Some(RemovalReason::Killed));
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Hook {
+    Dismount,
+    Exit,
+}
+
+type HookCall = (Hook, i32, i32, bool);
+
+struct ExitListener {
+    veto: Mutex<Hook>,
+    calls: Mutex<Vec<HookCall>>,
+}
+
+impl ExitListener {
+    fn record(&self, hook: Hook, rider: i32, vehicle: i32) -> bool {
+        let cancelled = *self.veto.lock().unwrap_or_else(PoisonError::into_inner) == hook;
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((hook, rider, vehicle, cancelled));
+        cancelled
+    }
+
+    fn take_calls(&self) -> Vec<HookCall> {
+        std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl EventRwHandler<EntityDismountEvent> for ExitListener {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityDismountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = self.record(Hook::Dismount, event.entity_id, event.dismounted_id);
+        })
+    }
+}
+
+impl EventRwHandler<VehicleExitEvent> for ExitListener {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut VehicleExitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = self.record(Hook::Exit, event.exited_id, event.vehicle_id);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn destroying_occupied_vehicles_detaches_passengers_despite_vetoes() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let listener = Arc::new(ExitListener {
+        veto: Mutex::new(Hook::Dismount),
+        calls: Mutex::default(),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityDismountEvent, _>(listener.clone(), EventPriority::Normal, None);
+    server
+        .plugin_manager
+        .register_blocking::<VehicleExitEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    let mut stale_links = Vec::new();
+    for (kind, veto, rider_count) in [
+        (&EntityType::OAK_BOAT, Hook::Dismount, 2),
+        (&EntityType::MINECART, Hook::Exit, 1),
+    ] {
+        *listener.veto.lock().unwrap_or_else(PoisonError::into_inner) = veto;
+        let vehicle: Arc<dyn EntityBase> = if kind == &EntityType::OAK_BOAT {
+            Arc::new(BoatEntity::new(Entity::new(world.clone(), CENTER, kind)))
+        } else {
+            Arc::new(AbstractMinecart::new(
+                world.clone(),
+                CENTER,
+                MinecartType::Rideable,
+            ))
+        };
+        let base = vehicle.get_entity();
+        world.spawn_entity(vehicle.clone());
+        let riders: Vec<_> = (0..rider_count)
+            .map(|_| mount_pig(&world, &vehicle))
+            .collect();
+        let expected_calls: Vec<_> = riders
+            .iter()
+            .flat_map(|rider| {
+                let rider_id = rider.get_entity().entity_id;
+                [Hook::Dismount, Hook::Exit]
+                    .map(|hook| (hook, rider_id, base.entity_id, veto == hook))
+            })
+            .collect();
+
+        for rider in &riders {
+            let entity = rider.get_entity();
+            base.remove_passenger(entity.entity_id);
+            assert_mounted(base, entity);
+        }
+        assert_eq!(listener.take_calls(), expected_calls);
+
+        assert!(vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC));
+        assert!(base.is_removed());
+        assert!(world.get_entity_by_id(base.entity_id).is_none());
+        assert_eq!(listener.take_calls(), expected_calls);
+        for rider in riders {
+            let rider = rider.get_entity();
+            assert!(!rider.is_removed());
+            assert!(world.get_entity_by_id(rider.entity_id).is_some());
+            let listed = base.has_passenger(rider.entity_id);
+            let riding = rider.get_vehicle().is_some();
+            assert_eq!(
+                rider.bedrock_flags.load(Ordering::Relaxed) & (1i64 << entity_data_flag::RIDING),
+                0
+            );
+            if listed || riding {
+                stale_links.push((kind.resource_name, veto, listed, riding));
+            }
+        }
+    }
+
+    world.level.shutdown().await;
+    assert!(stale_links.is_empty(), "stale mount links: {stale_links:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn minecart_dismount_uses_the_next_open_exit() -> TestResult {
+    use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), chunk.clone());
+    for x in 6..=10 {
+        for z in 6..=10 {
+            chunk.set_block_absolute_y(x, 63, z, Block::STONE.default_state.id);
+        }
+    }
+
+    let center = Vector3::new(8.5, 64.0, 8.5);
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        center,
+        MinecartType::Rideable,
+    ));
+    cart.get_entity().set_rotation(180.0, 0.0);
+    let rider = SnowGolemEntity::new(Entity::new(world.clone(), center, &EntityType::SNOW_GOLEM));
+    chunk.set_block_absolute_y(8, 64, 9, Block::STONE.default_state.id);
+    chunk.set_block_absolute_y(8, 65, 9, Block::STONE.default_state.id);
+    cart.get_entity().add_passenger(cart.clone(), rider.clone());
+    assert!(rider.get_entity().has_vehicle());
+    cart.get_entity()
+        .remove_passenger(rider.get_entity().entity_id);
+    assert!(!rider.get_entity().has_vehicle());
+    assert_eq!(rider.get_entity().pos.load(), Vector3::new(8.5, 64.0, 7.5));
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct PreventVehicleDamage;
+
+impl EventRwHandler<crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent>
+    for PreventVehicleDamage
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.cancelled = true;
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_vehicle_damage_preserves_seats_and_wobble() -> TestResult {
+    use crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDamageEvent, _>(
+            Arc::new(PreventVehicleDamage),
+            EventPriority::Normal,
+            None,
+        );
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    let vehicles: [Arc<dyn EntityBase>; 2] = [boat.clone(), cart.clone()];
+    for vehicle in vehicles {
+        assert!(world.spawn_entity(vehicle.clone()));
+        let rider = mount_pig(&world, &vehicle);
+        assert!(!vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC));
+        assert!(vehicle.get_entity().is_alive());
+        assert_mounted(vehicle.get_entity(), rider.get_entity());
+    }
+    for vehicle in [&boat.vehicle, &cart.vehicle] {
+        assert_eq!(vehicle.get_hurt_time(), 0);
+        assert_eq!(vehicle.get_damage(), 0.0);
+    }
+    assert!(
+        world
+            .entities
+            .load()
+            .iter()
+            .all(|e| e.get_entity().entity_type != &EntityType::ITEM)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct RelocateRider {
+    rider: Arc<PigEntity>,
+    destination: Vector3<f64>,
+    ran: AtomicBool,
+}
+
+impl RelocateRider {
+    fn relocate(&self, entity_id: i32) {
+        let rider = self.rider.get_entity();
+        if entity_id == rider.entity_id {
+            self.ran.store(true, Ordering::Relaxed);
+            rider.set_pos(self.destination);
+        }
+    }
+}
+
+impl EventRwHandler<EntityPoseChangeEvent> for RelocateRider {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityPoseChangeEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.relocate(event.entity_id) })
+    }
+}
+
+impl EventRwHandler<EntityDismountEvent> for RelocateRider {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityDismountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.relocate(event.entity_id) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_exit_preserves_a_relocation_from_the_pose_listener() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 9, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let cart: Arc<dyn EntityBase> = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    cart.get_entity().set_rotation(-90.0, 0.0);
+    world.spawn_entity(cart.clone());
+    let rider = mount_pig(&world, &cart);
+    rider.get_entity().set_pose(EntityPose::Crouching);
+    let listener = Arc::new(RelocateRider {
+        rider: rider.clone(),
+        destination: Vector3::new(14.5, 65.0, 14.5),
+        ran: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityPoseChangeEvent, _>(
+            listener.clone(),
+            EventPriority::Normal,
+            None,
+        );
+
+    cart.get_entity()
+        .remove_passenger(rider.get_entity().entity_id);
+    assert!(listener.ran.load(Ordering::Relaxed));
+    assert_eq!(rider.get_entity().pose.load(), EntityPose::Crouching);
+    assert_eq!(rider.get_entity().pos.load(), listener.destination);
+    assert!(!rider.get_entity().has_vehicle());
+    assert!(
+        !cart
+            .get_entity()
+            .has_passenger(rider.get_entity().entity_id)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_exit_preserves_a_relocation_from_the_exit_listener() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let rider = mount_pig(&world, &boat);
+    let listener = Arc::new(RelocateRider {
+        rider: rider.clone(),
+        destination: Vector3::new(14.5, 65.0, 14.5),
+        ran: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityDismountEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    boat.get_entity()
+        .remove_passenger(rider.get_entity().entity_id);
+    assert!(listener.ran.load(Ordering::Relaxed));
+    assert_eq!(rider.get_entity().pos.load(), listener.destination);
+    assert!(!rider.get_entity().has_vehicle());
+    assert!(
+        !boat
+            .get_entity()
+            .has_passenger(rider.get_entity().entity_id)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_switch_preserves_movement_from_the_source_dismount_event() -> TestResult {
+    struct MoveOnDismount {
+        rider: Arc<crate::entity::player::Player>,
+        position: Vector3<f64>,
+    }
+
+    impl EventRwHandler<GenericGameEvent> for MoveOnDismount {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.event_key == GameEvent::EntityDismount.name() {
+                    self.rider.get_entity().set_pos(self.position);
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (rider, _peer) = java_rider(&server, &world, "Notch")?;
+    rider.get_entity().set_pos(CENTER);
+    let source = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let target = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER.add_raw(2.0, 0.0, 0.0),
+        MinecartType::Rideable,
+    ));
+    assert!(world.spawn_entity(source.clone()));
+    assert!(world.spawn_entity(target.clone()));
+    source
+        .get_entity()
+        .add_passenger(source.clone(), rider.clone());
+    let old_id = rider.teleport_id_count.load(Ordering::Relaxed);
+    let position = CENTER.add_raw(0.0, 3.0, 0.0);
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(
+            Arc::new(MoveOnDismount {
+                rider: rider.clone(),
+                position,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    assert!(target.interact(
+        &rider,
+        &mut pumpkin_data::item_stack::ItemStack::EMPTY.clone()
+    ));
+    assert!(!source.get_entity().has_passengers());
+    assert_mounted(target.get_entity(), rider.get_entity());
+    assert_eq!(rider.get_entity().pos.load(), position);
+    assert_eq!(rider.teleport_id_count.load(Ordering::Relaxed), old_id);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ride_command_uses_the_vehicle_exit_and_respects_vetoes() -> TestResult {
+    use crate::command::CommandSender;
+
+    #[derive(Default)]
+    struct DismountEvents(Mutex<Vec<Vector3<f64>>>);
+    impl EventRwHandler<GenericGameEvent> for DismountEvents {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.event_key == GameEvent::EntityDismount.name() {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(event.position);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    for z in 8..=10 {
+        chunk.set_block_absolute_y(8, 63, z, Block::STONE.default_state.id);
+    }
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (rider, _peer) = java_rider(&server, &world, "Notch")?;
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        CENTER,
+        MinecartType::Rideable,
+    ));
+    cart.get_entity().set_rotation(-90.0, 0.0);
+    world.spawn_entity(cart.clone());
+    cart.get_entity().add_passenger(cart.clone(), rider.clone());
+    let player = rider.get_entity();
+    crate::entity::position_rider(cart.as_ref(), rider.as_ref());
+    let seated_position = player.pos.load();
+    assert_eq!(seated_position.x, CENTER.x);
+    assert_eq!(seated_position.z, CENTER.z);
+    let listener = Arc::new(ExitListener {
+        veto: Mutex::new(Hook::Exit),
+        calls: Mutex::default(),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<VehicleExitEvent, _>(listener.clone(), EventPriority::Normal, None);
+    let events = Arc::new(DismountEvents::default());
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(events.clone(), EventPriority::Normal, None);
+    let source = CommandSender::Console.into_source(&server).with_silent();
+    let dismount = || {
+        server
+            .command_dispatcher
+            .load()
+            .execute_input("ride Notch dismount", &source)
+    };
+    assert_eq!(dismount().map_err(|error| error.message.get_text())?, 0);
+    assert_mounted(cart.get_entity(), player);
+    assert_eq!(player.pos.load(), seated_position);
+    assert!(
+        events
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
+    *listener.veto.lock().unwrap_or_else(PoisonError::into_inner) = Hook::Dismount;
+    let result = dismount().map_err(|error| error.message.get_text())?;
+
+    assert_eq!(result, 1);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
+        [CENTER],
+    );
+    assert!(!player.has_vehicle());
+    assert!(!cart.get_entity().has_passenger(rider.entity_id()));
+    assert_eq!(player.pos.load().y, CENTER.y);
+    assert_eq!(player.pos.load().x, CENTER.x);
+    assert!(player.pos.load().z > CENTER.z);
+    assert!(
+        rider
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|(_, position)| position == player.pos.load())
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_dismount_uses_the_rider_heading() -> TestResult {
+    use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), chunk.clone());
+    for x in 6..=10 {
+        for z in 6..=10 {
+            chunk.set_block_absolute_y(x, 63, z, Block::STONE.default_state.id);
+        }
+    }
+
+    let center = Vector3::new(8.5, 64.0, 8.5);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        center,
+        &EntityType::OAK_BOAT,
+    )));
+    let rider = SnowGolemEntity::new(Entity::new(world.clone(), center, &EntityType::SNOW_GOLEM));
+    boat.get_entity().add_passenger(boat.clone(), rider.clone());
+    assert!(rider.get_entity().has_vehicle());
+    boat.get_entity()
+        .remove_passenger(rider.get_entity().entity_id);
+    let boat_exit = rider.get_entity().pos.load();
+    assert!(!rider.get_entity().has_vehicle());
+    assert_eq!(boat_exit.x, center.x);
+    assert_eq!(boat_exit.y, center.y);
+    assert!(boat_exit.z > 9.5, "boat exit was {boat_exit:?}");
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voluntary_exit_uses_the_last_java_input_and_immediate_bedrock_input() -> TestResult {
+    use pumpkin_protocol::bedrock::server::{InteractAction, SInteract};
+    use pumpkin_protocol::codec::var_ulong::VarULong;
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (java, _peer) = java_rider(&server, &world, "JavaRider")?;
+    let bedrock = bedrock_rider(&server, &world, "BedrockRider").await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    for player in [&java, &bedrock] {
+        boat.get_entity()
+            .add_passenger_silently(boat.clone(), player.clone());
+        assert_mounted(boat.get_entity(), player.get_entity());
+        player.apply_client_input(&server, SPlayerInput::SNEAK);
+    }
+    assert_mounted(boat.get_entity(), java.get_entity());
+    assert!(!bedrock.get_entity().has_vehicle());
+    java.apply_client_input(&server, 0);
+    crate::entity::ride_tick_riders(boat.as_ref());
+    assert_mounted(boat.get_entity(), java.get_entity());
+    java.apply_client_input(&server, SPlayerInput::SNEAK);
+    crate::entity::ride_tick_riders(boat.as_ref());
+    assert!(!java.get_entity().has_vehicle());
+    boat.get_entity()
+        .add_passenger_silently(boat.clone(), bedrock.clone());
+    assert_mounted(boat.get_entity(), bedrock.get_entity());
+    bedrock
+        .client
+        .bedrock()
+        .ok_or("missing Bedrock client")?
+        .handle_interaction(
+            &bedrock,
+            &SInteract {
+                action: InteractAction::StopRiding,
+                target_runtime_id: VarULong(boat.get_entity().entity_id as u64),
+                position: None,
+            },
+        );
+    assert!(!bedrock.get_entity().has_vehicle());
+    assert!(!boat.get_entity().has_passengers());
+    world.level.shutdown().await;
+    Ok(())
+}

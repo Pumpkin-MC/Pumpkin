@@ -233,37 +233,17 @@ impl EntityBase for CushionEntity {
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
-        if player.get_entity().is_sneaking() {
+        if player.get_entity().is_sneaking() || self.entity.has_passengers() {
             return false;
         }
-        if player.get_entity().has_vehicle() {
-            return false;
-        }
-        if !self
+        if self
             .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+            .mount_vehicle_by_interaction(player, || !player.get_entity().is_sneaking())
+            && !self.entity.is_silent()
         {
-            return false;
+            self.entity.play_sound(Sound::EntityCushionSit);
         }
-
-        let world = self.entity.world.load();
-        let Some(vehicle) = world.get_entity_by_id(self.entity.entity_id) else {
-            return false;
-        };
-        let Some(passenger) = world.get_player_by_id(player.entity_id()) else {
-            return false;
-        };
-
-        world.play_sound(
-            Sound::EntityCushionSit,
-            SoundCategory::Blocks,
-            &self.entity.pos.load(),
-        );
-        self.entity
-            .add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
+        // Cushion.interact consumes an eligible attempt even if startRiding fails.
         true
     }
 

@@ -718,13 +718,7 @@ impl MobEntity {
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
-        self.living_entity
-            .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .first()
-            .cloned()
+        self.living_entity.entity.get_first_passenger()
     }
 
     pub fn is_slot_empty(&self, slot: &EquipmentSlot) -> bool {
@@ -2022,15 +2016,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
-        let passengers = self
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        passengers.len() < self.mob_max_passengers()
-            && !passengers
-                .iter()
-                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+        self.get_entity()
+            .has_open_seat(passenger, self.mob_max_passengers())
     }
 
     fn mob_on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
