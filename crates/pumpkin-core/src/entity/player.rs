@@ -3080,6 +3080,10 @@ impl Player {
                 server.plugin_manager.fire_blocking(&server, event);
             }
             self.firing_bed_leave_event.store(false, Ordering::Relaxed);
+            // A teleport in the handler may already have completed this wake.
+            if self.sleeping_bed_pos.load() != Some(bed_pos) {
+                return;
+            }
         }
         // Keep the position when a bed-leave handler moved the player.
         let moved_by_handler = self.position() != position_before_event;
@@ -11110,6 +11114,50 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::player::player_bed::PlayerBedLeaveEvent,
+        };
+
+        struct TeleportOnLeave(Vector3<f64>);
+        impl EventRwHandler<PlayerBedLeaveEvent> for TeleportOnLeave {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerBedLeaveEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    event
+                        .player
+                        .teleport(self.0, None, None, event.player.world());
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sleeper")?;
+        let target = Vector3::new(8.5, 64.0, 8.5);
+        server.plugin_manager.register_blocking(
+            Arc::new(TeleportOnLeave(target)),
+            EventPriority::Normal,
+            None,
+        );
+        player.sleep(BlockPos::new(1, 64, 1));
+        player.stop_sleep_in_bed(false, true);
+
+        assert_eq!(player.position(), target);
+        assert!(!player.is_sleeping());
+        // The forced wake from teleport must not be replaced by a normal wake countdown.
+        assert_eq!(player.get_sleep_timer(), 0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn block_destroy_slot_change_cannot_redirect_tool_damage_or_usage()

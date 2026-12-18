@@ -188,22 +188,39 @@ pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     let simulated_player = test
         .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
         .await?;
-    world
+    let player = world
         .get_player_by_id(simulated_player.entity_id())
-        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?
-        .sleep(head);
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
 
-    test.succeed_when(move |test| {
-        let world = world.clone();
-        async move {
-            let day = world
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .query_day();
-            test.assert_true(day >= 1, "Sleeping did not skip to the next day")
-        }
-    })
+    // Thunder darkens the sky gradually, even when the test starts with thunder enabled.
+    test.start_sequence()
+        .then_wait_until({
+            let world = world.clone();
+            move |test| {
+                let world = world.clone();
+                async move { test.assert_true(world.is_dark_outside(), "Sky is still bright") }
+            }
+        })
+        .then_execute(move |_| {
+            let player = player.clone();
+            async move {
+                player.sleep(head);
+                Ok(())
+            }
+        })
+        .then_wait_until(move |test| {
+            let world = world.clone();
+            async move {
+                let day = world
+                    .level_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .query_day();
+                test.assert_true(day >= 1, "Sleeping did not skip to the next day")
+            }
+        })
+        .then_succeed();
+    Ok(())
 }
 
 pub(super) async fn test_sleeper_wakes_at_daytime(test: GameTestContext) -> GameTestResult<()> {
