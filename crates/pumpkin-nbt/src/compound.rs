@@ -40,7 +40,7 @@ macro_rules! nbt_compound_tag {
 /// just like Minecraft: Java Edition, but it does mean lookups are O(1).
 ///
 /// With the `btreemap` feature (used for codegen), a BTreeMap is used,
-/// so keys are sorted at insert and serialization is determinsitic.
+/// so keys are sorted at insert and serialization is deterministic.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NbtCompound {
     pub child_tags: InternalMap<Box<str>, NbtTag>,
