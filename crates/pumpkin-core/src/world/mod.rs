@@ -437,6 +437,21 @@ pub(crate) enum BlockEntityLookup {
     Loaded(Option<Arc<dyn BlockEntity>>),
 }
 
+/// Result of the direct center chunk send that must precede a respawn teleport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CenterChunkSend {
+    Sent,
+    Deferred,
+    Cancelled,
+    Failed,
+}
+
+pub(crate) enum FinishRespawn {
+    Complete,
+    Incomplete,
+    Superseded,
+}
+
 impl World {
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
@@ -5221,7 +5236,10 @@ impl World {
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
+        if matches!(
+            self.send_center_chunk(player).await,
+            CenterChunkSend::Failed
+        ) {
             return;
         }
 
@@ -5521,8 +5539,6 @@ impl World {
 
         chunker::update_position(player);
         // Update commands
-
-        player.set_health(20.0);
     }
 
     pub fn explode(
@@ -5651,35 +5667,67 @@ impl World {
         }
     }
 
-    pub async fn finish_respawn_player(
+    pub(crate) async fn finish_respawn_player_locked(
         &self,
         player: &Arc<Player>,
-        position: Vector3<f64>,
-        yaw: f32,
-        pitch: f32,
-    ) -> bool {
-        if player.world().uuid != self.uuid || !player.has_respawn_checkpoint() {
-            return false;
+        checkpoint: &RespawnCheckpoint,
+    ) -> FinishRespawn {
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
         }
-        // Load chunks and send world info FIRST (before teleport packet)
         self.send_world_info(player);
-        if !self.send_center_chunk(player).await {
-            return false;
+        player.set_awaiting_center_chunk(true);
+        match self.send_center_chunk(player).await {
+            CenterChunkSend::Sent => {
+                player.set_awaiting_center_chunk(false);
+            }
+            CenterChunkSend::Deferred | CenterChunkSend::Cancelled | CenterChunkSend::Failed => {
+                if player.world().uuid != self.uuid
+                    || !player.owns_respawn_checkpoint(checkpoint.id)
+                {
+                    return FinishRespawn::Superseded;
+                }
+                return FinishRespawn::Incomplete;
+            }
         }
-        if player.world().uuid != self.uuid || !player.has_respawn_checkpoint() {
-            return false;
+        self.finish_respawn_after_center_chunk_locked(player, checkpoint)
+            .await
+    }
+
+    pub(crate) async fn finish_respawn_after_center_chunk_locked(
+        &self,
+        player: &Arc<Player>,
+        checkpoint: &RespawnCheckpoint,
+    ) -> FinishRespawn {
+        if player.world().uuid != self.uuid || !player.owns_respawn_checkpoint(checkpoint.id) {
+            return FinishRespawn::Superseded;
         }
-
-        // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
-
+        // Send teleport packet after the center chunk was delivered.
+        if !player.request_teleport_to(
+            checkpoint.position,
+            Some(checkpoint.yaw),
+            Some(checkpoint.pitch),
+            TeleportCause::Unknown,
+        ) {
+            return FinishRespawn::Incomplete;
+        }
         self.refresh_java_player_for_bedrock(player).await;
-        player.clear_respawn_recovery();
-        true
+        FinishRespawn::Complete
+    }
+
+    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
+        let _lock = player.respawn_lock.lock().await;
+        let completed = self.respawn_player_locked(player, alive).await;
+        player.set_respawn_incomplete(!completed);
+        completed
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) -> bool {
+    pub(crate) async fn respawn_player_locked(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+    ) -> bool {
         player.clear_respawn_recovery();
         let last_death_location = player
             .last_death_location
@@ -5708,14 +5756,15 @@ impl World {
         };
 
         // Get respawn position and dimension
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
+        let (position, yaw, pitch, respawn_dimension, anchor_charge) = if let Some(respawn) =
+            player.calculate_respawn_point().await
         {
             (
                 respawn.position,
                 respawn.yaw,
                 respawn.pitch,
                 respawn.dimension,
+                respawn.anchor_charge,
             )
         } else {
             // No valid respawn point - send notification if player had one set
@@ -5758,6 +5807,7 @@ impl World {
                 spawn_yaw,
                 spawn_pitch,
                 default_world.dimension.clone(),
+                None,
             )
         };
 
@@ -5861,6 +5911,9 @@ impl World {
         if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
             return false;
         }
+        if let Some(charge) = anchor_charge {
+            player.consume_respawn_anchor_charge(&charge);
+        }
 
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
@@ -5946,6 +5999,7 @@ impl World {
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
+        player.set_health(20.0);
 
         player.send_permission_lvl_update();
 
@@ -5966,22 +6020,18 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
-        player.set_respawn_checkpoint(RespawnCheckpoint {
-            world: target_world.clone(),
-            position,
-            yaw,
-            pitch,
-        });
-        if !target_world
-            .finish_respawn_player(player, position, yaw, pitch)
+        let checkpoint = player.set_respawn_checkpoint(target_world.clone(), position, yaw, pitch);
+        match target_world
+            .finish_respawn_player_locked(player, &checkpoint)
             .await
         {
-            if !Arc::ptr_eq(&player.world(), &target_world) {
+            FinishRespawn::Complete => true,
+            FinishRespawn::Superseded => {
                 player.clear_respawn_recovery();
+                true
             }
-            return false;
+            FinishRespawn::Incomplete => false,
         }
-        true
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
@@ -6688,9 +6738,9 @@ impl World {
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) -> bool {
+    pub async fn send_center_chunk(&self, player: &Player) -> CenterChunkSend {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return true;
+            return CenterChunkSend::Sent;
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
@@ -6703,16 +6753,13 @@ impl World {
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
             );
-            return false;
+            return CenterChunkSend::Failed;
         };
-        // A cancelled or deferred center send keeps the chunk pending. The batch path
-        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
+        let outcome = java_client.send_chunks(&[chunk]).await;
+        if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+            return CenterChunkSend::Deferred;
+        }
+        if outcome.sent.contains(&center_chunk) {
             let mut sender = player
                 .chunk_sender
                 .lock()
@@ -6722,8 +6769,23 @@ impl World {
             if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
                 sender.mark_sent_out_of_band(center_chunk);
             }
+            return CenterChunkSend::Sent;
         }
-        true
+        // Keep the centre chunk pending so the batch sender owns the retry.
+        {
+            let mut sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+                sender.enqueue_chunk(center_chunk);
+            }
+        }
+        match outcome.failure(center_chunk) {
+            crate::net::DeliveryFailure::Cancelled => CenterChunkSend::Cancelled,
+            crate::net::DeliveryFailure::Unencodable => CenterChunkSend::Failed,
+            crate::net::DeliveryFailure::Deferred => CenterChunkSend::Deferred,
+        }
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
