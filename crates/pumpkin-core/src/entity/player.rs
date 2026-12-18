@@ -7319,7 +7319,7 @@ impl Player {
             self.entity_id(),
             effect,
             effect.blend,
-            pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD,
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add,
         );
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }

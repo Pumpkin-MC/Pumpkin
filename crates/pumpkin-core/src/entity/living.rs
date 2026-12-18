@@ -836,7 +836,7 @@ impl LivingEntity {
         pumpkin_protocol::bedrock::packets::client::CMobArmorEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             head: slot_desc(&EquipmentSlot::HEAD),
-            chest: slot_desc(&EquipmentSlot::CHEST),
+            torso: slot_desc(&EquipmentSlot::CHEST),
             legs: slot_desc(&EquipmentSlot::LEGS),
             feet: slot_desc(&EquipmentSlot::FEET),
             body: slot_desc(&EquipmentSlot::BODY),
@@ -1881,9 +1881,9 @@ impl LivingEntity {
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
         let bedrock_event = if added {
-            pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add
         } else {
-            pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_MODIFY
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Update
         };
         let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
             self.entity.entity_id,
@@ -1905,7 +1905,7 @@ impl LivingEntity {
             self.entity.entity_id,
             effect,
             false,
-            pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_MODIFY,
+            pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Update,
         );
         if let Some(player) = self
             .entity

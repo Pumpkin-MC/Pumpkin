@@ -957,7 +957,7 @@ impl TrackedEntity {
                                 self.entity_id,
                                 effect,
                                 false,
-                                pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD,
+                                pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add,
                             );
                             if let Ok(data) = client.serialize_packet(&packet) {
                                 self.enqueue_java_pairing(client, viewer, data, None);
@@ -1257,13 +1257,13 @@ impl TrackedEntity {
         client: &crate::net::bedrock::BedrockClient,
         living: &crate::entity::living::LivingEntity,
     ) {
-        use pumpkin_protocol::bedrock::packets::client::CMobEffect;
+        use pumpkin_protocol::bedrock::packets::client::mob_effect::Event;
         for (effect, identity) in living.bedrock_pairing_effects() {
             let (_, packet) = crate::entity::effect::effect_update_packets(
                 self.entity_id,
                 &effect,
                 false,
-                CMobEffect::EVENT_ADD,
+                Event::Add,
             );
             if let Ok(data) = client.serialize_packet(&packet) {
                 self.enqueue_bedrock_update(

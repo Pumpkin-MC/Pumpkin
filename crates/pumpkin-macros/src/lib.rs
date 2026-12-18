@@ -6,7 +6,7 @@ use proc_macro_error2::{abort, abort_call_site};
 use quote::{format_ident, quote, quote_spanned};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{self, Attribute, DeriveInput, Token, Type, parse_quote};
+use syn::{self, Attribute, DeriveInput, Token, parse_quote};
 use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_input};
 
 /// Default maximum number of items allowed when reading a `Vec` field without an explicit

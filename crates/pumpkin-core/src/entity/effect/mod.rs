@@ -17,8 +17,9 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::bedrock::packets::client::CMobEffect;
-use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
+use pumpkin_protocol::bedrock::packets::client::mob_effect::{CMobEffect, Event as MobEffectEvent};
+use pumpkin_protocol::bedrock::types::PlayerInputTick;
+use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -176,7 +177,7 @@ pub fn effect_update_packets(
     entity_id: i32,
     effect: &Effect,
     blend: bool,
-    bedrock_event: u8,
+    bedrock_event: MobEffectEvent,
 ) -> (CUpdateMobEffect, CMobEffect) {
     let je_packet = CUpdateMobEffect::new(
         VarInt(entity_id),
@@ -186,13 +187,13 @@ pub fn effect_update_packets(
         update_packet_flags(effect, blend),
     );
     let be_packet = CMobEffect {
-        target_runtime_id: VarULong(entity_id as u64),
+        target_runtime_id: (entity_id as u64).into(),
         event_id: bedrock_event,
         effect_id: VarInt(effect.effect_type.to_bedrock_id()),
         effect_amplifier: VarInt(i32::from(effect.amplifier)),
         show_particles: effect.show_particles,
         effect_duration_ticks: VarInt(effect.duration),
-        tick: VarULong(0),
+        tick: PlayerInputTick(0),
         ambient: effect.ambient,
     };
     (je_packet, be_packet)

@@ -1168,13 +1168,13 @@ impl World {
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
 
         let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_REMOVE,
+            target_runtime_id: (entity.entity_id as u64).into(),
+            event_id: pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Remove,
             effect_id: VarInt(effect_type.to_bedrock_id()),
             effect_amplifier: VarInt(0),
             show_particles: false,
             effect_duration_ticks: VarInt(0),
-            tick: VarULong(0),
+            tick: pumpkin_protocol::bedrock::types::PlayerInputTick(0),
             ambient: false,
         };
         self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
@@ -1202,13 +1202,13 @@ impl World {
         );
 
         let be_packet = pumpkin_protocol::bedrock::packets::client::CMobEffect {
-            target_runtime_id: VarULong(entity.entity_id as u64),
-            event_id: pumpkin_protocol::bedrock::packets::client::CMobEffect::EVENT_ADD,
+            target_runtime_id: (entity.entity_id as u64).into(),
+            event_id: pumpkin_protocol::bedrock::packets::client::mob_effect::Event::Add,
             effect_id: VarInt(effect.effect_type.to_bedrock_id()),
             effect_amplifier: VarInt(i32::from(effect.amplifier)),
             show_particles: effect.show_particles,
             effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
+            tick: pumpkin_protocol::bedrock::types::PlayerInputTick(0),
             ambient: effect.ambient,
         };
 

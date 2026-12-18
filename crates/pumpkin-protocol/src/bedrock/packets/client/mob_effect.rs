@@ -1,23 +1,23 @@
-// Last verified for v2169
+// Last verified for v2259
 
 use pumpkin_macros::packet;
 
 use crate::{
-    codec::{var_int::VarInt, var_ulong::VarULong},
+    bedrock::types::{ActorRuntimeID, PlayerInputTick},
+    codec::var_int::VarInt,
     serial::PacketWrite,
 };
 
 /// Sent by the server to add, modify, or remove potion/status effects on an entity.
+///
+/// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/mob-effect-packet/
 #[derive(PacketWrite)]
 #[packet(28)]
 pub struct CMobEffect {
     /// Runtime entity ID of the target actor.
-    pub target_runtime_id: VarULong,
-
-    // TODO: Event enum
+    pub target_runtime_id: ActorRuntimeID,
     /// Effect action event (Add, Modify, or Remove).
-    pub event_id: u8,
-
+    pub event_id: Event,
     /// Status effect type identifier.
     pub effect_id: VarInt,
     /// Amplifier/potency level of the effect (e.g. 0 for Speed I, 1 for Speed II).
@@ -27,16 +27,16 @@ pub struct CMobEffect {
     /// Duration of the effect in ticks.
     pub effect_duration_ticks: VarInt,
     /// Simulation tick number for server authoritative syncing.
-    pub tick: VarULong,
+    pub tick: PlayerInputTick,
     /// Whether the effect is ambient (e.g. from a beacon).
     pub ambient: bool,
 }
 
-impl CMobEffect {
-    /// Action adding a new status effect to the entity.
-    pub const EVENT_ADD: u8 = 1;
-    /// Action modifying duration or amplifier of an existing effect.
-    pub const EVENT_MODIFY: u8 = 2;
-    /// Action removing an active status effect from the entity.
-    pub const EVENT_REMOVE: u8 = 3;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PacketWrite)]
+#[repr(u8)]
+pub enum Event {
+    Invalid,
+    Add,
+    Update,
+    Remove,
 }
