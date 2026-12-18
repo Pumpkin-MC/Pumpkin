@@ -131,6 +131,62 @@ async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
     Ok(())
 }
 
+/// The client must not learn from the rejection how its data decrypted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rsa_rejections_look_the_same() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+
+    let mut rejections = Vec::new();
+    for case in ["token size", "token value", "secret size", "secret length"] {
+        let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+        let start = SLoginStart {
+            name: "Steve".into(),
+            uuid: Uuid::from_u128(1),
+        };
+        let start = serverbound(&start, CURRENT_MC_VERSION)?;
+        assert!(connection.handle_packet(&server, &start).await?.is_none());
+        let packet = receive(&mut client).await?;
+        let request =
+            CEncryptionRequest::read(&mut &packet.payload[..], &JavaMinecraftVersion::V_26_3)?;
+
+        let key = RsaPublicKey::from_public_key_der(request.public_key)?;
+        let encrypt = |data: &[u8]| key.encrypt(&mut rand::rng(), Pkcs1v15Encrypt, data);
+        // Not as long as the key; the RSA crate hides invalid padding itself.
+        let invalid = vec![0];
+        let token = encrypt(request.verify_token)?;
+        let (shared_secret, verify_token) = match case {
+            "token size" => (encrypt(&SECRET)?, invalid),
+            "token value" => (encrypt(&SECRET)?, encrypt(b"wrong")?),
+            "secret size" => (invalid, token),
+            _ => (encrypt(&SECRET[1..])?, token),
+        };
+        let response = SEncryptionResponse::Rsa {
+            shared_secret: shared_secret.into_boxed_slice(),
+            verify_token: verify_token.into_boxed_slice(),
+        };
+        let response = serverbound(&response, JavaMinecraftVersion::V_26_3)?;
+        assert!(matches!(
+            connection.handle_packet(&server, &response).await?,
+            Some(PacketHandlerResult::Stop)
+        ));
+        let rejection = receive(&mut client).await?;
+        rejections.push((case, rejection.id, rejection.payload));
+    }
+    for (case, id, payload) in &rejections {
+        assert_eq!(
+            (id, payload),
+            (&rejections[0].1, &rejections[0].2),
+            "{case}"
+        );
+    }
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 /// Current clients keep the key exchange and its layout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn current_clients_get_the_key_exchange() -> TestResult {
