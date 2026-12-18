@@ -289,7 +289,7 @@ pub trait FlowingFluid: Send + Sync {
     ///
     /// Implements:
     /// - Quiescence: prevents unnecessary updates (e.g., source blocks, lower levels)
-    /// - Infinite source formation checks (before and after placement)
+    /// - Source formation before the spread event
     /// - Block replacement for non-fluid blocks
     /// - Fluid tick scheduling for non-source blocks
     ///
@@ -303,22 +303,25 @@ pub trait FlowingFluid: Send + Sync {
     ) {
         let source = self.get_source(false);
         let current_state_id = world.get_block_state_id(pos);
-        if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
-            if current_props == source {
-                return;
-            }
+        let current_props = self.get_effective_props(fluid, current_state_id);
+        if current_props == Some(source) {
+            return;
+        }
 
-            // Let plugins veto the incoming spread before writing the source.
-            if self.can_convert_to_source(world)
-                && self.check_infinite_source_formation(world, fluid, pos)
-            {
-                new_props = source;
-            } else if new_props != source
-                && current_props.falling == new_props.falling
-                && new_props.level.to_index() <= current_props.level.to_index()
-            {
-                return;
-            }
+        // A placement callback can turn water into brittle ice.
+        if new_props != source
+            && self.can_convert_to_source(world)
+            && self.check_infinite_source_formation(world, fluid, pos)
+        {
+            new_props = source;
+        }
+
+        if new_props != source
+            && let Some(current) = current_props
+            && current.falling == new_props.falling
+            && new_props.level.to_index() <= current.level.to_index()
+        {
+            return;
         }
 
         let state_id = new_props.to_state_id(fluid);
@@ -335,9 +338,7 @@ pub trait FlowingFluid: Send + Sync {
             return;
         }
         // Replace non-fluid blocks
-        if self.get_effective_props(fluid, current_state_id).is_none()
-            && replaced.id != Block::AIR.id
-        {
+        if current_props.is_none() && replaced.id != Block::AIR.id {
             self.before_destroying_block(world, pos);
             world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
@@ -345,14 +346,6 @@ pub trait FlowingFluid: Send + Sync {
         world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
 
         if new_props == source {
-            return;
-        }
-
-        // A newly placed flow can also form a source.
-        if self.can_convert_to_source(world)
-            && self.check_infinite_source_formation(world, fluid, pos)
-        {
-            world.set_block_state(pos, source.to_state_id(fluid), BlockFlags::NOTIFY_ALL);
             return;
         }
 
