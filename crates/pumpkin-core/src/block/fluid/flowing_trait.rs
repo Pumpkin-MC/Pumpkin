@@ -299,49 +299,29 @@ pub trait FlowingFluid: Send + Sync {
         world: &Arc<World>,
         fluid: &'static Fluid,
         pos: &BlockPos,
-        new_props: FlowingFluidProperties,
+        mut new_props: FlowingFluidProperties,
     ) {
-        let state_id = new_props.to_state_id(fluid);
+        let source = self.get_source(false);
         let current_state_id = world.get_block_state_id(pos);
         if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
-            let current_level = i32::from(current_props.level.to_index()) + 1;
-            let new_level = i32::from(new_props.level.to_index()) + 1;
-            let current_is_source =
-                current_props.level == Level::L8 && current_props.falling == Falling::False;
-            let new_is_source = new_props.level == Level::L8 && new_props.falling == Falling::False;
-
-            // Never overwrite a source with anything
-            if current_is_source {
+            if current_props == source {
                 return;
             }
 
-            // Check for infinite source formation before quiescence checks
-            if !current_is_source && self.can_convert_to_source(world) {
-                let should_convert = self.check_infinite_source_formation(world, fluid, pos);
-
-                if should_convert {
-                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
-                    // spread below.
-                    let source_props = self.get_source(false);
-                    let source_state_id = source_props.to_state_id(fluid);
-                    world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
-
-                    // Sources don't need ticks
-                    return;
-                }
-            }
-
-            // If new is a source, always accept it
-            if new_is_source {
-                // Continue to set state below
-            } else if current_props.falling == new_props.falling {
-                // Same falling state - check level
-                if new_level <= current_level {
-                    return;
-                }
+            // Let plugins veto the incoming spread before writing the source.
+            if self.can_convert_to_source(world)
+                && self.check_infinite_source_formation(world, fluid, pos)
+            {
+                new_props = source;
+            } else if new_props != source
+                && current_props.falling == new_props.falling
+                && new_props.level.to_index() <= current_props.level.to_index()
+            {
+                return;
             }
         }
 
+        let state_id = new_props.to_state_id(fluid);
         // Before the replaced block breaks, so a cancel leaves it in place.
         // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
@@ -364,27 +344,20 @@ pub trait FlowingFluid: Send + Sync {
 
         world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
 
-        // Check for infinite source formation after placing new fluid
-        if self.can_convert_to_source(world) {
-            let should_convert = self.check_infinite_source_formation(world, fluid, pos);
-
-            if should_convert {
-                let source_props = self.get_source(false);
-                let source_state_id = source_props.to_state_id(fluid);
-                world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
-
-                // Sources don't need ticks
-                return;
-            }
+        if new_props == source {
+            return;
         }
 
-        // Only schedule tick if not a source
-        let is_source = new_props.level == Level::L8 && new_props.falling == Falling::False;
-
-        if !is_source {
-            let tick_delay = self.get_flow_speed(world);
-            world.schedule_fluid_tick(fluid, *pos, tick_delay, TickPriority::Normal);
+        // A newly placed flow can also form a source.
+        if self.can_convert_to_source(world)
+            && self.check_infinite_source_formation(world, fluid, pos)
+        {
+            world.set_block_state(pos, source.to_state_id(fluid), BlockFlags::NOTIFY_ALL);
+            return;
         }
+
+        let tick_delay = self.get_flow_speed(world);
+        world.schedule_fluid_tick(fluid, *pos, tick_delay, TickPriority::Normal);
     }
 
     /// Checks if infinite source formation conditions are met.
