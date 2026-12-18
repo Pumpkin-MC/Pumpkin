@@ -4,6 +4,7 @@ use std::io::{Error, Write};
 
 use crate::{codec::var_ulong::VarULong, serial::PacketWrite};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorRuntimeID(pub u64);
 
 impl From<u64> for ActorRuntimeID {
