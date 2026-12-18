@@ -572,21 +572,26 @@ fn parse_chunk_status(status: &str) -> ChunkStatus {
 }
 
 fn parse_nbt_to_chunk_status(nbt: &NbtCompound) -> ChunkStatus {
-    let mut status_str = nbt
-        .get_string("Status")
-        .filter(|s| parse_chunk_status(s) != ChunkStatus::Empty)
-        .or_else(|| nbt.get_string("status"))
-        .unwrap_or("minecraft:empty");
+    let read_status = |key: &str| {
+        let mut status = nbt.get_string(key).unwrap_or("minecraft:empty");
+        if status == "minecraft:noise_biomes"
+            && let Some(target) = nbt
+                .get_compound("retrogen")
+                .and_then(|r| r.get_string("target_status"))
+        {
+            status = target;
+        }
+        parse_chunk_status(status)
+    };
 
-    if status_str == "minecraft:noise_biomes"
-        && let Some(target_status) = nbt
-            .get_compound("retrogen")
-            .and_then(|r| r.get_string("target_status"))
-    {
-        status_str = target_status;
+    // Older Pumpkin builds could save partial progress alongside a completed vanilla chunk.
+    let legacy = read_status("Status");
+    let current = read_status("status");
+    if legacy == ChunkStatus::Empty || current == ChunkStatus::Full {
+        current
+    } else {
+        legacy
     }
-
-    parse_chunk_status(status_str)
 }
 
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
@@ -2323,6 +2328,18 @@ mod tests {
         assert_eq!(chunk.status, ChunkStatus::Full);
     }
 
+    #[test]
+    fn full_lowercase_status_survives_partial_uppercase_progress() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:structure_starts".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
     /// A recorded stage past empty means the server has worked on the chunk since.
     #[test]
     fn pump_chunk_with_a_recorded_stage_ignores_its_leftover_status() {
@@ -2366,7 +2383,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_pump_chunk_reads_and_rewrites_as_v2() {
+    fn legacy_pump_chunk_reads_and_rewrites_as_v4() {
         let [v0, v1, v2, v3] = WORLD_DATA_VERSION.to_be_bytes();
         #[rustfmt::skip]
         let legacy = [
