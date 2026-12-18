@@ -767,6 +767,8 @@ impl LivingEntity {
                 })
                 .unzip()
         };
+        let any_changed = changed.contains(&true);
+        let nested = any_changed && self.refreshing_location_effects.swap(true, Relaxed);
         self.apply_and_send_equipment_attribute_modifiers(equipment);
 
         let equipment_java: Vec<(i8, ItemStackSerializer)> = equipment
@@ -811,59 +813,48 @@ impl LivingEntity {
             world.send_to_tracking_players_bedrock(&self.entity, &armor_packet);
         }
 
-        if changed.contains(&true) {
-            self.refresh_location_effects(equipment, &changed, &replaced);
+        if !any_changed {
+            return;
         }
-    }
-
-    fn refresh_location_effects(
-        &self,
-        equipment: &[(EquipmentSlot, ItemStack)],
-        changed: &[bool],
-        replaced: &[bool],
-    ) {
-        if self.refreshing_location_effects.swap(true, Relaxed) {
+        if nested {
             for ((slot, _), _) in equipment
                 .iter()
-                .zip(changed.iter().zip(replaced))
+                .zip(changed.iter().zip(&replaced))
                 .filter(|(_, (changed, replaced))| **changed && **replaced)
             {
                 crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(
                     self, slot,
                 );
-                let mut pending = self
-                    .pending_location_refresh
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !pending.contains(slot) {
-                    pending.push(slot.clone());
-                }
+                self.queue_location_refresh(slot);
             }
             return;
         }
+        for ((slot, _), _) in equipment
+            .iter()
+            .zip(&changed)
+            .filter(|(_, changed)| **changed)
+        {
+            self.queue_location_refresh(slot);
+        }
+        self.drain_location_refresh();
+    }
+
+    fn queue_location_refresh(&self, slot: &EquipmentSlot) {
+        let mut pending = self
+            .pending_location_refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !pending.contains(slot) {
+            pending.push(slot.clone());
+        }
+    }
+
+    fn drain_location_refresh(&self) {
         let caller = self
             .entity
             .world
             .load_full()
             .get_entity_by_id(self.entity.entity_id);
-        for ((slot, stack), _) in equipment
-            .iter()
-            .zip(changed)
-            .filter(|(_, changed)| **changed)
-        {
-            crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(self, slot);
-            if let Some(caller) = &caller
-                && !stack.is_empty()
-                && !stack.is_broken()
-            {
-                crate::enchantment::EnchantmentHelper::run_location_changed_effects_in_slot(
-                    caller.as_ref(),
-                    self,
-                    slot,
-                    stack,
-                );
-            }
-        }
         loop {
             let Some(slot) = self
                 .pending_location_refresh
