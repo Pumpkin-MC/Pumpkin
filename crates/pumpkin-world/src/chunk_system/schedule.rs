@@ -1596,12 +1596,12 @@ impl GenerationSchedule {
     // Only the scheduler knows which chunks are loading but not yet visible
     // to gameplay. Queue deletions on the same writer as unload saves.
     fn process_deletions(&self, level: &Level) {
-        while let Some((pos, reply)) = level.pending_deletions.pop() {
-            if reply.is_closed()
-                || self.chunk_map.contains_key(&pos)
-                || level.is_chunk_retained(&pos)
-            {
-                let _ = reply.send(false);
+        while let Some((pos, accepted)) = level.pending_deletions.pop() {
+            if self.chunk_map.contains_key(&pos) || level.is_chunk_retained(&pos) {
+                continue;
+            }
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if accepted.send(result).is_err() {
                 continue;
             }
             let mut writes = self

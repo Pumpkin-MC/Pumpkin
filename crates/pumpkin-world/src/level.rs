@@ -168,7 +168,8 @@ pub struct Level {
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
-    pub(crate) pending_deletions: SegQueue<(Vector2<i32>, oneshot::Sender<bool>)>,
+    pub(crate) pending_deletions:
+        SegQueue<(Vector2<i32>, oneshot::Sender<oneshot::Receiver<bool>>)>,
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
     pub chunk_listener: Arc<ChunkListener>,
@@ -1030,12 +1031,28 @@ impl Level {
         if self.is_chunk_loaded(&pos) || self.cancel_token.is_cancelled() {
             return false;
         }
-        let (send, result) = oneshot::channel();
+        let (send, accepted) = oneshot::channel();
         self.pending_deletions.push((pos, send));
         self.level_channel.notify();
-        select! {
-            deleted = result => deleted.unwrap_or(false),
-            () = self.cancel_token.cancelled() => false,
+        Self::await_deletion(&self.cancel_token, accepted).await
+    }
+
+    async fn await_deletion(
+        cancel: &CancellationToken,
+        mut accepted: oneshot::Receiver<oneshot::Receiver<bool>>,
+    ) -> bool {
+        // Shutdown can cancel a queued request. Once the scheduler hands us the
+        // writer's reply, the deletion can still complete during shutdown.
+        let result = select! {
+            result = &mut accepted => result.ok(),
+            () = cancel.cancelled() => {
+                accepted.close();
+                accepted.try_recv().ok()
+            },
+        };
+        match result {
+            Some(result) => result.await.unwrap_or(false),
+            None => false,
         }
     }
 
@@ -1976,6 +1993,23 @@ mod tests {
         let cached = level.get_entity_chunk(pos).await;
         assert!(Arc::ptr_eq(&first, &cached));
         assert_eq!(cached.data.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_dispatched_deletions_only() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (send, accepted) = tokio::sync::oneshot::channel();
+        let (writer, result) = tokio::sync::oneshot::channel();
+        send.send(result).unwrap();
+        cancel.cancel();
+        let mut deletion = std::pin::pin!(Level::await_deletion(&cancel, accepted));
+        assert!(futures::poll!(&mut deletion).is_pending());
+        writer.send(true).unwrap();
+        assert!(deletion.await);
+
+        let (send, queued) = tokio::sync::oneshot::channel();
+        assert!(!Level::await_deletion(&cancel, queued).await);
+        assert!(send.is_closed());
     }
 
     #[tokio::test]
