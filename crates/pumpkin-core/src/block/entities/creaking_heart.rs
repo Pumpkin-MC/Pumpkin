@@ -489,9 +489,7 @@ impl CreakingHeartBlockEntity {
         world.emit_game_event_with_context(
             "entity_place",
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(creaking.as_ref()),
-            },
+            &GameEventContext::new(Some(creaking.as_ref()), None),
         );
         if !self.validate_spawn(world, creaking) {
             return;
@@ -745,7 +743,7 @@ impl CreakingHeartBlockEntity {
             } else {
                 (creaking, heart)
             };
-            world.spawn_trail_particle(source, target, color, rng.random_range(10..50));
+            world.spawn_trail_particle(source, target, color, rng.random_range(10..50), true);
         }
     }
 
@@ -1109,8 +1107,7 @@ mod tests {
         );
 
         world.set_block_state(&position.west(), log, BlockFlags::empty());
-        // Drain the neighbor update before the east chunk becomes available.
-        world.tick_chunks();
+        // Run the one-tick neighbor check while the east chunk is still unloaded.
         world.tick_chunks();
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);

@@ -96,8 +96,7 @@ impl CreakingHeartBlock {
                     world.level.schedule_persistent_block_tick(
                         &Block::CREAKING_HEART,
                         *pos,
-                        // The scheduler drains offset zero on its first advance.
-                        Self::UNLOADED_LOG_RETRY_TICKS - 1,
+                        Self::UNLOADED_LOG_RETRY_TICKS,
                         TickPriority::Normal,
                     );
                     return None;

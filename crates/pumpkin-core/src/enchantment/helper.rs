@@ -481,62 +481,6 @@ impl EnchantmentHelper {
         );
     }
 
-    /// Applies `hit_block` enchantment effects for a thrown trident hitting `block_pos`.
-    pub fn on_trident_hit_block(
-        world: &Arc<World>,
-        trident: &Entity,
-        owner: Option<&Arc<Player>>,
-        block_pos: &BlockPos,
-        hit_pos: Vector3<f64>,
-        weapon: &ItemStack,
-    ) {
-        const CLAMP_EPSILON: f64 = 1.0e-5f32 as f64;
-        let bx = f64::from(block_pos.0.x);
-        let by = f64::from(block_pos.0.y);
-        let bz = f64::from(block_pos.0.z);
-        let compensated_pos = Vector3::new(
-            hit_pos
-                .x
-                .clamp(bx + CLAMP_EPSILON, bx + 1.0 - CLAMP_EPSILON),
-            hit_pos
-                .y
-                .clamp(by + CLAMP_EPSILON, by + 1.0 - CLAMP_EPSILON),
-            hit_pos
-                .z
-                .clamp(bz + CLAMP_EPSILON, bz + 1.0 - CLAMP_EPSILON),
-        );
-        let clamped_block_pos = BlockPos::floored_v(compensated_pos);
-
-        Self::run_iteration_on_item(weapon, |enchantment, level| {
-            for conditional_effect in enchantment.effects.hit_block {
-                if *enchantment == Enchantment::CHANNELING {
-                    if world.is_thunderstorm()
-                        && world
-                            .get_block(&clamped_block_pos)
-                            .has_tag(&tag::Block::MINECRAFT_LIGHTNING_RODS)
-                        && world.can_see_sky(&clamped_block_pos)
-                    {
-                        conditional_effect.effect.apply(
-                            world,
-                            level,
-                            owner,
-                            Some(trident),
-                            compensated_pos,
-                        );
-                    }
-                } else {
-                    conditional_effect.effect.apply(
-                        world,
-                        level,
-                        owner,
-                        Some(trident),
-                        compensated_pos,
-                    );
-                }
-            }
-        });
-    }
-
     /// Modifies smash / fall-based damage using data-driven effects (e.g. Density).
     #[must_use]
     pub fn modify_fall_based_damage(weapon: &ItemStack, base_damage: f64) -> f64 {
@@ -720,22 +664,61 @@ impl EnchantmentHelper {
         });
     }
 
-    /// Applies hit-block enchantment effects.
+    /// Applies `hit_block` enchantment effects for a projectile hitting `block_pos`.
     pub fn on_hit_block(
-        weapon: &ItemStack,
+        world: &Arc<World>,
         projectile_entity: &Entity,
-        position: pumpkin_util::math::vector3::Vector3<f64>,
+        owner: Option<&Arc<Player>>,
+        block_pos: &BlockPos,
+        hit_pos: Vector3<f64>,
+        weapon: &ItemStack,
     ) {
-        let world = projectile_entity.world.load_full();
+        const CLAMP_EPSILON: f64 = 1.0e-5f32 as f64;
+        let bx = f64::from(block_pos.0.x);
+        let by = f64::from(block_pos.0.y);
+        let bz = f64::from(block_pos.0.z);
+        let compensated_pos = Vector3::new(
+            hit_pos
+                .x
+                .clamp(bx + CLAMP_EPSILON, bx + 1.0 - CLAMP_EPSILON),
+            hit_pos
+                .y
+                .clamp(by + CLAMP_EPSILON, by + 1.0 - CLAMP_EPSILON),
+            hit_pos
+                .z
+                .clamp(bz + CLAMP_EPSILON, bz + 1.0 - CLAMP_EPSILON),
+        );
+        let clamped_block_pos = BlockPos::floored_v(compensated_pos);
+
         Self::run_iteration_on_item(weapon, |enchantment, level| {
             for conditional_effect in enchantment.effects.hit_block {
-                conditional_effect.effect.apply(
-                    &world,
-                    level,
-                    None,
-                    Some(projectile_entity),
-                    position,
-                );
+                if *enchantment == Enchantment::CHANNELING {
+                    // Vanilla gates channeling's `hit_block` effect on trident entity type and
+                    // thunderstorm / lightning-rod / sky visibility conditions.
+                    if projectile_entity.entity_type == &EntityType::TRIDENT
+                        && world.is_thunderstorm()
+                        && world
+                            .get_block(&clamped_block_pos)
+                            .has_tag(&tag::Block::MINECRAFT_LIGHTNING_RODS)
+                        && world.can_see_sky(&clamped_block_pos)
+                    {
+                        conditional_effect.effect.apply(
+                            world,
+                            level,
+                            owner,
+                            Some(projectile_entity),
+                            compensated_pos,
+                        );
+                    }
+                } else {
+                    conditional_effect.effect.apply(
+                        world,
+                        level,
+                        owner,
+                        Some(projectile_entity),
+                        compensated_pos,
+                    );
+                }
             }
         });
     }
