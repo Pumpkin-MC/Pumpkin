@@ -759,6 +759,7 @@ impl LivingEntity {
                     let previous = reported.insert(slot.clone(), stack.clone());
                     let previous = previous.as_ref().unwrap_or(ItemStack::EMPTY);
                     let replaced = stack.is_empty()
+                        || stack.is_broken() != previous.is_broken()
                         || previous.item.id != stack.item.id
                         || previous.get_data_component::<EnchantmentsImpl>()
                             != stack.get_data_component::<EnchantmentsImpl>();
@@ -784,7 +785,11 @@ impl LivingEntity {
         let mut armor_changed = false;
         for (slot, stack) in equipment {
             if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
+                self.update_weapon_attributes(if stack.is_broken() {
+                    ItemStack::EMPTY
+                } else {
+                    stack
+                });
             }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
@@ -849,6 +854,7 @@ impl LivingEntity {
             crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(self, slot);
             if let Some(caller) = &caller
                 && !stack.is_empty()
+                && !stack.is_broken()
             {
                 crate::enchantment::EnchantmentHelper::run_location_changed_effects_in_slot(
                     caller.as_ref(),
@@ -875,7 +881,7 @@ impl LivingEntity {
                 .cloned();
             crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(self, &slot);
             if let Some(caller) = &caller
-                && let Some(stack) = stack.filter(|stack| !stack.is_empty())
+                && let Some(stack) = stack.filter(|stack| !stack.is_empty() && !stack.is_broken())
             {
                 crate::enchantment::EnchantmentHelper::run_location_changed_effects_in_slot(
                     caller.as_ref(),
@@ -1092,7 +1098,7 @@ impl LivingEntity {
             }
         }
 
-        if stack.is_empty() {
+        if stack.is_empty() || stack.is_broken() {
             return;
         }
 
@@ -7598,9 +7604,52 @@ mod equipment_enchantment_tests {
             120
         );
 
+        let mut broken = player.inventory.get_stack(slot);
+        broken.set_damage(broken.get_max_damage().ok_or("missing durability")?);
+        player.inventory.set_stack(slot, broken);
+        living.report_equipment_changes(&player);
+        assert!((living.get_attribute_value(&Attributes::BURNING_TIME) - 1.0).abs() < 1.0e-6);
+
         player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
         living.report_equipment_changes(&player);
         assert!((living.get_attribute_value(&Attributes::BURNING_TIME) - 1.0).abs() < 1.0e-6);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mending_skips_damaged_unbreakable_items() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "MendingTest")?;
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.enchant(&Enchantment::MENDING, 1);
+        sword.set_damage(4);
+        sword.set_data_component(pumpkin_data::data_component_impl::UnbreakableImpl);
+        player.inventory.set_stack(0, sword);
+        assert_eq!(player.apply_mending_from_xp(2), 2);
+        assert_eq!(player.inventory.get_stack(0).get_damage(), 4);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sprint_knockback_stops_sprinting() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "SprintTest")?;
+        let target = crate::entity::r#type::from_type(
+            &pumpkin_data::entity::EntityType::COW,
+            player.position(),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        player
+            .last_attacked_ticks
+            .store(40, std::sync::atomic::Ordering::Relaxed);
+        player.set_sprinting(true);
+        player.attack(&target);
+        assert!(!player.get_entity().is_sprinting());
         Ok(())
     }
 

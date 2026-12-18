@@ -2102,38 +2102,22 @@ impl Player {
             world.broadcast_editioned(&je_packet, &be_packet);
         }
 
-        if victim.get_living_entity().is_some() {
-            // Vanilla `Player.attack` adds `LivingEntity.getKnockback()` - ATTACK_KNOCKBACK
-            // plus the Knockback enchantment, halved - plus 0.5 for a sprint attack, on top
-            // of the base knockback the victim's damage handling applies. A plain hit adds
-            // nothing. `handle_knockback` halves `strength`, so these are twice the vanilla
-            // amount.
-            let mut knockback_strength = f64::from(knockback_level)
-                + self
-                    .living_entity
-                    .get_attribute_value(&Attributes::ATTACK_KNOCKBACK);
-            if matches!(attack_type, AttackType::Knockback) {
-                knockback_strength += 1.0;
-            }
-            // Vanilla only pushes the victim when the extra knockback is non-zero;
-            // `Entity::knockback` halves the current velocity, so calling it with 0.0
-            // would still slow the victim down.
-            if config.knockback && knockback_strength > 0.0 {
+        // handle_knockback halves the strength, including the sprint bonus.
+        let knockback_strength = f64::from(knockback_level)
+            + self
+                .living_entity
+                .get_attribute_value(&Attributes::ATTACK_KNOCKBACK)
+            + f64::from(u8::from(matches!(attack_type, AttackType::Knockback)));
+        if config.knockback && knockback_strength > 0.0 {
+            if victim.get_living_entity().is_some() {
                 combat::handle_knockback(
                     attacker_entity,
                     victim.as_ref(),
                     knockback_strength,
                     damage as f32,
                 );
-            }
-        } else if config.knockback {
-            let strength = (f64::from(knockback_level)
-                + self
-                    .living_entity
-                    .get_attribute_value(&Attributes::ATTACK_KNOCKBACK)
-                + f64::from(u8::from(matches!(attack_type, AttackType::Knockback))))
-                / 2.0;
-            if strength > 0.0 {
+            } else {
+                let strength = knockback_strength / 2.0;
                 let yaw = attacker_entity.yaw.load().to_radians();
                 victim_entity.add_velocity(Vector3::new(
                     -f64::from(pumpkin_util::math::sin(yaw)) * strength,
@@ -2144,6 +2128,9 @@ impl Player {
                 attacker_entity
                     .velocity
                     .store(velocity.multiply(0.6, 1.0, 0.6));
+            }
+            if attacker_entity.is_sprinting() {
+                self.set_sprinting(false);
             }
         }
 
@@ -8010,6 +7997,8 @@ impl Player {
             for (slot_index, equipment_slot) in slot_pairs {
                 let stack = self.inventory.get_slot(slot_index);
                 if stack.get_damage() > 0
+                    && stack.is_damageable()
+                    && !stack.is_unbreakable()
                     && stack
                         .get_data_component::<EnchantmentsImpl>()
                         .is_some_and(|enchantments| {
