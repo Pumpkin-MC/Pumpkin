@@ -576,6 +576,7 @@ pub trait ScreenHandler: Send + Sync {
 
         for (idx, value) in prop_vec {
             self.update_tracked_properties(idx as i32, value);
+            self.check_property_updates(idx as i32, value);
         }
 
         self.sync_state();
@@ -584,8 +585,11 @@ pub trait ScreenHandler: Send + Sync {
     /// Updates a tracked property value.
     fn update_tracked_properties(&mut self, idx: i32, value: i32) {
         let behaviour = self.get_behaviour_mut();
-        for listener in &behaviour.listeners {
-            listener.on_property_update(behaviour, idx as u8, value);
+        if idx <= behaviour.tracked_property_values.len() as i32 {
+            behaviour.tracked_property_values[idx as usize] = value;
+            for listener in &behaviour.listeners {
+                listener.on_property_update(behaviour, idx as u8, value);
+            }
         }
     }
 
@@ -593,12 +597,16 @@ pub trait ScreenHandler: Send + Sync {
     fn check_property_updates(&mut self, idx: i32, value: i32) {
         let behaviour = self.get_behaviour_mut();
         if !behaviour.disable_sync
-            && let Some(old_value) = behaviour.tracked_property_values.get_mut(idx as usize)
-            && *old_value != value
+            && let Some(old_value) = behaviour.tracked_property_values.get(idx as usize)
         {
-            *old_value = value;
-            if let Some(ref sync_handler) = behaviour.sync_handler {
-                sync_handler.update_property(behaviour, idx, value);
+            let old_value = *old_value;
+            if old_value != value {
+                behaviour
+                    .tracked_property_values
+                    .insert(idx as usize, value);
+                if let Some(ref sync_handler) = behaviour.sync_handler {
+                    sync_handler.update_property(behaviour, idx, value);
+                }
             }
         }
     }
@@ -684,13 +692,13 @@ pub trait ScreenHandler: Send + Sync {
         let mut prop_vec = vec![];
         for (idx, prop) in behaviour.properties.iter_mut().enumerate() {
             let value = prop.get();
-            prop_vec.push((idx, value, prop.has_changed()));
+            if prop.has_changed() {
+                prop_vec.push((idx, value));
+            }
         }
 
-        for (idx, value, changed) in prop_vec {
-            if changed {
-                self.update_tracked_properties(idx as i32, value);
-            }
+        for (idx, value) in prop_vec {
+            self.update_tracked_properties(idx as i32, value);
             self.check_property_updates(idx as i32, value);
         }
     }
@@ -1606,7 +1614,7 @@ pub struct ScreenHandlerBehaviour {
     /// Number of leading slots belonging to a shared mount or vehicle.
     pub vehicle_slots: usize,
     pub(crate) defers_equipment: bool,
-    pub(crate) deferred_effects: Arc<Mutex<DeferredScreenEffects>>,
+    deferred_effects: Vec<ScreenEffect>,
     /// Container properties (furnace progress, enchantment levels, etc.).
     pub properties: Vec<ScreenProperty>,
     /// Tracked property values for detecting changes.
@@ -1623,50 +1631,15 @@ pub struct ScreenHandlerBehaviour {
     pub container_slots: usize,
 }
 
-/// A callback-visible consequence of a committed screen action.
-pub enum ScreenEffect {
-    Drop(ItemStack, bool),
-    Crafted(ItemStack),
+/// A committed item drop awaiting publication outside the screen lock.
+pub struct ScreenEffect {
+    stack: ItemStack,
+    retain: bool,
 }
 
 impl ScreenEffect {
     pub fn publish(self, player: &dyn InventoryPlayer) {
-        match self {
-            Self::Drop(stack, retain) => player.drop_item(stack, retain),
-            Self::Crafted(stack) => {
-                player.increment_stat(
-                    StatisticCategory::Crafted,
-                    i32::from(stack.item.id),
-                    i32::from(stack.item_count),
-                );
-                player.on_recipe_crafted(&stack);
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct DeferredScreenEffects {
-    recording: bool,
-    effects: Vec<ScreenEffect>,
-}
-
-impl DeferredScreenEffects {
-    pub(crate) fn publish_or_record(
-        buffer: Option<&Mutex<Self>>,
-        player: &dyn InventoryPlayer,
-        effect: ScreenEffect,
-    ) {
-        if let Some(buffer) = buffer {
-            let mut deferred = buffer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if deferred.recording {
-                deferred.effects.push(effect);
-                return;
-            }
-        }
-        effect.publish(player);
+        player.drop_item(self.stack, self.retain);
     }
 }
 
@@ -1702,7 +1675,7 @@ impl ScreenHandlerBehaviour {
             disable_sync: false,
             vehicle_slots: 0,
             defers_equipment: false,
-            deferred_effects: Arc::default(),
+            deferred_effects: Vec::new(),
             properties: Vec::new(),
             tracked_property_values: Vec::new(),
             window_type,
@@ -1716,10 +1689,6 @@ impl ScreenHandlerBehaviour {
     /// Starts capturing packets for an action whose caller owns the handler lock.
     pub fn defer_updates(&mut self) -> Option<Arc<SyncHandler>> {
         self.defers_equipment = true;
-        self.deferred_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recording = true;
         let previous = self.sync_handler.take();
         self.sync_handler = previous
             .as_ref()
@@ -1727,37 +1696,27 @@ impl ScreenHandlerBehaviour {
         previous
     }
 
-    pub fn finish_deferred_updates(
+    pub const fn finish_deferred_updates(
         &mut self,
         previous: Option<Arc<SyncHandler>>,
     ) -> Option<Arc<SyncHandler>> {
         self.defers_equipment = false;
-        self.deferred_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recording = false;
         std::mem::replace(&mut self.sync_handler, previous)
     }
 
     /// Records a committed drop for publication after the caller releases the
     /// screen lock. Direct screen API calls retain their immediate behavior.
     pub fn drop_item(&mut self, player: &dyn InventoryPlayer, stack: ItemStack, retain: bool) {
-        DeferredScreenEffects::publish_or_record(
-            Some(&self.deferred_effects),
-            player,
-            ScreenEffect::Drop(stack, retain),
-        );
+        if self.defers_equipment {
+            self.deferred_effects.push(ScreenEffect { stack, retain });
+        } else {
+            player.drop_item(stack, retain);
+        }
     }
 
     #[must_use]
     pub fn take_deferred_effects(&mut self) -> Vec<ScreenEffect> {
-        std::mem::take(
-            &mut self
-                .deferred_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .effects,
-        )
+        std::mem::take(&mut self.deferred_effects)
     }
 
     pub const fn can_put_in_slot(&self, index: usize) -> bool {

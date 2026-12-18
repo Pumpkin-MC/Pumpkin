@@ -3,7 +3,6 @@ use pumpkin_protocol::java::client::play::{
     CSetBorderWarningDelay, CSetBorderWarningDistance,
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
-use pumpkin_util::math::lerp;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::Entity;
@@ -11,16 +10,12 @@ use crate::net::java::JavaClient;
 
 use super::World;
 
-pub(crate) const MAX_SIZE: f64 = 59_999_968.0;
-
 pub struct Worldborder {
     pub center_x: f64,
     pub center_z: f64,
     pub old_diameter: f64,
     pub new_diameter: f64,
-    /// Remaining game ticks, as sent to joining players.
     pub speed: i64,
-    lerp_duration: i64,
     pub portal_teleport_boundary: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
@@ -44,7 +39,6 @@ impl Worldborder {
             old_diameter: diameter,
             new_diameter: diameter,
             speed,
-            lerp_duration: speed,
             portal_teleport_boundary: 29_999_984,
             warning_blocks,
             warning_time,
@@ -53,21 +47,17 @@ impl Worldborder {
         }
     }
 
-    fn initial_packet(&self) -> CInitializeWorldBorder {
-        CInitializeWorldBorder::new(
+    pub fn init_client(&self, client: &JavaClient) {
+        if let Ok(data) = client.serialize_packet(&CInitializeWorldBorder::new(
             self.center_x,
             self.center_z,
-            self.current_diameter(),
+            self.old_diameter,
             self.new_diameter,
             self.speed.into(),
             self.portal_teleport_boundary.into(),
             self.warning_blocks.into(),
             self.warning_time.into(),
-        )
-    }
-
-    pub fn init_client(&self, client: &JavaClient) {
-        if let Ok(data) = client.serialize_packet(&self.initial_packet()) {
+        )) {
             client.try_enqueue_packet(data);
         }
     }
@@ -79,66 +69,26 @@ impl Worldborder {
         world.broadcast_packet_all(&CSetBorderCenter::new(self.center_x, self.center_z));
     }
 
-    fn diameter_at(&self, remaining: i64) -> f64 {
-        if remaining <= 0 || self.lerp_duration <= 0 {
-            return self.new_diameter;
-        }
-        let duration = self.lerp_duration as f64;
-        let progress = (duration - remaining as f64) / duration;
-        if progress < 1.0 {
-            lerp(progress, self.old_diameter, self.new_diameter)
-        } else {
-            self.new_diameter
-        }
-    }
+    pub fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
+        self.old_diameter = self.new_diameter;
+        self.new_diameter = diameter;
 
-    #[must_use]
-    pub fn current_diameter(&self) -> f64 {
-        self.diameter_at(self.speed)
-    }
-
-    pub const fn tick(&mut self) {
-        if self.speed > 0 {
-            self.speed -= 1;
-            if self.speed == 0 {
-                self.old_diameter = self.new_diameter;
-                self.lerp_duration = 0;
+        match speed {
+            Some(speed) => {
+                world.broadcast_packet_all(&CSetBorderLerpSize::new(
+                    self.old_diameter,
+                    self.new_diameter,
+                    speed.into(),
+                ));
+            }
+            None => {
+                world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
             }
         }
     }
 
-    fn start_transition(&mut self, diameter: f64, ticks: i64) {
-        let current = self.current_diameter();
-        self.speed = if current == diameter { 0 } else { ticks.max(0) };
-        self.lerp_duration = self.speed;
-        self.old_diameter = if self.speed > 0 { current } else { diameter };
-        self.new_diameter = diameter;
-    }
-
-    pub fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
-        self.start_transition(diameter, speed.unwrap_or_default());
-        if self.speed > 0 {
-            world.broadcast_packet_all(&CSetBorderLerpSize::new(
-                self.old_diameter,
-                self.new_diameter,
-                self.speed.into(),
-            ));
-        } else {
-            world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
-        }
-    }
-
-    pub(crate) fn added_diameter(&self, offset: f64, ticks: Option<i64>) -> (f64, Option<i64>) {
-        // Only the timed form of /worldborder add extends a running transition.
-        (
-            self.current_diameter() + offset,
-            ticks.map(|extra| self.speed.saturating_add(extra)),
-        )
-    }
-
     pub fn add_diameter(&mut self, world: &World, offset: f64, speed: Option<i64>) {
-        let (target, ticks) = self.added_diameter(offset, speed);
-        self.set_diameter(world, target, ticks);
+        self.set_diameter(world, self.new_diameter + offset, speed);
     }
 
     pub fn set_warning_delay(&mut self, world: &World, delay: i32) {
@@ -162,21 +112,31 @@ impl Worldborder {
     }
 
     pub fn reset(&mut self, world: &World) {
-        *self = Self::new(0.0, 0.0, MAX_SIZE, 0, 5, 300);
+        self.center_x = 0.0;
+        self.center_z = 0.0;
+        self.old_diameter = 29_999_984.0;
+        self.new_diameter = 29_999_984.0;
+        self.speed = 0;
+        self.portal_teleport_boundary = 29_999_984;
+        self.warning_blocks = 5;
+        self.warning_time = 15;
         self.damage_per_block = 0.2;
         self.buffer = 5.0;
-        world.broadcast_packet_all(&self.initial_packet());
+
+        world.broadcast_packet_all(&CInitializeWorldBorder::new(
+            self.center_x,
+            self.center_z,
+            self.old_diameter,
+            self.new_diameter,
+            self.speed.into(),
+            self.portal_teleport_boundary.into(),
+            self.warning_blocks.into(),
+            self.warning_time.into(),
+        ));
     }
 
     fn limits(&self) -> [f64; 4] {
-        // Java queries moving bounds at partial tick zero (the previous size).
-        // On the final tick it immediately switches to the static target.
-        let diameter = if self.speed > 0 && self.speed < self.lerp_duration {
-            self.diameter_at(self.speed + 1)
-        } else {
-            self.current_diameter()
-        };
-        let half = diameter / 2.0;
+        let half = self.new_diameter / 2.0;
         let limit = f64::from(self.portal_teleport_boundary.max(0));
         [
             (self.center_x - half).clamp(-limit, limit),
@@ -376,32 +336,6 @@ mod tests {
         assert!(!border.collision_shape_contains(&crossing));
         assert_eq!(border.collision_walls()[1].min.x, 29_999_984.0);
         assert_eq!(border.collision_walls()[2].max.z, -29_999_984.0);
-    }
-
-    #[test]
-    fn joining_and_retargeting_use_current_size_while_collisions_use_previous_size() {
-        let mut border = centered_border(32.0);
-        border.start_transition(16.0, 4);
-        border.tick();
-        border.tick();
-        let join = border.initial_packet();
-        assert_eq!(
-            (join.old_diameter, join.new_diameter, join.speed.0),
-            (24.0, 16.0, 2)
-        );
-        assert_eq!(border.collision_walls()[1].min.x, 14.0);
-        assert_eq!(border.added_diameter(8.0, None), (32.0, None));
-        assert_eq!(border.added_diameter(8.0, Some(0)), (32.0, Some(2)));
-        assert_eq!(
-            border.added_diameter(8.0, Some(i64::MAX)),
-            (32.0, Some(i64::MAX))
-        );
-        border.start_transition(32.0, 2);
-        assert_eq!(border.collision_walls()[1].min.x, 12.0);
-        border.tick();
-        border.tick();
-        assert_eq!(border.collision_walls()[1].min.x, 16.0);
-        assert_eq!(border.initial_packet().speed.0, 0);
     }
 
     #[test]

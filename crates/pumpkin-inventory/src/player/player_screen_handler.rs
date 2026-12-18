@@ -248,7 +248,7 @@ impl ScreenHandler for PlayerScreenHandler {
                 slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
                 // For crafting result slot, drop any remaining items
                 if !stack.is_empty() {
-                    self.get_behaviour_mut().drop_item(player, stack, false);
+                    player.drop_item(stack, false);
                 }
             }
 

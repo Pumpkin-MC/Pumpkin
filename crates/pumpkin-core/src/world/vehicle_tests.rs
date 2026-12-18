@@ -3313,23 +3313,17 @@ async fn fire_clears_freezing_after_powder_snow_in_the_same_vehicle_contact_step
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn java_vehicle_uses_the_shrinking_borders_tick_extent() -> TestResult {
+async fn java_vehicle_movement_respects_the_world_border() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let (rider, _peer) = java_rider(&server, &world, "Notch")?;
     let start = Vector3::new(7.05, 64.01, 4.5);
     let boat = mounted_java_boat(&world, &rider, start);
-    let current_diameter = {
-        let mut border = world
-            .worldborder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        border.set_diameter(&world, 32.0, None);
-        border.set_diameter(&world, 16.0, Some(2));
-        border.tick();
-        border.current_diameter()
-    };
-    assert_eq!(current_diameter, 24.0);
+    world
+        .worldborder
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_diameter(&world, 32.0, None);
     let target = start.add_raw(5.5, 0.0, 0.0);
     queue_vehicle_position(&rider, target, 60.0)?;
     World::process_player_packets(&world.players.load());
@@ -3340,7 +3334,7 @@ async fn java_vehicle_uses_the_shrinking_borders_tick_extent() -> TestResult {
         .worldborder
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .tick();
+        .set_diameter(&world, 16.0, None);
     queue_vehicle_position(&rider, start.add_raw(2.45, 0.0, 0.0), 60.0)?;
     World::process_player_packets(&world.players.load());
     assert_eq!(boat.get_entity().pos.load(), start);

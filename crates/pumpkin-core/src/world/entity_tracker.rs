@@ -3623,10 +3623,6 @@ impl TrackedEntity {
         stale.get()
     }
 
-    pub(crate) fn send_cleared_hand_equipment(&self, living: &LivingEntity, slot: &EquipmentSlot) {
-        self.broadcast_equipment(living, &[(slot.clone(), ItemStack::EMPTY.clone())]);
-    }
-
     pub(crate) fn broadcast_equipment(
         &self,
         living: &LivingEntity,

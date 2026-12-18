@@ -327,18 +327,6 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
-        self.prepare_auto_spin_attack(activation_ticks, dmg, item_stack, slot);
-        self.send_living_bedrock_flags();
-    }
-
-    /// Records spin state before any observers can run.
-    pub(crate) fn prepare_auto_spin_attack(
-        &self,
-        activation_ticks: i32,
-        dmg: f32,
-        item_stack: ItemStack,
-        slot: Option<EquipmentSlot>,
-    ) {
         self.auto_spin_attack_ticks.store(activation_ticks, Relaxed);
         self.auto_spin_attack_dmg.store(dmg);
         *self
@@ -346,6 +334,7 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((item_stack, slot));
         self.set_riptide_flag(true);
+        self.send_living_bedrock_flags();
     }
 
     pub fn stop_auto_spin_attack(&self) {
@@ -1265,48 +1254,7 @@ impl LivingEntity {
     }
 
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, true, None, None);
-    }
-
-    pub(crate) fn start_blocking(&self, player: &Player, hand: Hand, stack: &ItemStack) {
-        let inventory = player.inventory();
-        let held = inventory.get_stack_in_hand(hand);
-        if held.uid != stack.uid || !held.are_equal(stack) {
-            return;
-        }
-        let active = {
-            let item = self
-                .item_in_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let flags = self.livings_flags.load(Relaxed);
-            item.as_ref()
-                .filter(|item| {
-                    flags & Self::USING_ITEM_FLAG != 0
-                        && item.get_data_component::<BlocksAttacksImpl>().is_some()
-                })
-                .map(|item| {
-                    let hand = if flags & Self::OFF_HAND_ACTIVE_FLAG == 0 {
-                        Hand::Right
-                    } else {
-                        Hand::Left
-                    };
-                    (hand, item.uid, item.item.id, self.item_use_revision())
-                })
-        };
-        if let Some((active_hand, uid, item_id, revision)) = active {
-            let current = inventory.get_stack_in_hand(active_hand);
-            if current.uid != uid || current.item.id != item_id || current.is_empty() {
-                self.clear_active_hand_if(revision);
-            }
-        }
-        let current = inventory.get_stack_in_hand(hand);
-        if player.gamemode.load() != GameMode::Spectator
-            && current.uid == stack.uid
-            && current.are_equal(stack)
-        {
-            self.start_active_hand(hand, current, stack.get_max_use_time(), false, None, None);
-        }
+        self.start_active_hand(hand, stack, duration, true, None);
     }
 
     pub(crate) fn start_cart_use(
@@ -1322,7 +1270,7 @@ impl LivingEntity {
             hand,
             slot,
         };
-        self.start_active_hand(hand, stack, duration, false, Some(source), None)
+        self.start_active_hand(hand, stack, duration, false, Some(source))
     }
 
     pub(crate) fn cart_use_live_source(
@@ -1360,16 +1308,6 @@ impl LivingEntity {
         self.item_use_revision.load(Relaxed)
     }
 
-    pub(crate) fn start_active_hand_if_current(
-        &self,
-        hand: Hand,
-        stack: ItemStack,
-        duration: i32,
-        revision: u64,
-    ) -> bool {
-        self.start_active_hand(hand, stack, duration, true, None, Some(revision))
-    }
-
     fn start_active_hand(
         &self,
         hand: Hand,
@@ -1377,7 +1315,6 @@ impl LivingEntity {
         duration: i32,
         replace: bool,
         cart_source: Option<CartUseSource>,
-        expected_revision: Option<u64>,
     ) -> bool {
         let blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
         let vibrates = Self::use_vibration_enabled(&stack, cart_source.is_some());
@@ -1386,9 +1323,7 @@ impl LivingEntity {
             .item_in_use
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if expected_revision.is_some_and(|revision| self.item_use_revision() != revision)
-            || (!replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0)
-        {
+        if !replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0 {
             return false;
         }
         let revision = self.item_use_revision.fetch_add(1, Relaxed).wrapping_add(1);
@@ -1465,7 +1400,7 @@ impl LivingEntity {
         );
     }
 
-    pub(crate) fn send_living_bedrock_flags(&self) {
+    fn send_living_bedrock_flags(&self) {
         let world = self.entity.world.load_full();
         let actor = world.get_entity_by_id(self.entity_id());
         self.entity
@@ -1484,7 +1419,7 @@ impl LivingEntity {
     pub(crate) fn release_active_hand(
         &self,
         held_stack: impl FnOnce(Hand) -> ItemStack,
-        on_release: impl FnOnce(&ItemStack, u64),
+        on_release: impl FnOnce(&ItemStack),
     ) {
         let (item_id, hand, revision, cart_source, uid) = {
             let active = self
@@ -1533,7 +1468,7 @@ impl LivingEntity {
                 }
                 *active = Some(held.clone());
                 drop(active);
-                on_release(&held, revision);
+                on_release(&held);
             }
         }
         self.clear_active_hand_if(revision);
@@ -4255,50 +4190,30 @@ impl LivingEntity {
                     }
                 }
             } else if durability_damage > 0 {
-                let mut worn = None;
-                let break_sound = self
+                let mut equipment_guard = self
                     .entity_equipment
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .get_mut(&slot)
-                    .filter(|stack| {
-                        self.item_use_revision.load(Relaxed) == use_revision
-                            && stack.item.id == item_id
-                            && stack.uid == uid
-                            && !stack.is_empty()
-                    })
-                    .and_then(|stack| {
-                        let sound = stack
-                            .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
-                            .map(|bs| bs.sound.clone());
-                        match stack.damage_item(durability_damage) {
-                            DamageResult::Untouched => None,
-                            DamageResult::Damaged => {
-                                worn = Some(stack.clone());
-                                None
-                            }
-                            DamageResult::Broken => {
-                                *stack = ItemStack::EMPTY.clone();
-                                Some(sound)
-                            }
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(stack) = equipment_guard.equipment.get_mut(&slot) {
+                    let break_sound = stack
+                        .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
+                        .map(|bs| bs.sound.clone());
+                    if stack.damage_item(durability_damage) == DamageResult::Broken {
+                        if let Some(ref sound) = break_sound {
+                            world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
                         }
-                    });
-                if let Some(break_sound) = break_sound {
-                    if let Some(ref sound) = break_sound {
-                        world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
+                        world.send_entity_status(
+                            &self.entity,
+                            crate::entity::equipment_break_status(&slot),
+                            ActorEventID::None,
+                        );
+                        *stack = ItemStack::EMPTY.clone();
+                        let broken_stack = stack.clone();
+                        drop(equipment_guard);
+
+                        self.send_equipment_changes(&[(slot, broken_stack)]);
+                        self.clear_active_hand();
                     }
-                    world.send_entity_status(
-                        &self.entity,
-                        crate::entity::equipment_break_status(&slot),
-                        ActorEventID::None,
-                    );
-                    self.publish_cleared_mob_shield(world, &slot);
-                    self.clear_active_hand_if(use_revision);
-                } else if let Some(stack) = worn
-                    && let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id())
-                {
-                    tracked.broadcast_equipment(self, &[(slot, stack)]);
                 }
             }
 
@@ -4345,36 +4260,6 @@ impl LivingEntity {
         }
 
         Some(damage_blocked)
-    }
-
-    fn publish_cleared_mob_shield(&self, world: &crate::world::World, slot: &EquipmentSlot) {
-        let mut attributes = Vec::new();
-        {
-            let equipment = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A replacement installed by the normal equipment setter was already published.
-            if equipment
-                .equipment
-                .get(slot)
-                .is_some_and(|stack| !stack.is_empty())
-            {
-                return;
-            }
-            self.apply_equipment_slot_attribute_modifiers(slot, ItemStack::EMPTY, &mut attributes);
-            if *slot == EquipmentSlot::MAIN_HAND {
-                for attribute in self.apply_weapon_attributes(ItemStack::EMPTY) {
-                    push_unique_attribute(&mut attributes, &attribute);
-                }
-            }
-        }
-        if !attributes.is_empty() {
-            crate::entity::attributes::send_guarded_attribute_updates(self, &attributes);
-        }
-        if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
-            tracked.send_cleared_hand_equipment(self, slot);
-        }
     }
 
     pub fn do_hurt_equipment(&self, damage_type: DamageType, damage: f32, slots: &[EquipmentSlot]) {

@@ -2948,10 +2948,6 @@ impl World {
         }
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
-        self.worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
         self.tick_environment();
         {
             let _raids_tick = self
