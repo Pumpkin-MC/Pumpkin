@@ -99,6 +99,23 @@ pub(super) fn group_region_work<T>(
     groups.into_values()
 }
 
+#[derive(Clone)]
+pub(crate) enum PlayerChunks {
+    /// Activation needs the terrain and the region for this exact chunk.
+    Watched(Vector2<i32>),
+    /// Settle every delivery token, but only pair entities in chunks still loaded.
+    Delivery(Vec<Vector2<i32>>),
+}
+
+impl PlayerChunks {
+    fn positions(&self) -> &[Vector2<i32>] {
+        match self {
+            Self::Watched(pos) => std::slice::from_ref(pos),
+            Self::Delivery(positions) => positions,
+        }
+    }
+}
+
 fn transfer_owners(
     entity: &Arc<dyn EntityBase>,
     destination: &Arc<World>,
@@ -455,14 +472,17 @@ impl World {
     fn player_chunk_routes(
         &self,
         player: &Player,
-        chunks: &[Vector2<i32>],
+        chunks: &PlayerChunks,
     ) -> Option<Vec<RegionRoute>> {
         let mut routes = FxHashMap::default();
         let route = self
             .regions()
             .published_region_for_member(player.get_entity().region_member())?;
         routes.insert(route.id, route);
-        for &chunk in chunks {
+        for &chunk in chunks.positions() {
+            if matches!(chunks, PlayerChunks::Delivery(_)) && !self.level.is_chunk_loaded(&chunk) {
+                continue;
+            }
             let route = self.regions().region_at(chunk)?;
             routes.insert(route.id, route);
             let area = BoundingBox::new(
@@ -497,7 +517,7 @@ impl World {
     pub(crate) async fn run_player_chunk_job<T, F>(
         self: &Arc<Self>,
         player: Arc<Player>,
-        chunks: Vec<Vector2<i32>>,
+        chunks: PlayerChunks,
         work: F,
     ) -> Result<Option<T>, RegionAccessError>
     where
@@ -517,9 +537,14 @@ impl World {
                 routes
             } else {
                 self.level
-                    .maintain_regions_for(chunks.iter().copied())
+                    .maintain_regions_for(chunks.positions().iter().copied())
                     .await?;
                 let Some(routes) = self.player_chunk_routes(&player, &chunks) else {
+                    if matches!(chunks, PlayerChunks::Delivery(_))
+                        && self.regions().needs_maintenance()
+                    {
+                        continue;
+                    }
                     return Ok(None);
                 };
                 routes

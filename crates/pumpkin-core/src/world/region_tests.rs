@@ -363,7 +363,7 @@ async fn player_chunk_completion_retries_after_region_merge()
     let folder = tempfile::tempdir()?;
     let server = crate::entity::ai::test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
-    for x in [0, 64] {
+    for x in [0, 64, 192] {
         world
             .level
             .loaded_chunks
@@ -385,7 +385,11 @@ async fn player_chunk_completion_retries_after_region_merge()
     world.add_player(&player)?;
     world
         .level
-        .maintain_regions_for([Vector2::new(0, 0), Vector2::new(64, 0)])
+        .maintain_regions_for([
+            Vector2::new(0, 0),
+            Vector2::new(64, 0),
+            Vector2::new(192, 0),
+        ])
         .await?;
     let route = world
         .regions()
@@ -393,14 +397,18 @@ async fn player_chunk_completion_retries_after_region_merge()
         .ok_or("Missing player region")?;
     let missing = Vector2::new(256, 0);
     let skipped = world
-        .run_player_chunk_job(player.clone(), vec![missing], |_, _| ())
+        .run_player_chunk_job(
+            player.clone(),
+            super::region::PlayerChunks::Watched(missing),
+            |_, _| (),
+        )
         .await?;
     assert_eq!(skipped, None);
     let owner = world.regions().owner(route)?;
     let held = owner.begin(route).await?;
     let mut completion = std::pin::pin!(world.run_player_chunk_job(
         player.clone(),
-        vec![Vector2::new(0, 0)],
+        super::region::PlayerChunks::Delivery(vec![Vector2::new(0, 0), Vector2::new(192, 0)]),
         |world, player| {
             let route = world
                 .regions()
@@ -415,6 +423,11 @@ async fn player_chunk_completion_retries_after_region_merge()
         },
     ));
     assert!(futures::poll!(&mut completion).is_pending());
+    world.level.loaded_chunks.remove(&Vector2::new(192, 0));
+    world
+        .level
+        .maintain_regions_for([Vector2::new(192, 0)])
+        .await?;
     world
         .level
         .loaded_chunks

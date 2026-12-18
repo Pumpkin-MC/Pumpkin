@@ -383,7 +383,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, World, region::PlayerChunks};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -1497,10 +1497,11 @@ impl Player {
         drop(sender);
         if let Some(context) = pumpkin_scheduler::RegionContext::current() {
             ready.retain(|pos| {
-                world
-                    .regions()
-                    .region_at(*pos)
-                    .is_some_and(|route| context.contains_route(route))
+                world.level.is_chunk_loaded(pos)
+                    && world
+                        .regions()
+                        .region_at(*pos)
+                        .is_some_and(|route| context.contains_route(route))
             });
         }
         player.pair_entities_in_chunks(world, &ready);
@@ -3965,10 +3966,9 @@ impl Player {
                                             .iter()
                                             .map(|(pos, _)| *pos)
                                             .chain(failed.iter().map(|(pos, _, _)| *pos))
-                                            .filter(|pos| world.level.is_chunk_loaded(pos))
                                             .collect();
                                         let result = world
-                                            .run_player_chunk_job(player, positions, move |world, _| {
+                                            .run_player_chunk_job(player, PlayerChunks::Delivery(positions), move |world, _| {
                                                 Self::settle_chunk_delivery(
                                                     &world, uuid, &sent, &failed,
                                                 );
@@ -3995,7 +3995,7 @@ impl Player {
                                 && let Some(player) = world.get_player_by_uuid(uuid)
                             {
                                 let result = world
-                                    .run_player_chunk_job(player, Vec::new(), move |_, player| {
+                                    .run_player_chunk_job(player, PlayerChunks::Delivery(Vec::new()), move |_, player| {
                                         player
                                             .chunk_sender
                                             .lock()
@@ -4040,12 +4040,11 @@ impl Player {
                                     .iter()
                                     .map(|(pos, _)| *pos)
                                     .chain(dropped.iter().map(|(pos, _, _)| *pos))
-                                    .filter(|pos| world.level.is_chunk_loaded(pos))
                                     .collect();
                                 let result = world
                                     .run_player_chunk_job(
                                         player,
-                                        positions,
+                                        PlayerChunks::Delivery(positions),
                                         move |world, _player| {
                                             if let Some(player) = Self::settle_chunk_delivery(
                                                 &world,

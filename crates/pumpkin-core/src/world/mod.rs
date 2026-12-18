@@ -6233,7 +6233,7 @@ impl World {
                         }
                     }
                 }
-                let result = world.run_player_chunk_job(player.clone(), vec![position], move |world, player| {
+                let result = world.run_player_chunk_job(player.clone(), region::PlayerChunks::Watched(position), move |world, player| {
                     if !world.level.is_chunk_watched(&position) {
                         return;
                     }
