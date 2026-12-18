@@ -49,9 +49,12 @@ pub struct NbtCompound {
 impl NbtCompound {
     /// Creates an empty compound.
     #[must_use]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "`HashMap` may be used for `InternalMap`, which isn't `const` `new`"
+    #[cfg_attr(
+        feature = "btreemap",
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "`HashMap` may be used for `InternalMap`, which isn't `const` `new`"
+        )
     )]
     pub fn new() -> Self {
         Self {
