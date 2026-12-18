@@ -574,7 +574,7 @@ fn parse_chunk_status(status: &str) -> ChunkStatus {
 fn parse_nbt_to_chunk_status(nbt: &NbtCompound) -> ChunkStatus {
     let mut status_str = nbt
         .get_string("Status")
-        .filter(|s| *s != "minecraft:empty")
+        .filter(|s| parse_chunk_status(s) != ChunkStatus::Empty)
         .or_else(|| nbt.get_string("status"))
         .unwrap_or("minecraft:empty");
 
@@ -2303,6 +2303,19 @@ mod tests {
         let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
         nbt.root_tag
             .put_string("Status", "minecraft:empty".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// A `Status` this server can't read says no more about the chunk than an empty one.
+    #[test]
+    fn unknown_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:not_a_stage".to_string());
         nbt.root_tag
             .put_string("status", "minecraft:full".to_string());
 
