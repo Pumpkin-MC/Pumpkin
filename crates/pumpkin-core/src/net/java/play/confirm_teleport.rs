@@ -110,17 +110,19 @@ mod view_tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::java::client::play::{
-        CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerInfoUpdate, CPlayerPosition,
-        CRemovePlayerInfo, CRespawn, GameEvent, PlayerInfoFlags,
+        CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
+        CPlayerPosition, CRemovePlayerInfo, CRespawn, GameEvent, InitChat, PlayerAction,
+        PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
     use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
     use pumpkin_protocol::packet::MultiVersionJavaPacket;
-    use pumpkin_protocol::ser::NetworkReadExt;
+    use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
         math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+        text::TextComponent,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use uuid::Uuid;
@@ -130,6 +132,7 @@ mod view_tests {
         entity::{EntityBase, player::Player},
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+            chat::{FilterMask, PlayerChatMessage, SignedMessageBody, SignedMessageLink},
             java::{JavaClient, pending::PendingConnection},
         },
         plugin::{
@@ -598,6 +601,106 @@ mod view_tests {
         let mut payload = payload.as_slice();
         assert_eq!(payload.get_var_int()?.0, 1);
         assert_eq!(payload.get_uuid()?, sender.gameprofile.id);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signed_chat_packs_the_senders_history_for_a_cross_dimension_recipient()
+    -> TestResult<()> {
+        const CACHED: [u8; 256] = [1; 256];
+        const UNCACHED: [u8; 256] = [2; 256];
+        const SIGNATURE: [u8; 256] = [3; 256];
+        const MESSAGE: &str = "signed chat across dimensions";
+
+        let (_directory, server, _end, sender, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = join_test_player(&server, &overworld, "OverworldViewer")?;
+        viewer
+            .signature_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_signatures(&[Box::from(CACHED)]);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        server.initialize_scoreboard(&viewer);
+        overworld
+            .remove_player(&viewer, false)
+            .await
+            .ok_or("viewer was not in the overworld")?;
+
+        let sender_id = sender.gameprofile.id;
+        let session_id = Uuid::new_v4();
+        server.broadcast_player_info(&CPlayerInfoUpdate::new(
+            PlayerInfoFlags::INITIALIZE_CHAT.bits(),
+            &[pumpkin_protocol::java::client::play::Player {
+                uuid: sender_id,
+                actions: &[PlayerAction::InitializeChat(Some(InitChat {
+                    session_id,
+                    expires_at: i64::MAX,
+                    public_key: Box::from([4; 1]),
+                    signature: Box::from([5; 1]),
+                }))],
+            }],
+        ));
+
+        let message = PlayerChatMessage::new(
+            SignedMessageLink::new(0, sender_id, session_id),
+            Some(Box::from(SIGNATURE)),
+            SignedMessageBody::new(
+                MESSAGE.into(),
+                0,
+                0,
+                vec![Box::from(CACHED), Box::from(UNCACHED)],
+            ),
+            None,
+            FilterMask::PassThrough,
+        );
+        // A deadlock on the synchronous delivery path must time out the test.
+        let (sent, delivered) = tokio::sync::oneshot::channel();
+        let _delivery_thread = std::thread::spawn(move || {
+            server.broadcast_chat_message(
+                &message,
+                Player::is_text_filtering_enabled,
+                Some(&sender),
+                (pumpkin_data::world::RAW + 1).into(),
+                &TextComponent::empty(),
+                None,
+            );
+            let _ = sent.send(());
+        });
+        tokio::time::timeout(Duration::from_secs(10), delivered).await??;
+
+        let packet_id = CPlayerChatMessage::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        let mut chat_packets = packets.iter().filter(|(id, _)| {
+            *id == packet_id || *id == CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION)
+        });
+        let (id, session) = chat_packets
+            .next()
+            .ok_or("chat session announcement was missing")?;
+        assert_eq!(*id, CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION));
+        let mut session = session.as_slice();
+        assert_eq!(session.get_u8()?, PlayerInfoFlags::INITIALIZE_CHAT.bits());
+        assert_eq!(session.get_var_int()?.0, 1);
+        assert_eq!(session.get_uuid()?, sender_id);
+        assert!(session.get_bool()?);
+        assert_eq!(session.get_uuid()?, session_id);
+        let (id, data) = chat_packets
+            .next()
+            .ok_or("cross-dimension signed chat was missing")?;
+        assert_eq!(*id, packet_id);
+        let mut data = data.as_slice();
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert_eq!(data.get_uuid()?, sender_id);
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert!(data.get_bool()?);
+        assert_eq!(data.read_slice_borrowed(SIGNATURE.len())?, SIGNATURE);
+        assert_eq!(data.get_str()?.as_ref(), MESSAGE);
+        let _timestamp = data.get_i64_be()?;
+        let _salt = data.get_i64_be()?;
+        assert_eq!(data.get_var_int()?.0, 2);
+        assert_eq!(data.get_var_int()?.0, 1);
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert_eq!(data.read_slice_borrowed(UNCACHED.len())?, UNCACHED);
         Ok(())
     }
 

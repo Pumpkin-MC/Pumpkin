@@ -36,7 +36,7 @@ use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
+use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
 use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -1471,7 +1471,7 @@ impl Server {
     }
 
     /// Takes `player` out of the server's players.
-    fn forget_player(&self, player: &Player) {
+    pub(crate) fn forget_player(&self, player: &Player) {
         self.players.rcu(|players| {
             players
                 .iter()
@@ -1543,6 +1543,10 @@ impl Server {
                     .chain(world.players_in_credits.load().iter()),
             );
         }
+    }
+
+    pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
+        World::broadcast_java_players(packet, self.player_list().iter());
     }
 
     pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(

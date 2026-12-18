@@ -223,7 +223,7 @@ impl JavaClient {
             session.key_signature.clone(),
         );
 
-        server.broadcast_packet_all(&CPlayerInfoUpdate::new(
+        server.broadcast_player_info(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::INITIALIZE_CHAT.bits(),
             &[pumpkin_protocol::java::client::play::Player {
                 uuid: player.gameprofile.id,

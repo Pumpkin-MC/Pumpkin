@@ -1425,10 +1425,7 @@ impl Player {
             PlayerInfoFlags::UPDATE_LISTED,
             PlayerAction::UpdateListed(listed),
         );
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            self.world()
-                .broadcast_simulated_player_tab_list_visibility(self);
-        }
+        self.world().broadcast_bedrock_tab_list_visibility(self);
     }
 
     fn broadcast_player_info(&self, flag: PlayerInfoFlags, action: PlayerAction<'_>) {
@@ -1439,7 +1436,7 @@ impl Player {
         let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
         let world = self.world();
         if let Some(server) = world.server.upgrade() {
-            World::broadcast_java_players(&packet, server.player_list().iter());
+            server.broadcast_player_info(&packet);
         } else {
             world.broadcast_packet_all(&packet);
         }
@@ -1526,10 +1523,16 @@ impl Player {
     /// Returns a Bedrock player-list update matching this player's tab visibility.
     #[must_use]
     pub fn bedrock_tab_list_update(&self) -> CPlayerList {
-        let mut packet = self.bedrock_player_list();
-        if !self.tab_list_listed.load(Ordering::Relaxed) {
-            packet.action = CPlayerList::ACTION_REMOVE;
+        if self.tab_list_listed.load(Ordering::Relaxed) {
+            self.bedrock_player_list()
+        } else {
+            self.bedrock_player_list_removal()
         }
+    }
+
+    pub(crate) fn bedrock_player_list_removal(&self) -> CPlayerList {
+        let mut packet = self.bedrock_player_list();
+        packet.action = CPlayerList::ACTION_REMOVE;
         packet
     }
 
@@ -9631,9 +9634,8 @@ impl EntityBase for Player {
         {
             send(data);
         }
-        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-            && !self.tab_list_listed.load(Ordering::Relaxed)
-            && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
+        if !self.tab_list_listed.load(Ordering::Relaxed)
+            && let Ok(data) = client.serialize_packet(&self.bedrock_player_list_removal())
         {
             send(data);
         }
@@ -10239,28 +10241,11 @@ impl LastSeen {
     /// The sender's `last_seen` signatures are sent as ID's if the recipient has them in their cache.
     /// Otherwise, the full signature is sent. (ID:0 indicates full signature is being sent)
     pub fn indexed_for(&self, recipient: &Arc<Player>) -> Box<[PreviousMessage]> {
-        let mut indexed = Vec::new();
-        let cache = recipient
+        recipient
             .signature_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for signature in &self.0 {
-            let index = cache.full_cache.iter().position(|s| s == signature);
-            if let Some(index) = index {
-                indexed.push(PreviousMessage {
-                    // Send ID reference to recipient's cache (index + 1 because 0 is reserved for full signature)
-                    id: VarInt(1 + index as i32),
-                    signature: None,
-                });
-            } else {
-                indexed.push(PreviousMessage {
-                    // Send ID as 0 for full signature
-                    id: VarInt(0),
-                    signature: Some(signature.clone()),
-                });
-            }
-        }
-        indexed.into_boxed_slice()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pack_signatures(&self.0)
     }
 }
 
@@ -10395,6 +10380,27 @@ impl Default for MessageCache {
 }
 
 impl MessageCache {
+    pub(crate) fn pack_signatures(&self, signatures: &[Box<[u8]>]) -> Box<[PreviousMessage]> {
+        signatures
+            .iter()
+            .map(|signature| {
+                self.full_cache
+                    .iter()
+                    .position(|cached| cached == signature)
+                    .map_or_else(
+                        || PreviousMessage {
+                            id: VarInt(0),
+                            signature: Some(signature.clone()),
+                        },
+                        |index| PreviousMessage {
+                            id: VarInt(1 + index as i32),
+                            signature: None,
+                        },
+                    )
+            })
+            .collect()
+    }
+
     /// Not used for caching seen messages. Only for non-indexed signatures from senders.
     pub fn cache_signatures(&mut self, signatures: &[Box<[u8]>]) {
         for sig in signatures.iter().rev() {

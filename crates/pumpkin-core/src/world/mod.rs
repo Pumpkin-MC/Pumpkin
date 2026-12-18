@@ -4826,7 +4826,7 @@ impl World {
         for existing in players.iter().filter(|p| {
             p.gameprofile.id != gameprofile.id && p.tab_list_listed.load(Ordering::Relaxed)
         }) {
-            client.send_packet(&existing.bedrock_player_list()).await;
+            Self::enqueue_bedrock_player_list_entry(server, client, existing);
         }
         // Actors come from the tracker, in range only.
         self.pair_new_player_with_tracked_entities(&player);
@@ -5518,6 +5518,29 @@ impl World {
                 client.send_packet(&remove).await;
                 client.send_packet(&player_list).await;
                 client.send_packet(&add_player).await;
+                if !subject.tab_list_listed.load(Ordering::Relaxed)
+                    && let Ok(data) =
+                        client.serialize_packet(&subject.bedrock_player_list_removal())
+                {
+                    let id = subject.gameprofile.id;
+                    client.try_enqueue_packet_data_filtering(
+                        data,
+                        |_| {
+                            let visibility = subject
+                                .tab_list_visibility
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            (!subject.tab_list_listed.load(Ordering::Relaxed)).then_some(visibility)
+                        },
+                        |extra| {
+                            entity_tracker::TrackedEntity::without_list_entry(
+                                extra,
+                                id,
+                                CPlayerList::ACTION_REMOVE,
+                            )
+                        },
+                    );
+                }
             }
         }
     }
@@ -6509,7 +6532,7 @@ impl World {
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
     }
 
-    pub(crate) fn broadcast_simulated_player_tab_list_visibility(&self, player: &Player) {
+    pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
         let packet = player.bedrock_tab_list_update();
         if let Some(server) = self.server.upgrade() {
             let players = server.player_list();
@@ -6631,12 +6654,58 @@ impl World {
         removed_player
     }
 
+    fn enqueue_bedrock_player_list_entry(server: &Server, client: &BedrockClient, player: &Player) {
+        let packet = player.bedrock_player_list();
+        let data = match client.serialize_packet(&packet) {
+            Ok(data) => data,
+            Err(err) => {
+                error!("Failed to serialize Bedrock player list entry: {err}");
+                return;
+            }
+        };
+        let id = player.gameprofile.id;
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| {
+                let visibility = player
+                    .tab_list_visibility
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let listed = !player.client.closed()
+                    && player.tab_list_listed.load(Ordering::Relaxed)
+                    && (server.has_scoreboard_recipient(player)
+                        || player
+                            .world()
+                            .get_online_player_by_uuid(id)
+                            .is_some_and(|online| std::ptr::eq(online.as_ref(), player)));
+                listed.then_some(visibility)
+            },
+            |extra| {
+                entity_tracker::TrackedEntity::without_list_entry(
+                    extra,
+                    id,
+                    CPlayerList::ACTION_ADD,
+                )
+            },
+        );
+    }
+
     pub(crate) fn broadcast_player_list_removal(&self, player: &Player) {
+        let server = self.server.upgrade();
+        {
+            // Order removal against a login snapshot that is about to enqueue this entry.
+            let _visibility = player
+                .tab_list_visibility
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(server) = &server {
+                server.forget_player(player);
+            }
+        }
         let ids = [player.gameprofile.id];
         let java = CRemovePlayerInfo::new(&ids);
-        let mut bedrock = player.bedrock_player_list();
-        bedrock.action = CPlayerList::ACTION_REMOVE;
-        if let Some(server) = self.server.upgrade() {
+        let bedrock = player.bedrock_player_list_removal();
+        if let Some(server) = server {
             let recipients = server.player_list();
             Self::broadcast_editioned_to(
                 &java,
@@ -10751,6 +10820,89 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{CPlayerList, World};
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{
+                ClientPlatform, GameProfile, PlayerConfig,
+                bedrock::nethernet::{test_client, test_packets},
+            },
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for name in ["Departing", "Joining"] {
+            let client = test_client(&server).await?;
+            let player = Arc::new(Player::new(
+                Arc::new(ClientPlatform::Bedrock(client.clone())),
+                GameProfile {
+                    id: Uuid::new_v4(),
+                    name: name.into(),
+                    properties: arc_swap::ArcSwap::default(),
+                    profile_actions: None,
+                },
+                PlayerConfig::default(),
+                &world,
+                GameMode::Survival,
+            ));
+            assert!(server.admit_player(&world, &player));
+            players.push((client, player));
+        }
+        let [(_, departing), (client, _)] = players.as_slice() else {
+            return Err("expected two Bedrock players".into());
+        };
+        server.initialize_scoreboard(departing);
+
+        let id = departing.gameprofile.id;
+        let list_actions = |packets: Vec<bytes::Bytes>| {
+            packets
+                .into_iter()
+                .filter_map(|packet| {
+                    let mut payload = packet.as_ref();
+                    if VarUInt::read(&mut payload).ok()?.0 as i32 != CPlayerList::PACKET_ID {
+                        return None;
+                    }
+                    let _count = VarUInt::read(&mut payload).ok()?;
+                    let (action, entry) = CPlayerList::read_entry_key(&mut payload)?;
+                    (entry == id).then_some(action)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        World::enqueue_bedrock_player_list_entry(&server, client, departing);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_ADD]
+        );
+
+        departing.set_tab_list_listed(false);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_REMOVE]
+        );
+        departing.set_tab_list_listed(true);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_ADD]
+        );
+
+        assert!(world.remove_player(departing, true).await.is_some());
+        World::enqueue_bedrock_player_list_entry(&server, client, departing);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_REMOVE]
+        );
+        Ok(())
+    }
 
     #[derive(Default)]
     struct TogglePitches(Mutex<Vec<u32>>);
