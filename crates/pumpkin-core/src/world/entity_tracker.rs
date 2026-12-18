@@ -11,13 +11,14 @@ use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::packets::client::CSetActorMotion;
-use pumpkin_protocol::bedrock::packets::client::move_actor_delta::{
-    CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
-    MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
-    MOVE_ACTOR_DELTA_FLAG_HAS_Z, MOVE_ACTOR_DELTA_FLAG_ON_GROUND,
-};
+use pumpkin_protocol::bedrock::packets::client::move_actor_delta::CMoveActorDelta;
 use pumpkin_protocol::bedrock::packets::client::player_list::CPlayerList;
 use pumpkin_protocol::bedrock::packets::client::remove_actor::CRemoveActor;
+use pumpkin_protocol::bedrock::types::move_actor_delta_data::{
+    MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
+    MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
+    MOVE_ACTOR_DELTA_FLAG_HAS_Z, MOVE_ACTOR_DELTA_FLAG_ON_GROUND, MoveActorDeltaData,
+};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -532,16 +533,19 @@ impl TrackedEntity {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
         self.send_to_tracking_players_bedrock(
-            &CMoveActorDelta::new(
-                VarULong(self.entity_id as u64),
-                flags,
-                pos.x as f32,
-                pos.y as f32,
-                pos.z as f32,
-                rot[0],
-                rot[1],
-                rot[2],
-            ),
+            &CMoveActorDelta {
+                move_data: MoveActorDeltaData {
+                    entity_runtime_id: VarULong(self.entity_id as u64),
+                    flags,
+                    x: pos.x as f32,
+                    y: pos.y as f32,
+                    z: pos.z as f32,
+                    pitch: rot[0],
+                    yaw: rot[1],
+                    head_yaw: rot[2],
+                    tick: VarULong(1),
+                },
+            },
             world,
         );
     }
@@ -1939,11 +1943,11 @@ mod tests {
     use pumpkin_data::{
         data_component_impl::EquipmentSlot, dimension::Dimension, item::Item, item_stack::ItemStack,
     };
-    use pumpkin_protocol::ServerPacket;
     use pumpkin_protocol::java::{
         client::play::{CBundleDelimiter, CEntityStatus, CKeepAlive, CSpawnEntity},
         packet_decoder::TCPNetworkDecoder,
     };
+    use pumpkin_protocol::{ServerPacket, bedrock::types::MoveActorDeltaData};
     use std::time::Duration;
     use tokio::io::BufReader;
 
@@ -2033,16 +2037,19 @@ mod tests {
         let delta = |id| -> std::io::Result<Bytes> {
             let mut data = Vec::new();
             BedrockClient::write_raw_packet(
-                &CMoveActorDelta::new(
-                    VarULong(id),
-                    MOVE_ACTOR_DELTA_FLAG_HAS_X,
-                    1.,
-                    0.,
-                    0.,
-                    0,
-                    0,
-                    0,
-                ),
+                &CMoveActorDelta {
+                    move_data: MoveActorDeltaData {
+                        entity_runtime_id: VarULong(id),
+                        flags: MOVE_ACTOR_DELTA_FLAG_HAS_X,
+                        x: 1.,
+                        y: 0.,
+                        z: 0.,
+                        pitch: 0,
+                        yaw: 0,
+                        head_yaw: 0,
+                        tick: VarULong(1),
+                    },
+                },
                 &mut data,
             )?;
             Ok(data.into())
