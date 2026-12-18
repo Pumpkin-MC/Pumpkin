@@ -4826,7 +4826,12 @@ impl World {
         for existing in players.iter().filter(|p| {
             p.gameprofile.id != gameprofile.id && p.tab_list_listed.load(Ordering::Relaxed)
         }) {
-            Self::enqueue_bedrock_player_list_entry(server, client, existing);
+            Self::enqueue_bedrock_player_list_entry(
+                server,
+                client,
+                existing,
+                &existing.bedrock_player_list(),
+            );
         }
         // Actors come from the tracker, in range only.
         self.pair_new_player_with_tracked_entities(&player);
@@ -6422,15 +6427,22 @@ impl World {
             uuid: profile.id,
             actions: &actions,
         }];
-        let players = self.server.upgrade().map_or_else(
-            || self.players.load().as_ref().clone(),
-            |server| server.player_list(),
-        );
-        Self::broadcast_editioned_to(
-            &CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry),
-            &player.bedrock_tab_list_update(),
-            players.iter().filter(|p| Some(p.gameprofile.id) != except),
-        );
+        let java = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry);
+        if let Some(server) = self.server.upgrade() {
+            let players = server.player_list();
+            let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
+            Self::broadcast_java_players(&java, recipients.clone());
+            Self::send_bedrock_tab_list_visibility(&server, player, recipients);
+        } else {
+            Self::broadcast_editioned_to(
+                &java,
+                &player.bedrock_tab_list_update(),
+                self.players
+                    .load()
+                    .iter()
+                    .filter(|p| Some(p.gameprofile.id) != except),
+            );
+        }
     }
 
     /// Starts tracking a player whose tab entry remains present during a dimension change.
@@ -6440,17 +6452,21 @@ impl World {
     }
 
     pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
-        let packet = player.bedrock_tab_list_update();
         if let Some(server) = self.server.upgrade() {
-            let players = server.player_list();
-            Self::broadcast_bedrock_grouped(
-                &packet,
-                players
-                    .iter()
-                    .filter_map(|recipient| recipient.client.bedrock()),
-            );
+            Self::send_bedrock_tab_list_visibility(&server, player, server.player_list().iter());
         } else {
-            self.broadcast_bedrock_all(&packet);
+            self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
+        }
+    }
+
+    fn send_bedrock_tab_list_visibility<'a>(
+        server: &Server,
+        player: &Player,
+        recipients: impl Iterator<Item = &'a Arc<Player>>,
+    ) {
+        let packet = player.bedrock_tab_list_update();
+        for client in recipients.filter_map(|recipient| recipient.client.bedrock()) {
+            Self::enqueue_bedrock_player_list_entry(server, client, player, &packet);
         }
     }
 
@@ -6646,9 +6662,13 @@ impl World {
         }
     }
 
-    fn enqueue_bedrock_player_list_entry(server: &Server, client: &BedrockClient, player: &Player) {
-        let packet = player.bedrock_player_list();
-        let data = match client.serialize_packet(&packet) {
+    fn enqueue_bedrock_player_list_entry(
+        server: &Server,
+        client: &BedrockClient,
+        player: &Player,
+        packet: &CPlayerList,
+    ) {
+        let data = match client.serialize_packet(packet) {
             Ok(data) => data,
             Err(err) => {
                 error!("Failed to serialize Bedrock player list entry: {err}");
@@ -6663,17 +6683,12 @@ impl World {
                     .tab_list_visibility
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let listed = server.is_player_list_entry_current(player)
-                    && player.tab_list_listed.load(Ordering::Relaxed);
-                listed.then_some(visibility)
+                let listed = player.tab_list_listed.load(Ordering::Relaxed);
+                (listed == (packet.action == CPlayerList::ACTION_ADD)
+                    && server.is_player_list_entry_current(player))
+                .then_some(visibility)
             },
-            |extra| {
-                entity_tracker::TrackedEntity::without_list_entry(
-                    extra,
-                    id,
-                    CPlayerList::ACTION_ADD,
-                )
-            },
+            |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action),
         );
     }
 
@@ -10985,25 +11000,29 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        World::enqueue_bedrock_player_list_entry(&server, client, departing);
+        let snapshot = departing.bedrock_player_list();
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
         assert_eq!(
             list_actions(test_packets(client).await),
             [CPlayerList::ACTION_ADD]
         );
 
         departing.set_tab_list_listed(false);
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
+        let hidden = departing.bedrock_tab_list_update();
         assert_eq!(
             list_actions(test_packets(client).await),
             [CPlayerList::ACTION_REMOVE]
         );
         departing.set_tab_list_listed(true);
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &hidden);
         assert_eq!(
             list_actions(test_packets(client).await),
             [CPlayerList::ACTION_ADD]
         );
 
         assert!(world.remove_player(departing, true).await.is_some());
-        World::enqueue_bedrock_player_list_entry(&server, client, departing);
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
         assert_eq!(
             list_actions(test_packets(client).await),
             [CPlayerList::ACTION_REMOVE]
