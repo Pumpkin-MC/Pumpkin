@@ -4922,7 +4922,7 @@ impl World {
         base_config: &BasicConfiguration,
         player: &Arc<Player>,
         server: &Arc<Server>,
-    ) {
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -4938,7 +4938,7 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return;
+            return false;
         };
         let last_death_location = player
             .last_death_location
@@ -4999,11 +4999,11 @@ impl World {
             true,
         )) else {
             client.close();
-            return;
+            return false;
         };
-        if !client.send_packet_now_data(login_data).await {
+        if !client.send_packet_now_data_awaited(login_data).await {
             client.close();
-            return;
+            return false;
         }
         client.login_sent.store(true, Ordering::Relaxed);
 
@@ -5080,7 +5080,7 @@ impl World {
             self.send_center_chunk(player).await,
             CenterChunkSend::Failed
         ) {
-            return;
+            return false;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
@@ -5305,6 +5305,7 @@ impl World {
             }
         }
         self.announce_player_join(player, server).await;
+        true
     }
 
     fn send_player_equipment(&self, from: &Player) {

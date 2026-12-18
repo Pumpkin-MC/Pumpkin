@@ -1038,6 +1038,13 @@ impl JavaClient {
         .await
     }
 
+    /// Enqueues a packet and waits for the writer even while another packet's transform
+    /// is active. Callers must not invoke this from the writer's own handler.
+    pub async fn send_packet_now_data_awaited(&self, packet: Bytes) -> bool {
+        self.send_and_wait(packet, OutgoingPacket::high_priority, false)
+            .await
+    }
+
     /// Enqueue and wait for the writer's completion, `Framed` or `Flushed` per `make`.
     /// `false` when the packet was dropped instead of queued, or cancelled by a
     /// `PacketSentEvent` handler.

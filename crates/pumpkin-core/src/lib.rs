@@ -252,19 +252,23 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
                     client.set_player(player.clone());
                 }
-                world
+                let entered_play = world
                     .spawn_java_player(&server.basic_config, &player, &server)
                     .await;
 
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.progress_player_packets(&player, &server).await;
+                    if entered_play {
+                        client.progress_player_packets(&player, &server).await;
+                    }
 
                     // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
                 player.remove().await;
-                player.save_on_disconnect(&server).await;
+                if entered_play {
+                    player.save_on_disconnect(&server).await;
+                }
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
