@@ -1028,9 +1028,6 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| player.get_entity().chunk_pos.load()),
         );
-        for &pos in &loaded_for_poi {
-            self.index_test_instance_pois(pos);
-        }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
                 crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
@@ -1049,6 +1046,10 @@ impl World {
         }
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
+        }
+        // Legacy recovery can create missing test instance records.
+        for &pos in &loaded_for_poi {
+            self.index_test_instance_pois(pos);
         }
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
@@ -13414,7 +13415,12 @@ mod tests {
         let mut stale = barrel_nbt.clone();
         stale.put_int("x", air.0.x);
         world.add_block_entity_nbt(air, &stale);
-        world.migrate_pending_block_entities(chunk_pos);
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk_pos);
+        world.update_active_chunks();
         assert_eq!(
             world
                 .bedrock_chunk_block_actors(&chunk)
@@ -13424,7 +13430,6 @@ mod tests {
                 .count(),
             2
         );
-        world.index_test_instance_pois(chunk_pos);
         assert_eq!(
             world
                 .portal_poi
