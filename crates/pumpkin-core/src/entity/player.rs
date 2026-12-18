@@ -364,6 +364,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block;
+use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -837,6 +838,9 @@ pub struct Player {
     pub sleeping_bed_pos: AtomicCell<Option<BlockPos>>,
     /// Whether the player is ignored when calculating the percentage of sleeping players needed to skip the night.
     pub sleeping_ignored: AtomicBool,
+    /// Set while `PlayerBedLeaveEvent` runs, so a handler that teleports the player does not
+    /// fire it again for the same wake.
+    firing_bed_leave_event: AtomicBool,
     /// Manages the player's breath level
     pub breath_manager: BreathManager,
     /// Manages the player's hunger level.
@@ -1263,6 +1267,7 @@ impl Player {
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
+            firing_bed_leave_event: AtomicBool::new(false),
             // We want this to be an impossible watched section so that `chunker::update_position`
             // will mark chunks as watched for a new join rather than a respawn.
             // (We left shift by one so we can search around that chunk)
@@ -3628,6 +3633,18 @@ impl Player {
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+        // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
+        self.send_position_correction();
+        self.sync_position_to_trackers();
+
+        let world = self.world();
+        if !world.can_sleep_through_nights() {
+            self.send_system_message_raw(
+                &TextComponent::translate(pumpkin_data::translation::java::SLEEP_NOT_POSSIBLE, []),
+                true,
+            );
+        }
+        world.update_sleeping_player_list();
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3761,7 +3778,9 @@ impl Player {
         self.get_entity().set_pose(actual_pose);
     }
 
-    pub fn wake_up(&self) {
+    /// Vanilla `ServerPlayer.stopSleepInBed`. A forceful wake-up resets the sleep timer instead
+    /// of starting the wake-up countdown.
+    pub fn stop_sleep_in_bed(&self, forceful_wake_up: bool, update_level_list: bool) {
         let world = self.world();
         let Some(bed_pos) = self.sleeping_bed_pos.load() else {
             self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3769,22 +3788,72 @@ impl Player {
             return;
         };
 
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
-            let event = crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
-                player_arc, bed_pos,
-            );
-            server.plugin_manager.fire_blocking(&server, event);
+        let position_before_event = self.position();
+        if !self.firing_bed_leave_event.swap(true, Ordering::Relaxed) {
+            if let Some(server) = world.server.upgrade()
+                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            {
+                let event =
+                    crate::plugin::api::events::player::player_bed::PlayerBedLeaveEvent::new(
+                        player_arc, bed_pos,
+                    );
+                server.plugin_manager.fire_blocking(&server, event);
+            }
+            self.firing_bed_leave_event.store(false, Ordering::Relaxed);
+            // A teleport in the handler may already have completed this wake.
+            if self.sleeping_bed_pos.load() != Some(bed_pos) {
+                return;
+            }
         }
+        // Keep the position when a bed-leave handler moved the player.
+        let moved_by_handler = self.position() != position_before_event;
 
-        let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
-        if bed == &Block::STRAW_BED {
-            StrawBedBlock::destroy_after_use(&world, bed_pos);
-        } else if bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            crate::block::blocks::bed::BedBlock::set_occupied(
-                false, &world, bed, &bed_pos, bed_state,
-            );
+        let chunk_pos = self.living_entity.entity.chunk_pos.load();
+        world.broadcast_to_chunk(
+            chunk_pos,
+            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
+        );
+
+        self.stop_sleeping(!moved_by_handler);
+
+        self.set_stat(
+            statistics::StatisticCategory::Custom,
+            statistics::CustomStatistic::TimeSinceRest as i32,
+            0,
+        );
+
+        if update_level_list {
+            world.update_sleeping_player_list();
+        }
+        self.sleeping_since.store(Some(if forceful_wake_up {
+            0
+        } else {
+            Self::FULL_SLEEP_TICKS
+        }));
+
+        // Vanilla `connection.teleport` in `ServerPlayer.stopSleepInBed`.
+        self.send_position_correction();
+    }
+
+    /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
+    /// `stand_up` is set, and clears the sleeping position.
+    fn stop_sleeping(&self, stand_up: bool) {
+        let world = self.world();
+        if let Some(bed_pos) = self.sleeping_bed_pos.load()
+            && let Some(bed_state) = world.get_block_state_id_if_loaded(&bed_pos)
+        {
+            let bed = Block::from_state_id(bed_state);
+            let is_straw_bed = bed == &Block::STRAW_BED;
+            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+                if is_straw_bed {
+                    StrawBedBlock::destroy_after_use(&world, bed_pos);
+                } else {
+                    BedBlock::set_occupied(false, &world, bed, &bed_pos, bed_state);
+                }
+                if stand_up {
+                    BedBlock::stand_up(self.get_entity(), &world, &bed_pos, bed_state);
+                }
+            }
         }
 
         self.living_entity.entity.set_pose(EntityPose::Standing);
@@ -3793,21 +3862,40 @@ impl Player {
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             None::<BlockPos>,
         );
-
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
-
-        let chunk_pos = self.living_entity.entity.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
-            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
-        );
-
-        self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
+        self.sync_position_to_trackers();
+    }
+
+    /// Sends observers the absolute position, so their following relative moves start from it.
+    fn sync_position_to_trackers(&self) {
+        let entity = self.get_entity();
+        self.world().send_to_tracking_players(
+            entity,
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                entity.pos.load(),
+                Vector3::default(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+    }
+
+    /// Vanilla `LivingEntity.checkBedExists`.
+    fn check_bed_exists(&self) -> bool {
+        self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
+            let (bed, state) = self.world().get_block_and_state(&bed_pos);
+            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                && BedBlock::get_sleep_height(state).is_some()
+        })
+    }
+
+    /// Vanilla `Player.isSleepingLongEnough`.
+    #[must_use]
+    pub fn is_sleeping_long_enough(&self) -> bool {
+        self.is_sleeping() && self.get_sleep_timer() >= Self::FULL_SLEEP_TICKS
     }
 
     #[must_use]
@@ -4738,6 +4826,17 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
+                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
+                let pos = BlockPos::floored_v(self.position());
+                let bed = world.get_block(&pos);
+                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                    && !world
+                        .environment_attributes()
+                        .get_value_bed_rule(&pos)
+                        .can_sleep(world.is_dark_outside())
+                {
+                    self.stop_sleep_in_bed(false, true);
+                }
             } else if sleeping_since > 0
                 && sleeping_since.saturating_add(1) < Self::SLEEP_TIMER_RESET_TICKS
             {
@@ -4746,6 +4845,11 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
+        }
+
+        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
+        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
+            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -6626,7 +6730,7 @@ impl Player {
         // A veto must leave pairing free to restore a saved source-world ride.
         // Reserve the world-change event separately from the actual detach.
         let source_generation = self.teleport_id_count.load(Ordering::Acquire);
-        let current = || {
+        let current = |source_generation| {
             self.teleport_id_count.load(Ordering::Acquire) == source_generation
                 && !self.disconnecting.load(Ordering::Acquire)
                 && Arc::ptr_eq(&self.world(), &current_world)
@@ -6637,7 +6741,7 @@ impl Player {
                     .get_online_player_by_uuid(self.gameprofile.id)
                     .is_some_and(|registered| Arc::ptr_eq(&registered, self))
         };
-        if !current() || self.changing_world.swap(true, Ordering::AcqRel) {
+        if !current(source_generation) || self.changing_world.swap(true, Ordering::AcqRel) {
             return false;
         }
         let change = super::RidingGuard(&self.changing_world);
@@ -6647,7 +6751,7 @@ impl Player {
             tracing::debug!("Skipped dimension change during concurrent player registration");
             return false;
         };
-        if !current() {
+        if !current(source_generation) {
             return false;
         }
 
@@ -6680,14 +6784,18 @@ impl Player {
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
-                // An axis a plugin cleared stays relative for the client.
+                if !current(source_generation) {
+                    return false;
+                }
+                let source_generation = self.wake_for_teleport(source_generation);
+                // An axis a plugin cleared stays relative to the view after waking.
                 let (event_yaw, event_pitch) = (yaw, pitch);
                 let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
                 let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
                 self.transferring_world.store(true, Ordering::Release);
                 let transfer = super::RidingGuard(&self.transferring_world);
-                if !current() {
+                if !current(source_generation) {
                     return false;
                 }
                 let rider = self.get_entity();
@@ -6701,11 +6809,11 @@ impl Player {
                         return false;
                     }
                 }
-                if !current() {
+                if !current(source_generation) {
                     return false;
                 }
                 self.leave_passengers_for_world_change();
-                if !current() {
+                if !current(source_generation) {
                     return false;
                 }
                 let Some(player) = current_world.remove_player(self, false).await else {
@@ -6752,6 +6860,7 @@ impl Player {
                     }
                     new_list
                 });
+                new_world.update_sleeping_player_list();
                 let arrival_revision = mount.as_ref().map_or_else(|| rider.riding_revision(), |origin| origin.revision);
                 let owns_arrival = || self.teleport_id_count.load(Ordering::Acquire) == arrival_generation
                     && rider.riding_revision() == arrival_revision;
@@ -6886,10 +6995,24 @@ impl Player {
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
+    fn next_id(id: i32) -> i32 {
+        if id + 1 == i32::MAX { 0 } else { id + 1 }
+    }
+
+    fn wake_for_teleport(&self, generation: i32) -> i32 {
+        if self.is_sleeping() {
+            // Waking sends one position correction. Any further teleport supersedes this one.
+            self.stop_sleep_in_bed(true, true);
+            Self::next_id(generation)
+        } else {
+            generation
+        }
+    }
+
     pub fn next_teleport_id(&self) -> i32 {
         self.teleport_issued_tick
             .store(self.tick_counter.load(Ordering::Relaxed), Ordering::Relaxed);
-        let next = |id: i32| if id + 1 == i32::MAX { 0 } else { id + 1 };
+        let next = Self::next_id;
         match self
             .teleport_id_count
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| Some(next(id)))
@@ -7123,6 +7246,18 @@ impl Player {
             || !Arc::ptr_eq(&world, &self.world())
             || self.teleport_id_count.load(Ordering::Acquire) != generation
         {
+            return None;
+        }
+        let generation = if cause.is_some() && kind == TeleportKind::Independent {
+            let expected = self.wake_for_teleport(generation);
+            if entity.riding_revision() != revision || !Arc::ptr_eq(&world, &self.world()) {
+                return None;
+            }
+            expected
+        } else {
+            generation
+        };
+        if self.teleport_id_count.load(Ordering::Acquire) != generation {
             return None;
         }
         let detach = entity.get_vehicle().filter(|vehicle| {
@@ -8364,6 +8499,7 @@ impl Player {
                     actions: &[PlayerAction::UpdateGameMode((gamemode as i32).into())],
                 }],
             ));
+        self.world().update_sleeping_player_list();
 
         self.client.try_enqueue_packet_editioned(
             &CGameEvent::new(GameEvent::ChangeGameMode, gamemode as i32 as f32),
@@ -12631,6 +12767,50 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::player::player_bed::PlayerBedLeaveEvent,
+        };
+
+        struct TeleportOnLeave(Vector3<f64>);
+        impl EventRwHandler<PlayerBedLeaveEvent> for TeleportOnLeave {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerBedLeaveEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    event
+                        .player
+                        .teleport(self.0, None, None, event.player.world());
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sleeper")?;
+        let target = Vector3::new(8.5, 64.0, 8.5);
+        server.plugin_manager.register_blocking(
+            Arc::new(TeleportOnLeave(target)),
+            EventPriority::Normal,
+            None,
+        );
+        player.sleep(BlockPos::new(1, 64, 1));
+        player.stop_sleep_in_bed(false, true);
+
+        assert_eq!(player.position(), target);
+        assert!(!player.is_sleeping());
+        // The forced wake from teleport must not be replaced by a normal wake countdown.
+        assert_eq!(player.get_sleep_timer(), 0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn block_destroy_slot_change_cannot_redirect_tool_damage_or_usage()

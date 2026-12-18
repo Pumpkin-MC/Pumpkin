@@ -483,6 +483,18 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn numeric_short_saturates_floating_point_tags() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_float("high", 32_768.0);
+        nbt.put_double("low", -32_768.5);
+        nbt.put_int("integer", 32_768);
+
+        assert_eq!(nbt.get_numeric_short("high"), Some(i16::MAX));
+        assert_eq!(nbt.get_numeric_short("low"), Some(i16::MIN));
+        assert_eq!(nbt.get_numeric_short("integer"), Some(i16::MIN));
+    }
+
+    #[test]
     fn uuid_int_array_round_trip() {
         let original = Uuid::from_u128(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
         let mut nbt = NbtCompound::new();
