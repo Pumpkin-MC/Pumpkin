@@ -2528,7 +2528,7 @@ mod tests {
         server.update_tick_times(199_000_000);
         assert_eq!(server.get_tps(), 10.0);
         for world in server.worlds.load().iter() {
-            world.shutdown().await;
+            world.shutdown().await?;
         }
         Ok(())
     }
