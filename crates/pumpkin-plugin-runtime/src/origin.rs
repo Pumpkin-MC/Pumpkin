@@ -69,11 +69,9 @@ impl InvocationOrigins {
 impl TaskGroupHook for InvocationOrigins {
     fn handle_start(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
         let region = RegionContext::current();
-        if region.is_some() {
-            self.0.enabled.store(true, Ordering::Release);
-        }
-        // A task group started before the first regional call can resume
-        // afterwards. Record its origin now so it keeps its original access.
+        // A subtask can outlive even a call with no region. Track its origin
+        // from the first group so it cannot inherit the next caller's access.
+        self.0.enabled.store(true, Ordering::Release);
         let context =
             ReentryContext::current().map(|reentry| InvocationContext { reentry, region });
         self.0

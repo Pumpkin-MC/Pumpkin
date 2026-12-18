@@ -551,9 +551,13 @@ impl ReentryState {
                 region: Some(region),
             });
         }
-        let grouped = self.origins.current();
-        if let Some(TaskOrigin::Invocation(context)) = &grouped {
-            return Some(context.clone());
+        self.context_for_origin(self.origins.current())
+    }
+
+    fn context_for_origin(&self, grouped: Option<TaskOrigin>) -> Option<InvocationContext> {
+        if let Some(TaskOrigin::Invocation(context)) = grouped {
+            // Guest subtasks can outlive the invocation that created their group.
+            return self.has_active_context(context.reentry).then_some(context);
         }
         if let Some(reentry) =
             ReentryContext::current().filter(|context| self.has_active_context(*context))
@@ -1438,6 +1442,35 @@ mod tests {
             .await
             .expect_err("owner drop should fail the driver");
         assert!(error.to_string().contains("control was dropped"));
+    }
+
+    #[test]
+    fn expired_guest_group_cannot_inherit_a_new_root_call() {
+        use super::{InvocationContext, ReentryContext, ReentryState, TaskOrigin};
+        let state = std::sync::Arc::new(ReentryState::new());
+        let reentry = ReentryContext {
+            admission_id: 1,
+            chain_id: 1,
+            depth: 0,
+            packet_writer: None,
+        };
+        let group = || {
+            Some(TaskOrigin::Invocation(InvocationContext {
+                reentry,
+                region: None,
+            }))
+        };
+        let root = state.enter_active_context(reentry, None);
+        assert!(state.context_for_origin(group()).is_some());
+        drop(root);
+        let _other = state.enter_active_context(
+            ReentryContext {
+                chain_id: 2,
+                ..reentry
+            },
+            None,
+        );
+        assert!(state.context_for_origin(group()).is_none());
     }
 
     #[test]
