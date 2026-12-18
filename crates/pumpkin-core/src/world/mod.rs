@@ -4955,55 +4955,60 @@ impl World {
         );
         let enabled_respawn_screen = !immediate_respawn;
         // Send the login packet for our new player
-        client
-            .send_packet(&CLogin::new(
-                entity_id,
-                base_config.hardcore,
-                &dimensions,
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .max_players
-                    .try_into()
-                    .unwrap_or(u16::MAX.into()),
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .view_distance
-                    .get()
-                    .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
+        let Ok(login_data) = client.serialize_packet(&CLogin::new(
+            entity_id,
+            base_config.hardcore,
+            &dimensions,
+            server
+                .advanced_config
+                .networking
+                .java
+                .max_players
+                .try_into()
+                .unwrap_or(u16::MAX.into()),
+            server
+                .advanced_config
+                .networking
+                .java
+                .view_distance
+                .get()
+                .into(), //  TODO: view distance
+            server
+                .advanced_config
+                .networking
+                .java
+                .simulation_distance
+                .get()
+                .into(), // TODO: sim view dinstance
+            false,
+            enabled_respawn_screen,
+            false,
+            PlayerSpawnData::new(
+                self.dimension.clone(),
+                biome::hash_seed(self.level.seed.0), // seed
+                gamemode as u8,
+                player
+                    .previous_gamemode
+                    .load()
+                    .map_or(-1, |gamemode| gamemode as i8),
                 false,
-                enabled_respawn_screen,
-                false,
-                PlayerSpawnData::new(
-                    self.dimension.clone(),
-                    biome::hash_seed(self.level.seed.0), // seed
-                    gamemode as u8,
-                    player
-                        .previous_gamemode
-                        .load()
-                        .map_or(-1, |gamemode| gamemode as i8),
-                    false,
-                    self.is_flat(),
-                    last_death_location,
-                    VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                    self.sea_level.into(),
-                ),
-                server.advanced_config.networking.java.online_mode,
-                // This should stay true even when reports are disabled.
-                // It prevents the annoying popup when joining the server.
-                true,
-            ))
-            .await;
+                self.is_flat(),
+                last_death_location,
+                VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                self.sea_level.into(),
+            ),
+            server.advanced_config.networking.java.online_mode,
+            // This should stay true even when reports are disabled.
+            // It prevents the annoying popup when joining the server.
+            true,
+        )) else {
+            client.close();
+            return;
+        };
+        if !client.send_packet_now_data(login_data).await {
+            client.close();
+            return;
+        }
         client.login_sent.store(true, Ordering::Relaxed);
 
         // tab list before `level.addNewPlayer`.

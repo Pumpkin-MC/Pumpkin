@@ -1639,6 +1639,9 @@ impl Server {
         mut sent: Option<bool>,
     ) {
         loop {
+            if !Arc::ptr_eq(&player.world().level_info, storage) {
+                break;
+            }
             let current = storage.load().game_rules.immediate_respawn;
             if sent == Some(current) {
                 break;
