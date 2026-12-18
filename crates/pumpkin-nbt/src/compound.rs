@@ -39,7 +39,7 @@ macro_rules! nbt_compound_tag {
 /// At runtime, this uses a `HashMap<String, NbtTag>`, which does not preserve insertion order,
 /// just like Minecraft: Java Edition, but it does mean lookups are O(1).
 ///
-/// With the `btreemap` feature (used for codegen), a BTreeMap is used,
+/// With the `btreemap` feature (used for codegen), a `BTreeMap` is used,
 /// so keys are sorted at insert and serialization is deterministic.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NbtCompound {
@@ -49,6 +49,10 @@ pub struct NbtCompound {
 impl NbtCompound {
     /// Creates an empty compound.
     #[must_use]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "`HashMap` may be used for `InternalMap`, which isn't `const` `new`"
+    )]
     pub fn new() -> Self {
         Self {
             child_tags: InternalMap::new(),
