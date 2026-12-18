@@ -639,9 +639,11 @@ impl EntityBase for AbstractBoat {
         let still_current = || self.vehicle.is_alive_in(&world);
         if entity.is_invulnerable_to(&damage_type, cause)
             || !self.vehicle.damage_event_allows(amount, source)
-            || !still_current()
         {
             return false;
+        }
+        if !still_current() {
+            return entity.is_removed();
         }
         let destroys = self.vehicle.hurt(amount, cause, false);
         let creative = super::vehicle::creative_attacker(cause);

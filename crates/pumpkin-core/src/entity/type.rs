@@ -409,14 +409,43 @@ pub fn load_entity(
     nbt: &NbtCompound,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
+    load_tree(
+        entity_type,
+        position,
+        nbt,
+        world,
+        Entity::add_passenger_silently,
+    )
+}
+
+/// Restore links from a saved chunk even if a newer version rejects fresh rides on that carrier.
+pub(crate) fn load_saved_entity(
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+) -> Option<Arc<dyn EntityBase>> {
+    Some(load_tree(
+        entity_type_from_nbt(nbt)?,
+        Vector3::default(),
+        nbt,
+        world,
+        Entity::restore_passenger,
+    ))
+}
+
+fn load_tree(
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+    nbt: &NbtCompound,
+    world: &Arc<World>,
+    link: fn(&Entity, Arc<dyn EntityBase>, Arc<dyn EntityBase>),
+) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
-        if let Some(passenger) = passenger.extract_compound().and_then(|passenger| {
-            load_entity_from_nbt(passenger, entity.get_entity().pos.load(), world)
-        }) {
-            entity
-                .get_entity()
-                .add_passenger_silently(entity.clone(), passenger);
+        if let Some(tag) = passenger.extract_compound()
+            && let Some(kind) = entity_type_from_nbt(tag)
+        {
+            let child = load_tree(kind, entity.get_entity().pos.load(), tag, world, link);
+            link(entity.get_entity(), entity.clone(), child);
         }
     }
     entity

@@ -754,8 +754,12 @@ impl EntityBase for AbstractMinecart {
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.
         let world = entity.world.load_full();
-        if !self.vehicle.damage_event_allows(amount, source) || !self.vehicle.is_alive_in(&world) {
+        if !self.vehicle.damage_event_allows(amount, source) {
             return false;
+        }
+        if !self.vehicle.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.vehicle.entity.is_removed();
         }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says

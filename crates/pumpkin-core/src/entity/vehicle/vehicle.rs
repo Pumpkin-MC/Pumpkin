@@ -242,8 +242,12 @@ impl VehicleEntity {
             return true;
         }
         let world = self.entity.world.load_full();
-        if !self.damage_event_allows(amount, source) || !self.is_alive_in(&world) {
+        if !self.damage_event_allows(amount, source) {
             return false;
+        }
+        if !self.is_alive_in(&world) {
+            // A removed vehicle absorbed the hit. Returning false would deflect the arrow.
+            return self.entity.is_removed();
         }
         // This legacy entry point only receives the direct source. The entity
         // implementations also check the damage type and resolve projectile owners.

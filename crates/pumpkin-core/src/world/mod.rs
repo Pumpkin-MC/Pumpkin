@@ -63,7 +63,7 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::Player,
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{load_saved_entity, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -6088,7 +6088,7 @@ impl World {
         let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
-            let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
+            let Some(root) = load_saved_entity(entity_nbt, self) else {
                 continue;
             };
             for entity in self_and_passengers(&root) {
