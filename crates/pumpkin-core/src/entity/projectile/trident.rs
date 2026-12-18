@@ -26,7 +26,7 @@ use crate::block::blocks::bubble_column;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
-use crate::entity::{Entity, EntityBase, living::LivingEntity, player::Player};
+use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 
 pub struct TridentEntity {
@@ -348,7 +348,7 @@ impl TridentEntity {
         if !world_border {
             let weapon_stack = self.item();
             let owner_player = self.owner.get_player(&world);
-            EnchantmentHelper::on_trident_hit_block(
+            EnchantmentHelper::on_hit_block(
                 &world,
                 &self.entity,
                 owner_player.as_ref(),
@@ -491,6 +491,10 @@ impl EntityBase for TridentEntity {
         !self.flight.is_in_ground() && !self.entity.no_physics.load(Ordering::Relaxed)
     }
 
+    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        abstract_arrow::move_by(self, caller, mover, motion);
+    }
+
     fn should_bounce_on_world_border(&self) -> bool {
         true
     }
@@ -570,7 +574,8 @@ impl EntityBase for TridentEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        self.flight.read_nbt(nbt);
+        let in_ground = self.flight.read_nbt(nbt);
+        self.set_in_ground(in_ground);
         let mut pickup = nbt
             .get_byte("pickup")
             .map_or(ArrowPickup::Disallowed, |b| ArrowPickup::from_byte(b as u8));

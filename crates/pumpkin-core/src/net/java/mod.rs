@@ -1,6 +1,4 @@
-use pumpkin_protocol::java::client::play::{
-    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CTransfer,
-};
+use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -766,13 +764,6 @@ impl JavaClient {
             .await
     }
 
-    pub(super) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
-        let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
-            return Enqueued::Dropped;
-        };
-        self.try_enqueue_packet_data_tracked(data, None)
-    }
-
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
         self.try_enqueue_packet_data(packet_data);
     }
@@ -854,6 +845,30 @@ impl JavaClient {
         } else {
             Enqueued::Dropped
         }
+    }
+
+    /// Like [`Self::try_enqueue_packet_data`], but drops the packet unless `still_current`
+    /// holds once the `PacketSentEvent` handlers ran, as they may have made it stale.
+    pub fn try_enqueue_packet_data_if(
+        &self,
+        packet_data: Bytes,
+        still_current: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
+            return false;
+        };
+        let transform = transform.map(|transform| -> Transform {
+            Box::new(move |data| {
+                Box::pin(async move {
+                    let mut result = transform(data).await;
+                    if !still_current() {
+                        result.packet = None;
+                    }
+                    result
+                })
+            })
+        });
+        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for

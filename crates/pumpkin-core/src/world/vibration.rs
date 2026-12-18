@@ -8,7 +8,7 @@ use pumpkin_data::{
 };
 use pumpkin_data::{game_event::PositionSourceType, particle::Particle};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
+use pumpkin_protocol::bedrock::client::level_event::{CVibrationSignal, VibrationTarget};
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -334,7 +334,9 @@ fn particle(position: BlockPos, world: &World, origin: Vector3<f64>, delay: i32)
                 ClientPlatform::Bedrock(client) => client
                     .serialize_packet(&CVibrationSignal {
                         origin: origin.to_f32_lossy(),
-                        target: position.to_centered_f64().to_f32_lossy(),
+                        target: VibrationTarget::Position(
+                            position.to_centered_f64().to_f32_lossy(),
+                        ),
                         travel_ticks: delay,
                     })
                     .is_ok_and(|bytes| client.try_enqueue_packet_data(bytes)),
