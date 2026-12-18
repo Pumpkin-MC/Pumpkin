@@ -221,7 +221,9 @@ impl BedrockClient {
                 player.update_player_pose();
             }
             PlayerAction::StopSleeping => {
-                player.wake_up();
+                if player.is_sleeping() {
+                    player.stop_sleep_in_bed(false, true);
+                }
             }
             PlayerAction::Respawn
                 if player.living_entity.dead.load(Ordering::Relaxed)
