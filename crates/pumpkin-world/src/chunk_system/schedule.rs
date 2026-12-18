@@ -638,13 +638,22 @@ impl GenerationSchedule {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn resort_work(&mut self, new_data: (Option<LevelChange>, Option<Vec<ChunkPos>>)) -> bool {
+    fn resort_work(
+        &mut self,
+        level: &Level,
+        new_data: (Option<LevelChange>, Option<Vec<ChunkPos>>),
+    ) -> bool {
         if new_data.0.is_none() && new_data.1.is_none() {
             return false;
         }
         if let Some(high_priority) = new_data.1 {
             self.last_high_priority = high_priority;
             self.queue_dirty = true;
+            // A new force ticket may be the first request after a plugin registered
+            // its biome. The required generation stage can stay unchanged.
+            if !self.blocked_stages.is_empty() && self.listener.has_pending_requests() {
+                self.retry_blocked_stages(level);
+            }
         }
         let Some(new_level) = new_data.0 else {
             return false;
@@ -1347,6 +1356,10 @@ impl GenerationSchedule {
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
+                // A direct fetch holds a force ticket until its listener returns.
+                // Release it now, even if no further generation work is ready.
+                self.listener
+                    .fail_single_chunk_listeners(pos, &format!("Missing custom biome {name}"));
                 self.park_stage(
                     pos,
                     StagedChunkEnum::Empty,
@@ -1688,7 +1701,7 @@ impl GenerationSchedule {
             self.process_deletions(level);
 
             // 1. Get latest world state (player moves, etc)
-            if self.resort_work(self.send_level.get()) {
+            if self.resort_work(level, self.send_level.get()) {
                 self.check_waiting_tasks();
             }
             if self.dependency_gc_pending
@@ -1728,7 +1741,7 @@ impl GenerationSchedule {
                 // for closer chunks enter the priority queue immediately.
                 while let Ok((pos, data)) = self.recv_chunk.try_recv() {
                     self.receive_chunk(pos, data);
-                    if self.resort_work(self.send_level.get()) {
+                    if self.resort_work(level, self.send_level.get()) {
                         self.check_waiting_tasks();
                         self.queue_dirty = true;
                         break 'out2;
@@ -1995,13 +2008,13 @@ impl GenerationSchedule {
                     match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                         Ok((pos, data)) => {
                             self.receive_chunk(pos, data);
-                            if self.resort_work(self.send_level.get()) {
+                            if self.resort_work(level, self.send_level.get()) {
                                 self.check_waiting_tasks();
                             }
                         }
                         Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                             // Periodically check LevelChannel for new requests
-                            if self.resort_work(self.send_level.get()) {
+                            if self.resort_work(level, self.send_level.get()) {
                                 self.check_waiting_tasks();
                             }
                         }
@@ -2046,7 +2059,7 @@ impl GenerationSchedule {
                     if matches!(changes, (None, None)) {
                         level.world_gen().trim_idle_workers();
                     }
-                    if self.resort_work(changes) {
+                    if self.resort_work(level, changes) {
                         self.check_waiting_tasks();
                     }
                 }
@@ -2062,12 +2075,12 @@ impl GenerationSchedule {
                 match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
                     Ok((pos, data)) => {
                         self.receive_chunk(pos, data);
-                        if self.resort_work(self.send_level.get()) {
+                        if self.resort_work(level, self.send_level.get()) {
                             self.check_waiting_tasks();
                         }
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
-                        if self.resort_work(self.send_level.get()) {
+                        if self.resort_work(level, self.send_level.get()) {
                             self.check_waiting_tasks();
                         }
                     }
