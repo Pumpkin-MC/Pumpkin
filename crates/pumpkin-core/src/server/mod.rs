@@ -36,8 +36,8 @@ use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
-use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -52,6 +52,7 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
+use rustc_hash::FxHashSet;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -84,6 +85,25 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// Spawn options for a simulated player.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulatedPlayerOptions {
+    /// Persistent players use a stable UUID based on their name and restore saved data, subject
+    /// to the server's save settings. The supplied world and position are used on each spawn.
+    pub persistent: bool,
+    /// Whether the player counts toward the `players_sleeping_percentage` game rule.
+    pub counts_toward_sleep: bool,
+}
+
+impl Default for SimulatedPlayerOptions {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            counts_toward_sleep: true,
+        }
+    }
+}
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
@@ -131,8 +151,6 @@ pub struct Server {
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
-    /// Assigns unique IDs to maps.
-    map_id: AtomicI32,
     /// Mojang's public keys, used for chat session signing
     /// Pulled from Mojang API on startup
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
@@ -145,7 +163,7 @@ pub struct Server {
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
-    pub map_manager: MapManager,
+    pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
@@ -374,7 +392,6 @@ impl Server {
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-            map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
@@ -389,7 +406,10 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
-            map_manager: MapManager::new(),
+            map_manager: Arc::new(MapManager::new(
+                world_path.clone(),
+                level_info.load().map_id,
+            )),
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -961,7 +981,13 @@ impl Server {
             ));
         }
 
-        world_to_unload.shutdown().await;
+        // A live unload can be requested from inside an arena callback. Leave
+        // the world usable if the final snapshot cannot be taken yet.
+        world_to_unload
+            .save_for_shutdown()
+            .await
+            .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world_to_unload.level.flush_all_regions().await;
@@ -1078,6 +1104,19 @@ impl Server {
             result = result.and(Err(format!("Failed to save world info: {err}")));
         }
 
+        let map_manager = self.map_manager.clone();
+        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("Failed to save maps: {err}");
+                result = result.and(Err(format!("Failed to save maps: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join map save task: {err}");
+                result = result.and(Err(format!("Failed to join map save task: {err}")));
+            }
+        }
+
         if let Err(err) = self.player_data_storage.save_all_players(self) {
             error!("Failed to save player data: {err}");
             result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1093,10 +1132,15 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            world.save().await;
+            if let Err(err) = world.save().await {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
         }
 
-        self.management_hub.broadcast_server_saved();
+        if result.is_ok() {
+            self.management_hub.broadcast_server_saved();
+        }
 
         result
     }
@@ -1279,9 +1323,6 @@ impl Server {
     }
 
     /// Admits a simulated player with optional persistence.
-    ///
-    /// Persistent players use a stable UUID based on their name and restore saved data, subject
-    /// to the server's save settings. The supplied world and position are used on each spawn.
     pub async fn spawn_simulated_player_with_persistence(
         self: &Arc<Self>,
         world: &Arc<World>,
@@ -1290,6 +1331,27 @@ impl Server {
         gamemode: GameMode,
         persistent: bool,
     ) -> Result<Arc<SimulatedPlayer>, String> {
+        let options = SimulatedPlayerOptions {
+            persistent,
+            ..SimulatedPlayerOptions::default()
+        };
+        self.spawn_simulated_player_with_options(world, name, position, gamemode, options)
+            .await
+    }
+
+    /// Admits a simulated player with the given spawn options.
+    pub async fn spawn_simulated_player_with_options(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        name: &str,
+        position: Vector3<f64>,
+        gamemode: GameMode,
+        options: SimulatedPlayerOptions,
+    ) -> Result<Arc<SimulatedPlayer>, String> {
+        let SimulatedPlayerOptions {
+            persistent,
+            counts_toward_sleep,
+        } = options;
         if name.is_empty() || name.len() > 16 || name.chars().any(char::is_control) {
             return Err("Invalid simulated player name".to_string());
         }
@@ -1355,6 +1417,9 @@ impl Server {
         }
         let player = Arc::new(player);
         player.tab_list_listed.store(false, Ordering::Relaxed);
+        player
+            .sleeping_ignored
+            .store(!counts_toward_sleep, Ordering::Relaxed);
         player.living_entity.entity.set_pos(position);
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);
@@ -1451,7 +1516,7 @@ impl Server {
     }
 
     /// Takes `player` out of the server's players.
-    fn forget_player(&self, player: &Player) {
+    pub(crate) fn forget_player(&self, player: &Player) {
         self.players.rcu(|players| {
             players
                 .iter()
@@ -1476,6 +1541,7 @@ impl Server {
     }
 
     pub async fn shutdown(&self) {
+        self.stop();
         self.management_hub.broadcast_server_stopping();
 
         server_test_manager::stop_game_tests(self);
@@ -1488,7 +1554,15 @@ impl Server {
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
-            world.shutdown().await;
+            if let Err(err) = world.shutdown().await {
+                error!("Failed to save dimension during shutdown: {err}");
+            }
+        }
+        let map_manager = self.map_manager.clone();
+        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
+            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
         }
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
@@ -1514,6 +1588,18 @@ impl Server {
                     .chain(world.players_in_credits.load().iter()),
             );
         }
+    }
+
+    pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
+        World::broadcast_java_players(packet, self.player_list().iter());
+    }
+
+    pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
+        &self,
+        java: &J,
+        bedrock: &B,
+    ) {
+        World::broadcast_editioned_to(java, bedrock, self.player_list().iter());
     }
 
     /// Broadcasts custom server links to all players on the server.
@@ -1568,16 +1654,15 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
-        for world in self.worlds.load().iter() {
-            world.broadcast_chat_message(
-                message,
-                &is_filtered,
-                sender_player,
-                chat_type,
-                sender_name,
-                target_name,
-            );
-        }
+        World::send_chat_message_to(
+            self.player_list().iter(),
+            message,
+            is_filtered,
+            sender_player,
+            chat_type,
+            sender_name,
+            target_name,
+        );
     }
 
     /// Gets the current difficulty of the server.
@@ -1697,6 +1782,24 @@ impl Server {
         players.extend(self.players_in_credits());
 
         players
+    }
+
+    pub(crate) fn player_list(&self) -> Vec<Arc<Player>> {
+        let mut players = self.get_all_players();
+        let mut seen = FxHashSet::default();
+        // Scoreboard recipients remain registered while a dimension change detaches them.
+        players.extend(self.players.load().iter().cloned());
+        players.retain(|player| !player.client.closed() && seen.insert(player.gameprofile.id));
+        players
+    }
+
+    pub(crate) fn is_player_list_entry_current(&self, player: &Player) -> bool {
+        !player.client.closed()
+            && (self.has_scoreboard_recipient(player)
+                || player
+                    .world()
+                    .get_online_player_by_uuid(player.gameprofile.id)
+                    .is_some_and(|online| std::ptr::eq(online.as_ref(), player)))
     }
 
     /// Players out of every level while they watch the end credits, but still online
@@ -1822,13 +1925,7 @@ impl Server {
 
     /// Generates a new map id.
     pub fn next_map_id(&self) -> i32 {
-        let id = self.map_id.fetch_add(1, Ordering::SeqCst);
-        self.level_info.rcu(|level_info| {
-            let mut new_level_info = (**level_info).clone();
-            new_level_info.map_id = self.map_id.load(Ordering::SeqCst);
-            new_level_info
-        });
-        id
+        self.map_manager.next_map_id()
     }
 
     pub const fn get_branding(&self) -> CPluginMessage<'_> {
@@ -2475,7 +2572,7 @@ mod tests {
         drop(player);
         assert!(weak.upgrade().is_none());
         for world in server.worlds.load().iter() {
-            world.shutdown().await;
+            world.shutdown().await?;
         }
         Ok(())
     }

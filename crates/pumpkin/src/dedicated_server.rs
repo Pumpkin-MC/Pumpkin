@@ -113,6 +113,61 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     print_support_links_and_warning();
 
+    let world_dir = exec_dir.join(config.basic.get_world_path());
+    if options.force_upgrade {
+        let anvil_cfg = match &config.advanced.world.chunk {
+            pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
+            _ => pumpkin_config::chunk::AnvilChunkConfig::default(),
+        };
+        let upgrade_dir = world_dir.clone();
+        info!("Forcing world upgrade for {}...", upgrade_dir.display());
+        let upgrade_started = Instant::now();
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
+        })
+        .await
+        {
+            Ok(Ok(stats)) => {
+                info!(
+                    "Force-upgraded {} chunk(s) across {} region(s) in {}ms",
+                    stats.chunks_converted,
+                    stats.regions_converted,
+                    upgrade_started.elapsed().as_millis()
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::error!("World force-upgrade failed: {err}");
+                exit(1);
+            }
+            Err(err) => {
+                tracing::error!("World force-upgrade task panicked: {err}");
+                exit(1);
+            }
+        }
+    } else {
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::chunk::io::converter::upgrade_pump_world(&world_dir)
+        })
+        .await
+        {
+            Ok(Ok(stats)) if stats.chunks_converted > 0 => {
+                info!(
+                    "Upgraded {} legacy .pump chunk(s) across {} region(s) to PUMP 1.1",
+                    stats.chunks_converted, stats.regions_converted
+                );
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::error!("Failed to upgrade legacy .pump chunks: {err}");
+                exit(1);
+            }
+            Err(err) => {
+                tracing::error!("Legacy .pump upgrade task panicked: {err}");
+                exit(1);
+            }
+        }
+    }
+
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
     ));
