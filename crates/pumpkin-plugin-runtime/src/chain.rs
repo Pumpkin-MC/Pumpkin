@@ -5,8 +5,9 @@ use std::{
     mem,
     pin::pin,
     sync::{
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -38,6 +39,7 @@ struct RootAdmissionState {
     gate: Arc<Semaphore>,
     /// See [`DETACHED_ADMISSION_GRACE`].
     detached_grace: Duration,
+    deadlines: OnceLock<mpsc::Sender<(Instant, Weak<ChainHold>)>>,
 }
 
 /// One root's admission. The permit is released when the last lease drops, or when the
@@ -71,6 +73,7 @@ impl RootAdmission {
                 holder: Mutex::new(Weak::new()),
                 gate: Arc::new(Semaphore::new(1)),
                 detached_grace,
+                deadlines: OnceLock::new(),
             }),
         }
     }
@@ -137,6 +140,16 @@ impl RootAdmission {
 }
 
 impl RootAdmissionGuard {
+    pub fn is_current(&self) -> bool {
+        let holder = self
+            .hold
+            .state
+            .holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold))
+    }
+
     pub fn context(&self) -> ReentryContext {
         self.hold.context
     }
@@ -169,7 +182,7 @@ impl Drop for RootAdmissionGuard {
         };
         if outlived {
             // Leases still out belong to work that outlived the root: give it a grace period.
-            ChainHold::revoke_after(state.detached_grace, Arc::downgrade(&self.hold));
+            self.hold.schedule_revocation();
         }
         #[cfg(test)]
         if let Some(hook) = BEFORE_ROOT_RELEASE.take() {
@@ -192,19 +205,36 @@ pub fn before_root_release(hook: impl FnOnce() + 'static) {
 }
 
 impl ChainHold {
-    fn revoke_after(grace: Duration, hold: Weak<Self>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            if let Some(hold) = hold.upgrade() {
-                hold.revoke();
+    // Stores sharing a policy may use different runtimes, including ones without timers.
+    // Start one worker on the first detached lease. It exits with the policy.
+    fn schedule_revocation(self: &Arc<Self>) {
+        let deadline = Instant::now() + self.state.detached_grace;
+        let deadlines = self.state.deadlines.get_or_init(|| {
+            let (tx, rx) = mpsc::channel();
+            if let Err(error) = std::thread::Builder::new()
+                .name("plugin-admission".into())
+                .spawn(move || Self::watch_deadlines(&rx))
+            {
+                tracing::error!(%error, "Could not start plugin admission timer");
             }
-            return;
-        };
-        runtime.spawn(async move {
-            tokio::time::sleep(grace).await;
-            if let Some(hold) = hold.upgrade() {
-                hold.revoke();
-            }
+            tx
         });
+        if deadlines.send((deadline, Arc::downgrade(self))).is_err() {
+            self.revoke();
+        }
+    }
+
+    fn watch_deadlines(rx: &mpsc::Receiver<(Instant, Weak<Self>)>) {
+        while let Ok((mut deadline, mut hold)) = rx.recv() {
+            // There is only one permit. A new deadline supersedes a released chain.
+            while let Ok(next) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                (deadline, hold) = next;
+            }
+            if let Some(hold) = hold.upgrade() {
+                hold.revoke();
+            }
+        }
     }
 
     /// Takes the admission from this chain: no new work joins it, and the next root may

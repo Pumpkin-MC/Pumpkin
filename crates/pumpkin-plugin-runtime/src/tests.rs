@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use futures::FutureExt;
 use tokio::{
     sync::Notify,
     time::{Duration, timeout},
@@ -482,7 +483,7 @@ async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
             .shutdown(|_| Box::pin(async move { Ok("unloaded") }))
             .await
     });
-    // Shutdown queues for root admission behind the in-flight guest call.
+    // Shutdown must drain the in-flight guest before running the finalizer.
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
@@ -1435,9 +1436,108 @@ async fn context_of_a_finished_root_waits_for_admission() {
     }
 }
 
+#[test]
+fn detached_admission_expires_without_a_runtime_timer() {
+    let admission = RootAdmission::with_detached_grace(Duration::from_millis(20));
+    let lease = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("timerless runtime")
+        .block_on(async {
+            let root = admission.acquire_root().await.expect("root");
+            let lease = root.clone();
+            drop(root);
+            lease
+        });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("waiting runtime")
+        .block_on(async {
+            timeout(Duration::from_secs(2), admission.acquire_root())
+                .await
+                .expect("detached admission did not expire")
+                .expect("next root");
+        });
+    drop(lease);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_guest_cannot_start_after_its_chain_expires() {
+    let policy = LegacySyncReentry::with_detached_grace(Duration::from_millis(20));
+    let store = legacy_store(test_store(), &policy).await;
+    let root = policy.acquire_root().await.expect("root");
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let paused = store.clone();
+    let blocker = tokio::spawn(async move {
+        paused
+            .call(move |_| {
+                let _ = started.send(());
+                gate.recv_timeout(Duration::from_secs(5))
+                    .expect("release Store");
+            })
+            .await
+    });
+    ready.await.expect("Store busy");
+    let queued = scope(
+        root.context(),
+        store.call_guest(|_| Box::pin(async { Ok(()) })),
+    );
+    tokio::pin!(queued);
+    assert!(queued.as_mut().now_or_never().is_none());
+    drop(root);
+    let next = timeout(Duration::from_secs(2), policy.acquire_root())
+        .await
+        .expect("grace expired")
+        .expect("next root");
+    release.send(()).expect("resume Store");
+    blocker.await.expect("blocker task").expect("blocker");
+    let error = timeout(Duration::from_secs(2), queued)
+        .await
+        .expect("queued call completed")
+        .expect_err("expired call entered another root");
+    assert!(error.to_string().contains("admission expired"));
+    drop(next);
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("Store still usable");
+}
+
+#[tokio::test]
+async fn expired_guest_cannot_drain_its_own_store() {
+    let policy = LegacySyncReentry::with_detached_grace(Duration::from_millis(20));
+    let store = legacy_store(test_store(), &policy).await;
+    let root = policy.acquire_root().await.expect("root");
+    let target = store.clone();
+    let call = scope(
+        root.context(),
+        store.call_guest(move |_| {
+            Box::pin(async move {
+                drop(root);
+                drop(policy.acquire_root().await?);
+                target.shutdown(|_| Box::pin(async { Ok(()) })).await
+            })
+        }),
+    );
+    let error = timeout(Duration::from_secs(2), call)
+        .await
+        .expect("guest waiting on its own shutdown")
+        .expect_err("self-shutdown must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("active in the current causal chain")
+    );
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("external shutdown");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accepted_job_of_a_finished_root_does_not_block_shutdown() {
-    let policy = LegacySyncReentry::new();
+    let policy = LegacySyncReentry::with_detached_grace(Duration::from_millis(20));
     let root = legacy_store(test_store(), &policy).await;
     let target = legacy_store(test_store(), &policy).await;
     let other = legacy_store(test_store(), &policy).await;
@@ -1453,16 +1553,30 @@ async fn accepted_job_of_a_finished_root_does_not_block_shutdown() {
                 })
             });
             // The caller gives up; the accepted job outlives this root.
-            let _ = timeout(Duration::from_millis(10), job).await;
+            assert!(job.now_or_never().is_none());
             Ok(())
         })
     })
     .await
     .expect("root call");
 
+    // Wait for expiry so the callback must acquire a new permit during draining.
+    drop(
+        timeout(Duration::from_secs(2), policy.acquire_root())
+            .await
+            .expect("grace expired")
+            .expect("admit next root"),
+    );
+    let watch = target.handle();
     let shutdown =
         tokio::spawn(async move { target.shutdown(|_| Box::pin(async { Ok(()) })).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    timeout(Duration::from_secs(2), async {
+        while watch.state() != DriverState::Draining {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown started draining");
     gate.notify_one();
     timeout(Duration::from_secs(2), shutdown)
         .await

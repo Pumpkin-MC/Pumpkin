@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 futures.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing.workspace = true
 wasmtime = { workspace = true, features = ["task-group-hook"] }
 

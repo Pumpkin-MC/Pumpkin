@@ -223,38 +223,9 @@ where
 struct ShutdownStoreCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
-    context: ReentryContext,
+    policy: LegacySyncReentry,
+    inherited: Option<(ReentryContext, RootAdmissionGuard)>,
     reentry: Arc<ReentryState>,
-    admission: RootAdmissionGuard,
-}
-
-impl<F, R> ShutdownStoreCall<F, R>
-where
-    R: Send + 'static,
-{
-    async fn finish(
-        context: ReentryContext,
-        reentry: Arc<ReentryState>,
-        result: oneshot::Sender<wasmtime::Result<R>>,
-        future: impl Future<Output = wasmtime::Result<R>>,
-    ) -> wasmtime::Result<()> {
-        let output = scope(context, async move {
-            let _active_context = reentry.enter_active_context(context);
-            future.await
-        })
-        .await;
-        match output {
-            Ok(value) => {
-                let _ = result.send(Ok(value));
-                Ok(())
-            }
-            Err(error) => {
-                let message = error.to_string();
-                let _ = result.send(Err(error));
-                Err(wasmtime::Error::msg(message))
-            }
-        }
-    }
 }
 
 impl<T, F, R> StoreJob<T> for ShutdownStoreCall<F, R>
@@ -267,18 +238,44 @@ where
         let Self {
             call,
             result,
-            context,
+            policy,
+            inherited,
             reentry,
-            admission,
         } = *self;
-        let future = call(LegacyGuestScope {
-            accessor,
-            guest_call_failure: Arc::new(GuestCallFailure::default()),
-            admission,
-            context,
-            reentry: Arc::clone(&reentry),
-        });
-        Box::pin(Self::finish(context, reentry, result, future))
+        Box::pin(async move {
+            // Draining callbacks can need the same permit. Take it only for the finalizer.
+            let (context, admission) = match inherited {
+                Some((context, lease)) if lease.is_current() => (context, lease),
+                _ => {
+                    let root = policy.acquire_root().await?;
+                    (root.context(), root)
+                }
+            };
+            let guest = LegacyGuestScope {
+                accessor,
+                guest_call_failure: Arc::new(GuestCallFailure::default()),
+                admission: admission.clone(),
+                context,
+                reentry: Arc::clone(&reentry),
+            };
+            let output = scope(context, async move {
+                let _active_context = reentry.enter_active_context(context);
+                call(guest).await
+            })
+            .await;
+            drop(admission);
+            match output {
+                Ok(value) => {
+                    let _ = result.send(Ok(value));
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = result.send(Err(error));
+                    Err(wasmtime::Error::msg(message))
+                }
+            }
+        })
     }
 }
 
@@ -326,6 +323,13 @@ where
             guest_call_failure,
             root_admission,
         } = self;
+        // A detached chain can expire while this job is waiting in the Store queue.
+        if !root_admission.is_current() {
+            let _ = result.send(Err(wasmtime::Error::msg(
+                "Wasm plugin call admission expired before execution",
+            )));
+            return Ok(());
+        }
         let guest = LegacyGuestScope {
             accessor,
             guest_call_failure: Arc::clone(&guest_call_failure),
@@ -505,10 +509,7 @@ impl<T> StoreDataMut<'_, T> {
 enum StoreMessage<T> {
     Call(Box<dyn StoreJob<T>>),
     GuestCall(Box<dyn GuestStoreJob<T>>),
-    Shutdown {
-        job: Box<dyn StoreJob<T>>,
-        root_admission: RootAdmissionGuard,
-    },
+    Shutdown(Box<dyn StoreJob<T>>),
 }
 
 enum ControlMessage {
@@ -957,24 +958,15 @@ where
         let (result, receiver) = oneshot::channel();
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
+        // An expired chain can still be running on the Store shutdown would drain.
+        if let Some(context) = ReentryContext::current()
+            && self.handle.shared.reentry.has_active_context(context)
+        {
+            return Err(wasmtime::Error::msg(
+                "Cannot shut down a Wasm plugin store while it is active in the current causal chain",
+            ));
+        }
         let inherited_context = self.handle.shared.policy.inherited_context()?;
-        let (context, root_admission) = if let Some((context, lease)) = inherited_context {
-            if self.handle.shared.reentry.has_active_context(context) {
-                return Err(wasmtime::Error::msg(
-                    "Cannot shut down a Wasm plugin store while it is active in the current causal chain",
-                ));
-            }
-            tracing::trace!(
-                wasm_plugin_admission_id = context.admission_id,
-                wasm_plugin_chain_id = context.chain_id,
-                wasm_plugin_reentry_depth = context.depth,
-                "Inherited legacy Wasm plugin root admission"
-            );
-            (context, lease)
-        } else {
-            let admission = self.handle.shared.policy.acquire_root().await?;
-            (admission.context(), admission)
-        };
         let send_guard = self.handle.shared.send_gate.lock().await;
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
@@ -992,16 +984,13 @@ where
 
         self.handle.shared.accepting.store(false, Ordering::Release);
 
-        permit.send(StoreMessage::Shutdown {
-            job: Box::new(ShutdownStoreCall {
-                call,
-                result,
-                context,
-                reentry: Arc::clone(&self.handle.shared.reentry),
-                admission: root_admission.clone(),
-            }),
-            root_admission,
-        });
+        permit.send(StoreMessage::Shutdown(Box::new(ShutdownStoreCall {
+            call,
+            result,
+            policy: self.handle.shared.policy.clone(),
+            inherited: inherited_context,
+            reentry: Arc::clone(&self.handle.shared.reentry),
+        })));
         drop(send_guard);
 
         let result = receiver.await;
@@ -1163,15 +1152,11 @@ async fn run_concurrent_driver<T>(
                                 StoreMessage::GuestCall(job) => {
                                     active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);
                                 }
-                                StoreMessage::Shutdown {
-                                    job,
-                                    root_admission,
-                                } => {
+                                StoreMessage::Shutdown(job) => {
                                     drain_active_calls_with_accessor(accessor, &mut active_calls, &mut accessor_receiver).await?;
                                     loop_lifecycle.transition(DriverState::Stopping);
                                     let result = run_shutdown_with_accessor(accessor, &mut active_calls, &mut accessor_receiver, job).await;
                                     poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
-                                    drop(root_admission);
                                     return result;
                                 }
                             }
@@ -1206,17 +1191,13 @@ async fn run_concurrent_driver<T>(
                     StoreMessage::GuestCall(job) => {
                         active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);
                     }
-                    StoreMessage::Shutdown {
-                        job,
-                        root_admission,
-                    } => {
+                    StoreMessage::Shutdown(job) => {
                         loop_lifecycle.transition(DriverState::Draining);
                         receiver.close();
                         drain_active_calls_with_accessor(accessor, &mut active_calls, &mut accessor_receiver).await?;
                         loop_lifecycle.transition(DriverState::Stopping);
                         let result = run_shutdown_with_accessor(accessor, &mut active_calls, &mut accessor_receiver, job).await;
                         poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
-                        drop(root_admission);
                         return result;
                     }
                 }
