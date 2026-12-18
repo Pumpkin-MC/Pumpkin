@@ -126,6 +126,8 @@ impl fmt::Debug for LocalMobCapCalculator {
     }
 }
 
+const PLAYER_SPAWN_DISTANCE_SQ: f64 = 16384.0;
+
 impl LocalMobCapCalculator {
     fn for_world(world: &World) -> Self {
         let players = world.players.load();
@@ -197,7 +199,7 @@ impl LocalMobCapCalculator {
             for p in active_players.iter() {
                 if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
                     && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
-                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                    && Self::calc_distance(chunk_pos, &p.pos) < PLAYER_SPAWN_DISTANCE_SQ
                 {
                     players.push(p.entity_id);
                 }
@@ -207,7 +209,7 @@ impl LocalMobCapCalculator {
                 if player.gamemode.load() == GameMode::Spectator {
                     continue;
                 }
-                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
+                if Self::calc_distance(chunk_pos, &player.position()) < PLAYER_SPAWN_DISTANCE_SQ {
                     players.push(player.entity_id());
                 }
             }
@@ -1283,6 +1285,15 @@ pub fn is_valid_empty_spawn_block(
 }
 
 #[must_use]
+pub(crate) fn any_player_close_enough_for_spawning(world: &World, pos: &BlockPos) -> bool {
+    let chunk_pos = Vector2::new(get_section_cord(pos.0.x), get_section_cord(pos.0.z));
+    world.players.load().iter().any(|player| {
+        !player.is_spectator()
+            && LocalMobCapCalculator::calc_distance(chunk_pos, &player.position())
+                < PLAYER_SPAWN_DISTANCE_SQ
+    })
+}
+
 pub(crate) fn is_valid_spawn_floor(
     state: &'static BlockState,
     entity_type: &'static EntityType,
