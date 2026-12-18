@@ -21,6 +21,7 @@ const DEFAULT_MAX_STRING_LEN: u32 = 32767;
 struct SerialAttrs {
     is_big_endian: bool,
     no_prefix: bool,
+    u32_prefix: bool,
     is_varint: bool,
     max_items: Option<syn::Expr>,
     max_length: Option<syn::Expr>,
@@ -461,6 +462,18 @@ fn validate_serial(
             "`#[serial(varint)]` is only supported on enums",
         ));
     }
+    if serial.no_prefix && serial.u32_prefix {
+        return Err(syn::Error::new(
+            target_span,
+            "`u32_prefix` and `no_prefix` are mutually exclusive",
+        ));
+    }
+    if serial.u32_prefix && (opts.is_enum || !opts.is_vec_or_slice) {
+        return Err(syn::Error::new(
+            target_span,
+            "`u32_prefix` can only be used on `Vec` or `[T]` fields",
+        ));
+    }
     if serial.max_items.is_some() && (opts.is_enum || !opts.is_vec_or_slice) {
         return Err(syn::Error::new(
             target_span,
@@ -615,6 +628,12 @@ pub fn derive_serialize(input: TokenStream) -> TokenStream {
                         #max_check
                         <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
                     })
+                } else if is_vec_or_slice && serial.u32_prefix {
+                    Ok(quote! {
+                        #max_check
+                        (len as u32).write(writer)?;
+                        <_ as crate::serial::PacketCollectionWrite>::write_collection(&self.#ident, writer)?;
+                    })
                 } else {
                     Ok(quote! {
                         #max_check
@@ -697,11 +716,16 @@ pub fn derive_deserialize(input: TokenStream) -> TokenStream {
             )?;
 
             if is_vec_or_slice {
+                let read_len = if serial.u32_prefix {
+                    quote! { <u32 as PacketRead>::read(reader)? }
+                } else {
+                    quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 }
+                };
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
                     DEFAULT_MAX_VEC_ITEMS,
-                    quote! { crate::codec::var_uint::VarUInt::read(reader)?.0 },
+                    read_len,
                     quote! { <_ as crate::serial::PacketCollectionRead>::read_collection(reader, len as usize)? },
                 ))
             } else if is_string_like {
@@ -786,11 +810,16 @@ pub fn derive_deserialize_from_slice(input: TokenStream) -> TokenStream {
             )?;
 
             if is_vec_or_slice {
+                let read_len = if serial.u32_prefix {
+                    quote! { <u32 as PacketReadSlice>::read_slice(buf)? }
+                } else {
+                    quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 }
+                };
                 Ok(emit_bounded_read_field(
                     ident,
                     serial.max_items.as_ref(),
                     DEFAULT_MAX_VEC_ITEMS,
-                    quote! { crate::codec::var_uint::VarUInt::read_slice(buf)?.0 },
+                    read_len,
                     quote! { <_ as crate::serial::PacketCollectionReadSlice>::read_collection_slice(buf, len as usize)? },
                 ))
             } else if is_string_like {
@@ -1069,6 +1098,7 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
     let mut out = SerialAttrs {
         is_big_endian: false,
         no_prefix: false,
+        u32_prefix: false,
         is_varint: false,
         max_items: None,
         max_length: None,
@@ -1082,6 +1112,9 @@ fn check_serial_attributes(attrs: &[Attribute]) -> syn::Result<SerialAttrs> {
                     Ok(())
                 } else if meta.path.is_ident("no_prefix") {
                     out.no_prefix = true;
+                    Ok(())
+                } else if meta.path.is_ident("u32_prefix") {
+                    out.u32_prefix = true;
                     Ok(())
                 } else if meta.path.is_ident("varint") {
                     out.is_varint = true;
