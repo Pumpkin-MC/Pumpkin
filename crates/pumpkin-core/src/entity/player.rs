@@ -6025,6 +6025,27 @@ impl Player {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record_teleport(position, &mut awaiting)
+    }
+
+    pub(super) fn reserve_riding_teleport(
+        &self,
+        position: Vector3<f64>,
+        expected: i32,
+    ) -> Option<i32> {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.teleport_id_count.load(Ordering::Acquire) == expected)
+            .then(|| self.record_teleport(position, &mut awaiting))
+    }
+
+    fn record_teleport(
+        &self,
+        position: Vector3<f64>,
+        awaiting: &mut Option<(VarInt, Vector3<f64>)>,
+    ) -> i32 {
         let teleport_id = self.next_teleport_id();
         if !matches!(
             self.client.as_ref(),

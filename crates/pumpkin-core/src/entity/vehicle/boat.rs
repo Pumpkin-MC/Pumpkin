@@ -651,15 +651,16 @@ impl EntityBase for AbstractBoat {
             return true;
         }
         if !still_current() {
-            return false;
+            return entity.is_removed();
         }
-        if destroys {
+        let removed = if destroys {
             let item = Item::from_registry_key(entity.entity_type.resource_name);
             self.vehicle
                 .destroy(&world, source, item, self.inventory.is_some())
         } else {
             self.vehicle.discard(&world, source)
-        }
+        };
+        removed || entity.is_removed()
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {

@@ -857,6 +857,23 @@ fn activate_origin_chunk(world: &World) {
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
 }
 
+fn vehicle_drops(world: &World) -> Vec<(&'static pumpkin_data::item::Item, u8)> {
+    use crate::entity::item::ItemEntity;
+    world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| {
+            let item = entity.cast_any().downcast_ref::<ItemEntity>()?;
+            let stack = item
+                .get_item_stack()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Some((stack.get_item(), stack.item_count))
+        })
+        .collect()
+}
+
 struct RemoveOnDamage(Arc<dyn EntityBase>);
 impl EventRwHandler<VehicleDamageEvent> for RemoveOnDamage {
     fn handle<'a>(
@@ -900,30 +917,188 @@ async fn boat_hit_is_consumed_when_a_damage_listener_removes_the_boat() -> TestR
         assert_eq!(boat.vehicle.get_hurt_time(), 0);
     }
     assert_eq!(consumed, [true, true]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+use crate::plugin::api::events::vehicle::vehicle_destroy::VehicleDestroyEvent;
+
+struct DestroyOnce(Arc<dyn EntityBase>, AtomicBool);
+impl EventRwHandler<VehicleDestroyEvent> for DestroyOnce {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut VehicleDestroyEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.vehicle_id == self.0.get_entity().entity_id
+                && !self.1.swap(true, Ordering::Relaxed)
+            {
+                self.0.damage(self.0.as_ref(), 5.0, DamageType::GENERIC);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_hit_is_consumed_when_destroy_listener_already_dropped_the_hull() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let listener = Arc::new(DestroyOnce(boat.clone(), AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<VehicleDestroyEvent, _>(listener.clone(), EventPriority::Normal, None);
+    assert!(boat.damage(boat.as_ref(), 5.0, DamageType::GENERIC));
+    assert!(listener.1.load(Ordering::Relaxed));
+    assert!(boat.get_entity().is_removed());
+    assert_eq!(
+        vehicle_drops(&world),
+        [(&pumpkin_data::item::Item::OAK_BOAT, 1)]
+    );
+    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction() -> TestResult {
-    use crate::plugin::api::events::vehicle::vehicle_destroy::VehicleDestroyEvent;
-
-    struct DestroyOnce(Arc<AbstractMinecart>, AtomicBool);
-    impl EventRwHandler<VehicleDestroyEvent> for DestroyOnce {
+async fn vehicle_hit_is_consumed_after_damage_game_event_removes_vehicle() -> TestResult {
+    struct RemoveOnWobble(Arc<dyn EntityBase>);
+    impl EventRwHandler<GenericGameEvent> for RemoveOnWobble {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
-            event: &'a mut VehicleDestroyEvent,
+            event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.vehicle_id == self.0.get_entity().entity_id
-                    && !self.1.swap(true, Ordering::Relaxed)
+                if event.event_key == GameEvent::EntityDamage.name()
+                    && !self.0.get_entity().is_removed()
                 {
-                    self.0.damage(self.0.as_ref(), 5.0, DamageType::GENERIC);
+                    self.0.get_entity().remove();
+                }
+            })
+        }
+    }
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    activate_origin_chunk(&world);
+    let boat = || {
+        Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )))
+    };
+    let legacy = boat();
+    let vehicles: [Arc<dyn EntityBase>; 3] = [
+        boat(),
+        Arc::new(AbstractMinecart::new(
+            world.clone(),
+            CENTER,
+            MinecartType::Rideable,
+        )),
+        legacy.clone(),
+    ];
+    for vehicle in vehicles {
+        assert!(world.spawn_entity(vehicle.clone()));
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                Arc::new(RemoveOnWobble(vehicle.clone())),
+                EventPriority::Normal,
+                None,
+            );
+        let absorbed = if vehicle.get_entity().entity_id == legacy.get_entity().entity_id {
+            legacy.vehicle.damage_with_context(5.0, None)
+        } else {
+            vehicle.damage(vehicle.as_ref(), 5.0, DamageType::GENERIC)
+        };
+        assert!(vehicle.get_entity().is_removed());
+        assert!(absorbed);
+    }
+    assert!(vehicle_drops(&world).is_empty());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vehicle_switch_resets_shulker_body_yaw_only_on_success() -> TestResult {
+    use crate::entity::mob::shulker::ShulkerEntity;
+    struct SwitchAgain(Arc<ShulkerEntity>, Arc<AbstractMinecart>, AtomicBool);
+    impl EventRwHandler<GenericGameEvent> for SwitchAgain {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == GameEvent::EntityDismount.name()
+                    && !self.2.swap(true, Ordering::Relaxed)
+                {
+                    assert_eq!(self.0.get_entity().body_yaw.load(), 0.0);
+                    assert!(Entity::start_riding(self.0.clone(), self.1.clone(), true));
+                    self.0.get_entity().body_yaw.store(83.0);
                 }
             })
         }
     }
 
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let rider = ShulkerEntity::new(Entity::new(world.clone(), CENTER, &EntityType::SHULKER));
+    let cart = || {
+        Arc::new(AbstractMinecart::new(
+            world.clone(),
+            CENTER,
+            MinecartType::Rideable,
+        ))
+    };
+    let source = cart();
+    let target = cart();
+    for vehicle in [&source, &target] {
+        assert!(world.spawn_entity(vehicle.clone()));
+    }
+    assert!(world.spawn_entity(rider.clone()));
+    assert!(Entity::start_riding(rider.clone(), source.clone(), true));
+    rider.get_entity().body_yaw.store(42.0);
+    let veto = Arc::new(VetoMount(AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(veto.clone(), EventPriority::Normal, None);
+    assert!(!Entity::start_riding(rider.clone(), target.clone(), true));
+    assert_mounted(source.get_entity(), rider.get_entity());
+    veto.0.store(false, Ordering::Relaxed);
+    assert_eq!(rider.get_entity().body_yaw.load(), 42.0);
+    assert!(Entity::start_riding(rider.clone(), target.clone(), true));
+    assert_eq!(rider.get_entity().body_yaw.load(), 0.0);
+    let replacement = cart();
+    assert!(world.spawn_entity(replacement.clone()));
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(
+            Arc::new(SwitchAgain(
+                rider.clone(),
+                replacement.clone(),
+                AtomicBool::new(false),
+            )),
+            EventPriority::Normal,
+            None,
+        );
+    rider.get_entity().body_yaw.store(42.0);
+    assert!(!Entity::start_riding(rider.clone(), source.clone(), true));
+    assert_mounted(replacement.get_entity(), rider.get_entity());
+    assert_eq!(rider.get_entity().body_yaw.load(), 83.0);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_vehicle_hit_stops_after_removal_during_damage_or_destruction() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     activate_origin_chunk(&world);
@@ -1730,13 +1905,14 @@ async fn chunk_activation_preserves_legacy_marker_passengers() -> TestResult {
         carrier.clone(),
         PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG))
     ));
+    world.level.shutdown().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_unleash_prevents_boarding_without_spending_the_lead() -> TestResult {
     use crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent;
-    struct CancelOnce(AtomicBool);
+    struct CancelOnce(AtomicBool, Arc<PigEntity>);
     impl EventRwHandler<EntityUnleashEvent> for CancelOnce {
         fn handle<'a>(
             &'a self,
@@ -1745,6 +1921,9 @@ async fn cancelled_unleash_prevents_boarding_without_spending_the_lead() -> Test
         ) -> BoxFuture<'a, ()> {
             Box::pin(async {
                 event.cancelled = self.0.swap(false, Ordering::Relaxed);
+                if !event.cancelled {
+                    self.1.get_entity().set_pose(EntityPose::Swimming);
+                }
             })
         }
     }
@@ -1787,7 +1966,7 @@ async fn cancelled_unleash_prevents_boarding_without_spending_the_lead() -> Test
             EventPriority::Normal,
             None,
         );
-    let cancel = Arc::new(CancelOnce(AtomicBool::new(true)));
+    let cancel = Arc::new(CancelOnce(AtomicBool::new(true), pig.clone()));
     server
         .plugin_manager
         .register_blocking::<EntityUnleashEvent, _>(cancel.clone(), EventPriority::Normal, None);
@@ -1804,14 +1983,6 @@ async fn cancelled_unleash_prevents_boarding_without_spending_the_lead() -> Test
         cart.get_entity()
             .add_passenger_forced(cart.clone(), pig.clone())
     };
-    let drops = || {
-        world
-            .entities
-            .load()
-            .iter()
-            .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
-            .count()
-    };
     assert!(!mount());
     assert!(!pig.get_entity().has_vehicle());
     assert!(!cart.get_entity().has_passengers());
@@ -1823,11 +1994,17 @@ async fn cancelled_unleash_prevents_boarding_without_spending_the_lead() -> Test
             .entity_id,
         holder.get_entity().entity_id
     );
-    assert_eq!(drops(), 0);
+    assert!(vehicle_drops(&world).is_empty());
+    pig.get_entity().set_pose(EntityPose::Crouching);
     assert!(mount());
+    assert_eq!(pig.get_entity().pose.load(), EntityPose::Swimming);
     assert_mounted(cart.get_entity(), pig.get_entity());
     assert!(!pig.get_entity().has_leash_data());
-    assert_eq!(drops(), 1);
+    assert_eq!(
+        vehicle_drops(&world),
+        [(&pumpkin_data::item::Item::LEAD, 1)]
+    );
+    world.level.shutdown().await;
     Ok(())
 }
 
@@ -1886,6 +2063,7 @@ async fn immediate_dismount_invalidates_mount_result() -> TestResult {
     );
     assert!(!rider.get_entity().has_vehicle());
     assert!(!boat.get_entity().has_passengers());
+    world.level.shutdown().await;
     Ok(())
 }
 
@@ -1943,15 +2121,17 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
             .try_send_packet(&CKeepAlive::new(73))
     );
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-    let mut counts = Vec::new();
+    let rider_id = rider.get_entity().entity_id;
+    let boat_id = boat.get_entity().entity_id;
+    let mut passengers = Vec::new();
     for raw in
         test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await?
     {
         let mut data = raw.payload.as_ref();
-        if raw.id == CSetPassengers::to_id(CURRENT_MC_VERSION)
-            && data.get_var_int()?.0 == boat.get_entity().entity_id
-        {
-            counts.push(data.get_var_int()?.0);
+        if raw.id == CSetPassengers::to_id(CURRENT_MC_VERSION) && data.get_var_int()?.0 == boat_id {
+            assert_eq!(data.get_var_int()?.0, 1);
+            passengers.push(data.get_var_int()?.0);
+            assert!(data.is_empty());
         }
     }
     let mut links = Vec::new();
@@ -1962,12 +2142,17 @@ async fn callback_remount_keeps_both_editions_linked() -> TestResult {
         let mut data = packet.as_ref();
         if VarUInt::read(&mut data)?.0 as i32 == CSetActorLink::PACKET_ID {
             use pumpkin_protocol::codec::var_long::VarLong;
-            let _ = VarLong::read(&mut data)?;
-            let _ = VarLong::read(&mut data)?;
-            links.push(u8::read(&mut data)?);
+            links.push((
+                VarLong::read(&mut data)?.0,
+                VarLong::read(&mut data)?.0,
+                u8::read(&mut data)?,
+            ));
         }
     }
-    assert_eq!((counts, links), (vec![1, 1], vec![1, 1]));
+    assert_eq!(passengers, [rider_id, rider_id]);
+    let link = (i64::from(boat_id), i64::from(rider_id), 1);
+    assert_eq!(links, [link, link]);
+    world.level.shutdown().await;
     Ok(())
 }
 
@@ -2005,11 +2190,12 @@ async fn exit_recomputes_support_after_a_pose_callback() -> TestResult {
     server
         .plugin_manager
         .register_blocking::<EntityPoseChangeEvent, _>(
-            Arc::new(LowerFloor(world)),
+            Arc::new(LowerFloor(world.clone())),
             EventPriority::Normal,
             None,
         );
     assert!(rider.get_entity().stop_riding());
     assert_eq!(rider.get_entity().pos.load(), CENTER.add_raw(0.0, 0.0, 1.0));
+    world.level.shutdown().await;
     Ok(())
 }

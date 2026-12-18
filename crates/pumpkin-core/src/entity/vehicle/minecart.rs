@@ -789,7 +789,7 @@ impl EntityBase for AbstractMinecart {
             && tnt::damage_source_ignites_tnt(&damage_type, source);
         let destroys = self.vehicle.hurt(amount, cause, should_source_destroy);
         if !self.vehicle.is_alive_in(&world) {
-            return false;
+            return self.get_entity().is_removed();
         }
         if destroys {
             self.destroy(&world, &damage_type, source);

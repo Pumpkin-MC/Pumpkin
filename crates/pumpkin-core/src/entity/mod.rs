@@ -1411,6 +1411,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn on_started_riding(&self) {}
 
+    /// State only. A switch runs this under the riding locks before publishing the new link.
     fn on_stopped_riding(&self) {}
 
     /// Sets the custom name and notifies mobs that react to renames (e.g. `Vindicator.setCustomName`).
@@ -6199,15 +6200,8 @@ impl Entity {
         self.publish_leash(holder.get_entity().entity_id);
     }
 
-    fn publish_leash(&self, mut holder_entity_id: i32) {
-        let current = || {
-            self.get_leash_holder()
-                .map_or(-1, |h| h.get_entity().entity_id)
-        };
-        if current() != holder_entity_id {
-            return;
-        }
-        loop {
+    fn publish_leash(&self, holder_entity_id: i32) {
+        self.publish_leash_with(holder_entity_id, |holder_entity_id, flags| {
             let je_packet = pumpkin_protocol::java::client::play::CSetEntityLink::new(
                 self.entity_id,
                 holder_entity_id,
@@ -6218,10 +6212,7 @@ impl Entity {
                 entity_data_key::LEASH_HOLDER,
                 MetadataValue::Int64(i64::from(holder_entity_id)),
             );
-            bedrock_meta.set(
-                entity_data_key::FLAGS,
-                MetadataValue::Int64(self.bedrock_flags.load(Ordering::Relaxed)),
-            );
+            bedrock_meta.set(entity_data_key::FLAGS, MetadataValue::Int64(flags));
             let be_packet = CSetActorData {
                 target_runtime_id: VarULong(self.entity_id as u64),
                 actor_data: bedrock_meta,
@@ -6234,10 +6225,23 @@ impl Entity {
                 &je_packet,
                 &be_packet,
             );
-            // A concurrent transition can finish sending before this broadcast.
-            // Republish the current holder without holding a lock across callbacks.
+        });
+    }
+
+    fn publish_leash_with(&self, mut holder_entity_id: i32, mut send: impl FnMut(i32, i64)) {
+        let current = || {
+            self.get_leash_holder()
+                .map_or(-1, |h| h.get_entity().entity_id)
+        };
+        if current() != holder_entity_id {
+            return;
+        }
+        loop {
+            let flags = self.bedrock_flags.load(Ordering::Acquire);
+            send(holder_entity_id, flags);
+            // Boarding can change RIDING while the leash stays detached.
             let latest = current();
-            if latest == holder_entity_id {
+            if latest == holder_entity_id && flags == self.bedrock_flags.load(Ordering::Acquire) {
                 break;
             }
             holder_entity_id = latest;
@@ -7211,7 +7215,8 @@ impl Entity {
         if !self.allow_mount(passenger_entity.entity_id) {
             return false;
         }
-        let stand = if passenger_entity.pose.load() == EntityPose::Standing {
+        let initial_pose = passenger_entity.pose.load();
+        let stand = if initial_pose == EntityPose::Standing {
             false
         } else {
             // A mount listener can fill the last seat. Avoid requesting a pose
@@ -7318,6 +7323,7 @@ impl Entity {
                 return false;
             };
             source_passengers.remove(index);
+            passenger.on_stopped_riding();
             passenger_entity.riding_cooldown.store(60, Relaxed);
             Some(source_passengers.is_empty())
         } else {
@@ -7329,6 +7335,7 @@ impl Entity {
                 .then(|| passenger_entity.replace_leash_holder(current, None))
                 .flatten()
         });
+        let stand = stand && passenger_entity.pose.load() == initial_pose;
         if stand {
             passenger_entity.pose.store(EntityPose::Standing);
         }
@@ -7450,11 +7457,10 @@ impl Entity {
             return false;
         }
         if let Some(player) = passenger.get_player()
-            && seat == Some(rider.pos.load())
-            && owns_teleport()
+            && let (Some(seat_pos), Some(expected)) = (seat, teleport)
+            && seat_pos == rider.pos.load()
+            && let Some(id) = player.reserve_riding_teleport(seat_pos, expected)
         {
-            let seat_pos = rider.pos.load();
-            let id = player.start_teleport(seat_pos);
             player.send_teleport_packet(&CPlayerPosition::new(
                 id.into(),
                 seat_pos,
@@ -7935,12 +7941,7 @@ impl Entity {
             let reposition = reposition
                 && passenger_entity.riding_revision() == riding_revision
                 && rider_position == previous_position
-                && Arc::ptr_eq(&previous_world, &passenger_entity.world.load())
-                && previous_teleport.is_none_or(|id| {
-                    passenger.get_player().is_some_and(|player| {
-                        player.teleport_id_count.load(Ordering::Acquire) == id
-                    })
-                });
+                && Arc::ptr_eq(&previous_world, &passenger_entity.world.load());
             // Pre-allocate teleport ID and block movement packets BEFORE sending
             // CSetPassengers. This prevents a race condition where the client receives
             // the dismount packet, sends stale position packets from the old riding
@@ -7948,11 +7949,14 @@ impl Entity {
             let teleport_id = if reposition && let Some(player) = passenger.get_player() {
                 // Use fallback position as placeholder — updated below with real position
                 let placeholder = Vector3::new(exit_position.x, vehicle_box.max.y, exit_position.z);
-                Some(player.start_teleport(placeholder))
+                previous_teleport
+                    .and_then(|expected| player.reserve_riding_teleport(placeholder, expected))
             } else {
                 None
             };
 
+            let reposition =
+                reposition && (passenger.get_player().is_none() || teleport_id.is_some());
             let pending = teleport_id.map(|id| PendingTeleport {
                 passenger: passenger.clone(),
                 id: id.into(),
@@ -8699,6 +8703,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leash_unlink_republishes_riding_flags_after_boarding_during_send()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::passive::pig::PigEntity;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let boat = Arc::new(Entity::new(world.clone(), pos, &EntityType::OAK_BOAT));
+        let pig = PigEntity::new(Entity::new(world.clone(), pos, &EntityType::PIG));
+        let mut sent = Vec::new();
+        pig.get_entity().publish_leash_with(-1, |holder, flags| {
+            assert_eq!(holder, -1);
+            if sent.is_empty() {
+                assert!(boat.add_passenger_forced(boat.clone(), pig.clone()));
+            }
+            sent.push(flags & (1i64 << entity_data_flag::RIDING) != 0);
+        });
+        assert_eq!(sent, [false, true]);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn delayed_leash_publication_cannot_releash_a_boarded_mob()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::passive::pig::PigEntity;
@@ -8877,6 +8903,82 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn riding_reservations_yield_to_a_newer_teleport_on_mount_and_exit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, vehicle::boat::BoatEntity};
+        use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket,
+            java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        let rider = player.get_entity();
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            pos,
+            &EntityType::OAK_BOAT,
+        )));
+        assert!(world.spawn_entity(boat.clone()));
+        let mut results = Vec::new();
+        for boarding in [true, false] {
+            let before = rider.pos.load();
+            let target = before.add_raw(8.0, 2.0, 0.0);
+            let latest = std::thread::scope(|scope| {
+                // Hold the reservation until the attachment changes, then commit a newer ID.
+                let mut pending = player
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scope.spawn(|| {
+                    if boarding {
+                        Entity::start_riding(player.clone(), boat.clone(), true);
+                    } else {
+                        boat.get_entity().remove_passenger(rider.entity_id);
+                    }
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while rider.has_vehicle() != boarding || (boarding && rider.pos.load() == before) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "ride did not reach reservation"
+                    );
+                    std::thread::yield_now();
+                }
+                let id = player.next_teleport_id();
+                *pending = Some((id.into(), target));
+                id
+            });
+            results.push(
+                player.teleport_id_count.load(Ordering::Acquire) == latest
+                    && *player
+                        .awaiting_teleport
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        == Some((latest.into(), target)),
+            );
+        }
+        assert_eq!(results, [true, true]);
+        let client = player.client.java().ok_or("Missing Java client")?;
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73)
+                .await?;
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| packet.id == CPlayerPosition::to_id(CURRENT_MC_VERSION))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_dismount_cannot_overwrite_a_newer_same_world_teleport()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support;
@@ -8900,6 +9002,8 @@ mod tests {
         // A same-world teleport wins after exit selection but before the placement commit.
         player.request_teleport(destination, 0.0, 0.0);
         let latest = player.teleport_id_count.load(Ordering::Acquire);
+        assert_eq!(player.reserve_riding_teleport(exit, stale), None);
+        assert_eq!(player.teleport_id_count.load(Ordering::Acquire), latest);
         assert_ne!(latest, stale);
         assert_eq!(rider.pos.load(), destination);
         assert!(!Entity::commit_dismount_position(

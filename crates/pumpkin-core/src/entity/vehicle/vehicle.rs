@@ -258,11 +258,12 @@ impl VehicleEntity {
                 || !self.destroy_event_allows(source)
                 || !self.is_alive_in(&world)
             {
-                return false;
+                return self.entity.is_removed();
             }
             self.kill_and_drop_self();
         } else if creative_attacker(cause) {
-            return self.is_alive_in(&world) && self.discard(&world, source);
+            return (self.is_alive_in(&world) && self.discard(&world, source))
+                || self.entity.is_removed();
         }
         true
     }
