@@ -102,7 +102,7 @@ pub use mob_equipment::*;
 pub use modal_form_request::*;
 pub use move_actor_absolute::*;
 pub use move_actor_delta::*;
-pub use move_player::*;
+pub use move_player::CMovePlayer;
 pub use network_chunk_publisher_update::*;
 pub use network_settings::*;
 pub use open_sign::*;

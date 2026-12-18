@@ -6,9 +6,10 @@ pub mod simulated_player;
 pub mod statistics;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
+use pumpkin_protocol::bedrock::packets::client::move_player::PositionMode;
 use pumpkin_protocol::bedrock::types::{
-    ActorUniqueID, BuildPlatform, CommandPermissionLevel, PlayerPermissionLevel,
-    SerializedAbilitiesData, SerializedAbilitiesDataSerializedLayer,
+    ActorRuntimeID, ActorUniqueID, BuildPlatform, CommandPermissionLevel, MovePlayerTeleportData,
+    PlayerPermissionLevel, SerializedAbilitiesData, SerializedAbilitiesDataSerializedLayer,
 };
 
 use core::f32;
@@ -5722,21 +5723,29 @@ impl Player {
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
-    pub fn bedrock_move_packet(&self, mode: u8, on_ground: bool, tick: u64) -> CBedrockMovePlayer {
+    pub fn bedrock_move_packet(
+        &self,
+        position_mode: PositionMode,
+        on_ground: bool,
+        tick: u64,
+    ) -> CBedrockMovePlayer {
         let entity = &self.living_entity.entity;
-        CBedrockMovePlayer::new(
-            VarULong(entity.entity_id as u64),
-            self.bedrock_pos().to_f32_lossy(),
-            entity.pitch.load(),
-            entity.yaw.load(),
-            entity.head_yaw.load(),
-            mode,
+        CBedrockMovePlayer {
+            player_runtime_id: (entity.entity_id as u64).into(),
+            position: self.bedrock_pos().to_f32_lossy(),
+            rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
+            y_head_rotation: entity.head_yaw.load(),
+            position_mode,
             on_ground,
-            VarULong(0),
-            0,
-            0,
-            VarULong(tick),
-        )
+            riding_runtime_id: ActorRuntimeID(0),
+            teleport_data: (position_mode == PositionMode::Teleport).then(|| {
+                MovePlayerTeleportData {
+                    teleport_cause: 0,
+                    teleport_source_entity_type: 0,
+                }
+            }),
+            tick: tick.into(),
+        }
     }
 
     /// Teleports the Bedrock client to the current position. It has no teleport id and
@@ -5746,7 +5755,7 @@ impl Player {
             .teleport_unconfirmed_inputs
             .store(0, Ordering::Relaxed);
         let packet = self.bedrock_move_packet(
-            CBedrockMovePlayer::MODE_TELEPORT,
+            PositionMode::Teleport,
             false,
             client.input_tick.load(Ordering::Relaxed),
         );

@@ -3347,17 +3347,21 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CMoveActorDelta(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CMoveActorDelta {
-                entity_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
-                    data.entity_runtime_id.try_into().unwrap(),
-                ),
-                flags: data.flags.try_into().unwrap(),
-                x: data.x.try_into().unwrap(),
-                y: data.y.try_into().unwrap(),
-                z: data.z.try_into().unwrap(),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                move_data: pumpkin_protocol::bedrock::types::MoveActorDeltaData {
+                    entity_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                        data.entity_runtime_id.try_into().unwrap(),
+                    ),
+                    flags: data.flags.try_into().unwrap(),
+                    x: data.x.try_into().unwrap(),
+                    y: data.y.try_into().unwrap(),
+                    z: data.z.try_into().unwrap(),
+                    pitch: data.pitch.try_into().unwrap(),
+                    yaw: data.yaw.try_into().unwrap(),
+                    head_yaw: data.head_yaw.try_into().unwrap(),
+                    tick: pumpkin_protocol::codec::var_ulong::VarULong(
+                        data.tick.try_into().unwrap(),
+                    ),
+                },
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3365,7 +3369,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
         }
         BClientboundPacket::CMovePlayer(data) => {
             let p = pumpkin_protocol::bedrock::packets::client::CMovePlayer {
-                player_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                player_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.player_runtime_id.try_into().unwrap(),
                 ),
                 position: pumpkin_util::math::vector3::Vector3::new(
@@ -3373,17 +3377,23 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                     data.position.1 as _,
                     data.position.2 as _,
                 ),
-                pitch: data.pitch.try_into().unwrap(),
-                yaw: data.yaw.try_into().unwrap(),
-                head_yaw: data.head_yaw.try_into().unwrap(),
-                mode: data.mode.try_into().unwrap(),
+                rotation: pumpkin_util::math::vector2::Vector2::new(
+                    data.pitch.try_into().unwrap(),
+                    data.yaw.try_into().unwrap(),
+                ),
+                y_head_rotation: data.head_yaw.try_into().unwrap(),
+                position_mode: data.mode.try_into().unwrap(),
                 on_ground: data.on_ground.try_into().unwrap(),
-                riding_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(
+                riding_runtime_id: pumpkin_protocol::bedrock::types::ActorRuntimeID(
                     data.riding_runtime_id.try_into().unwrap(),
                 ),
-                teleport_cause: data.teleport_cause.try_into().unwrap(),
-                teleport_source_entity_type: data.teleport_source_entity_type.try_into().unwrap(),
-                tick: pumpkin_protocol::codec::var_ulong::VarULong(data.tick.try_into().unwrap()),
+                teleport_data: (data.mode == (pumpkin_protocol::bedrock::packets::client::move_player::PositionMode::Teleport as u8)).then(|| {
+                    pumpkin_protocol::bedrock::types::MovePlayerTeleportData {
+                        teleport_cause: data.teleport_cause.try_into().unwrap(),
+                        teleport_source_entity_type: data.teleport_source_entity_type.try_into().unwrap(),
+                    }
+                }),
+                tick: pumpkin_protocol::bedrock::types::PlayerInputTick(data.tick.try_into().unwrap()),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3875,8 +3885,8 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CMo
             ),
             pitch: self.pitch.try_into().unwrap(),
             yaw: self.yaw.try_into().unwrap(),
-            head_yaw: self.head_yaw.try_into().unwrap(),
-            mode: self.mode.try_into().unwrap(),
+            head_yaw: self.y_head_rotation.try_into().unwrap(),
+            mode: self.position_mode.try_into().unwrap(),
             on_ground: self.on_ground.try_into().unwrap(),
             riding_runtime_id: self.riding_runtime_id.0.try_into().unwrap(),
             teleport_cause: self.teleport_cause.try_into().unwrap(),
