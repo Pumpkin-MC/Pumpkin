@@ -4190,29 +4190,48 @@ impl LivingEntity {
                     }
                 }
             } else if durability_damage > 0 {
-                let mut equipment_guard = self
+                let mut equipment = self
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(stack) = equipment_guard.equipment.get_mut(&slot) {
+                if let Some(stack) = equipment.equipment.get_mut(&slot)
+                    && self.item_use_revision.load(Relaxed) == use_revision
+                    && stack.item.id == item_id
+                    && stack.uid == uid
+                    && !stack.is_empty()
+                {
                     let break_sound = stack
                         .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
                         .map(|bs| bs.sound.clone());
-                    if stack.damage_item(durability_damage) == DamageResult::Broken {
-                        if let Some(ref sound) = break_sound {
-                            world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
-                        }
-                        world.send_entity_status(
-                            &self.entity,
-                            crate::entity::equipment_break_status(&slot),
-                            ActorEventID::None,
-                        );
+                    let result = stack.damage_item(durability_damage);
+                    if result == DamageResult::Broken {
                         *stack = ItemStack::EMPTY.clone();
-                        let broken_stack = stack.clone();
-                        drop(equipment_guard);
+                    }
+                    let updated = stack.clone();
+                    drop(equipment);
 
-                        self.send_equipment_changes(&[(slot, broken_stack)]);
-                        self.clear_active_hand();
+                    match result {
+                        DamageResult::Untouched => {}
+                        DamageResult::Damaged => {
+                            // A passenger can dismount while its initial equipment is being sent.
+                            if let Some(tracked) =
+                                world.entity_tracker.get_tracked_entity(self.entity_id())
+                            {
+                                tracked.broadcast_equipment(self, &[(slot, updated)]);
+                            }
+                        }
+                        DamageResult::Broken => {
+                            if let Some(ref sound) = break_sound {
+                                world.play_sound_event(sound, SoundCategory::Neutral, &player_pos);
+                            }
+                            world.send_entity_status(
+                                &self.entity,
+                                crate::entity::equipment_break_status(&slot),
+                                ActorEventID::None,
+                            );
+                            self.send_equipment_changes(&[(slot, updated)]);
+                            self.clear_active_hand_if(use_revision);
+                        }
                     }
                 }
             }
