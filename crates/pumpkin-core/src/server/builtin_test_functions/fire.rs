@@ -6,9 +6,9 @@ use pumpkin_util::math::position::BlockPos;
 ///
 /// Vanilla's `BaseFireBlock.onPlace` removes fire that cannot survive at the
 /// placement position (no sturdy support below and no flammable neighbours).
-/// Without the equivalent gate in `FireBlock::placed`, fire placed on an
-/// invalid position persists in the world and can reappear after being
-/// extinguished, because the placement path never rejected it.
+/// Without the equivalent gate in `FireBlock::placed` and `SoulFireBlock::placed`,
+/// fire placed on an invalid position persists in the world and can reappear
+/// after being extinguished, because the placement path never rejected it.
 ///
 /// The test places fire directly at an invalid position (air above air with
 /// no sturdy support below and no flammable neighbours, i.e. not reachable
