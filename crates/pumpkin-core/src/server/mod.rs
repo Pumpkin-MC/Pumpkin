@@ -104,7 +104,7 @@ impl Default for SimulatedPlayerOptions {
     }
 }
 
-/// Vanilla `PlayerList.SEND_PLAYER_INFO_INTERVAL` (ticks between tab-list ping updates).
+/// Vanilla `PlayerList.SEND_PLAYER_INFO_INTERVAL`: counter threshold (`> 600`, so every 601 ticks).
 const SEND_PLAYER_INFO_INTERVAL: i32 = 600;
 
 /// Represents a Minecraft server instance.
@@ -2657,7 +2657,7 @@ mod tests {
             Ok(())
         };
 
-        // Drain initial packets before starting the 600-tick interval check.
+        // Drain initial packets before starting the 600-tick threshold check.
         send_marker(1)?;
         read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
 
