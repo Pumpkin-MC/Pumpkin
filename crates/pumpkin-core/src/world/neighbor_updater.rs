@@ -203,37 +203,39 @@ fn pop_update() -> Option<QueuedUpdate<Arc<World>>> {
 }
 
 fn execute(update: QueuedUpdate<Arc<World>>) {
-    let QueuedUpdate { world, kind } = update;
-    match kind {
-        UpdateKind::Neighbor {
-            position,
-            source_position,
-            source_block,
-            include_fluid,
-        } => {
-            world.execute_neighbor_update(
-                &position,
-                &source_position,
-                source_block.to_block(),
+    crate::plugin::sync_scope_host_operation(|| {
+        let QueuedUpdate { world, kind } = update;
+        match kind {
+            UpdateKind::Neighbor {
+                position,
+                source_position,
+                source_block,
                 include_fluid,
-            );
-        }
-        UpdateKind::Shape {
-            position,
-            direction,
-            neighbor_position,
-            neighbor_state_id,
-            flags,
-        } => {
-            world.execute_shape_update(
-                &position,
+            } => {
+                world.execute_neighbor_update(
+                    &position,
+                    &source_position,
+                    source_block.to_block(),
+                    include_fluid,
+                );
+            }
+            UpdateKind::Shape {
+                position,
                 direction,
-                &neighbor_position,
+                neighbor_position,
                 neighbor_state_id,
                 flags,
-            );
+            } => {
+                world.execute_shape_update(
+                    &position,
+                    direction,
+                    &neighbor_position,
+                    neighbor_state_id,
+                    flags,
+                );
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]

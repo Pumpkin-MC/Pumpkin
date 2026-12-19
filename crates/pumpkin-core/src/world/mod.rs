@@ -6033,7 +6033,9 @@ impl World {
         if !server.plugin_manager.has_handlers::<E>() {
             return None;
         }
-        Some(server.plugin_manager.fire_blocking(&server, event()))
+        Some(crate::plugin::sync_scope_host_operation(|| {
+            server.plugin_manager.fire_blocking(&server, event())
+        }))
     }
 
     /// Whether a plugin cancelled the event, see [`Self::plugin_event`].
