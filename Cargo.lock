@@ -3414,6 +3414,7 @@ name = "pumpkin-scheduler"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "futures",
+ "rayon",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
