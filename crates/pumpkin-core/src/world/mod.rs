@@ -443,12 +443,7 @@ struct SpecialSpawners {
     patrols: bool,
     phantoms: bool,
     traders: bool,
-    siege: bool,
-}
-
-#[derive(Clone, Copy)]
-struct EnvironmentUpdate {
-    time_of_day: i64,
+    siege: Option<village_siege::SiegeTick>,
 }
 
 impl PumpkinError for GetBlockError {
@@ -1417,8 +1412,12 @@ impl World {
             .portal_poi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (_, chunk) in chunks {
-            poi_scan::scan_chunk(&mut storage, &chunk);
+        for (pos, chunk) in chunks {
+            if let Some(current) = self.level.loaded_chunks.get(&pos)
+                && Arc::ptr_eq(current.value(), &chunk)
+            {
+                poi_scan::scan_chunk(&mut storage, &chunk);
+            }
         }
     }
 
@@ -3233,12 +3232,12 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        if let Some(update) = self.advance_environment() {
-            self.apply_environment_update(update);
+        if self.advance_environment() {
+            self.skip_night_if_ready();
         }
     }
 
-    fn advance_environment(self: &Arc<Self>) -> Option<EnvironmentUpdate> {
+    fn advance_environment(self: &Arc<Self>) -> bool {
         let state = self.level.coordinate_world_sync(|| {
             let mut level_time = self
                 .level_time
@@ -3250,9 +3249,9 @@ impl World {
             // this increment.
             level_time.tick(advance_time);
 
-            (level_time.time_of_day, level_time.world_age)
+            level_time.world_age
         });
-        let (time_of_day, world_age) = state.ok()?;
+        let Ok(world_age) = state else { return false };
         // Auto-save logic
         if world_age % 100 == 0 {
             self.level.should_unload.store(true, Relaxed);
@@ -3295,12 +3294,10 @@ impl World {
             }
         }
         self.update_weather(|weather| ((), weather.tick_weather(self).into_iter().flatten()))
-            .ok()?;
-        Some(EnvironmentUpdate { time_of_day })
+            .is_ok()
     }
 
-    fn apply_environment_update(self: &Arc<Self>, update: EnvironmentUpdate) {
-        let EnvironmentUpdate { time_of_day } = update;
+    fn skip_night_if_ready(self: &Arc<Self>) {
         let should_reset_weather = {
             let weather = self
                 .weather
@@ -3312,8 +3309,11 @@ impl World {
         };
 
         if self.should_skip_night() {
-            let time = time_of_day + 24000;
-            self.set_time_of_day(time - time % 24000);
+            // Commands can change the clock while the tick waits for sleeping players.
+            self.update_time_of_day(|now| {
+                let time = now + 24000;
+                time - time % 24000
+            });
 
             self.wake_up_all_players();
 
@@ -3372,12 +3372,11 @@ impl World {
         active_chunks: TickingChunks,
         random_tick_speed: i64,
         spawn_passives: bool,
-        pending_lightning: Option<&mut Vec<ChunkPos>>,
+        pending_lightning: &mut Vec<ChunkPos>,
     ) -> Result<(), region::RegionAccessError> {
         if active_chunks.area.is_empty() {
             return Ok(());
         }
-        let defer_lightning = pending_lightning.is_some();
         let (pending, strikes) = self
             .run_simulation(move |world| {
                 let mut strikes = Vec::new();
@@ -3386,14 +3385,12 @@ impl World {
                     random_tick_speed,
                     false,
                     spawn_passives,
-                    defer_lightning.then_some(&mut strikes),
+                    Some(&mut strikes),
                 );
                 (world.try_apply_weather_and_spawning(ticks), strikes)
             })
             .await?;
-        if let Some(pending) = pending_lightning {
-            pending.extend(strikes);
-        }
+        pending_lightning.extend(strikes);
         self.finish_weather_and_spawning(pending?).await
     }
 
@@ -3653,7 +3650,7 @@ impl World {
         let shared = !regional
             || (thunder && pending_lightning.is_none())
             || special_spawns.as_ref().is_some_and(|spawners| {
-                spawners.siege
+                spawners.siege.is_some()
                     || self.cat_spawner.is_due()
                     || (spawners.patrols && self.patrol_spawner.is_due())
                     || (spawners.phantoms && self.phantom_spawner.is_due())
@@ -3807,8 +3804,9 @@ impl World {
             self.patrol_spawner.tick(self, spawners.spawn_enemies);
         }
         self.cat_spawner.tick(self);
-        if spawners.siege {
-            self.village_siege.tick(self, spawners.spawn_enemies);
+        if let Some(tick) = spawners.siege {
+            self.village_siege
+                .run_tick(self, spawners.spawn_enemies, tick);
         }
         if spawners.traders {
             self.wandering_trader_spawner.tick(self);
@@ -4622,11 +4620,16 @@ impl World {
     }
 
     pub fn set_time_of_day(&self, time: i64) {
+        self.update_time_of_day(|_| time);
+    }
+
+    fn update_time_of_day(&self, update: impl FnOnce(i64) -> i64) {
         let state = &self.level_time;
         match self.level.coordinate_world_sync(move || {
             let mut time_state = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let time = update(time_state.time_of_day);
             time_state.set_time(time);
             time_state.clone()
         }) {

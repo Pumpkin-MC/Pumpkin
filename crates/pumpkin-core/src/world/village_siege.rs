@@ -56,6 +56,12 @@ pub struct VillageSiege {
     siege: Mutex<Siege>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SiegeTick {
+    Roll,
+    Wave,
+}
+
 impl VillageSiege {
     fn is_roll_time(world: &World) -> bool {
         !world.dimension.has_fixed_time
@@ -67,21 +73,31 @@ impl VillageSiege {
 
     /// Reset a finished siege at daylight even when no zombies are due.
     /// Only a new roll or an active wave needs access to village chunks.
-    pub(super) fn prepare_tick(&self, world: &World, spawn_enemies: bool) -> bool {
+    pub(super) fn prepare_tick(&self, world: &World, spawn_enemies: bool) -> Option<SiegeTick> {
         let mut siege = self
             .siege
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let due = siege.state == SiegeState::SiegeTonight || Self::is_roll_time(world);
-        if (due || siege.is_set_up) && (!spawn_enemies || world.is_bright_outside()) {
+        let tick = if Self::is_roll_time(world) {
+            Some(SiegeTick::Roll)
+        } else {
+            (siege.state == SiegeState::SiegeTonight).then_some(SiegeTick::Wave)
+        };
+        if (tick.is_some() || siege.is_set_up) && (!spawn_enemies || world.is_bright_outside()) {
             siege.state = SiegeState::SiegeDone;
             siege.is_set_up = false;
-            return false;
+            return None;
         }
-        due
+        tick
     }
 
     pub fn tick(&self, world: &Arc<World>, spawn_enemies: bool) {
+        if let Some(tick) = self.prepare_tick(world, spawn_enemies) {
+            self.run_tick(world, spawn_enemies, tick);
+        }
+    }
+
+    pub(super) fn run_tick(&self, world: &Arc<World>, spawn_enemies: bool, tick: SiegeTick) {
         let spawn_pos = {
             let mut siege = self
                 .siege
@@ -92,7 +108,8 @@ impl VillageSiege {
                 siege.is_set_up = false;
                 return;
             }
-            if Self::is_roll_time(world) {
+            // A delayed tick may resume after the clock has passed the roll marker.
+            if tick == SiegeTick::Roll {
                 siege.state = if rand::random_range(0..SIEGE_CHANCE) == 0 {
                     SiegeState::SiegeTonight
                 } else {
@@ -277,7 +294,7 @@ mod tests {
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         world
-            .tick_late_chunks(std::iter::once(pos).collect(), 0, false, None)
+            .tick_late_chunks(std::iter::once(pos).collect(), 0, false, &mut Vec::new())
             .await?;
         assert_eq!(siege.siege.lock().unwrap().next_spawn_time, 1);
         assert_eq!(chunk.inhabited_time.load(Relaxed), 1);

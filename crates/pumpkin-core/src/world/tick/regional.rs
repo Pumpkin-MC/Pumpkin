@@ -69,6 +69,7 @@ use crate::{
 };
 
 type TickResult = Result<(), RegionAccessError>;
+type PendingLightning = crossbeam::queue::SegQueue<ChunkPos>;
 
 /// A worker can start the callbacks as soon as it has the region. Otherwise
 /// the world needs the original lists to group them by their current routes.
@@ -378,13 +379,15 @@ pub(in crate::world) struct RegionalTicks {
     // finish, then replay the spawner ticks in order. The count groups
     // consecutive ticks with the same spawn settings.
     pending_spawner_ticks: Vec<(crate::world::SpecialSpawners, usize)>,
-    pending_lightning: Vec<pumpkin_util::math::vector2::Vector2<i32>>,
+    pending_lightning: Arc<PendingLightning>,
+    pending_raids: usize,
     world: std::sync::Weak<World>,
 }
 
 impl RegionalTicks {
-    pub(super) const fn is_idle(&self) -> bool {
+    pub(super) fn is_idle(&self) -> bool {
         self.frames.is_empty()
+            && self.pending_raids == 0
             && self.pending_spawner_ticks.is_empty()
             && self.pending_lightning.is_empty()
     }
@@ -444,34 +447,67 @@ impl RegionalTicks {
                 i += 1;
             }
         }
-        if self.frames.is_empty()
-            && (!self.pending_spawner_ticks.is_empty() || !self.pending_lightning.is_empty())
+        // A busy region can outlast a storm. Discard its strikes now so
+        // they cannot fire if another storm starts before replay.
+        if !self.pending_lightning.is_empty()
             && let Some(world) = self.world.upgrade()
-            && (wait
-                || world
-                    .regions()
-                    .owners()
-                    .iter()
-                    .all(|owner| !owner.is_busy()))
+            && !world.is_thunderstorm()
+        {
+            while self.pending_lightning.pop().is_some() {}
+        }
+        if self.frames.is_empty()
+            && !self.is_idle()
+            && let Some(world) = self.world.upgrade()
         {
             let pending = std::mem::take(&mut self.pending_spawner_ticks);
-            let strikes = std::mem::take(&mut self.pending_lightning);
-            world
-                .run_shared_gameplay(move |world| {
-                    for chunk in strikes {
-                        if world.level.is_chunk_loaded(&chunk) {
-                            world.tick_thunder(chunk);
-                        }
+            let raids = std::mem::take(&mut self.pending_raids);
+            let strikes = self.pending_lightning.clone();
+            let apply = move |world: &Arc<World>, (raids, pending): (_, Vec<_>)| {
+                for _ in 0..raids {
+                    world.tick_raids();
+                }
+                while let Some(chunk) = strikes.pop() {
+                    if world.level.is_chunk_loaded(&chunk) && world.is_thunderstorm() {
+                        world.tick_thunder(chunk);
                     }
-                    for (spawners, count) in pending {
-                        for _ in 0..count {
-                            world.tick_special_spawners(spawners);
-                        }
+                }
+                for (spawners, count) in pending {
+                    for _ in 0..count {
+                        world.tick_special_spawners(spawners);
                     }
-                })
-                .await?;
+                }
+            };
+            if wait {
+                world
+                    .run_shared_gameplay(move |world| apply(&world, (raids, pending)))
+                    .await?;
+            } else if let Some((raids, pending)) = world
+                .run_simulation(move |world| world.try_shared_gameplay((raids, pending), apply))
+                .await??
+            {
+                self.pending_raids = raids;
+                self.pending_spawner_ticks = pending;
+            }
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    /// A raid can spawn or move raiders outside its village. If another
+    /// region is busy, retain the raid step without advancing the clock again.
+    pub(super) async fn tick_raids(&mut self, world: &Arc<World>) -> TickResult {
+        let count = self.pending_raids + 1;
+        self.world = Arc::downgrade(world);
+        self.pending_raids = world
+            .run_simulation(move |world| {
+                world.try_shared_gameplay(count, |world, count| {
+                    for _ in 0..count {
+                        world.tick_raids();
+                    }
+                })
+            })
+            .await??
+            .unwrap_or_default();
+        Ok(())
     }
 
     pub(in crate::world) async fn close(&mut self) -> TickResult {
@@ -598,6 +634,8 @@ impl RegionalTicks {
         };
         let server = world.server.upgrade()?;
         let world = world.clone();
+        self.world = Arc::downgrade(&world);
+        let strikes = self.pending_lightning.clone();
         let prior = self.frames.swap_remove(index);
         let turns: Arc<[Turn]> = remaining.into();
         let pending = turns.clone();
@@ -623,6 +661,7 @@ impl RegionalTicks {
                 let results = futures::future::join_all(
                     indices.into_iter().zip(pending.iter()).map(|(i, turn)| {
                         let original = &originals[i];
+                        let strikes = &strikes;
                         let world = &world;
                         let server = &server;
                         async move {
@@ -642,6 +681,7 @@ impl RegionalTicks {
                                         selection.as_ref().clone(),
                                         phase,
                                         spawn_passives,
+                                        strikes,
                                     )
                                     .await?;
                             }
@@ -1627,13 +1667,25 @@ impl World {
             }
         }
         ticks.world = Arc::downgrade(self);
-        self.tick_late_chunks(
-            active,
-            speed,
-            spawn_passives,
-            Some(&mut ticks.pending_lightning),
-        )
-        .await
+        self.tick_deferred_weather(active, speed, spawn_passives, &ticks.pending_lightning)
+            .await
+    }
+
+    async fn tick_deferred_weather(
+        self: &Arc<Self>,
+        active: crate::world::TickingChunks,
+        speed: i64,
+        spawn_passives: bool,
+        strikes: &PendingLightning,
+    ) -> TickResult {
+        let mut pending = Vec::new();
+        let result = self
+            .tick_late_chunks(active, speed, spawn_passives, &mut pending)
+            .await;
+        for pos in pending {
+            strikes.push(pos);
+        }
+        result
     }
 
     // ASYNC: A late region must finish the remaining phases before its next tick.
@@ -1643,6 +1695,7 @@ impl World {
         mut deferred: DeferredRegions,
         phase: NextPhase,
         spawn_passives: bool,
+        strikes: &PendingLightning,
     ) -> TickResult {
         if !matches!(phase, NextPhase::Entities) {
             let active = self.ticking_chunks(&deferred);
@@ -1666,7 +1719,7 @@ impl World {
                 self.apply_chunk_ticks(ticks).await?;
                 speed
             };
-            self.tick_late_chunks(active, speed, spawn_passives, None)
+            self.tick_deferred_weather(active, speed, spawn_passives, strikes)
                 .await?;
             let players = self.ticking_players(&deferred);
             self.tick_players(server, &players).await?;
@@ -2638,6 +2691,107 @@ mod tests {
         );
         assert_eq!(counters[0].calls.load(Ordering::Acquire), 3);
         assert_eq!(counters[1].calls.load(Ordering::Acquire), 4);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_dragon_arena_does_not_wait_for_distant_regions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.create_world("arena".into(), Dimension::THE_END);
+        assert!(world.dragon_fight.is_some());
+        let chunks = load_distant_chunks(&world);
+        world.level.maintain_regions_for(chunks).await?;
+        let route = world.regions().region_at(chunks[1]).unwrap();
+        let held = world.regions().owner(route)?.begin(route).await?;
+        tokio::time::timeout(Duration::from_secs(5), world.finish_world_tick()).await??;
+        drop(held);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_lightning_expires_in_ordinary_rain_while_a_region_is_busy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = load_distant_chunks(&world);
+        world.level.maintain_regions_for(chunks).await?;
+        let route = world.regions().region_at(chunks[1]).unwrap();
+        let held = world.regions().owner(route)?.begin(route).await?;
+        let mut ticks = RegionalTicks {
+            world: Arc::downgrade(&world),
+            ..RegionalTicks::default()
+        };
+        ticks.pending_lightning.push(chunks[0]);
+        world
+            .update_weather(|weather| ((), weather.set_weather_parameters(0, 100, true, false)))?;
+        tokio::time::timeout(Duration::from_secs(5), ticks.reap(false)).await??;
+        assert!(ticks.is_idle());
+        drop(held);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_raids_survive_a_busy_region_without_blocking_replay()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let chunks = load_distant_chunks(&world);
+        world.level.maintain_regions_for(chunks).await?;
+        let owner = world
+            .regions()
+            .owner(world.regions().region_at(chunks[1]).unwrap())?;
+        let held = owner.begin(owner.route()).await?;
+        let mut ticks = RegionalTicks::default();
+        let before = world.raids.lock().unwrap().tick_counter;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            ticks.tick_raids(&world).await?;
+            ticks.reap(false).await
+        })
+        .await??;
+        assert!(!ticks.is_idle());
+        assert_eq!(world.raids.lock().unwrap().tick_counter, before);
+        drop(held);
+        ticks.reap(false).await?;
+        assert!(ticks.is_idle());
+        assert_eq!(world.raids.lock().unwrap().tick_counter, before + 1);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unpublished_cell_keeps_its_events_without_waiting_for_another_region()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let [near, far] = load_distant_chunks(&world);
+        world.level.maintain_regions_for([far]).await?;
+        assert!(world.regions().region_at(near).is_none());
+        let owner = world
+            .regions()
+            .owner(world.regions().region_at(far).unwrap())?;
+        let held = owner.begin(owner.route()).await?;
+        world.add_synced_block_event(BlockPos::new(8, 64, 8), 0, 0);
+        world.add_synced_block_event(BlockPos::new(8192, 64, 8), 0, 0);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            world.flush_tick_updates(false, &DeferredRegions::default()),
+        )
+        .await??;
+        assert_eq!(world.synced_block_event_queue.lock().unwrap().len(), 1);
+        drop(held);
+        world.level.maintain_regions_for([near]).await?;
+        world
+            .flush_tick_updates(false, &DeferredRegions::default())
+            .await?;
+        assert!(world.synced_block_event_queue.lock().unwrap().is_empty());
         server.shutdown().await;
         Ok(())
     }

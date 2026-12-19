@@ -280,6 +280,13 @@ impl Drop for EntityTickScope {
     }
 }
 
+/// Work that still needs access to players or entities after the clock and weather advance.
+enum EnvironmentUpdate {
+    Complete,
+    TickRaids,
+    SkipNight,
+}
+
 impl World {
     /// Runs chunk callbacks in the order supplied by the level. In regional mode,
     /// each region takes its lock once for all three lists.
@@ -400,7 +407,8 @@ impl World {
             None
         };
         let packet_elapsed = t_packets.elapsed();
-        self.tick_world_environment(&deferred).await?;
+        self.tick_world_environment(&deferred, independent.map(|_| &mut *ticks))
+            .await?;
         let level = self.level.clone();
         if !level.light_engine.queues_empty() {
             server
@@ -555,7 +563,7 @@ impl World {
         deferred: &DeferredRegions,
     ) -> Result<(), super::region::RegionAccessError> {
         self.flush_tick_blocks().await?;
-        let events = if deferred.is_empty() {
+        let mut events = if deferred.is_empty() {
             self.take_block_events()
         } else {
             let mut queue = self
@@ -568,19 +576,34 @@ impl World {
             *queue = waiting;
             ready
         };
-        self.run_chunk_updates(
-            events,
-            |event| event.pos.chunk_position(),
-            Self::apply_block_events,
-        )
-        .await?;
-        if scan_pois {
-            self.run_chunk_updates(
-                self.take_poi_chunks(deferred),
-                |(pos, _)| *pos,
-                |world, chunks| world.scan_poi_chunks(chunks),
+        events.retain(|event| self.level.is_chunk_loaded(&event.pos.chunk_position()));
+        let mut pending = self
+            .run_chunk_updates(
+                events,
+                |event| event.pos.chunk_position(),
+                Self::apply_block_events,
             )
             .await?;
+        if !pending.is_empty() {
+            let mut queue = self
+                .synced_block_event_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A callback may already have queued the next event at this position.
+            pending.append(&mut queue);
+            *queue = pending;
+        }
+        if scan_pois {
+            let pending = self
+                .run_chunk_updates(
+                    self.take_poi_chunks(deferred),
+                    |(pos, _)| *pos,
+                    |world, chunks| world.scan_poi_chunks(chunks),
+                )
+                .await?;
+            for (pos, chunk) in pending {
+                self.pending_poi_scans.push((pos, Arc::downgrade(&chunk)));
+            }
         }
         Ok(())
     }
@@ -659,10 +682,11 @@ impl World {
     async fn tick_world_environment(
         self: &Arc<Self>,
         deferred: &DeferredRegions,
+        independent: Option<&mut RegionalTicks>,
     ) -> Result<(), super::region::RegionAccessError> {
         enum EnvironmentTick {
             Activate(super::ActiveChunkChanges),
-            Advanced((Option<super::EnvironmentUpdate>, bool)),
+            Advanced(EnvironmentUpdate),
         }
 
         let result = self
@@ -678,99 +702,130 @@ impl World {
                 }
             })
             .await?;
-        let (weather, raids) = match result {
+        let update = match result {
             EnvironmentTick::Advanced(result) => result,
             EnvironmentTick::Activate(mut changes) => {
-                let loaded = std::mem::take(&mut changes.loaded_for_poi)
-                    .into_iter()
-                    .filter(|pos| self.level.is_chunk_loaded(pos))
-                    .filter(|pos| {
-                        if deferred.contains_chunk(*pos) {
-                            self.pending_activation.push(*pos);
-                            return false;
-                        }
-                        true
-                    })
-                    .collect();
-                self.run_chunk_updates(
-                    loaded,
-                    |pos| *pos,
-                    |world, chunks| {
-                        for pos in chunks {
-                            world.index_test_instance_pois(pos);
-                            world.activate_generated_entities(pos);
-                        }
-                    },
-                )
-                .await?;
-                let activated = std::mem::take(&mut changes.activated);
-                let migrations = std::mem::take(&mut changes.migrations)
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, pos)| {
-                        if deferred.contains_chunk(*pos) {
-                            self.pending_block_entity_migrations.push(*pos);
-                            return false;
-                        }
-                        true
-                    })
-                    .map(|(index, pos)| (pos, index < activated))
-                    .collect();
-                self.run_chunk_updates(
-                    migrations,
-                    |(pos, _)| *pos,
-                    |world, chunks| {
-                        for (pos, recover) in chunks {
-                            if recover {
-                                world.recover_generated_hearts(pos);
-                            }
-                            world.migrate_pending_block_entities(pos);
-                        }
-                    },
-                )
-                .await?;
-                // The water tick belongs to the chunk containing the vein, even
-                // when a neighboring chunk was the last one to load.
-                let mut veins = std::mem::take(&mut changes.pending_veins);
-                veins.retain(|chunk| {
-                    let pos = Vector2::new(chunk.x, chunk.z);
-                    if deferred.contains_chunk(pos) {
-                        self.wet_vein_retries.push(pos);
-                        return false;
-                    }
-                    true
-                });
-                self.run_chunk_updates(
-                    veins,
-                    |chunk| Vector2::new(chunk.x, chunk.z),
-                    Self::finish_sculk_veins,
-                )
-                .await?;
+                self.activate_chunks(&mut changes, deferred).await?;
                 self.run_simulation(move |world| world.advance_world(changes))
                     .await?
             }
         };
-        if weather.is_some() || raids {
-            self.run_shared_gameplay(move |world| {
-                if let Some(update) = weather {
-                    world.apply_environment_update(update);
+        match (&update, independent) {
+            (EnvironmentUpdate::Complete, _) => return Ok(()),
+            (EnvironmentUpdate::TickRaids, Some(ticks)) => {
+                return ticks.tick_raids(self).await;
+            }
+            _ => {}
+        }
+        self.run_shared_gameplay(move |world| {
+            if matches!(update, EnvironmentUpdate::SkipNight) {
+                world.skip_night_if_ready();
+            }
+            world.tick_raids();
+        })
+        .await?;
+        Ok(())
+    }
+
+    // ASYNC: Each group waits only for its own region. Keep work for chunks
+    // that finished loading after the world published the region map.
+    async fn activate_chunks(
+        self: &Arc<Self>,
+        changes: &mut super::ActiveChunkChanges,
+        deferred: &DeferredRegions,
+    ) -> Result<(), super::region::RegionAccessError> {
+        let loaded = std::mem::take(&mut changes.loaded_for_poi)
+            .into_iter()
+            .filter(|pos| self.level.is_chunk_loaded(pos))
+            .filter(|pos| {
+                if deferred.contains_chunk(*pos) {
+                    self.pending_activation.push(*pos);
+                    return false;
                 }
-                world.tick_raids();
+                true
             })
+            .collect();
+        let pending = self
+            .run_chunk_updates(
+                loaded,
+                |pos| *pos,
+                |world, chunks| {
+                    for pos in chunks {
+                        world.index_test_instance_pois(pos);
+                        world.activate_generated_entities(pos);
+                    }
+                },
+            )
             .await?;
+        for pos in pending {
+            self.pending_activation.push(pos);
+        }
+        let activated = std::mem::take(&mut changes.activated);
+        let migrations = std::mem::take(&mut changes.migrations)
+            .into_iter()
+            .enumerate()
+            .map(|(index, pos)| (pos, index < activated))
+            .filter(|&(pos, recover)| {
+                if deferred.contains_chunk(pos) {
+                    self.defer_migration(pos, recover);
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let pending = self
+            .run_chunk_updates(
+                migrations,
+                |(pos, _)| *pos,
+                |world, chunks| {
+                    for (pos, recover) in chunks {
+                        if recover {
+                            world.recover_generated_hearts(pos);
+                        }
+                        world.migrate_pending_block_entities(pos);
+                    }
+                },
+            )
+            .await?;
+        for (pos, recover) in pending {
+            self.defer_migration(pos, recover);
+        }
+        // The water tick belongs to the chunk containing the vein, even
+        // when a neighboring chunk was the last one to load.
+        let mut veins = std::mem::take(&mut changes.pending_veins);
+        veins.retain(|chunk| {
+            let pos = Vector2::new(chunk.x, chunk.z);
+            if deferred.contains_chunk(pos) {
+                self.wet_vein_retries.push(pos);
+                return false;
+            }
+            true
+        });
+        let pending = self
+            .run_chunk_updates(
+                veins,
+                |chunk| Vector2::new(chunk.x, chunk.z),
+                Self::finish_sculk_veins,
+            )
+            .await?;
+        for chunk in pending {
+            self.wet_vein_retries.push(Vector2::new(chunk.x, chunk.z));
         }
         Ok(())
     }
 
-    fn advance_world(
-        self: &Arc<Self>,
-        changes: super::ActiveChunkChanges,
-    ) -> (Option<super::EnvironmentUpdate>, bool) {
+    fn defer_migration(&self, pos: Vector2<i32>, recover: bool) {
+        if recover {
+            self.pending_activation.push(pos);
+        } else {
+            self.pending_block_entity_migrations.push(pos);
+        }
+    }
+
+    fn advance_world(self: &Arc<Self>, changes: super::ActiveChunkChanges) -> EnvironmentUpdate {
         self.apply_active_chunk_changes(changes);
-        if let Some(update) = self.advance_environment()
-            && self.should_skip_night()
-        {
-            return (Some(update), true);
+        if self.advance_environment() && self.should_skip_night() {
+            return EnvironmentUpdate::SkipNight;
         }
         let _tick_lock = self
             .raids_tick_lock
@@ -780,11 +835,10 @@ impl World {
             .raids
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if raids.raid_map.is_empty() {
-            raids.tick(self);
-            (None, false)
+        if raids.tick_if_idle(self) {
+            EnvironmentUpdate::Complete
         } else {
-            (None, true)
+            EnvironmentUpdate::TickRaids
         }
     }
 
@@ -818,13 +872,25 @@ impl World {
     // fight needs to change blocks and entities across regions.
     async fn finish_world_tick(self: &Arc<Self>) -> Result<(), super::region::RegionAccessError> {
         if self.dragon_fight.is_some() {
-            self.run_shared_gameplay(|world| {
-                world.send_chunk_changes();
-                if let Some(ref fight) = world.dragon_fight {
-                    dragon_fight::DragonFight::tick(fight, &world);
-                }
-            })
-            .await?;
+            let idle = self
+                .run_simulation(|world| {
+                    world.send_chunk_changes();
+                    world.dragon_fight.as_ref().is_none_or(|fight| {
+                        fight
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .tick_if_idle(&world)
+                    })
+                })
+                .await?;
+            if !idle {
+                self.run_shared_gameplay(|world| {
+                    if let Some(ref fight) = world.dragon_fight {
+                        dragon_fight::DragonFight::tick(fight, &world);
+                    }
+                })
+                .await?;
+            }
         } else if self
             .level
             .chunk_loading
@@ -1810,14 +1876,14 @@ mod tests {
         world
             .regions()
             .defer_regions(&mut deferred, &std::iter::once(route).collect());
-        world.tick_world_environment(&deferred).await?;
+        world.tick_world_environment(&deferred, None).await?;
         assert_eq!(
             world.get_block_state_id(&pos.down()),
             Block::AIR.default_state.id
         );
 
         world
-            .tick_world_environment(&super::DeferredRegions::default())
+            .tick_world_environment(&super::DeferredRegions::default(), None)
             .await?;
         let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
         assert_eq!(world.get_block_state_id(&pos.down()), falling);
@@ -1857,7 +1923,7 @@ mod tests {
         let active: super::TickingChunks = [near, missing].into_iter().collect();
         // Finish initial chunk activation and let the special spawners start their timers.
         world
-            .tick_world_environment(&super::DeferredRegions::default())
+            .tick_world_environment(&super::DeferredRegions::default(), None)
             .await?;
         world.tick_weather_and_spawning(active.clone(), 0).await?;
         let age = world.get_world_age();
@@ -1868,7 +1934,7 @@ mod tests {
         let held = unrelated.begin(unrelated.route()).await?;
         tokio::time::timeout(
             Duration::from_secs(5),
-            world.tick_world_environment(&super::DeferredRegions::default()),
+            world.tick_world_environment(&super::DeferredRegions::default(), None),
         )
         .await??;
         assert_eq!(world.get_world_age(), age + 1);
@@ -1956,7 +2022,7 @@ mod tests {
                 [ready, arriving].into_iter().collect(),
                 49,
                 false,
-                Some(&mut strikes),
+                &mut strikes,
             ),
         )
         .await??;
