@@ -543,6 +543,64 @@ impl GenerationSchedule {
         })
     }
 
+    /// Returns a refused neighbor in the stage read area, if any.
+    fn refused_dependency(&self, pos: ChunkPos, stage: StagedChunkEnum) -> Option<ChunkPos> {
+        let read_radius = stage.get_read_radius();
+        for dx in -read_radius..=read_radius {
+            for dy in -read_radius..=read_radius {
+                let neighbor = pos.add_raw(dx, dy);
+                if self.chunk_map.get(&neighbor).is_some_and(|h| h.refused) {
+                    return Some(neighbor);
+                }
+            }
+        }
+        None
+    }
+
+    /// Fail listeners and drop a generation task that can never become ready because a
+    /// dependency chunk was refused (unsupported version). Preserves the refused chunk's
+    /// stored data; only unblocks dependents.
+    fn fail_task_for_refused_dependency(
+        &mut self,
+        node_key: NodeKey,
+        error: &str,
+    ) {
+        let Some(node) = self.graph.nodes.get(node_key) else {
+            self.waiting_for_chunks.remove(&node_key);
+            return;
+        };
+        let pos = node.pos;
+        self.waiting_for_chunks.remove(&node_key);
+        self.listener.fail_single_chunk_listeners(pos, error);
+        if let Some(holder) = self.chunk_map.get_mut(&pos) {
+            for task in &mut holder.tasks {
+                if *task == node_key {
+                    *task = NodeKey::null();
+                }
+            }
+        }
+        self.drop_node(node_key);
+    }
+
+    /// After a chunk is refused, fail any parked generation tasks that required it.
+    fn fail_dependents_of_refused_chunk(&mut self, refused_pos: ChunkPos, error: &str) {
+        let waiting_keys: Vec<NodeKey> = self.waiting_for_chunks.iter().copied().collect();
+        for node_key in waiting_keys {
+            let Some(node) = self.graph.nodes.get(node_key) else {
+                self.waiting_for_chunks.remove(&node_key);
+                continue;
+            };
+            let read_radius = node.stage.get_read_radius();
+            let depends = (-read_radius..=read_radius).any(|dx| {
+                (-read_radius..=read_radius)
+                    .any(|dy| node.pos.add_raw(dx, dy) == refused_pos)
+            });
+            if depends {
+                self.fail_task_for_refused_dependency(node_key, error);
+            }
+        }
+    }
+
     /// Check if any tasks parked in `waiting_for_chunks` now have all their neighbor
     /// chunk data available, and re-queue them if so.
     /// Must be called after every `receive_chunk` call.
@@ -553,6 +611,7 @@ impl GenerationSchedule {
 
         let mut now_ready: Vec<NodeKey> = Vec::new();
         let mut stale: Vec<NodeKey> = Vec::new();
+        let mut refused: Vec<(NodeKey, ChunkPos)> = Vec::new();
 
         let waiting_keys: Vec<NodeKey> = self.waiting_for_chunks.iter().copied().collect();
         for node_key in waiting_keys {
@@ -577,10 +636,22 @@ impl GenerationSchedule {
                 continue;
             }
 
+            if let Some(refused_pos) = self.refused_dependency(node.pos, node.stage) {
+                refused.push((node_key, refused_pos));
+                continue;
+            }
+
             if self.is_task_ready(node.pos, node.stage) && node.in_degree == 0 {
                 self.waiting_for_chunks.remove(&node_key);
                 now_ready.push(node_key);
             }
+        }
+
+        for (node_key, refused_pos) in refused {
+            self.fail_task_for_refused_dependency(
+                node_key,
+                &format!("Dependency chunk {refused_pos:?} has an unsupported version"),
+            );
         }
 
         for node_key in stale {
@@ -1531,6 +1602,13 @@ impl GenerationSchedule {
                         self.chunk_map.insert(pos, holder);
                     }
                 }
+                // Dependent generation requests park in waiting_for_chunks until neighbors
+                // have data. A refused chunk never provides data, so fail those listeners
+                // instead of leaving them pending until restart.
+                self.fail_dependents_of_refused_chunk(
+                    fail_pos,
+                    &format!("Dependency chunk {fail_pos:?} refused: {error}"),
+                );
             }
         }
         self.running_task_count -= 1;
@@ -1764,6 +1842,21 @@ impl GenerationSchedule {
                         // Pre-validate that every chunk in the read area has its data present
                         // before we snapshot neighbors or swap the write area out.
                         if !self.is_task_ready(node.pos, node.stage) {
+                            if let Some(refused_pos) =
+                                self.refused_dependency(node.pos, node.stage)
+                            {
+                                if let Some(n) = self.graph.nodes.get_mut(task.1) {
+                                    n.in_queue = false;
+                                    n.in_flight = false;
+                                }
+                                self.fail_task_for_refused_dependency(
+                                    task.1,
+                                    &format!(
+                                        "Dependency chunk {refused_pos:?} has an unsupported version"
+                                    ),
+                                );
+                                continue;
+                            }
                             if let Some(n) = self.graph.nodes.get_mut(task.1) {
                                 n.in_queue = false;
                                 n.in_flight = false;
