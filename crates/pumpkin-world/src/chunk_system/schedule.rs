@@ -9,7 +9,7 @@ use super::{
     LevelChannel,
 };
 use crate::chunk::io::Dirtiable;
-use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::level::{Level, LoadedChunkChange, LoadedChunkChanges, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -77,7 +77,8 @@ pub struct GenerationSchedule {
     send_level: Arc<LevelChannel>,
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
-    loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    loaded_chunk_changes: Arc<LoadedChunkChanges>,
+    regions: Arc<crate::region::RegionDirectory>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 
@@ -93,6 +94,7 @@ pub struct GenerationSchedule {
     running_gen_count: u16,
     max_in_flight: u16,
     queue_dirty: bool,
+    closing: bool,
     /// A level change lowered a target stage, so some dependencies may no longer be needed.
     dependency_gc_pending: bool,
     last_dependency_gc: Instant,
@@ -107,9 +109,17 @@ pub struct GenerationSchedule {
 }
 
 impl GenerationSchedule {
-    fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
-        let previous = self.public_chunk_map.insert(pos, chunk);
+    // Replacing the chunk at an occupied position leaves the region map
+    // unchanged, but the world still needs to activate the new instance.
+    fn publish_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) -> Option<SyncChunk> {
+        let previous = self.public_chunk_map.insert(pos, chunk.clone());
         if previous.is_none() {
+            self.regions.chunk_changed(pos);
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, chunk))
+        {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -119,6 +129,7 @@ impl GenerationSchedule {
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
+            self.regions.chunk_changed(pos);
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
         }
@@ -189,6 +200,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    regions: level_sched.regions.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),
@@ -197,6 +209,7 @@ impl GenerationSchedule {
                     running_gen_count: 0,
                     max_in_flight,
                     queue_dirty: false,
+                    closing: false,
                     dependency_gc_pending: false,
                     last_dependency_gc: Instant::now(),
                     recv_chunk,
@@ -707,7 +720,7 @@ impl GenerationSchedule {
                         match holder.chunk.as_ref().expect("chunk exists") {
                             Chunk::Level(chunk) => {
                                 self.apply_lighting_override(chunk);
-                                self.publish_chunk(pos, chunk.clone());
+                                self.publish_chunk(pos, chunk);
                                 self.listener.process_new_chunk(pos, chunk);
                             }
                             Chunk::Proto(_) => panic!(),
@@ -1264,9 +1277,9 @@ impl GenerationSchedule {
                 holder.occupied = NodeKey::null();
 
                 match &chunk {
-                    Chunk::Level(data) => {
+                    Chunk::Level(data) if !self.closing => {
                         self.apply_lighting_override(data);
-                        let result = self.publish_chunk(pos, data.clone());
+                        let result = self.publish_chunk(pos, data);
                         if result.is_some() {
                             warn!(
                                 "receive_chunk(IO): replacing existing public chunk at {:?}",
@@ -1280,6 +1293,7 @@ impl GenerationSchedule {
                         );
                         self.listener.process_new_chunk(pos, data);
                     }
+                    Chunk::Level(_) => {}
                     Chunk::Proto(_) => {
                         if holder.public {
                             debug!(
@@ -1344,37 +1358,32 @@ impl GenerationSchedule {
                                 }
                                 holder.current_stage = stage;
 
-                                let was_public = holder.public;
-                                self.apply_lighting_override(&chunk);
-                                let public_chunk = chunk.clone();
-                                if was_public {
-                                    self.publish_chunk(new_pos, public_chunk);
-                                    info!(
-                                        "Notifying players: regenerated chunk at {:?} (was already public)",
-                                        new_pos
-                                    );
-                                    self.listener.process_new_chunk(new_pos, &chunk);
+                                if self.closing {
                                     holder.chunk = Some(Chunk::Level(chunk));
                                 } else {
-                                    holder.chunk = Some(Chunk::Level(chunk));
-                                    let result = self.publish_chunk(new_pos, public_chunk);
-                                    holder.public = true;
-                                    if result.is_some() {
-                                        warn!(
-                                            "public_chunk_map.insert returned existing chunk for {new_pos:?}"
-                                        );
-                                    }
-                                    if let Some(pc) = self.public_chunk_map.get(&new_pos) {
-                                        trace!(
-                                            "Notifying players: new chunk at {:?} (generation complete)",
+                                    let was_public = holder.public;
+                                    self.apply_lighting_override(&chunk);
+                                    let public_chunk = chunk.clone();
+                                    if was_public {
+                                        self.publish_chunk(new_pos, &public_chunk);
+                                        info!(
+                                            "Notifying players: regenerated chunk at {:?} (was already public)",
                                             new_pos
                                         );
-                                        self.listener.process_new_chunk(new_pos, &pc);
+                                        self.listener.process_new_chunk(new_pos, &chunk);
+                                        holder.chunk = Some(Chunk::Level(chunk));
                                     } else {
-                                        error!(
-                                            "CRITICAL: Failed to retrieve chunk {:?} from public_chunk_map immediately after insert!",
-                                            new_pos
-                                        );
+                                        holder.chunk = Some(Chunk::Level(chunk));
+                                        let result = self.publish_chunk(new_pos, &public_chunk);
+                                        holder.public = true;
+                                        if result.is_some() {
+                                            warn!(
+                                                "public_chunk_map.insert returned existing chunk for {new_pos:?}"
+                                            );
+                                        }
+                                        // Listener registration checks the loaded map. Release
+                                        // its shard lock before taking the listener lock.
+                                        self.listener.process_new_chunk(new_pos, &public_chunk);
                                     }
                                 }
                             } else {
@@ -1597,6 +1606,7 @@ impl GenerationSchedule {
                 self.save_all_chunk(false, level);
             }
             if shutting_down {
+                self.closing = true;
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
@@ -1657,6 +1667,7 @@ impl GenerationSchedule {
                 };
 
                 if level.shut_down_chunk_system.load(Relaxed) {
+                    self.closing = true;
                     self.queue.push(task);
                     info!("Shutdown detected during task processing, saving chunks...");
                     self.save_all_chunk(true, level);
