@@ -1283,6 +1283,10 @@ impl GameTestSimulatedPlayer for ServerGameTestSimulatedPlayer {
         self.simulated_player.gamemode()
     }
 
+    fn experience_level(&self) -> i32 {
+        self.simulated_player.experience_level()
+    }
+
     fn set_gamemode(&self, mode: GameMode) -> GameTestResult<()> {
         simulated_player_result(self.simulated_player.set_gamemode(mode))
     }
