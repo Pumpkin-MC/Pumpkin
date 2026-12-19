@@ -40,6 +40,10 @@ const NATIVE_BEDROCK_TAGS: &[&str] = &[
     "minecraft:wool",
 ];
 
+/// The most variants one recipe is expanded into: the count multiplies with every ingredient
+/// tag, whose size data packs choose.
+const MAX_INGREDIENT_VARIANTS: usize = 4096;
+
 /// Builds dynamic Bedrock recipe entries registered at runtime via [`crate::server::RecipeManager`].
 ///
 /// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
@@ -127,7 +131,8 @@ fn push_unique(
 /// Slots sharing an identical option list must resolve to the same choice (the
 /// two planks of a stick recipe, for example), so identical lists collapse into
 /// a single dimension. Slots with different lists are independent, so every
-/// combination of their choices is a valid variant.
+/// combination of their choices is a valid variant, up to [`MAX_INGREDIENT_VARIANTS`].
+// TODO: Java also matches mixed choices for identical lists; Bedrock clients do not get those.
 fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDescriptorCount>> {
     if options.iter().any(Vec::is_empty) {
         return Vec::new();
@@ -144,9 +149,13 @@ fn ingredient_variants(options: &[Vec<ItemDescriptorCount>]) -> Vec<Vec<ItemDesc
 
     let mut variants = vec![vec![ItemDescriptorCount::empty(); options.len()]];
     for (list, slots) in &dimensions {
-        let mut combined = Vec::with_capacity(variants.len() * list.len());
-        for variant in &variants {
+        let count = (variants.len() * list.len()).min(MAX_INGREDIENT_VARIANTS);
+        let mut combined = Vec::with_capacity(count);
+        'variants: for variant in &variants {
             for choice in *list {
+                if combined.len() == count {
+                    break 'variants;
+                }
                 let mut variant = variant.clone();
                 for &slot in slots {
                     variant[slot] = choice.clone();
@@ -359,7 +368,10 @@ mod tests {
         codec::recipe::OwnedRecipeIngredient,
     };
 
-    use super::{ingredient_variants, owned_ingredient_options, stonecutter_output_for_recipe_id};
+    use super::{
+        MAX_INGREDIENT_VARIANTS, ingredient_variants, owned_ingredient_options,
+        stonecutter_output_for_recipe_id,
+    };
 
     fn item(identifier: &str) -> ItemDescriptorCount {
         ItemDescriptorCount::item(identifier.to_string(), 0)
@@ -447,6 +459,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn large_ingredient_lists_stop_at_the_variant_limit() {
+        let list = |name: &str| (0..50).map(|i| item(&format!("{name}{i}"))).collect();
+
+        let variants = ingredient_variants(&[list("a"), list("b"), list("c")]);
+
+        assert_eq!(variants.len(), MAX_INGREDIENT_VARIANTS);
+        assert!(
+            variants
+                .iter()
+                .flatten()
+                .all(|slot| *slot != ItemDescriptorCount::empty())
+        );
     }
 
     #[test]
