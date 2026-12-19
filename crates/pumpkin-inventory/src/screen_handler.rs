@@ -983,25 +983,14 @@ pub trait ScreenHandler: Send + Sync {
                 let slot = self.get_behaviour().slots[slot_index as usize].clone();
                 let prev_stack = slot.get_cloned_stack();
                 if !prev_stack.is_empty() {
-                    if button == 1 {
-                        // Throw all
-                        while slot
-                            .get_cloned_stack()
-                            .are_items_and_components_equal(&prev_stack)
-                        {
-                            let drop_stack = slot.safe_take(prev_stack.item_count, u8::MAX, player);
-                            if drop_stack.is_empty() {
-                                break;
-                            }
-                            slot.on_take_item(player, &drop_stack);
-                            player.drop_item(drop_stack, true);
-                        }
+                    let amount = if button == 1 {
+                        prev_stack.item_count
                     } else {
-                        let drop_stack = slot.safe_take(1, u8::MAX, player);
-                        if !drop_stack.is_empty() {
-                            slot.on_take_item(player, &drop_stack);
-                            player.drop_item(drop_stack, true);
-                        }
+                        1
+                    };
+                    let drop_stack = slot.safe_take(amount, u8::MAX, player);
+                    if !drop_stack.is_empty() {
+                        player.drop_item(drop_stack, true);
                     }
                     if self.window_type().is_none() {
                         let remaining = slot.get_cloned_stack();

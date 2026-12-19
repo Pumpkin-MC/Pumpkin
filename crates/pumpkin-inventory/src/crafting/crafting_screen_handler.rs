@@ -1493,6 +1493,76 @@ mod tests {
     }
 
     #[test]
+    fn throwing_bread_consumes_one_recipe_and_drops_once() {
+        for button in [0, 1] {
+            for count in [1, 2] {
+                let (mut handler, _, player) = test_handler();
+                for slot in 1..=3 {
+                    set_slot(&handler, slot, ItemStack::new(count, &Item::WHEAT));
+                }
+                refresh_result(&handler);
+                assert_eq!(grid_stack(&handler, 0).item.id, Item::BREAD.id);
+
+                handler.on_slot_click(0, button, SlotActionType::Throw, &player);
+
+                for slot in 1..=3 {
+                    assert_eq!(grid_stack(&handler, slot).item_count, count - 1);
+                }
+                let drops = player
+                    .drops
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                assert_eq!(drops.len(), 1);
+                assert_eq!(drops[0].item.id, Item::BREAD.id);
+                assert_eq!(drops[0].item_count, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn throwing_cake_preserves_remainders() {
+        let (mut handler, _, player) = test_handler();
+        place_cake(&handler);
+        refresh_result(&handler);
+
+        handler.on_slot_click(0, 1, SlotActionType::Throw, &player);
+
+        for slot in 1..=3 {
+            assert_eq!(grid_stack(&handler, slot).item.id, Item::BUCKET.id);
+            assert_eq!(grid_stack(&handler, slot).item_count, 1);
+        }
+        for slot in 4..=9 {
+            assert!(grid_stack(&handler, slot).is_empty());
+        }
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item.id, Item::CAKE.id);
+        assert_eq!(drops[0].item_count, 1);
+    }
+
+    #[test]
+    fn throwing_inventory_stack_respects_button() {
+        for (button, dropped, remaining) in [(0, 1, 7), (1, 8, 0)] {
+            let (mut handler, _, player) = test_handler();
+            set_slot(&handler, 10, ItemStack::new(8, &Item::DIRT));
+
+            handler.on_slot_click(10, button, SlotActionType::Throw, &player);
+
+            assert_eq!(grid_stack(&handler, 10).item_count, remaining);
+            let drops = player
+                .drops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(drops.len(), 1);
+            assert_eq!(drops[0].item.id, Item::DIRT.id);
+            assert_eq!(drops[0].item_count, dropped);
+        }
+    }
+
+    #[test]
     fn taking_cake_returns_empty_buckets_and_consumes_other_ingredients() {
         let (mut handler, _, player) = test_handler();
         place_cake(&handler);
