@@ -8,12 +8,20 @@ use std::sync::OnceLock;
 
 use pumpkin_data::structure_template::StaticStructureTemplate;
 use pumpkin_data::{Mirror, Rotation};
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
+use pumpkin_nbt::{
+    compound::NbtCompound, nbt_compress::read_gzip_compound_tag_with_limit, tag::NbtTag,
+};
 use pumpkin_util::math::{block_box::BlockBox, vector3::Vector3};
 use thiserror::Error;
 
 use super::processor::StructureProcessor;
 use crate::generation::structure::structures::jigsaw::{JigsawBlock, JigsawJointType};
+
+/// Maximum list/array length accepted when reading an on-disk structure template.
+// This bounds decoded element counts only; it is not a memory budget derived
+// from the 64 MiB decompressed cap, which does not bound element overhead
+// (an empty compound costs ~1 input byte but ~56 bytes in memory).
+pub const MAX_STRUCTURE_ARRAY_LENGTH: usize = 1_000_000;
 
 /// Errors that can occur when loading or saving a structure template.
 #[derive(Debug, Error)]
@@ -1052,7 +1060,8 @@ impl StructureTemplate {
 
     /// Loads a structure template from gzipped NBT bytes.
     pub fn from_nbt_bytes(bytes: &[u8]) -> Result<Self, TemplateError> {
-        let compound = read_gzip_compound_tag(Cursor::new(bytes))?;
+        let compound =
+            read_gzip_compound_tag_with_limit(Cursor::new(bytes), MAX_STRUCTURE_ARRAY_LENGTH)?;
         Self::from_nbt_compound(&compound)
     }
 
@@ -1581,5 +1590,29 @@ mod tests {
                 .any(|entry| !entry.properties.is_empty() && entry.name.contains("trapdoor")),
             "the palette must keep the block properties"
         );
+    }
+
+    #[test]
+    fn load_template_with_blocks_over_default_array_cap() {
+        use pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
+
+        let mut palette_entry = NbtCompound::new();
+        palette_entry.put_string("Name", "minecraft:stone".to_string());
+
+        let mut block = NbtCompound::new();
+        block.put_list("pos", vec![NbtTag::Int(0), NbtTag::Int(0), NbtTag::Int(0)]);
+        block.put_int("state", 0);
+        let blocks = (0..512_001)
+            .map(|_| NbtTag::Compound(block.clone()))
+            .collect::<Vec<_>>();
+
+        let mut root = NbtCompound::new();
+        root.put_list("size", vec![NbtTag::Int(1), NbtTag::Int(1), NbtTag::Int(1)]);
+        root.put_list("palette", vec![NbtTag::Compound(palette_entry)]);
+        root.put_list("blocks", blocks);
+
+        let bytes = write_gzip_compound_tag_to_bytes(root).expect("failed to compress template");
+        let template = StructureTemplate::from_nbt_bytes(&bytes).expect("failed to load template");
+        assert_eq!(template.block_count(), 512_001);
     }
 }
