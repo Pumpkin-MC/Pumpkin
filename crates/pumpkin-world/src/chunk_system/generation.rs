@@ -131,13 +131,14 @@ mod tests {
             block.rotate(state_id, rotation)
         }
 
-        fn spawn_mobs_for_chunk_generation(
+        fn generate_mob_spawns(
             &self,
             _cache: &mut dyn crate::generation::proto_chunk::GenerationCache,
             _biome: &'static pumpkin_data::chunk::Biome,
             _chunk_x: i32,
             _chunk_z: i32,
-        ) {
+        ) -> Vec<crate::generation::entity::GeneratedEntity> {
+            Vec::new()
         }
     }
 

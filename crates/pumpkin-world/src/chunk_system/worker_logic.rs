@@ -273,21 +273,34 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The writer processes unload saves and deletions in order. Reads of the
+/// same position wait until its last queued write finishes.
+pub enum ChunkWrite {
+    Save(Vec<(ChunkPos, Chunk)>),
+    Delete(ChunkPos, tokio::sync::oneshot::Sender<bool>),
+}
+
 pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+    mut recv: tokio::sync::mpsc::Receiver<ChunkWrite>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
     let mut last_flush = Instant::now();
     loop {
-        // Don't check cancel_token here (keep saving chunks)
+        // Shutdown still has to save chunks queued before the sender closes.
         let received = tokio::time::timeout(REGION_FLUSH_INTERVAL, recv.recv()).await;
         if last_flush.elapsed() >= REGION_FLUSH_INTERVAL {
             level.flush_due_regions().await;
             last_flush = Instant::now();
         }
         let data = match received {
-            Ok(Some(data)) => data,
+            Ok(Some(ChunkWrite::Save(data))) => data,
+            Ok(Some(ChunkWrite::Delete(pos, reply))) => {
+                let deleted = level.delete_stored_chunk(pos).await;
+                release_chunk_writes(&lock, [pos]);
+                let _ = reply.send(deleted);
+                continue;
+            }
             Ok(None) => break,
             Err(_) => continue,
         };
@@ -465,7 +478,7 @@ mod tests {
     /// Both have to hold for the sky under a roof to stay dark: the relight starts unlit,
     /// and it reads the column tops from the blocks, not from the stale heightmaps.
     #[tokio::test]
-    async fn a_relit_chunk_stays_dark_under_its_roof() {
+    async fn a_relit_chunk_preserves_spawns_and_stays_dark_under_its_roof() {
         use crate::chunk_system::generation_cache::Cache;
         use crate::lighting::LightEngine;
 
@@ -480,7 +493,21 @@ mod tests {
         light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
         light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
         drop(light);
-        let center = process_loaded_chunk(Arc::new(chunk), &level, &level.world_gen_snapshot());
+        let chunk = Arc::new(chunk);
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        nbt.put_string("id", "minecraft:villager".to_owned());
+        *chunk.generation_entities.lock().unwrap() =
+            crate::generation::entity::GenerationBatch::new(
+                0,
+                0,
+                0,
+                vec![crate::generation::entity::GeneratedEntity {
+                    nbt,
+                    biome: &pumpkin_data::chunk::Biome::PLAINS,
+                    spawn: crate::generation::entity::GenerationSpawn::Structure { finalize: true },
+                }],
+            );
+        let center = process_loaded_chunk(chunk.clone(), &level, &level.world_gen_snapshot());
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
         let world_gen = level.world_gen();
@@ -523,6 +550,24 @@ mod tests {
         );
         assert_eq!(sky(ROOF_Y - 1), 0, "sky light got in under the roof");
         assert_eq!(sky(0), 0, "sky light got in under the roof");
+        cache.chunks[4].get_proto_chunk_mut().stage = StagedChunkEnum::Lighting;
+        ProtoChunk::spawn_mobs(
+            &mut cache,
+            &crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry,
+        );
+        cache.chunks[4].upgrade_to_level_chunk(
+            &pumpkin_data::dimension::Dimension::OVERWORLD,
+            &LightingEngineConfig::Default,
+        );
+        let Chunk::Level(rebuilt) = &cache.chunks[4] else {
+            panic!("the relit chunk was not published");
+        };
+        let entities = crate::chunk::ChunkEntityData::default();
+        let (batch, pending) = chunk.pending_generated_entities(&entities).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].nbt.get_string("id"), Some("minecraft:villager"));
+        chunk.clear_generated_entities(batch);
+        assert!(rebuilt.pending_generated_entities(&entities).is_none());
     }
 
     /// A lit chunk is not relit, but its stale heightmaps are still rebuilt, saved, and the

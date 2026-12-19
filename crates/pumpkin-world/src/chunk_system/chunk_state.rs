@@ -3,6 +3,7 @@ use crate::chunk::{
     palette::{BiomePalette, BlockPalette},
 };
 use crate::generation::biome_coords;
+use crate::generation::structure::structures::StructureInstance;
 use crate::tick::scheduler::ChunkTickScheduler;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::BlockStateId;
@@ -297,6 +298,7 @@ impl Chunk {
                 fluid_ticks: ChunkTickScheduler::default(),
                 block_entity_snapshot_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
+                generation_entities: Arc::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
                 status: ChunkStatus::Empty,
@@ -349,12 +351,8 @@ impl Chunk {
                     .iter()
                     .map(|(k, inst)| {
                         let col = match inst {
-                            crate::generation::structure::structures::StructureInstance::Start(
-                                pos,
-                            ) => pos.collector.as_ref(),
-                            crate::generation::structure::structures::StructureInstance::Reference(
-                                col,
-                            ) => col.as_ref(),
+                            StructureInstance::Start(pos) => pos.collector.as_ref(),
+                            StructureInstance::Reference(col) => col.as_ref(),
                         };
                         (*k, col)
                     })
@@ -385,6 +383,7 @@ impl Chunk {
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
+            generation_entities: proto_chunk.generation_entities,
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
             inhabited_time: AtomicU64::new(0),
