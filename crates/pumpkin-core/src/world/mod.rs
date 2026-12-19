@@ -45,6 +45,7 @@ pub mod portal;
 pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
+pub mod sleep_status;
 pub mod stopwatches;
 pub mod time;
 pub(crate) mod vibration;
@@ -126,13 +127,12 @@ use pumpkin_protocol::{
     bedrock::{
         client::{
             block_event::CBlockEvent as CBedrockBlockEvent,
-            common::BuildPlatform,
             creative_content::{
                 CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
                 CreativeItemEntryPayload,
             },
             level_sound_event::CLevelSoundEvent,
-            player_list::{CPlayerList, PlayerListEntry, Skin},
+            player_list::CPlayerList,
             remove_actor::CRemoveActor,
             start_game::{Experiments, GamePublishSetting, LevelSettings},
             update_attributes::{AttributeData, CUpdateAttributes},
@@ -350,6 +350,7 @@ pub struct World {
     pub min_y: i32,
     /// The world's weather, including rain and thunder levels.
     pub weather: std::sync::Mutex<Weather>,
+    sleep_status: std::sync::Mutex<sleep_status::SleepStatus>,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
@@ -372,12 +373,12 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
-    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots,
+    /// Serializes `World::tick`'s `std::mem::take` window against `save_dimension_data` snapshots,
     /// `activate_entity_chunk` raider restoration, and active raid chunk retention.
     pub(crate) raids_tick_lock: std::sync::Mutex<()>,
-    /// Serializes `save_raids` snapshot capture and disk replacement so concurrent saves
+    /// Serializes `save_dimension_data` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
-    raids_save_lock: tokio::sync::Mutex<()>,
+    dimension_data_save_lock: tokio::sync::Mutex<()>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -442,6 +443,7 @@ impl World {
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
         | PlayerInfoFlags::UPDATE_LATENCY.bits()
+        | PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits()
         | PlayerInfoFlags::UPDATE_LIST_PRIORITY.bits()
         | PlayerInfoFlags::UPDATE_HAT.bits();
 
@@ -527,9 +529,6 @@ impl World {
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
-            .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
-
         let custom_data_path = folder.root_folder.join("pumpkin_custom_data.nbt");
         let custom_data = if custom_data_path.exists()
             && let Ok(bytes) = std::fs::read(&custom_data_path)
@@ -549,6 +548,7 @@ impl World {
         });
 
         let dimension_folder = &folder.dim_folder;
+        let dragon_fight = dragon_fight::DragonFight::for_dimension(&level, &dimension);
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
@@ -585,6 +585,7 @@ impl World {
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
+            sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
@@ -603,7 +604,7 @@ impl World {
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
-            raids_save_lock: tokio::sync::Mutex::new(()),
+            dimension_data_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -913,6 +914,14 @@ impl World {
                 .keys()
                 .copied(),
         );
+        if let Some(fight) = &self.dragon_fight {
+            let fight = fight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if fight.has_players() {
+                forced_chunks.extend(fight.arena_chunks());
+            }
+        }
         let mut tracker = self
             .active_chunk_tracker
             .lock()
@@ -1055,7 +1064,13 @@ impl World {
                             .game_test_forced_chunks
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&pos);
+                            .contains_key(&pos)
+                        || world.dragon_fight.as_ref().is_some_and(|fight| {
+                            let fight = fight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            fight.has_players() && fight.arena_chunks().any(|chunk| chunk == pos)
+                        });
                     if still_forced {
                         world.activate_entity_chunk(&chunk);
                     }
@@ -1168,13 +1183,19 @@ impl World {
         dx <= radius && dz <= radius
     }
 
-    pub async fn shutdown(&self) {
-        self.save_forced_chunks().await;
-        self.save_raids().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let result = self.save_for_shutdown().await;
+        self.close_storage().await;
+        result
+    }
 
+    pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
+        self.save_forced_chunks().await;
+        // A disabled fight has no state to flush. Preserve its unreadable file on unload.
+        self.write_dimension_data(true).await
+    }
+
+    pub(crate) async fn close_storage(&self) {
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -1252,7 +1273,7 @@ impl World {
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
         unloading: bool,
     ) {
-        let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
+        let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
             if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
@@ -1263,13 +1284,14 @@ impl World {
             groups
                 .entry(base_entity.chunk_pos.load())
                 .or_default()
+                .1
                 .push(nbt);
         }
         for pos in snapshot_chunks {
-            groups.entry(pos).or_default();
+            groups.entry(pos).or_default().0 = true;
         }
 
-        for (pos, records) in groups {
+        for (pos, (was_live, records)) in groups {
             let chunk = if records.is_empty() {
                 let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                     continue;
@@ -1286,7 +1308,8 @@ impl World {
             if !live && records.is_empty() {
                 continue;
             }
-            merge_entity_records(&mut data, live, records);
+            // Activation during the snapshot can publish entities absent from this list.
+            merge_entity_records(&mut data, live && was_live, records);
             chunk.mark_dirty(true);
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
@@ -1810,11 +1833,15 @@ impl World {
 
     pub fn broadcast_system_message(&self, message: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(message, overlay);
-        let be_packet = Self::component_to_bedrock_text(message);
+        let be_packet =
+            Self::component_to_bedrock_text(message, pumpkin_util::translation::Locale::EnUs);
         self.broadcast_editioned(&je_packet, &be_packet);
     }
 
-    fn component_to_bedrock_text(message: &TextComponent) -> SText<'static> {
+    pub(crate) fn component_to_bedrock_text(
+        message: &TextComponent,
+        locale: pumpkin_util::translation::Locale,
+    ) -> SText<'static> {
         match &*message.0.content {
             pumpkin_util::text::TextContent::Translate {
                 translate,
@@ -1822,17 +1849,17 @@ impl World {
                 with,
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let parameters = with
-                    .iter()
-                    .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                    .collect();
-                SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                if pumpkin_util::translation::has_bedrock_translation(key) {
+                    let parameters = with
+                        .iter()
+                        .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
+                        .collect();
+                    SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                } else {
+                    SText::system_message(message.0.to_bedrock_legacy(locale))
+                }
             }
-            _ => SText::system_message(
-                message
-                    .0
-                    .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
-            ),
+            _ => SText::system_message(message.0.to_bedrock_legacy(locale)),
         }
     }
 
@@ -1861,7 +1888,7 @@ impl World {
         Self::broadcast_editioned_to(je_packet, be_packet, self.players.load().iter());
     }
 
-    fn broadcast_editioned_to<'a, J: ClientPacket, B: BClientPacket>(
+    pub(crate) fn broadcast_editioned_to<'a, J: ClientPacket, B: BClientPacket>(
         je_packet: &J,
         be_packet: &B,
         players: impl Iterator<Item = &'a Arc<Player>> + Clone,
@@ -1882,11 +1909,32 @@ impl World {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        let players = self.players.load();
+        let credits = self.players_in_credits.load();
+        Self::send_chat_message_to(
+            players.iter().chain(credits.iter()),
+            message,
+            is_filtered,
+            sender_player,
+            chat_type,
+            sender_name,
+            target_name,
+        );
+    }
+
+    pub(crate) fn send_chat_message_to<'a>(
+        players: impl Iterator<Item = &'a Arc<Player>>,
+        message: &crate::net::chat::PlayerChatMessage,
+        is_filtered: impl Fn(&Player) -> bool,
+        sender_player: Option<&Arc<Player>>,
+        chat_type: VarInt,
+        sender_name: &TextComponent,
+        target_name: Option<&TextComponent>,
+    ) {
         let tracked = crate::net::chat::OutgoingChatMessage::create(message.clone());
         let mut was_fully_filtered = false;
 
-        let players = self.players.load();
-        for player in players.iter().chain(self.players_in_credits.load().iter()) {
+        for player in players {
             let filtered = is_filtered(player);
             tracked.send_to_player(player, filtered, chat_type, sender_name, target_name);
             was_fully_filtered |= filtered && message.is_fully_filtered();
@@ -1939,14 +1987,26 @@ impl World {
             crate::net::chat::FilterMask::PassThrough,
         );
 
-        self.broadcast_chat_message(
-            &player_chat_msg,
-            Player::is_text_filtering_enabled,
-            Some(sender),
-            (RAW + 1).into(),
-            &TextComponent::empty(),
-            None,
-        );
+        let sender_name = TextComponent::empty();
+        if let Some(server) = self.server.upgrade() {
+            server.broadcast_chat_message(
+                &player_chat_msg,
+                Player::is_text_filtering_enabled,
+                Some(sender),
+                (RAW + 1).into(),
+                &sender_name,
+                None,
+            );
+        } else {
+            self.broadcast_chat_message(
+                &player_chat_msg,
+                Player::is_text_filtering_enabled,
+                Some(sender),
+                (RAW + 1).into(),
+                &sender_name,
+                None,
+            );
+        }
 
         sender
             .chat_session
@@ -2113,6 +2173,7 @@ impl World {
         target: Vector3<f64>,
         color: i32,
         duration: i32,
+        force: bool,
     ) {
         let mut data = Vec::with_capacity(33);
         data.extend_from_slice(&target.x.to_be_bytes());
@@ -2123,8 +2184,8 @@ impl World {
             return;
         }
         let packet = CParticle::new(
-            true,
-            true,
+            force,
+            force,
             position,
             Vector3::new(0.0, 0.0, 0.0),
             0.0,
@@ -2163,7 +2224,7 @@ impl World {
     ) {
         let mut data = Vec::new();
         if ItemStackSerializer::from(stack.clone())
-            .write(&mut data)
+            .write_template_with_version(&mut data, &CURRENT_MC_VERSION)
             .is_err()
         {
             return;
@@ -3140,6 +3201,14 @@ impl World {
                 if autosave > 0 && level_time.world_age % autosave == 0 {
                     self.level.should_save.store(true, Relaxed);
                     self.level.level_channel.notify();
+                    if self.dragon_fight.is_some() {
+                        let world = self.clone();
+                        self.level.spawn_task(async move {
+                            if let Err(error) = world.save_dimension_data(false).await {
+                                error!("Failed to autosave dimension: {error}");
+                            }
+                        });
+                    }
                 }
             }
             level_time.time_of_day
@@ -3168,9 +3237,7 @@ impl World {
             };
             level_time.send_time(self);
 
-            for player in self.players.load().iter() {
-                player.wake_up();
-            }
+            self.wake_up_all_players();
 
             if should_reset_weather {
                 let mut weather = self
@@ -3209,10 +3276,7 @@ impl World {
             self.pending_block_ticks_this_tick
                 .remove(&(pos, scheduled_block.id));
             let block = self.get_block(&pos);
-            // Bubble columns schedule their first tick while the block is still water.
-            let pending_bubble_column =
-                scheduled_block == &Block::BUBBLE_COLUMN && block == &Block::WATER;
-            if block.id != scheduled_block.id && !pending_bubble_column {
+            if block.id != scheduled_block.id {
                 continue;
             }
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
@@ -4743,56 +4807,8 @@ impl World {
             })
             .await;
 
-        // --- MULTIPLAYER BROADCASTING ---
-
         let gameprofile = &player.gameprofile;
-
-        // 1. Broadcast the new Bedrock player to everyone else (Java + Bedrock)
-        let bedrock_player_list = CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
-                uuid: gameprofile.id,
-                entity_unique_id: VarLong(runtime_id as i64),
-                username: gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
-                build_platform: BuildPlatform::Unknown,
-                skin: (**player.bedrock_skin.load()).clone(),
-                is_teacher: false,
-                is_host: false,
-                is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                player_color: [0, 0, 0, 0],
-            }],
-        };
-
-        let gamemode = player.gamemode.load();
-        self.broadcast_packet_except_editioned(
-            &[gameprofile.id],
-            &CPlayerInfoUpdate::new(
-                (PlayerInfoFlags::ADD_PLAYER
-                    | PlayerInfoFlags::UPDATE_GAME_MODE
-                    | PlayerInfoFlags::UPDATE_LISTED
-                    | PlayerInfoFlags::UPDATE_LATENCY
-                    | PlayerInfoFlags::UPDATE_LIST_PRIORITY
-                    | PlayerInfoFlags::UPDATE_HAT)
-                    .bits(),
-                &[pumpkin_protocol::java::client::play::Player {
-                    uuid: gameprofile.id,
-                    actions: &[
-                        PlayerAction::AddPlayer {
-                            name: &gameprofile.name,
-                            properties: &gameprofile.properties.load(),
-                        },
-                        PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
-                        PlayerAction::UpdateListed(true),
-                        PlayerAction::UpdateLatency(VarInt(0)),
-                        PlayerAction::UpdateListOrder(VarInt(0)),
-                        PlayerAction::UpdateHat(true),
-                    ],
-                }],
-            ),
-            &bedrock_player_list,
-        );
+        self.broadcast_new_player(&player, Some(gameprofile.id));
 
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
@@ -4813,28 +4829,19 @@ impl World {
             &actor_data,
         );
 
-        // 2. Spawn existing players for our new Bedrock client
-        let players = self.players.load();
-
-        for existing_player in players
-            .iter()
-            .filter(|p| p.gameprofile.id != gameprofile.id)
-        {
-            client
-                .send_packet(&existing_player.bedrock_player_list())
-                .await;
+        let players = server.player_list();
+        for existing in players.iter().filter(|p| {
+            p.gameprofile.id != gameprofile.id && p.tab_list_listed.load(Ordering::Relaxed)
+        }) {
+            Self::enqueue_bedrock_player_list_entry(
+                server,
+                client,
+                existing,
+                &existing.bedrock_player_list(),
+            );
         }
         // Actors come from the tracker, in range only.
         self.pair_new_player_with_tracked_entities(&player);
-        for existing_player in players.iter().filter(|existing| {
-            matches!(existing.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-                && !existing.tab_list_listed.load(Ordering::Relaxed)
-        }) {
-            client
-                .send_packet(&existing_player.bedrock_tab_list_update())
-                .await;
-        }
-
         player.has_played_before.store(true, Ordering::Relaxed);
 
         self.announce_player_join(&player, server).await;
@@ -4853,7 +4860,13 @@ impl World {
         event = server.plugin_manager.fire(server, event).await;
 
         if !event.cancelled {
-            self.broadcast_system_message(&event.join_message, false);
+            server.broadcast_editioned(
+                &CSystemChatMessage::new(&event.join_message, false),
+                &Self::component_to_bedrock_text(
+                    &event.join_message,
+                    pumpkin_util::translation::Locale::EnUs,
+                ),
+            );
             info!("{}", event.join_message.to_pretty_console());
         }
         server.notify_update_if_op(player);
@@ -4942,157 +4955,16 @@ impl World {
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
         // so this must precede entity tracking and the first chunks.
-        let gameprofile = &player.gameprofile;
-        let bedrock_player_list = CPlayerList {
-            action: CPlayerList::ACTION_ADD,
-            entries: vec![PlayerListEntry {
-                uuid: gameprofile.id,
-                entity_unique_id: VarLong(entity_id as i64),
-                username: gameprofile.name.clone(),
-                xuid: String::new(),
-                platform_chat_id: String::new(),
-                build_platform: BuildPlatform::Unknown,
-                skin: (**player.bedrock_skin.load()).clone(),
-                is_teacher: false,
-                is_host: false,
-                is_sub_client: false,
-                player_color: [0, 0, 0, 0],
-            }],
-        };
+        self.broadcast_new_player(player, None);
 
-        let player_actions = [
-            PlayerAction::AddPlayer {
-                name: &gameprofile.name,
-                properties: &gameprofile.properties.load(),
-            },
-            PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
-            PlayerAction::UpdateListed(true),
-            PlayerAction::UpdateLatency(VarInt(0)),
-            PlayerAction::UpdateListOrder(VarInt(0)),
-            PlayerAction::UpdateHat(true),
-        ];
-        let java_player = [pumpkin_protocol::java::client::play::Player {
-            uuid: gameprofile.id,
-            actions: &player_actions,
-        }];
-        let player_info_update = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &java_player);
-
-        self.broadcast_editioned(&player_info_update, &bedrock_player_list);
-
-        // If the player has a custom tab_list_name, send an update for it
-        if let Some(tab_list_name) = player.get_tab_list_name() {
-            let actions = [PlayerAction::UpdateDisplayName(Some(&tab_list_name))];
-            let java_player = [pumpkin_protocol::java::client::play::Player {
-                uuid: gameprofile.id,
-                actions: &actions,
-            }];
-            self.broadcast_packet_all(&CPlayerInfoUpdate::new(
-                PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-                &java_player,
-            ));
-        }
-
-        // Here, we send all the infos of players who already joined.
-        let mut players_tab_list_names = Vec::new();
-        {
-            let players = self.players.load();
-            let mut data_to_process = Vec::new();
-            for p in players
-                .iter()
-                .filter(|p| p.gameprofile.id != player.gameprofile.id)
-            {
-                let props_guard = p.gameprofile.properties.load();
-                data_to_process.push((props_guard, p));
-            }
-
-            let mut current_player_data = Vec::new();
-            for (properties, player) in &data_to_process {
-                let chat_session = player
-                    .chat_session
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let tab_list_name = player.get_tab_list_name();
-
-                let mut player_actions = vec![PlayerAction::AddPlayer {
-                    name: &player.gameprofile.name,
-                    properties,
-                }];
-
-                if base_config.allow_chat_reports {
-                    let initialized = chat_session.session_id != uuid::Uuid::nil()
-                        && !chat_session.public_key.is_empty()
-                        && !chat_session.signature.is_empty();
-                    player_actions.push(PlayerAction::InitializeChat(initialized.then(|| {
-                        InitChat {
-                            session_id: chat_session.session_id,
-                            expires_at: chat_session.expires_at,
-                            public_key: chat_session.public_key.clone(),
-                            signature: chat_session.signature.clone(),
-                        }
-                    })));
-                }
-
-                player_actions.extend([
-                    PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
-                    PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
-                    PlayerAction::UpdateLatency(VarInt(
-                        player.tab_list_latency.load(Ordering::Relaxed),
-                    )),
-                    PlayerAction::UpdateListOrder(VarInt(
-                        player.tab_list_order.load(Ordering::Relaxed),
-                    )),
-                    PlayerAction::UpdateHat(true),
-                ]);
-                drop(chat_session);
-
-                current_player_data.push((&player.gameprofile.id, player_actions));
-
-                // Collect tab_list_names for sending later
-                if tab_list_name.is_some() {
-                    players_tab_list_names.push((player.gameprofile.id, tab_list_name));
-                }
-            }
-
-            let mut action_flags = PlayerInfoFlags::ADD_PLAYER
-                | PlayerInfoFlags::UPDATE_LISTED
-                | PlayerInfoFlags::UPDATE_LATENCY
-                | PlayerInfoFlags::UPDATE_LIST_PRIORITY
-                | PlayerInfoFlags::UPDATE_GAME_MODE
-                | PlayerInfoFlags::UPDATE_HAT;
-            if base_config.allow_chat_reports {
-                action_flags |= PlayerInfoFlags::INITIALIZE_CHAT;
-            }
-
-            let entries = current_player_data
-                .iter()
-                .map(|(id, actions)| java::client::play::Player {
-                    uuid: **id,
-                    actions,
-                })
-                .collect::<Vec<_>>();
-
-            debug!("Sending player info to {}", player.gameprofile.name);
-            client
-                .enqueue_client_packet(&CPlayerInfoUpdate::new(action_flags.bits(), &entries))
-                .await;
-
-            // Send tab_list_names for existing players with custom names
-            for (player_id, tab_list_name) in &players_tab_list_names {
-                if let Some(name) = tab_list_name {
-                    let actions = [PlayerAction::UpdateDisplayName(Some(name))];
-                    let java_player = [pumpkin_protocol::java::client::play::Player {
-                        uuid: *player_id,
-                        actions: &actions,
-                    }];
-                    client
-                        .enqueue_client_packet(&CPlayerInfoUpdate::new(
-                            PlayerInfoFlags::UPDATE_DISPLAY_NAME.bits(),
-                            &java_player,
-                        ))
-                        .await;
-                }
-            }
-        };
+        let mut players = server.player_list();
+        players.retain(|p| p.gameprofile.id != player.gameprofile.id);
+        Self::enqueue_java_player_list_snapshot(
+            server,
+            client,
+            &players,
+            base_config.allow_chat_reports,
+        );
 
         // Send the current ticking state to the new player so they are in sync.
         server.tick_rate_manager.update_joining_player(player).await;
@@ -5167,7 +5039,7 @@ impl World {
         let skin_parts = player.config.load().skin_parts;
 
         self.broadcast_skin_parts(
-            &[gameprofile.id],
+            &[player.gameprofile.id],
             entity_id,
             skin_parts,
             &CSetActorData {
@@ -5181,7 +5053,7 @@ impl World {
             },
         );
 
-        // Spawn players for our client.
+        // Sync existing players' world-local entity data.
         let id = player.gameprofile.id;
         for existing_player in self
             .players
@@ -5189,10 +5061,6 @@ impl World {
             .iter()
             .filter(|c| c.gameprofile.id != id)
         {
-            Self::with_player_list_entry(existing_player, |java, bedrock| {
-                player.client.try_enqueue_packet_editioned(java, bedrock);
-            });
-
             let config = existing_player.config.load();
             let mut buf = Vec::new();
             {
@@ -5569,6 +5437,29 @@ impl World {
                 client.send_packet(&remove).await;
                 client.send_packet(&player_list).await;
                 client.send_packet(&add_player).await;
+                if !subject.tab_list_listed.load(Ordering::Relaxed)
+                    && let Ok(data) =
+                        client.serialize_packet(&subject.bedrock_player_list_removal())
+                {
+                    let id = subject.gameprofile.id;
+                    client.try_enqueue_packet_data_filtering(
+                        data,
+                        |_| {
+                            let visibility = subject
+                                .tab_list_visibility
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            (!subject.tab_list_listed.load(Ordering::Relaxed)).then_some(visibility)
+                        },
+                        |extra| {
+                            entity_tracker::TrackedEntity::without_list_entry(
+                                extra,
+                                id,
+                                CPlayerList::ACTION_REMOVE,
+                            )
+                        },
+                    );
+                }
             }
         }
     }
@@ -5718,7 +5609,9 @@ impl World {
 
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
-                        self.remove_player(player, false).await;
+                        if self.remove_player(player, false).await.is_none() {
+                            return;
+                        }
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
@@ -5727,6 +5620,7 @@ impl World {
                             new_list.push(player.clone());
                             new_list
                         });
+                        destination.update_sleeping_player_list();
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -5866,40 +5760,71 @@ impl World {
 
     /// Returns true if enough players are sleeping and we should skip the night.
     pub fn should_skip_night(&self) -> bool {
-        let players = self.players.load();
+        let percentage = self.players_sleeping_percentage();
+        let status = self
+            .sleep_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        status.are_enough_sleeping(percentage)
+            && status.are_enough_deep_sleeping(percentage, &self.players.load())
+    }
 
-        let eligible_players: Vec<_> = players
-            .iter()
-            .filter(|player| {
-                !player
-                    .sleeping_ignored
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            })
-            .collect();
-        let player_count = eligible_players.len();
-        let sleeping_player_count = eligible_players
-            .iter()
-            .filter(|player| {
-                player.is_sleeping() && player.get_sleep_timer() >= Player::FULL_SLEEP_TICKS
-            })
-            .count();
-        drop(players);
-
-        if player_count == 0 {
-            return false;
-        }
-
-        let sleep_percentage = self
-            .level_info
+    fn players_sleeping_percentage(&self) -> i64 {
+        self.level_info
             .load()
             .game_rules
             .players_sleeping_percentage
-            .clamp(0, 100);
-        let required_sleeping =
-            ((player_count as f64 * sleep_percentage as f64) / 100.0).ceil() as usize;
-        let required_sleeping = required_sleeping.max(1);
+    }
 
-        sleeping_player_count >= required_sleeping
+    /// Vanilla `ServerLevel.wakeUpAllPlayers`.
+    fn wake_up_all_players(&self) {
+        self.sleep_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_all_sleepers();
+        for player in self.players.load().iter() {
+            if player.is_sleeping() {
+                player.stop_sleep_in_bed(false, false);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn can_sleep_through_nights(&self) -> bool {
+        self.players_sleeping_percentage() <= 100
+    }
+
+    /// Recounts sleeping players and announces the change, as vanilla
+    /// `ServerLevel.updateSleepingPlayerList` does.
+    pub fn update_sleeping_player_list(&self) {
+        let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
+        let percentage = self.players_sleeping_percentage();
+        let message = {
+            let mut status = self
+                .sleep_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !status.update(&players) || !self.can_sleep_through_nights() {
+                return;
+            }
+            if status.are_enough_sleeping(percentage) {
+                TextComponent::translate(translation::java::SLEEP_SKIPPING_NIGHT, [])
+            } else {
+                TextComponent::translate(
+                    translation::java::SLEEP_PLAYERS_SLEEPING,
+                    [
+                        TextComponent::text(status.amount_sleeping().to_string()),
+                        TextComponent::text(status.sleepers_needed(percentage).to_string()),
+                    ],
+                )
+            }
+        };
+        for player in players.iter() {
+            player.send_system_message_raw(&message, true);
+        }
     }
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks
@@ -6095,6 +6020,10 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
+        // An in-flight save may still need the dormant records or be flushing them.
+        if self.dimension_data_save_lock.try_lock().is_err() {
+            *data = entity_nbts;
+        }
         Some(entities)
     }
 
@@ -6121,6 +6050,11 @@ impl World {
     ) -> bool {
         self.plugin_event(event)
             .is_some_and(|event| event.cancelled())
+    }
+
+    pub(crate) fn get_entity_or_part(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
+        self.get_entity_by_id(id)
+            .or_else(|| self.entity_index.part_by_id(&self.entities.load_full(), id))
     }
 
     /// Gets an entity by an entity id
@@ -6470,25 +6404,20 @@ impl World {
             new_list.push(player.clone());
             new_list
         });
+        self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            Self::with_player_list_entry(player, |java, bedrock| {
-                self.broadcast_packet_except_editioned(&[player.gameprofile.id], java, bedrock);
-            });
+            self.broadcast_new_player(player, Some(player.gameprofile.id));
             self.entity_tracker
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
-            self.broadcast_simulated_player_tab_list_visibility(player);
         }
         Ok(())
     }
 
-    /// Tab-list add entry for `player` from its stored state, as Java and Bedrock packets.
-    fn with_player_list_entry<R>(
-        player: &Player,
-        f: impl FnOnce(&CPlayerInfoUpdate<'_>, &CPlayerList) -> R,
-    ) -> R {
+    fn broadcast_new_player(&self, player: &Player, except: Option<Uuid>) {
         let profile = &player.gameprofile;
         let properties = profile.properties.load();
+        let tab_list_name = player.get_tab_list_name();
         let actions = [
             PlayerAction::AddPlayer {
                 name: &profile.name,
@@ -6497,6 +6426,7 @@ impl World {
             PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
             PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
             PlayerAction::UpdateLatency(VarInt(player.tab_list_latency.load(Ordering::Relaxed))),
+            PlayerAction::UpdateDisplayName(tab_list_name.as_ref()),
             PlayerAction::UpdateListOrder(VarInt(player.tab_list_order.load(Ordering::Relaxed))),
             PlayerAction::UpdateHat(true),
         ];
@@ -6504,48 +6434,47 @@ impl World {
             uuid: profile.id,
             actions: &actions,
         }];
-        f(
-            &CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry),
-            &player.bedrock_player_list(),
-        )
+        let java = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry);
+        if let Some(server) = self.server.upgrade() {
+            let players = server.player_list();
+            let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
+            Self::broadcast_java_players(&java, recipients.clone());
+            Self::send_bedrock_tab_list_visibility(&server, player, recipients);
+        } else {
+            Self::broadcast_editioned_to(
+                &java,
+                &player.bedrock_tab_list_update(),
+                self.players
+                    .load()
+                    .iter()
+                    .filter(|p| Some(p.gameprofile.id) != except),
+            );
+        }
     }
 
-    /// Publishes a player from another world -> tab list first, Java drops spawns without it.
+    /// Starts tracking a player whose tab entry remains present during a dimension change.
     pub fn add_arriving_player(&self, player: &Arc<Player>) {
-        let id = player.gameprofile.id;
-        Self::with_player_list_entry(player, |java, bedrock| {
-            self.broadcast_packet_except_editioned(&[id], java, bedrock);
-        });
-        for existing in self
-            .players
-            .load()
-            .iter()
-            .filter(|p| p.gameprofile.id != id)
-        {
-            Self::with_player_list_entry(existing, |java, bedrock| {
-                player.client.try_enqueue_packet_editioned(java, bedrock);
-            });
-        }
-
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
-        if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            self.broadcast_simulated_player_tab_list_visibility(player);
+    }
+
+    pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
+        if let Some(server) = self.server.upgrade() {
+            Self::send_bedrock_tab_list_visibility(&server, player, server.player_list().iter());
+        } else {
+            self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
         }
     }
 
-    pub(crate) fn broadcast_simulated_player_tab_list_visibility(&self, player: &Player) {
+    fn send_bedrock_tab_list_visibility<'a>(
+        server: &Server,
+        player: &Player,
+        recipients: impl Iterator<Item = &'a Arc<Player>>,
+    ) {
         let packet = player.bedrock_tab_list_update();
-        let players = self.players.load();
-        Self::broadcast_bedrock_grouped(
-            &packet,
-            players
-                .iter()
-                .filter_map(|recipient| match recipient.client.as_ref() {
-                    ClientPlatform::Bedrock(client) => Some(client),
-                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-                }),
-        );
+        for client in recipients.filter_map(|recipient| recipient.client.bedrock()) {
+            Self::enqueue_bedrock_player_list_entry(server, client, player, &packet);
+        }
     }
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
@@ -6603,25 +6532,8 @@ impl World {
             .pair_new_player_with_tracked_entities(player, self);
     }
 
-    /// Removes a player from the world and broadcasts a disconnect message if enabled.
-    ///
-    /// This function removes a player from the world based on their `Player` reference.
-    /// It performs the following actions:
-    ///
-    /// 1. Removes the player from the `current_players` map using their UUID.
-    /// 2. Broadcasts a `CRemovePlayerInfo` packet to all connected players to inform them about the player leaving.
-    /// 3. Removes the player's entity from the world using its entity ID.
-    /// 4. Optionally sends a disconnect message to all other players notifying them about the player leaving.
-    ///
-    /// # Arguments
-    ///
-    /// * `player`: A reference to the `Player` object to be removed.
-    /// * `fire_event`: A boolean flag indicating whether to fire a `PlayerLeaveEvent` event.
-    ///
-    /// # Notes
-    ///
-    /// - This function assumes `broadcast_packet_expect` and `remove_entity` are defined elsewhere.
-    /// - The disconnect message sending is currently optional. Consider making it a configurable option.
+    /// Detaches the player from this world. On disconnect, also removes their server-wide
+    /// tab entry and fires the leave event. Transfers keep the entry.
     pub async fn remove_player(
         &self,
         player: &Arc<Player>,
@@ -6641,29 +6553,9 @@ impl World {
             );
         }
         if let Some(ref player) = removed_player {
-            let uuid = player.gameprofile.id;
-            let entity_id = player.entity_id();
-
-            let bedrock_remove_player = CPlayerList {
-                action: CPlayerList::ACTION_REMOVE,
-                entries: vec![PlayerListEntry {
-                    uuid,
-                    entity_unique_id: VarLong(entity_id as i64),
-                    username: player.gameprofile.name.clone(),
-                    xuid: String::new(),
-                    platform_chat_id: String::new(),
-                    build_platform: BuildPlatform::Unknown,
-                    skin: Skin::steve(),
-                    is_teacher: false,
-                    is_host: false,
-                    is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                    player_color: [0, 0, 0, 0],
-                }],
-            };
-
-            self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
-
             if fire_event {
+                self.broadcast_player_list_removal(player);
+                let uuid = player.gameprofile.id;
                 let msg_comp = TextComponent::translate_cross(
                     translation::java::MULTIPLAYER_PLAYER_LEFT,
                     translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
@@ -6676,15 +6568,168 @@ impl World {
                     event = server.plugin_manager.fire(&server, event).await;
 
                     if !event.cancelled {
-                        for player in self.players.load().iter() {
-                            player.send_system_message(&event.leave_message);
+                        for recipient in server
+                            .player_list()
+                            .iter()
+                            .filter(|p| p.gameprofile.id != uuid)
+                        {
+                            recipient.send_system_message(&event.leave_message);
                         }
                         info!("{}", event.leave_message.to_pretty_console());
                     }
                 }
             }
+            self.update_sleeping_player_list();
         }
         removed_player
+    }
+
+    fn enqueue_java_player_list_snapshot(
+        server: &Server,
+        client: &JavaClient,
+        players: &[Arc<Player>],
+        allow_chat_reports: bool,
+    ) {
+        let mut data = Vec::with_capacity(players.len());
+        for player in players {
+            let properties = player.gameprofile.properties.load();
+            let display_name = player.get_tab_list_name();
+            let chat = allow_chat_reports.then(|| {
+                let session = player
+                    .chat_session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (session.session_id != Uuid::nil()
+                    && !session.public_key.is_empty()
+                    && !session.signature.is_empty())
+                .then(|| InitChat {
+                    session_id: session.session_id,
+                    expires_at: session.expires_at,
+                    public_key: session.public_key.clone(),
+                    signature: session.signature.clone(),
+                })
+            });
+            data.push((player, properties, display_name, chat));
+        }
+        // Login snapshots take these locks in UUID order and release them after enqueue.
+        let mut subjects: Vec<_> = players.iter().collect();
+        subjects.sort_unstable_by_key(|player| player.gameprofile.id);
+        let _visibility: Vec<_> = subjects
+            .iter()
+            .map(|player| {
+                player
+                    .tab_list_visibility
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            })
+            .collect();
+        let actions: Vec<_> = data
+            .iter_mut()
+            .map(|(player, properties, display_name, chat)| {
+                let mut actions = vec![PlayerAction::AddPlayer {
+                    name: &player.gameprofile.name,
+                    properties,
+                }];
+                if let Some(chat) = chat.take() {
+                    actions.push(PlayerAction::InitializeChat(chat));
+                }
+                actions.extend([
+                    PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
+                    PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
+                    PlayerAction::UpdateLatency(VarInt(
+                        player.tab_list_latency.load(Ordering::Relaxed),
+                    )),
+                    PlayerAction::UpdateDisplayName(display_name.as_ref()),
+                    PlayerAction::UpdateListOrder(VarInt(
+                        player.tab_list_order.load(Ordering::Relaxed),
+                    )),
+                    PlayerAction::UpdateHat(true),
+                ]);
+                actions
+            })
+            .collect();
+
+        let flags = if allow_chat_reports {
+            Self::TAB_LIST_ADD_FLAGS | PlayerInfoFlags::INITIALIZE_CHAT.bits()
+        } else {
+            Self::TAB_LIST_ADD_FLAGS
+        };
+
+        let entries: Vec<_> = players
+            .iter()
+            .zip(&actions)
+            .filter(|(player, _)| server.is_player_list_entry_current(player))
+            .map(|(player, actions)| java::client::play::Player {
+                uuid: player.gameprofile.id,
+                actions,
+            })
+            .collect();
+        if !entries.is_empty() {
+            client.try_send_packet(&CPlayerInfoUpdate::new(flags, &entries));
+        }
+    }
+
+    fn enqueue_bedrock_player_list_entry(
+        server: &Server,
+        client: &BedrockClient,
+        player: &Player,
+        packet: &CPlayerList,
+    ) {
+        let data = match client.serialize_packet(packet) {
+            Ok(data) => data,
+            Err(err) => {
+                error!("Failed to serialize Bedrock player list entry: {err}");
+                return;
+            }
+        };
+        let id = player.gameprofile.id;
+        client.try_enqueue_packet_data_filtering(
+            data,
+            |_| {
+                let visibility = player
+                    .tab_list_visibility
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let listed = player.tab_list_listed.load(Ordering::Relaxed);
+                (listed == (packet.action == CPlayerList::ACTION_ADD)
+                    && server.is_player_list_entry_current(player))
+                .then_some(visibility)
+            },
+            |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action),
+        );
+    }
+
+    pub(crate) fn broadcast_player_list_removal(&self, player: &Player) {
+        let server = self.server.upgrade();
+        {
+            // Order removal against a login snapshot that is about to enqueue this entry.
+            let _visibility = player
+                .tab_list_visibility
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(server) = &server {
+                server.forget_player(player);
+            }
+        }
+        let ids = [player.gameprofile.id];
+        let java = CRemovePlayerInfo::new(&ids);
+        let bedrock = player.bedrock_player_list_removal();
+        if let Some(server) = server {
+            let recipients = server.player_list();
+            if recipients
+                .iter()
+                .any(|recipient| recipient.gameprofile.id == ids[0])
+            {
+                return;
+            }
+            Self::broadcast_editioned_to(
+                &java,
+                &bedrock,
+                recipients.iter().filter(|p| p.gameprofile.id != ids[0]),
+            );
+        } else {
+            self.broadcast_packet_except_editioned(&ids, &java, &bedrock);
+        }
     }
 
     fn take_from_list(list: &ArcSwap<Vec<Arc<Player>>>, player: &Player) -> Option<Arc<Player>> {
@@ -6966,18 +7011,26 @@ impl World {
 
     /// Returns whether this call claimed the entity's removal.
     pub(crate) fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+        self.remove_entity_with_reason(entity, RemovalReason::Discarded)
+    }
+
+    pub(crate) fn remove_entity_with_reason(
+        &self,
+        entity: &dyn EntityBase,
+        reason: RemovalReason,
+    ) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
         if base_entity
             .removal_reason
-            .compare_exchange(None, Some(RemovalReason::Discarded))
+            .compare_exchange(None, Some(reason))
             .is_err()
         {
             return false;
         }
-        entity.on_remove(RemovalReason::Discarded);
+        entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
@@ -7035,6 +7088,8 @@ impl World {
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
+        // A snapshot must see the entities either in the registry or in the chunk records.
+        let save_guard = self.dimension_data_save_lock.lock().await;
         let active = self
             .active_chunks
             .read()
@@ -7067,6 +7122,7 @@ impl World {
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
+        drop(save_guard);
 
         for entity in entities_to_remove {
             let base = entity.get_entity();
@@ -10053,8 +10109,126 @@ impl World {
         }
     }
 
-    async fn save_raids(&self) {
-        let _save_guard = self.raids_save_lock.lock().await;
+    async fn snapshot_entities(
+        &self,
+        save_all_entities: bool,
+        arena: &[Vector2<i32>],
+    ) -> Result<(), String> {
+        if !save_all_entities && arena.is_empty() {
+            return Ok(());
+        }
+        let positions: FxHashSet<_> = arena.iter().copied().collect();
+        let live_chunks = || -> FxHashSet<_> {
+            if save_all_entities {
+                self.level
+                    .live_entity_chunk_positions()
+                    .into_iter()
+                    .collect()
+            } else {
+                positions
+                    .iter()
+                    .copied()
+                    .filter(|pos| {
+                        self.level
+                            .get_entity_chunk_sync(pos)
+                            .is_some_and(|chunk| chunk.is_live_for_save())
+                    })
+                    .collect()
+            }
+        };
+        // Validate the live set around the registry read, before writing any records.
+        // An entity can move across chunks, so retry the entire scope together.
+        let mut live = live_chunks();
+        let mut retried = false;
+        let entities = loop {
+            let entities = self.entities.load_full();
+            let current = live_chunks();
+            if current.is_subset(&live) {
+                break entities;
+            }
+            // A full save may be the last one before storage closes. Only
+            // periodic arena saves can defer the snapshot to a later tick.
+            if retried && !save_all_entities {
+                return Err("Entity chunks activated during both save attempts".into());
+            }
+            retried = true;
+            live = current;
+            tokio::task::yield_now().await;
+        };
+
+        if save_all_entities {
+            self.save_entities_by_chunk(&entities, live, false).await;
+        } else {
+            let arena_entities: Vec<_> = entities
+                .iter()
+                .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
+                .cloned()
+                .collect();
+            self.save_entities_by_chunk(&arena_entities, live, false)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn snapshot_dragon_fight(
+        &self,
+        save_all_entities: bool,
+    ) -> Result<Option<NbtCompound>, String> {
+        let Some(mutex) = &self.dragon_fight else {
+            self.snapshot_entities(save_all_entities, &[]).await?;
+            return Ok(None);
+        };
+        let lock = || {
+            mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        // A crystal removal can invalidate the first snapshot. Retry once for the
+        // aborted ritual, but never wait on a plugin that is itself calling save-all.
+        for _ in 0..2 {
+            let (revision, data, arena) = {
+                let fight = lock();
+                if fight.arena_updates != 0 {
+                    return Err("Dragon arena update in progress".into());
+                }
+                let arena = if fight.is_respawning() || fight.arena_revision != 0 {
+                    fight.arena_chunks().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                (fight.arena_revision, fight.save(), arena)
+            };
+            self.snapshot_entities(save_all_entities, &arena).await?;
+            if !arena.is_empty() {
+                self.level
+                    .save_chunk_snapshot(&arena)
+                    .await
+                    .map_err(|err| format!("Failed to save dragon arena: {err}"))?;
+            }
+            let mut fight = lock();
+            if fight.arena_revision == revision && fight.arena_updates == 0 {
+                fight.arena_revision = 0;
+                if !fight.is_respawning() {
+                    fight.respawn_crystals.clear();
+                }
+                return Ok(Some(data));
+            }
+        }
+        Err("Dragon arena changed during save".into())
+    }
+
+    async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+        self.write_dimension_data(save_all_entities).await?;
+        if self.dragon_fight.is_none()
+            && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
+        {
+            return Err("Dragon fight disabled because its save could not be loaded".into());
+        }
+        Ok(())
+    }
+
+    async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+        let _save_guard = self.dimension_data_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock
@@ -10065,24 +10239,28 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_save_data()
         };
+        let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
         let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
-            pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
+        tokio::task::spawn_blocking(move || {
+            let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
+                .map_err(|err| format!("Failed to save raids: {err}"));
+            if let Some(data) = snapshot? {
+                pumpkin_world::world_info::data_files::write_saved_data(
+                    &folder,
+                    dragon_fight::SAVE_FILE,
+                    data,
+                )
+                .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
+            }
+            raids
         })
         .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save raids: {error}"),
-            Err(error) => warn!("Failed to save raids: {error}"),
-        }
+        .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
-    pub async fn save(&self) {
+    pub async fn save(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
-        self.save_raids().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+        let result = self.save_dimension_data(true).await;
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -10118,12 +10296,14 @@ impl World {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.level.level_channel.notify();
 
+        result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, save_event).await;
         }
+        Ok(())
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -10655,6 +10835,207 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_login_skips_a_departed_player_from_its_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::World;
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+        use pumpkin_protocol::{
+            java::{
+                client::play::{CKeepAlive, CPlayerInfoUpdate, CRemovePlayerInfo},
+                packet_decoder::TCPNetworkDecoder,
+            },
+            packet::MultiVersionJavaPacket,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (departing, _departing_peer) =
+            test_support::java_sound_recipient(&server, &world, "Departing")?;
+        let (remaining, _remaining_peer) =
+            test_support::java_sound_recipient(&server, &world, "Remaining")?;
+        let (joining, peer) = test_support::java_sound_recipient(&server, &world, "Joining")?;
+        let client = joining.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+
+        let snapshot = [departing.clone(), remaining.clone()];
+        assert!(world.remove_player(&departing, true).await.is_some());
+        World::enqueue_java_player_list_snapshot(&server, client, &snapshot, false);
+        let marker = 1234;
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+
+        let remove_id = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+        let add_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        let mut list_packets = packets
+            .iter()
+            .filter(|packet| packet.id == remove_id || packet.id == add_id);
+        let removal = list_packets.next().ok_or("missing removal")?;
+        assert_eq!(removal.id, remove_id);
+        let mut removal = removal.payload.as_ref();
+        assert_eq!(removal.get_var_int()?.0, 1);
+        assert_eq!(removal.get_uuid()?, departing.gameprofile.id);
+        let addition = list_packets.next().ok_or("missing login snapshot")?;
+        assert_eq!(addition.id, add_id);
+        let mut addition = addition.payload.as_ref();
+        let _flags = addition.get_u8()?;
+        assert_eq!(addition.get_var_int()?.0, 1);
+        assert_eq!(addition.get_uuid()?, remaining.gameprofile.id);
+        assert!(list_packets.next().is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+        use pumpkin_protocol::{
+            java::{
+                client::play::{CKeepAlive, CRemovePlayerInfo},
+                packet_decoder::TCPNetworkDecoder,
+            },
+            packet::MultiVersionJavaPacket,
+        };
+        use pumpkin_util::{GameMode, math::vector3::Vector3};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        let java = viewer.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+
+        let spawn_player = || {
+            server.spawn_simulated_player_with_persistence(
+                &world,
+                "Reconnect",
+                Vector3::new(0.0, 64.0, 0.0),
+                GameMode::Survival,
+                true,
+            )
+        };
+        let previous = spawn_player().await?;
+        assert!(
+            world
+                .remove_player(previous.player(), false)
+                .await
+                .is_some()
+        );
+        let successor = spawn_player().await?;
+        assert_eq!(
+            previous.player().gameprofile.id,
+            successor.player().gameprofile.id
+        );
+        world.broadcast_player_list_removal(previous.player());
+
+        let marker = 2468;
+        assert!(java.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        let remove_id = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+        assert!(!packets.iter().any(|packet| packet.id == remove_id));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{CPlayerList, World};
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{
+                ClientPlatform, GameProfile, PlayerConfig,
+                bedrock::nethernet::{test_client, test_packets},
+            },
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
+        use pumpkin_util::GameMode;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut players = Vec::new();
+        for name in ["Departing", "Joining"] {
+            let client = test_client(&server).await?;
+            let player = Arc::new(Player::new(
+                Arc::new(ClientPlatform::Bedrock(client.clone())),
+                GameProfile {
+                    id: Uuid::new_v4(),
+                    name: name.into(),
+                    properties: arc_swap::ArcSwap::default(),
+                    profile_actions: None,
+                },
+                PlayerConfig::default(),
+                &world,
+                GameMode::Survival,
+            ));
+            assert!(server.admit_player(&world, &player));
+            players.push((client, player));
+        }
+        let [(_, departing), (client, _)] = players.as_slice() else {
+            return Err("expected two Bedrock players".into());
+        };
+        server.initialize_scoreboard(departing);
+
+        let id = departing.gameprofile.id;
+        let list_actions = |packets: Vec<bytes::Bytes>| {
+            packets
+                .into_iter()
+                .filter_map(|packet| {
+                    let mut payload = packet.as_ref();
+                    if VarUInt::read(&mut payload).ok()?.0 as i32 != CPlayerList::PACKET_ID {
+                        return None;
+                    }
+                    let _count = VarUInt::read(&mut payload).ok()?;
+                    let (action, entry) = CPlayerList::read_entry_key(&mut payload)?;
+                    (entry == id).then_some(action)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let snapshot = departing.bedrock_player_list();
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_ADD]
+        );
+
+        departing.set_tab_list_listed(false);
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
+        let hidden = departing.bedrock_tab_list_update();
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_REMOVE]
+        );
+        departing.set_tab_list_listed(true);
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &hidden);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_ADD]
+        );
+
+        assert!(world.remove_player(departing, true).await.is_some());
+        World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
+        assert_eq!(
+            list_actions(test_packets(client).await),
+            [CPlayerList::ACTION_REMOVE]
+        );
+        Ok(())
+    }
 
     #[derive(Default)]
     struct TogglePitches(Mutex<Vec<u32>>);
@@ -12478,8 +12859,19 @@ mod tests {
         let uuid = cow.get_entity().entity_uuid;
         world.spawn_entity_non_save(cow);
 
-        // Pause the unload at the first read of the uncached entity chunk.
+        let save = world.dimension_data_save_lock.lock().await;
         let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
+        assert!(futures::poll!(&mut unload).is_pending());
+        assert!(
+            world
+                .entities
+                .load()
+                .iter()
+                .any(|e| e.get_entity().entity_uuid == uuid)
+        );
+        drop(save);
+
+        // Pause the unload at the first read of the uncached entity chunk.
         assert!(futures::poll!(&mut unload).is_pending());
         world.level.mark_chunks_as_newly_watched(&[pos]);
         world.level.spawn_entity_generation(pos);
@@ -13074,7 +13466,7 @@ mod tests {
         world.add_block_entity(chest.clone());
 
         // Persist the initial empty chest so `chunk.is_dirty()` becomes false.
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13119,6 +13511,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
+        use super::dragon_fight::SAVE_FILE;
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_END);
+        world
+            .dragon_fight
+            .as_ref()
+            .ok_or("missing fight")?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .previously_killed = true;
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age = world.level.autosave_ticks as i64 - 1;
+        world.tick_environment();
+
+        let end = &world.level.level_folder.dim_folder;
+        let path = minecraft_data_dir(end).join(SAVE_FILE);
+        wait_until(std::time::Duration::from_secs(5), || path.exists()).await?;
+        let saved = read_saved_data(end, SAVE_FILE)?.ok_or("missing fight save")?;
+        assert_eq!(saved.get_bool("previously_killed"), Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn chest_items_persist_on_autosave_when_only_chest_modified()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
@@ -13142,7 +13565,7 @@ mod tests {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13221,7 +13644,7 @@ mod tests {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await;
+        world.save().await?;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -13253,7 +13676,7 @@ mod tests {
         assert_eq!(stack.item_count, 5);
 
         for w in server.worlds.load().iter() {
-            w.shutdown().await;
+            w.shutdown().await?;
         }
         Ok(())
     }

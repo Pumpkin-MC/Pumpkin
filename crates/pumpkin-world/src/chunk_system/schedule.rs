@@ -18,8 +18,8 @@ use slotmap::Key;
 use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
 use std::mem::swap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
@@ -136,10 +136,7 @@ impl GenerationSchedule {
 
         let (send_write_io, recv_write_io) = tokio::sync::mpsc::channel(500);
 
-        let io_lock = Arc::new((
-            Mutex::new(HashMapType::default()),
-            tokio::sync::Notify::new(),
-        ));
+        let io_lock = level.io_lock.clone();
 
         for _ in 0..io_read_thread_count {
             level.chunk_system_tasks.spawn(io_read_work(
@@ -965,6 +962,7 @@ impl GenerationSchedule {
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
         let mut chunks = Vec::with_capacity(unload_chunks.len());
+        let mut clean = Vec::new();
         for pos in unload_chunks {
             let Some(mut holder) = self.chunk_map.remove(&pos) else {
                 continue;
@@ -1011,44 +1009,51 @@ impl GenerationSchedule {
             self.graph.drop_edge_chain(holder.occupied_by);
             holder.occupied_by = EdgeKey::null();
 
+            // Register the write before the chunk disappears from snapshots.
+            if holder.chunk.is_some() {
+                let mut pending = self
+                    .io_lock
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *pending.entry(pos).or_default() += 1;
+            }
             if holder.public {
                 self.unpublish_chunk(pos);
                 holder.public = false;
             }
             drop(finishing);
 
-            if let Some(tmp) = holder.chunk {
-                match tmp {
+            if let Some(chunk) = holder.chunk {
+                let dirty = match &chunk {
                     Chunk::Level(chunk) => {
                         if let Some(hook) = hook.as_ref() {
-                            hook.before_chunk_save(&chunk, true);
+                            hook.before_chunk_save(chunk, true);
                         }
-                        // Save chunk to disk if dirty
-                        if chunk.is_dirty() {
-                            chunks.push((pos, Chunk::Level(chunk)));
-                        }
+                        chunk.is_dirty()
                     }
                     Chunk::Proto(proto) => {
-                        if !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None) {
-                            chunks.push((pos, Chunk::Proto(proto)));
-                        }
+                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
+                };
+                if dirty {
+                    chunks.push((pos, chunk));
+                } else {
+                    clean.push(pos);
                 }
             }
+        }
+        if !clean.is_empty() {
+            super::worker_logic::release_chunk_writes(&self.io_lock, clean);
         }
         if chunks.is_empty() {
             return;
         }
-        let mut data = self
-            .io_lock
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, _chunk) in &chunks {
-            *data.entry(*pos).or_insert(0) += 1;
-        }
-        drop(data);
         if let Err(e) = self.io_write.blocking_send(chunks) {
+            super::worker_logic::release_chunk_writes(
+                &self.io_lock,
+                e.0.iter().map(|(pos, _)| *pos),
+            );
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
                 e
@@ -1110,6 +1115,10 @@ impl GenerationSchedule {
         drop(data);
 
         if let Err(e) = self.io_write.blocking_send(chunks) {
+            super::worker_logic::release_chunk_writes(
+                &self.io_lock,
+                e.0.iter().map(|(pos, _)| *pos),
+            );
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
     }

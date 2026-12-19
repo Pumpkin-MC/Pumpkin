@@ -18,17 +18,18 @@ pub enum PotionApplicationSource {
 impl PotionApplicationSource {
     const fn instant_scale(self, scale: f32) -> Option<f32> {
         match self {
-            Self::AreaEffectCloud => Some(scale * 0.5),
+            Self::AreaEffectCloud => Some(0.5),
             Self::Arrow => None,
             Self::Normal => Some(scale),
         }
     }
+}
 
-    const fn duration_scale(self, scale: f32) -> f32 {
-        match self {
-            Self::AreaEffectCloud => scale * 0.25,
-            Self::Arrow | Self::Normal => scale,
-        }
+fn scaled_duration(duration: i32, scale: f32) -> i32 {
+    if duration == -1 {
+        -1
+    } else {
+        ((duration as f32) * scale).max(1.0) as i32
     }
 }
 
@@ -99,15 +100,7 @@ impl PotionContents {
                 source.instant_scale(scale).map(f64::from),
                 effect_source,
             ) {
-                // Duration scaling
-                let duration_scale = source.duration_scale(scale);
-
-                // TODO: compare against `living::INFINITE_DURATION` instead of -1.
-                let dur = if duration == -1 {
-                    -1
-                } else {
-                    ((duration as f32) * duration_scale).max(1.0) as i32
-                };
+                let dur = scaled_duration(duration, scale);
                 let eff = pumpkin_data::potion::Effect {
                     effect_type,
                     duration: dur,
@@ -140,11 +133,8 @@ mod tests {
             .expect("tipped arrows should define a potion duration scale")
             .scale;
 
-        assert_eq!(PotionApplicationSource::Arrow.duration_scale(scale), 0.125);
-        assert_eq!(
-            (160.0 * PotionApplicationSource::Arrow.duration_scale(scale)) as i32,
-            20
-        );
+        assert_eq!(scale, 0.125);
+        assert_eq!(super::scaled_duration(160, scale), 20);
         assert_eq!(PotionApplicationSource::Arrow.instant_scale(scale), None);
     }
 

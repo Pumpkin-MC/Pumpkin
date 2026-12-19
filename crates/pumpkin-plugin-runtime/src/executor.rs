@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Condvar, Mutex as StdMutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,7 +21,10 @@ use wasmtime::{
 
 use crate::{
     RuntimeSpawner,
-    chain::{ReentryContext, RootAdmissionGuard, scope, sync_scope},
+    chain::{
+        ReentryContext, ReentryState, RootAdmissionGuard, WriterCallback, driver_scope,
+        import_scope, import_sync_scope, scope, submitter_scope, sync_scope,
+    },
     lifecycle::{DriverError, DriverJoin, DriverState, Lifecycle},
     policy::{LegacySyncReentry, StorePolicy},
 };
@@ -139,9 +142,12 @@ trait AccessorJob<T>: Send {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()>;
 }
 
+// TODO: merge with `BlockingAccessorCall`; only the reply channel differs.
 struct AccessorCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
+    context: Option<ReentryContext>,
+    lease: Option<RootAdmissionGuard>,
 }
 
 impl<T, F, R> AccessorJob<T> for AccessorCall<F, R>
@@ -151,18 +157,26 @@ where
     R: Send + 'static,
 {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
-        Box::pin(async move {
+        let Self {
+            call,
+            result,
+            context,
+            lease,
+        } = *self;
+        Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
+            drop(lease);
             Ok(())
-        })
+        }))
     }
 }
 
 struct BlockingAccessorCall<F, R> {
     call: F,
     result: std::sync::mpsc::SyncSender<wasmtime::Result<R>>,
+    context: Option<ReentryContext>,
+    lease: Option<RootAdmissionGuard>,
 }
 
 impl<T, F, R> AccessorJob<T> for BlockingAccessorCall<F, R>
@@ -172,12 +186,18 @@ where
     R: Send + 'static,
 {
     fn run(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        let Self { call, result } = *self;
-        Box::pin(async move {
+        let Self {
+            call,
+            result,
+            context,
+            lease,
+        } = *self;
+        Box::pin(submitter_scope(context, async move {
             let output = call(accessor).await;
             let _ = result.send(output);
+            drop(lease);
             Ok(())
-        })
+        }))
     }
 }
 
@@ -203,30 +223,9 @@ where
 struct ShutdownStoreCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
-    context: ReentryContext,
-}
-
-impl<F, R> ShutdownStoreCall<F, R>
-where
-    R: Send + 'static,
-{
-    async fn finish(
-        context: ReentryContext,
-        result: oneshot::Sender<wasmtime::Result<R>>,
-        future: impl Future<Output = wasmtime::Result<R>>,
-    ) -> wasmtime::Result<()> {
-        match scope(context, future).await {
-            Ok(value) => {
-                let _ = result.send(Ok(value));
-                Ok(())
-            }
-            Err(error) => {
-                let message = error.to_string();
-                let _ = result.send(Err(error));
-                Err(wasmtime::Error::msg(message))
-            }
-        }
-    }
+    policy: LegacySyncReentry,
+    inherited: Option<(ReentryContext, RootAdmissionGuard)>,
+    reentry: Arc<ReentryState>,
 }
 
 impl<T, F, R> StoreJob<T> for ShutdownStoreCall<F, R>
@@ -239,13 +238,44 @@ where
         let Self {
             call,
             result,
-            context,
+            policy,
+            inherited,
+            reentry,
         } = *self;
-        let future = call(LegacyGuestScope::concurrent(
-            accessor,
-            Arc::new(GuestCallFailure::default()),
-        ));
-        Box::pin(Self::finish(context, result, future))
+        Box::pin(async move {
+            // Draining callbacks can need the same permit. Take it only for the finalizer.
+            let (context, admission) = match inherited {
+                Some((context, lease)) if lease.is_current() => (context, lease),
+                _ => {
+                    let root = policy.acquire_root().await?;
+                    (root.context(), root)
+                }
+            };
+            let guest = LegacyGuestScope {
+                accessor,
+                guest_call_failure: Arc::new(GuestCallFailure::default()),
+                admission: admission.clone(),
+                context,
+                reentry: Arc::clone(&reentry),
+            };
+            let output = scope(context, async move {
+                let _active_context = reentry.enter_active_context(context);
+                call(guest).await
+            })
+            .await;
+            drop(admission);
+            match output {
+                Ok(value) => {
+                    let _ = result.send(Ok(value));
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = result.send(Err(error));
+                    Err(wasmtime::Error::msg(message))
+                }
+            }
+        })
     }
 }
 
@@ -255,7 +285,8 @@ struct GuestStoreCall<F, R> {
     context: ReentryContext,
     reentry: Arc<ReentryState>,
     guest_call_failure: Arc<GuestCallFailure>,
-    root_admission: Option<RootAdmissionGuard>,
+    /// The root's admission or a lease on it, held until the call finishes.
+    root_admission: RootAdmissionGuard,
 }
 
 #[derive(Default)]
@@ -277,10 +308,7 @@ impl<F, R> GuestStoreCall<F, R>
 where
     R: Send + 'static,
 {
-    async fn execute<'a, T>(
-        self,
-        make_scope: impl FnOnce(Arc<GuestCallFailure>) -> LegacyGuestScope<'a, T>,
-    ) -> wasmtime::Result<()>
+    async fn execute<T>(self, accessor: &Accessor<T>) -> wasmtime::Result<()>
     where
         T: Send + 'static,
         F: for<'scope> FnOnce(LegacyGuestScope<'scope, T>) -> StoreFuture<'scope, R>
@@ -295,10 +323,23 @@ where
             guest_call_failure,
             root_admission,
         } = self;
-        let failure_for_scope = Arc::clone(&guest_call_failure);
+        // A detached chain can expire while this job is waiting in the Store queue.
+        if !root_admission.is_current() {
+            let _ = result.send(Err(wasmtime::Error::msg(
+                "Wasm plugin call admission expired before execution",
+            )));
+            return Ok(());
+        }
+        let guest = LegacyGuestScope {
+            accessor,
+            guest_call_failure: Arc::clone(&guest_call_failure),
+            admission: root_admission.clone(),
+            context,
+            reentry: Arc::clone(&reentry),
+        };
         let output = scope(context, async move {
             let _active_context = reentry.enter_active_context(context);
-            call(make_scope(failure_for_scope)).await
+            call(guest).await
         })
         .await;
         let guest_call_failure = guest_call_failure.message();
@@ -324,7 +365,7 @@ where
     R: Send + 'static,
 {
     fn run_concurrent(self: Box<Self>, accessor: &Accessor<T>) -> StoreFuture<'_, ()> {
-        Box::pin((*self).execute(move |failure| LegacyGuestScope::concurrent(accessor, failure)))
+        Box::pin((*self).execute(accessor))
     }
 }
 
@@ -335,26 +376,23 @@ where
 pub struct LegacyGuestScope<'a, T: 'static> {
     accessor: &'a Accessor<T>,
     guest_call_failure: Arc<GuestCallFailure>,
+    admission: RootAdmissionGuard,
+    /// The chain of this call, which every guest task it starts is bound to.
+    context: ReentryContext,
+    reentry: Arc<ReentryState>,
 }
 
-impl<'a, T> LegacyGuestScope<'a, T>
-where
-    T: Send + 'static,
-{
-    const fn concurrent(
-        accessor: &'a Accessor<T>,
-        guest_call_failure: Arc<GuestCallFailure>,
-    ) -> Self {
-        Self {
-            accessor,
-            guest_call_failure,
-        }
-    }
-    #[cfg(test)]
+#[cfg(test)]
+impl<'a, T> LegacyGuestScope<'a, T> {
     pub(crate) const fn accessor(&self) -> &'a Accessor<T> {
         self.accessor
     }
+}
 
+impl<T> LegacyGuestScope<'_, T>
+where
+    T: Send + 'static,
+{
     pub fn with<R>(&mut self, call: impl for<'store> FnOnce(StoreDataMut<'store, T>) -> R) -> R {
         self.accessor.with(|mut access| {
             call(StoreDataMut {
@@ -375,7 +413,17 @@ where
         if let Some(message) = self.guest_call_failure.message() {
             return Err(wasmtime::Error::msg(message));
         }
-        let result = function.call_concurrent(self.accessor, params).await;
+        let call = self
+            .accessor
+            .with(|access| function.start_call_concurrent(access, params));
+        let result = match call {
+            Ok(call) => {
+                // Imports of this call and of the subtasks it leaves running resolve to its chain.
+                self.reentry.bind_group(call.group(), self.context);
+                function.finish_call_concurrent(self.accessor, call).await
+            }
+            Err(error) => Err(error),
+        };
         if let Err(error) = &result {
             self.guest_call_failure.record(error);
         }
@@ -414,19 +462,22 @@ where
             return Err(wasmtime::Error::msg(message));
         }
         let result = {
-            let context = ReentryContext::current();
+            let context = self.context;
+            // The export keeps running if this call is dropped, so it stays an active call of
+            // this chain and keeps the admission until it returns.
+            let active_context = self.reentry.enter_active_context(context);
+            let lease = self.admission.clone();
             let (tx, rx) = oneshot::channel();
             let job: NativeExportJob = Box::new(move || {
-                let outcome = catch_unwind(AssertUnwindSafe(move || match context {
-                    Some(ctx) => sync_scope(ctx, call),
-                    None => call(),
-                }))
-                .unwrap_or_else(|payload| {
-                    Err(wasmtime::Error::msg(format!(
-                        "Native WIT guest export panicked: {}",
-                        panic_message(&*payload)
-                    )))
-                });
+                let outcome = catch_unwind(AssertUnwindSafe(move || sync_scope(context, call)))
+                    .unwrap_or_else(|payload| {
+                        Err(wasmtime::Error::msg(format!(
+                            "Native WIT guest export panicked: {}",
+                            panic_message(&*payload)
+                        )))
+                    });
+                drop(active_context);
+                drop(lease);
                 let _ = tx.send(outcome);
             });
             match NativeExportPool::global().submit(job) {
@@ -458,86 +509,12 @@ impl<T> StoreDataMut<'_, T> {
 enum StoreMessage<T> {
     Call(Box<dyn StoreJob<T>>),
     GuestCall(Box<dyn GuestStoreJob<T>>),
-    Shutdown {
-        job: Box<dyn StoreJob<T>>,
-        root_admission: Option<RootAdmissionGuard>,
-    },
+    Shutdown(Box<dyn StoreJob<T>>),
 }
 
 enum ControlMessage {
     Dropped,
     Discarded,
-}
-
-struct ReentryState {
-    next_scope_id: AtomicU64,
-    active_contexts: StdMutex<Vec<(u64, ReentryContext)>>,
-}
-
-impl ReentryState {
-    const fn new() -> Self {
-        Self {
-            next_scope_id: AtomicU64::new(0),
-            active_contexts: StdMutex::new(Vec::new()),
-        }
-    }
-
-    fn enter_active_context(
-        self: &Arc<Self>,
-        context: ReentryContext,
-    ) -> ActiveContextRegistration {
-        let id = self.next_scope_id.fetch_add(1, Ordering::Relaxed);
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((id, context));
-        ActiveContextRegistration {
-            state: Arc::clone(self),
-            id,
-        }
-    }
-
-    fn current_context(&self) -> Option<ReentryContext> {
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last()
-            .map(|(_, context)| *context)
-    }
-
-    fn has_active_context(&self, context: ReentryContext) -> bool {
-        self.active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|(_, active)| {
-                active.admission_id == context.admission_id && active.chain_id == context.chain_id
-            })
-    }
-
-    fn remove_active_context(&self, id: u64) {
-        let mut contexts = self
-            .active_contexts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = contexts
-            .iter()
-            .rposition(|(context_id, _)| *context_id == id)
-        {
-            contexts.remove(index);
-        }
-    }
-}
-
-struct ActiveContextRegistration {
-    state: Arc<ReentryState>,
-    id: u64,
-}
-
-impl Drop for ActiveContextRegistration {
-    fn drop(&mut self) {
-        self.state.remove_active_context(self.id);
-    }
 }
 
 struct StoreShared<T, P> {
@@ -617,9 +594,15 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = oneshot::channel();
+        let (context, lease) = self.submitter_chain()?;
         self.shared
             .accessor_sender
-            .send(Box::new(AccessorCall { call, result }))
+            .send(Box::new(AccessorCall {
+                call,
+                result,
+                context,
+                lease,
+            }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         self.receive_result(receiver, "Wasm plugin accessor operation did not complete")
             .await
@@ -634,13 +617,33 @@ where
         R: Send + 'static,
     {
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
+        let (context, lease) = self.submitter_chain()?;
         self.shared
             .accessor_sender
-            .send(Box::new(BlockingAccessorCall { call, result }))
+            .send(Box::new(BlockingAccessorCall {
+                call,
+                result,
+                context,
+                lease,
+            }))
             .map_err(|_| self.terminal_error("Wasm plugin store driver is not running"))?;
         receiver.recv().unwrap_or_else(|_| {
             Err(self.terminal_error("Wasm plugin accessor operation did not complete"))
         })
+    }
+
+    /// The submitting thread's chain one level deeper, leased while it is live so the job can
+    /// finish its descendant calls even if the submitter stops waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the submitter is at the reentry depth limit.
+    fn submitter_chain(
+        &self,
+    ) -> wasmtime::Result<(Option<ReentryContext>, Option<RootAdmissionGuard>)> {
+        let context = ReentryContext::for_import()?;
+        let lease = context.and_then(|context| self.shared.policy.lease(context));
+        Ok((context, lease))
     }
 
     fn ensure_accepting(&self, message: &'static str) -> wasmtime::Result<()> {
@@ -715,26 +718,31 @@ where
                 "Wasm plugin store failed during a guest call: {message}"
             )));
         }
+        // The writer waits only as long as this call is awaited, not as long as its guest tasks.
+        let writer_callback = packet_writer.map(WriterCallback::wait);
         let (result, receiver) = oneshot::channel();
-        let inherited_context = self.shared.policy.inherited_context();
-        let (context, root_admission) = if let Some(context) = inherited_context {
+        let inherited_context = self.shared.policy.inherited_context()?;
+        let (context, root_admission) = if let Some((context, lease)) = inherited_context {
             tracing::trace!(
                 wasm_plugin_admission_id = context.admission_id,
                 wasm_plugin_chain_id = context.chain_id,
                 wasm_plugin_reentry_depth = context.depth,
                 "Inherited legacy Wasm plugin root admission"
             );
-            (context, None)
+            (context, lease)
         } else {
             self.ensure_accepting("Wasm plugin store is shutting down")?;
             let admission = self.shared.policy.acquire_root().await?;
-            (admission.context(), Some(admission))
+            (admission.context(), admission)
         };
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
             result,
             context: ReentryContext {
-                packet_writer: packet_writer.or(context.packet_writer),
+                packet_writer: writer_callback
+                    .as_ref()
+                    .map(WriterCallback::writer)
+                    .or(context.packet_writer),
                 ..context
             },
             reentry: Arc::clone(&self.shared.reentry),
@@ -757,11 +765,12 @@ where
             .await
     }
 
-    /// Awaits host work in the active guest call's chain with the reentry depth incremented
+    /// Awaits host work in the importing guest call's chain with the reentry depth incremented,
+    /// unless the import already did so on its way here (e.g. through an accessor job)
     ///
     /// Host imports are polled by Wasmtime's own event loop, outside the guest call's task-local
-    /// scope, so the context has to come from the Store's active-context registry
-    /// Without an active guest call, the future runs without adding a reentry context
+    /// scope, so the context comes from the guest call whose task group made the import
+    /// Without one, the future runs without adding a reentry context
     ///
     /// # Errors
     ///
@@ -770,22 +779,19 @@ where
         &self,
         future: impl Future<Output = R>,
     ) -> wasmtime::Result<R> {
-        let context = self
-            .shared
-            .reentry
-            .current_context()
-            .map(ReentryContext::child)
-            .transpose()?;
+        let context = ReentryContext::for_import()?;
         Ok(match context {
-            Some(context) => scope(context, future).await,
+            Some(context) => import_scope(context, future).await,
             None => future.await,
         })
     }
 
-    /// Runs synchronous host work on Tokio's blocking pool in the active guest call's chain
+    /// Runs synchronous host work on Tokio's blocking pool in the importing guest call's chain
     ///
     /// Increments the reentry depth before spawning so callbacks inherit the same chain and
-    /// root admission on the blocking thread
+    /// root admission on the blocking thread. The operation holds a lease on that admission, so
+    /// its callbacks can still join the chain if the import is cancelled while it runs, until
+    /// the chain's grace of five seconds after its root ended runs out
     /// Without an active guest call, the operation runs without adding a reentry context
     ///
     /// # Errors
@@ -797,15 +803,15 @@ where
         R: Send + 'static,
         F: FnOnce() -> R + Send + 'static,
     {
-        let context = self
-            .shared
-            .reentry
-            .current_context()
-            .map(ReentryContext::child)
-            .transpose()?;
-        tokio::task::spawn_blocking(move || match context {
-            Some(context) => sync_scope(context, operation),
-            None => operation(),
+        // The closure keeps running if the import is cancelled, so it keeps the admission too.
+        let (context, lease) = self.submitter_chain()?;
+        tokio::task::spawn_blocking(move || {
+            let output = match context {
+                Some(context) => import_sync_scope(context, operation),
+                None => operation(),
+            };
+            drop(lease);
+            output
         })
         .await
         .map_err(|error| {
@@ -832,7 +838,7 @@ where
     P: StorePolicy,
 {
     pub async fn start(
-        store: Store<T>,
+        mut store: Store<T>,
         policy: P,
         spawner: Arc<dyn RuntimeSpawner>,
     ) -> wasmtime::Result<Self> {
@@ -854,6 +860,8 @@ where
         });
         let (ready_sender, ready) = oneshot::channel();
         let policy_name = P::NAME;
+        let reentry = Arc::clone(&shared.reentry);
+        store.task_group_hook(reentry.task_group_hook());
         let task_guard = DriverTaskGuard::new(Arc::clone(&lifecycle), accepting);
 
         tracing::debug!(
@@ -862,7 +870,7 @@ where
         );
 
         spawner
-            .spawn(Box::pin(async move {
+            .spawn(Box::pin(driver_scope(reentry, async move {
                 let mut task_guard = task_guard;
                 run_concurrent_driver(
                     store,
@@ -875,7 +883,7 @@ where
                 )
                 .await;
                 task_guard.disarm();
-            }))
+            })))
             .map_err(|error| {
                 let error = Arc::new(DriverError::new(format!(
                     "Failed to spawn Wasm plugin store driver: {error}"
@@ -950,24 +958,15 @@ where
         let (result, receiver) = oneshot::channel();
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
-        let inherited_context = self.handle.shared.policy.inherited_context();
-        let (context, root_admission) = if let Some(context) = inherited_context {
-            if self.handle.shared.reentry.has_active_context(context) {
-                return Err(wasmtime::Error::msg(
-                    "Cannot shut down a Wasm plugin store while it is active in the current causal chain",
-                ));
-            }
-            tracing::trace!(
-                wasm_plugin_admission_id = context.admission_id,
-                wasm_plugin_chain_id = context.chain_id,
-                wasm_plugin_reentry_depth = context.depth,
-                "Inherited legacy Wasm plugin root admission"
-            );
-            (context, None)
-        } else {
-            let admission = self.handle.shared.policy.acquire_root().await?;
-            (admission.context(), Some(admission))
-        };
+        // An expired chain can still be running on the Store shutdown would drain.
+        if let Some(context) = ReentryContext::current()
+            && self.handle.shared.reentry.has_active_context(context)
+        {
+            return Err(wasmtime::Error::msg(
+                "Cannot shut down a Wasm plugin store while it is active in the current causal chain",
+            ));
+        }
+        let inherited_context = self.handle.shared.policy.inherited_context()?;
         let send_guard = self.handle.shared.send_gate.lock().await;
         self.handle
             .ensure_accepting("Wasm plugin store is already shutting down")?;
@@ -985,14 +984,13 @@ where
 
         self.handle.shared.accepting.store(false, Ordering::Release);
 
-        permit.send(StoreMessage::Shutdown {
-            job: Box::new(ShutdownStoreCall {
-                call,
-                result,
-                context,
-            }),
-            root_admission,
-        });
+        permit.send(StoreMessage::Shutdown(Box::new(ShutdownStoreCall {
+            call,
+            result,
+            policy: self.handle.shared.policy.clone(),
+            inherited: inherited_context,
+            reentry: Arc::clone(&self.handle.shared.reentry),
+        })));
         drop(send_guard);
 
         let result = receiver.await;
@@ -1058,6 +1056,8 @@ fn control_result(message: Option<&ControlMessage>) -> wasmtime::Result<()> {
     }
 }
 
+// TODO: one `spawn_accessor_job` helper for the four identical accessor job spawns here and
+// in `run_shutdown_with_accessor` and `run_concurrent_driver`.
 async fn drain_active_calls_with_accessor<T: Send + 'static>(
     accessor: &Accessor<T>,
     active_calls: &mut FuturesUnordered<wasmtime::component::JoinHandle>,
@@ -1100,6 +1100,8 @@ async fn run_shutdown_with_accessor<T: Send + 'static>(
     result
 }
 
+// TODO: the `StoreMessage` match exists twice (accepting and draining); move it into one helper
+// and drop the `too_many_lines` allow.
 #[allow(clippy::too_many_lines)]
 async fn run_concurrent_driver<T>(
     mut store: Store<T>,
@@ -1150,15 +1152,11 @@ async fn run_concurrent_driver<T>(
                                 StoreMessage::GuestCall(job) => {
                                     active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);
                                 }
-                                StoreMessage::Shutdown {
-                                    job,
-                                    root_admission,
-                                } => {
+                                StoreMessage::Shutdown(job) => {
                                     drain_active_calls_with_accessor(accessor, &mut active_calls, &mut accessor_receiver).await?;
                                     loop_lifecycle.transition(DriverState::Stopping);
                                     let result = run_shutdown_with_accessor(accessor, &mut active_calls, &mut accessor_receiver, job).await;
                                     poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
-                                    drop(root_admission);
                                     return result;
                                 }
                             }
@@ -1193,17 +1191,13 @@ async fn run_concurrent_driver<T>(
                     StoreMessage::GuestCall(job) => {
                         active_calls.push(accessor.spawn(async move |accessor| job.run_concurrent(accessor).await)?);
                     }
-                    StoreMessage::Shutdown {
-                        job,
-                        root_admission,
-                    } => {
+                    StoreMessage::Shutdown(job) => {
                         loop_lifecycle.transition(DriverState::Draining);
                         receiver.close();
                         drain_active_calls_with_accessor(accessor, &mut active_calls, &mut accessor_receiver).await?;
                         loop_lifecycle.transition(DriverState::Stopping);
                         let result = run_shutdown_with_accessor(accessor, &mut active_calls, &mut accessor_receiver, job).await;
                         poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
-                        drop(root_admission);
                         return result;
                     }
                 }
