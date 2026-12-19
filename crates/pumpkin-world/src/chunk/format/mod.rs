@@ -1609,20 +1609,22 @@ impl ChunkData {
                 "Section count {section_count} exceeds maximum {MAX_SECTIONS}"
             )));
         }
+        // Heightmap long counts that are neither the section-derived length nor the
+        // legacy 37-long layout are unusable, but the payload is still positioned past
+        // them and the blocks remain readable. Do not reject the whole chunk (that
+        // routes to regeneration and can overwrite recoverable terrain). Drop the bad
+        // maps; `needs_recompute` below rebuilds from blocks when lengths disagree.
         let expected_hm_longs = ChunkHeightmaps::longs_for_height((section_count * 16) as u32);
+        let mut heightmaps = heightmaps;
         for hm in [
-            heightmaps.world_surface.as_deref(),
-            heightmaps.motion_blocking.as_deref(),
-            heightmaps.motion_blocking_no_leaves.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if hm.len() != expected_hm_longs && hm.len() != ChunkHeightmaps::LONGS {
-                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                    "Invalid heightmap length {} for {section_count} sections (expected {expected_hm_longs})",
-                    hm.len()
-                )));
+            &mut heightmaps.world_surface,
+            &mut heightmaps.motion_blocking,
+            &mut heightmaps.motion_blocking_no_leaves,
+        ] {
+            if hm.as_ref().is_some_and(|a| {
+                a.len() != expected_hm_longs && a.len() != ChunkHeightmaps::LONGS
+            }) {
+                *hm = None;
             }
         }
 
