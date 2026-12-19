@@ -26,7 +26,6 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
-use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
@@ -35,6 +34,7 @@ use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
+use crate::entity::util::RandomExt;
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
@@ -3707,10 +3707,7 @@ impl LivingEntity {
                 );
                 player.set_health(1.0);
             } else {
-                let slot = match hand {
-                    Hand::Right => EquipmentSlot::MAIN_HAND,
-                    Hand::Left => EquipmentSlot::OFF_HAND,
-                };
+                let slot = EquipmentSlot::from_hand(hand);
                 self.entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

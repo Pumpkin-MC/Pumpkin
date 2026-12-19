@@ -1,4 +1,4 @@
-use crate::entity::ai::util::RandomExt;
+use crate::entity::util::RandomExt;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_util::math::vector3::Vector3;

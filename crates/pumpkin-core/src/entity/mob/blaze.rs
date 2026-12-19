@@ -9,6 +9,7 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::util::RandomExt;
 use crate::entity::{
     Entity, EntityBase,
     ai::{
@@ -17,7 +18,6 @@ use crate::entity::{
             move_towards_restriction::MoveTowardsRestrictionGoal, wander_around::WanderAroundGoal,
         },
         pathfinder::node::PathType,
-        util::RandomExt,
     },
     mob::{Mob, MobEntity},
 };

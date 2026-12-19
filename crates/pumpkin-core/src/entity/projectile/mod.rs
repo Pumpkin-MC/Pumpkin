@@ -40,6 +40,26 @@ pub mod wither_skull;
 
 use pumpkin_data::item_stack::ItemStack;
 
+#[must_use]
+pub fn is_projectile(entity_type: &pumpkin_data::entity::EntityType) -> bool {
+    use pumpkin_data::entity::EntityType;
+    *entity_type == EntityType::ARROW
+        || *entity_type == EntityType::TRIDENT
+        || *entity_type == EntityType::EGG
+        || *entity_type == EntityType::SNOWBALL
+        || *entity_type == EntityType::FIREWORK_ROCKET
+        || *entity_type == EntityType::WIND_CHARGE
+        || *entity_type == EntityType::SPLASH_POTION
+        || *entity_type == EntityType::LINGERING_POTION
+        || *entity_type == EntityType::ENDER_PEARL
+        || *entity_type == EntityType::SHULKER_BULLET
+        || *entity_type == EntityType::FIREBALL
+        || *entity_type == EntityType::SMALL_FIREBALL
+        || *entity_type == EntityType::FISHING_BOBBER
+        || *entity_type == EntityType::WITHER_SKULL
+        || *entity_type == EntityType::LLAMA_SPIT
+}
+
 /// Helper to apply projectile spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
 pub fn apply_on_projectile_spawned(
     projectile_entity: &Entity,
@@ -197,6 +217,36 @@ impl ThrownItemEntity {
     const fn get_gravity(&self) -> f64 {
         self.gravity
     }
+}
+
+/// Ray intersection algorithm for AABBs, returning a t value
+pub(crate) fn calculate_ray_intersection(
+    start: &Vector3<f64>,
+    dir: &Vector3<f64>,
+    bb: &BoundingBox,
+) -> Option<f64> {
+    let mut t_min = 0.0f64;
+    let mut t_max = 1.0f64;
+
+    let b_min = [bb.min.x, bb.min.y, bb.min.z];
+    let b_max = [bb.max.x, bb.max.y, bb.max.z];
+    let s = [start.x, start.y, start.z];
+    let d = [dir.x, dir.y, dir.z];
+
+    for i in 0..3 {
+        if d[i].abs() < 1e-9 {
+            if s[i] < b_min[i] || s[i] > b_max[i] {
+                return None;
+            }
+        } else {
+            let t1 = (b_min[i] - s[i]) / d[i];
+            let t2 = (b_max[i] - s[i]) / d[i];
+            t_min = t_min.max(t1.min(t2));
+            t_max = t_max.min(t1.max(t2));
+        }
+    }
+
+    (t_min <= t_max && (0.0..=1.0).contains(&t_min)).then_some(t_min)
 }
 
 /// A thrown projectile spawned inside a bubble column feels it right
