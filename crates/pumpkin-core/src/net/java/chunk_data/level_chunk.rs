@@ -105,21 +105,20 @@ impl ClientPacket for CChunkData<'_> {
                 .pending_block_entities
                 .lock()
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-            write.write_var_int(&VarInt(block_entities.len() as i32))?;
-            for (pos, nbt) in block_entities.iter() {
+            let java_entities = block_entities.iter().filter_map(|(pos, nbt)| {
+                let name = crate::block::entities::block_entity_path(nbt.get_string("id")?)?;
+                let id = pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+                    .iter()
+                    .position(|&n| n == name)?;
+                Some((pos, nbt, id))
+            });
+            write.write_var_int(&VarInt(java_entities.clone().count() as i32))?;
+            for (pos, nbt, id) in java_entities {
                 let local_xz =
                     ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
 
                 write.write_u8(local_xz as u8)?;
                 write.write_i16_be(pos.0.y as i16)?;
-
-                let id = nbt.get_string("id").map_or(0, |id_str| {
-                    let name = id_str.split(':').next_back().unwrap_or(id_str);
-                    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                        .iter()
-                        .position(|&n| n == name)
-                        .unwrap_or(0)
-                });
                 write.write_var_int(&VarInt(id as i32))?;
 
                 let mut client_nbt = nbt.clone();
@@ -204,17 +203,17 @@ mod tests {
     }
 
     #[test]
-    fn populated_chunk_data_all_versions() {
+    fn populated_chunk_data_all_versions() -> Result<(), Box<dyn std::error::Error>> {
         let chunk = ChunkData::empty(0, 0);
         chunk
             .section
-            .set_block_absolute_y(0, 64, 0, pumpkin_data::Block::STONE.default_state.id);
+            .set_block_absolute_y(0, 64, 0, pumpkin_data::Block::FURNACE.default_state.id);
         chunk
             .section
             .set_block_absolute_y(1, 64, 1, pumpkin_data::Block::DIRT.default_state.id);
 
         let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-        nbt.put_string("id", "minecraft:chest".to_string());
+        nbt.put_string("id", "minecraft:furnace".into());
         chunk.pending_block_entities.lock().unwrap().insert(
             pumpkin_util::math::position::BlockPos(pumpkin_util::math::vector3::Vector3::new(
                 0, 64, 0,
@@ -235,10 +234,33 @@ mod tests {
                 packet.write_packet_data(&mut buf, &version).is_ok(),
                 "Failed to serialize populated chunk data for version {version:?}"
             );
-            assert!(
-                !buf.is_empty(),
-                "Serialized buffer must not be empty for version {version:?}"
+            for (x, id) in [(2, "minecraft:bed"), (3, "plugin:furnace")] {
+                let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                nbt.put_string("id", id.into());
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(pumpkin_util::math::position::BlockPos::new(x, 64, x), nbt);
+            }
+            let mut with_bed = Vec::new();
+            assert!(packet.write_packet_data(&mut with_bed, &version).is_ok());
+            assert_eq!(
+                buf, with_bed,
+                "Only registered Java types belong in the packet"
             );
+            // Skip chunk coordinates, heightmaps and the length-prefixed sections.
+            let mut input = &buf[8..];
+            for _ in 0..VarInt::decode(&mut input)?.0 {
+                let _kind = VarInt::decode(&mut input)?;
+                let longs = usize::try_from(VarInt::decode(&mut input)?.0)?;
+                input = &input[longs * 8..];
+            }
+            let sections = usize::try_from(VarInt::decode(&mut input)?.0)?;
+            input = &input[sections..];
+            // One entry at local (0, 64, 0), followed by the furnace's registry ID zero.
+            assert!(input.starts_with(&[1, 0, 0, 64, 0]), "Missing Java furnace");
         }
+        Ok(())
     }
 }

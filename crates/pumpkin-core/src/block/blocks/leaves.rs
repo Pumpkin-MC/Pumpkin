@@ -118,7 +118,7 @@ impl BlockBehaviour for LeavesBlock {
                 position: Some(args.position.to_f64()),
                 ..Default::default()
             };
-            let items = roll_loot(args.world, args.block, &params);
+            let items = roll_loot(args.world, args.block, args.position, &params);
             let new_state_id = if args.block.is_waterlogged(state_id) {
                 Block::WATER.default_state.id
             } else {

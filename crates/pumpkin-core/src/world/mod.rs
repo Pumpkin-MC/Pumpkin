@@ -1,9 +1,11 @@
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
-use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
+use crate::block::entities::{
+    BlockEntity, block_entity_from_nbt, block_entity_path, has_unsaved_changes,
+};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
-use dashmap::{DashMap, DashSet};
+use dashmap::{DashMap, DashSet, mapref::entry::Entry};
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -173,7 +175,7 @@ use pumpkin_util::{
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{block_entity_type_name, io::Dirtiable, palette::bedrock_water_state},
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -302,6 +304,73 @@ impl PumpkinError for GetBlockError {
     }
 }
 
+pub(crate) enum BlockEntityLookup {
+    Unloaded,
+    Loaded(Option<Arc<dyn BlockEntity>>),
+}
+
+struct SkullRecord {
+    raw: NbtCompound,
+    custom: Option<NbtCompound>,
+}
+
+impl SkullRecord {
+    fn restore(mut self, entity: &dyn BlockEntity) -> (NbtCompound, Option<NbtCompound>) {
+        // Preserve foreign fields without reviving optional fields cleared since the last save.
+        for key in crate::block::entities::skull::SkullBlockEntity::MODELED_FIELDS
+            .into_iter()
+            .chain(["PumpkinCustomData", "BukkitValues"])
+        {
+            self.raw.child_tags.remove(key);
+        }
+        entity.write_internal(&mut self.raw);
+        if let Some(data) = &self.custom {
+            self.raw.put_compound("PumpkinCustomData", data.clone());
+        }
+        (self.raw, self.custom)
+    }
+}
+
+enum BlockEntityWrite {
+    IfChanged,
+    Ensure,
+    Template(Option<NbtCompound>),
+}
+
+enum BlockEntityMode<'a> {
+    Existing,
+    Immediate {
+        rebuilt_chest: &'a mut Option<BlockStateId>,
+    },
+    Activate {
+        from_template: bool,
+        rebuilt_chest: &'a mut Option<BlockStateId>,
+    },
+}
+
+pub(crate) struct BlockPlacement {
+    previous: BlockStateId,
+    pub(crate) entity: Option<Arc<dyn BlockEntity>>,
+}
+
+struct BlockStateChange {
+    rebuilt_chest: bool,
+    previous: BlockStateId,
+    outgoing_entity: Option<Arc<dyn BlockEntity>>,
+    placed_entity: Option<Arc<dyn BlockEntity>>,
+}
+
+#[derive(Clone, Copy)]
+enum BlockEntityRegistration<'a> {
+    Add,
+    Vacant,
+    Replace(&'a Arc<dyn BlockEntity>),
+    Restore {
+        previous: Option<&'a Arc<dyn BlockEntity>>,
+        nbt: &'a NbtCompound,
+    },
+}
+
 /// Represents a Minecraft world, containing entities, players, and the underlying level data.
 ///
 /// Each dimension (Overworld, Nether, End) typically has its own `World`.
@@ -423,20 +492,6 @@ impl PartialEq for World {
 }
 
 impl Eq for World {}
-
-struct BlockChange {
-    previous: BlockStateId,
-    outgoing_entity: Option<Arc<dyn BlockEntity>>,
-}
-
-fn detach_before_callbacks(block: &Block) -> bool {
-    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
-}
-
-pub(crate) enum BlockEntityLookup {
-    Unloaded,
-    Loaded(Option<Arc<dyn BlockEntity>>),
-}
 
 impl World {
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
@@ -1002,9 +1057,6 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| player.get_entity().chunk_pos.load()),
         );
-        for &pos in &loaded_for_poi {
-            self.index_test_instance_pois(pos);
-        }
         for pos in &migrations[..activated] {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
                 crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
@@ -1024,7 +1076,10 @@ impl World {
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
         }
-
+        // Legacy recovery can create missing test instance records.
+        for &pos in &loaded_for_poi {
+            self.index_test_instance_pois(pos);
+        }
         // A newly loaded neighbor can unblock a pending fluid tick even outside
         // simulation distance. No tracker or chunk guard may span fluid callbacks.
         self.finish_sculk_veins(&loaded_for_poi);
@@ -1435,11 +1490,7 @@ impl World {
         }
     }
 
-    /// Serializes the live block entities of a chunk back into that chunk's block
-    /// entity data. The live map is the source of truth while a chunk is loaded -
-    /// `get_block_entity` takes the saved NBT out of the chunk when it wakes an
-    /// entity up - so this has to run before the chunk is dropped, or everything
-    /// the entity did since it was loaded is lost.
+    /// Refreshes the saved records from the live entities before saving the chunk.
     fn save_block_entities(&self, chunk_pos: Vector2<i32>) {
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             self.sync_block_entities_to_chunk(chunk, false);
@@ -2977,6 +3028,19 @@ impl World {
         }
     }
 
+    // A listener can silently replace a block or revert an intermediate update.
+    // Read under the queue lock so we cannot overwrite a newer notification.
+    // Release chunk and section guards before locking this queue.
+    fn queue_current_block(&self, position: &BlockPos) {
+        let mut changes = self
+            .unsent_block_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(current) = self.get_block_state_id_if_loaded(position) {
+            changes.insert(*position, current);
+        }
+    }
+
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
         self.unsent_block_changes
             .lock()
@@ -2992,8 +3056,10 @@ impl World {
             .unsent_block_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, state_id) in changes {
-            guard.insert(*pos, *state_id);
+        for (pos, _) in changes {
+            if let Some(current) = self.get_block_state_id_if_loaded(pos) {
+                guard.insert(*pos, current);
+            }
         }
     }
 
@@ -3033,7 +3099,7 @@ impl World {
                     &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
                     &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
                 );
-                if let Some(block_entity) = self.get_block_entity(&block_pos)
+                if let Some(block_entity) = self.get_existing_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.chunk_data_nbt()
                 {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
@@ -3105,7 +3171,7 @@ impl World {
                 );
 
                 for (block_pos, _) in &updates {
-                    if let Some(block_entity) = self.get_block_entity(block_pos)
+                    if let Some(block_entity) = self.get_existing_block_entity(block_pos)
                         && let Some(nbt) = block_entity.chunk_data_nbt()
                     {
                         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
@@ -7213,16 +7279,18 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
-        let replaced_block_state_id = self
-            .write_block_state_if(position, block_state_id, |_| true)
-            .unwrap_or(BlockChange {
+        let change = self
+            .write_block_state_if(position, block_state_id, flags, |_| true)
+            .unwrap_or(BlockStateChange {
+                rebuilt_chest: false,
                 previous: Block::AIR.default_state.id,
                 outgoing_entity: None,
+                placed_entity: None,
             });
-        self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+        self.on_block_state_set(position, change, block_state_id, flags)
     }
 
-    /// Defers block entity removal and shape updates until every summon cell is cleared.
+    /// Defers removal callbacks and shape updates until every summon cell is cleared.
     pub(crate) fn clear_summon_blocks(
         self: &Arc<Self>,
         cells: &[(BlockPos, BlockStateId)],
@@ -7231,26 +7299,90 @@ impl World {
         let mut ordered = cells.to_vec();
         ordered.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
         let air = BlockStateId::AIR;
-        let mut changes: Vec<(BlockPos, BlockChange)> = Vec::with_capacity(ordered.len());
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        let mut changes: Vec<(BlockPos, BlockStateChange, Option<SkullRecord>)> =
+            Vec::with_capacity(ordered.len());
         for (pos, expected) in ordered {
-            let Some(change) = self.write_block_state_if(&pos, air, |state| state == expected)
-            else {
+            let mut record = None;
+            let Some(change) = self.write_block_state(
+                &pos,
+                air,
+                flags,
+                BlockEntityWrite::IfChanged,
+                |state, chunk| {
+                    if state != expected {
+                        return false;
+                    }
+                    // Promote saved skulls before capturing their plugin data.
+                    if state.to_block().has_block_entity() {
+                        self.resolve_block_entity(chunk, &pos, state, BlockEntityMode::Existing);
+                        let raw = chunk
+                            .pending_block_entities
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&pos)
+                            .cloned()
+                            .unwrap_or_default();
+                        let custom = self
+                            .custom_block_entity_data
+                            .get(&pos)
+                            .map(|data| data.clone());
+                        record = Some(SkullRecord { raw, custom });
+                    }
+                    true
+                },
+            ) else {
                 // No callbacks have run. Leave any intervening placement alone.
-                for (pos, change) in changes {
-                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                for (pos, change, record) in changes {
+                    let saved = change.outgoing_entity.zip(record).map(|(entity, record)| {
+                        let (nbt, custom) = record.restore(entity.as_ref());
+                        (entity, nbt, custom)
+                    });
+                    self.write_block_state(
+                        &pos,
+                        change.previous,
+                        flags,
+                        BlockEntityWrite::IfChanged,
+                        |state, chunk| {
+                            if state != air {
+                                return false;
+                            }
+                            // Reinstall the same skull under the section lock so no temporary
+                            // owner or placement notification escapes a failed summon.
+                            if let Some((entity, nbt, custom)) = saved {
+                                let mut pending = chunk
+                                    .pending_block_entities
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                pending.insert(pos, nbt);
+                                // The same Arc becomes live again. Identity alone cannot
+                                // invalidate a snapshot captured before the rollback.
+                                chunk
+                                    .block_entity_snapshot_revision
+                                    .fetch_add(1, Ordering::Release);
+                                if let Some(data) = custom {
+                                    self.custom_block_entity_data.insert(pos, data);
+                                }
+                                self.block_entities
+                                    .entry(pos.chunk_position())
+                                    .or_default()
+                                    .insert(pos, entity);
+                            }
+                            true
+                        },
+                    );
                 }
                 return false;
             };
-            changes.push((pos, change));
+            changes.push((pos, change, record));
         }
         // A shape update can run plugins that place a new block entity in a cleared cell.
-        let flags = BlockFlags::NOTIFY_LISTENERS;
-        for (pos, change) in changes {
+        for (pos, change, _) in changes {
             self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE);
         }
         for &(pos, previous) in cells {
             if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {
-                self.update_block_neighbors(&pos, previous, air, flags);
+                self.update_block_neighbors(&pos, previous, air, flags, false);
             }
         }
         true
@@ -7258,6 +7390,8 @@ impl World {
 
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
     /// the write are atomic, so a block another task placed in between is never overwritten.
+    /// The condition runs under the section lock and, for incoming POIs, the POI
+    /// lock. It must not re-enter either one.
     /// Returns the replaced state, or `None` when nothing was written.
     pub fn set_block_state_if(
         self: &Arc<Self>,
@@ -7269,69 +7403,122 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        let replaced_block_state_id =
-            self.write_block_state_if(position, block_state_id, condition)?;
-        Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+        let change = self.write_block_state_if(position, block_state_id, flags, condition)?;
+        Some(self.on_block_state_set(position, change, block_state_id, flags))
     }
 
-    /// Writes the state into the loaded chunk
+    /// Captures the owner before callbacks so delayed placement data cannot reach a successor.
+    pub(crate) fn place_block_state_if(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId) -> bool,
+    ) -> Option<BlockPlacement> {
+        if !self.is_in_build_limit(*position) {
+            return None;
+        }
+        let change = self.write_block_state(
+            position,
+            block_state_id,
+            flags,
+            BlockEntityWrite::Ensure,
+            |state, _| condition(state),
+        )?;
+        let entity = change.placed_entity.clone();
+        let previous = self.on_block_state_set(position, change, block_state_id, flags);
+        Some(BlockPlacement { previous, entity })
+    }
+
     fn write_block_state_if(
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
+        flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
-    ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+    ) -> Option<BlockStateChange> {
+        self.write_block_state(
+            position,
+            block_state_id,
+            flags,
+            BlockEntityWrite::IfChanged,
+            |state, _| condition(state),
+        )
     }
 
-    fn write_block_state_checked(
+    /// Captures the entity for a new block before callbacks can replace it.
+    fn write_block_state(
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
-        matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
-    ) -> Option<BlockChange> {
+        flags: BlockFlags,
+        write: BlockEntityWrite,
+        condition: impl FnOnce(BlockStateId, &ChunkData) -> bool,
+    ) -> Option<BlockStateChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.level
+        // A new POI must not inherit a previous occupant's claims, even if its removal
+        // is still waiting to update the index. Take the POI lock before the chunk lock.
+        let lock_poi = || {
+            self.portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut rebuilt_chest = None;
+        // Conditions and activation must not dispatch callbacks while the POI lock is held.
+        let incoming =
+            PoiType::from_state_id(block_state_id.as_u16()).map(|kind| (kind, lock_poi()));
+        let change = self
+            .level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
                 let mut outgoing_entity = None;
+                let mut placed_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,
                     relative.y,
                     relative.z as usize,
                     block_state_id,
-                    |old| {
-                        if !condition(old) {
+                    |previous| {
+                        if !condition(previous, chunk) {
                             return false;
                         }
-                        // A later placement can win before the removal callback runs.
-                        // Detach before a heart or shrieker callback can install a replacement.
-                        if detach_before_callbacks(old.to_block())
-                            && old.to_block() != block_state_id.to_block()
+                        let activate = !matches!(write, BlockEntityWrite::IfChanged);
+                        let from_template = matches!(write, BlockEntityWrite::Template(_));
+                        if let BlockEntityWrite::Template(nbt) = write {
+                            // Even an identical state may replace the inventory. Install the
+                            // record before activation and before any close listener can run.
+                            self.detach_block_entity(chunk, position);
+                            if let Some(nbt) = nbt {
+                                chunk
+                                    .pending_block_entities
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(*position, nbt);
+                                chunk.mark_dirty(true);
+                            }
+                        } else if previous.to_block_id() != block_state_id.to_block_id()
+                            && block_entity_type_name(previous).is_some()
+                            && !should_changed_state_keep_block_entity(previous, block_state_id)
                         {
-                            let mut pending = chunk
-                                .pending_block_entities
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let mut live = self.block_entities.get_mut(&chunk_coordinate);
-                            if !matches_heart(
-                                live.as_ref().and_then(|entities| entities.get(position)),
-                            ) {
-                                return false;
+                            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                                outgoing_entity = self.resolve_block_entity(
+                                    chunk,
+                                    position,
+                                    previous,
+                                    BlockEntityMode::Existing,
+                                );
                             }
-                            let saved = pending.remove(position);
-                            let removed =
-                                live.as_mut().and_then(|entities| entities.remove(position));
-                            drop(live);
-                            if removed.is_some() {
-                                self.block_entities
-                                    .remove_if(&chunk_coordinate, |_, entities| {
-                                        entities.is_empty()
-                                    });
-                            }
-                            outgoing_entity =
-                                removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
-                            self.custom_block_entity_data.remove(position);
+                            self.detach_block_entity(chunk, position);
+                        }
+                        if activate || previous != block_state_id {
+                            placed_entity = self.resolve_block_entity(
+                                chunk,
+                                position,
+                                block_state_id,
+                                BlockEntityMode::Activate {
+                                    from_template,
+                                    rebuilt_chest: &mut rebuilt_chest,
+                                },
+                            );
                         }
                         true
                     },
@@ -7340,48 +7527,45 @@ impl World {
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
                     chunk.mark_dirty(true);
                 }
-                Some(BlockChange {
+                Some(BlockStateChange {
+                    rebuilt_chest: rebuilt_chest.is_some(),
                     previous: replaced_block_state_id,
                     outgoing_entity,
+                    placed_entity,
                 })
             })
-            .flatten()
-    }
-
-    /// Everything `set_block_state` does after the chunk write: callbacks, neighbour updates,
-    /// client sync, POI and lighting.
-    fn update_poi(
-        &self,
-        position: &BlockPos,
-        old_state_id: BlockStateId,
-        new_state_id: BlockStateId,
-    ) {
-        let old = PoiType::from_state_id(old_state_id.as_u16());
-        let new = PoiType::from_state_id(new_state_id.as_u16());
-        if old == new {
-            return;
+            .flatten()?;
+        let old = PoiType::from_state_id(change.previous.as_u16());
+        if let Some((kind, mut poi)) = incoming {
+            if old != Some(kind) {
+                poi.remove(position);
+                poi.add_poi(*position, kind);
+            }
+        } else if old.is_some() {
+            let mut poi = lock_poi();
+            // A later placement can win the index lock before this removal.
+            if self
+                .get_block_state_id_if_loaded(position)
+                .is_some_and(|id| PoiType::from_state_id(id.as_u16()).is_none())
+            {
+                poi.remove(position);
+            }
         }
-        let mut poi = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if old.is_some() {
-            poi.remove(position);
-        }
-        if let Some(poi_type) = new {
-            poi.add_poi(*position, poi_type);
-        }
+        Some(change)
     }
 
     fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
-        change: BlockChange,
+        change: BlockStateChange,
         mut block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
         let replaced_block_state_id = change.previous;
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
+            if change.rebuilt_chest && flags.intersects(BlockFlags::NOTIFY_ALL) {
+                self.refresh_rebuilt_chest(position);
+            }
             return block_state_id;
         }
 
@@ -7391,21 +7575,30 @@ impl World {
         let block_moved = flags.contains(BlockFlags::MOVED);
 
         if let Some(entity) = change.outgoing_entity {
-            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
-            }
+            entity.pre_remove_side_effects(self, replaced_block_state_id);
+            entity.on_block_replaced(self, position);
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
                 return replaced_block_state_id;
             };
             if current.to_block() != new_block
-                || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
+                || (block_entity_type_name(current).is_some()
+                    && !self.matches_block_entity_owner(
+                        position,
+                        current,
+                        change.placed_entity.as_ref(),
+                    ))
             {
                 // The nested write only saw the intermediate state, not the departing block entity.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
-                self.update_block_neighbors(position, replaced_block_state_id, current, flags);
+                self.update_block_neighbors(
+                    position,
+                    replaced_block_state_id,
+                    current,
+                    flags,
+                    false,
+                );
                 self.update_block_lighting(position, replaced_block_state_id, current);
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
                     self.update_neighbour_for_output_signal(position, old_block);
@@ -7414,18 +7607,6 @@ impl World {
             }
             // A same-block update skips placement, so finish it with the latest state.
             block_state_id = current;
-        }
-        if is_new_block
-            && !detach_before_callbacks(old_block)
-            && old_block.has_block_entity()
-            && old_block.block_entity_type != new_block.block_entity_type
-            && let Some(entity) = self.get_block_entity(position)
-        {
-            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
-            }
-            self.remove_block_entity(position);
         }
 
         if is_new_block && (flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved) {
@@ -7439,22 +7620,14 @@ impl World {
             );
         }
 
-        if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && is_new_block {
+        if is_new_block && !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) {
             self.on_block_placed(
                 position,
                 new_block,
-                block_state_id,
+                change.placed_entity.as_ref(),
                 replaced_block_state_id,
                 block_moved,
             );
-        } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-            && is_new_block
-            && new_block.has_block_entity()
-            && self.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(block_state_id, *position)
-        {
-            self.add_block_entity(entity);
         }
 
         // Level.java setBlock
@@ -7463,8 +7636,13 @@ impl World {
                 self.send_block_updated(position, replaced_block_state_id, block_state_id);
             }
 
-            self.update_block_neighbors(position, replaced_block_state_id, block_state_id, flags);
-            self.update_poi(position, replaced_block_state_id, block_state_id);
+            self.update_block_neighbors(
+                position,
+                replaced_block_state_id,
+                block_state_id,
+                flags,
+                change.rebuilt_chest && !is_new_block,
+            );
         }
 
         self.update_block_lighting(position, replaced_block_state_id, block_state_id);
@@ -7477,14 +7655,23 @@ impl World {
         replaced_block_state_id: BlockStateId,
         block_state_id: BlockStateId,
         flags: BlockFlags,
+        rebuilt_chest: bool,
     ) {
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);
         if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
             self.update_neighbors_at(position, old_block, None);
             if block_state_id.has_analog_output_signal() {
-                self.update_neighbour_for_output_signal(position, new_block);
+                if rebuilt_chest {
+                    self.for_each_input_comparator(position, block_state_id, |target| {
+                        self.update_neighbor(target, new_block);
+                    });
+                } else {
+                    self.update_neighbour_for_output_signal(position, new_block);
+                }
             }
+        } else if rebuilt_chest && flags.contains(BlockFlags::NOTIFY_LISTENERS) {
+            self.refresh_rebuilt_chest(position);
         }
 
         if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
@@ -7528,22 +7715,24 @@ impl World {
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.
-    pub(crate) fn on_block_placed(
+    fn on_block_placed(
         self: &Arc<Self>,
         position: &BlockPos,
         new_block: &Block,
-        block_state_id: BlockStateId,
+        placed_entity: Option<&Arc<dyn BlockEntity>>,
         replaced_block_state_id: BlockStateId,
         moved: bool,
     ) {
-        self.block_registry.on_placed(
+        let Some(block_state_id) = self.block_registry.on_placed(
             self,
             new_block,
-            block_state_id,
+            placed_entity,
             position,
             replaced_block_state_id,
             moved,
-        );
+        ) else {
+            return;
+        };
         let new_fluid = self.get_fluid(position);
         self.block_registry.on_placed_fluid(
             self,
@@ -7612,6 +7801,7 @@ impl World {
         broken_block_state: &'static BlockState,
         cause: Option<&Arc<Player>>,
         mining: bool,
+        owner: &mut Option<Arc<dyn BlockEntity>>,
     ) -> Option<&'static BlockState> {
         let broken_block_state =
             crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
@@ -7620,7 +7810,8 @@ impl World {
                 broken_block,
                 broken_block_state,
                 cause,
-            );
+                owner,
+            )?;
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
@@ -7657,23 +7848,27 @@ impl World {
         }
 
         let mut flags = flags;
-        let heart = if broken_block == &Block::CREAKING_HEART {
-            match self.get_block_entity_if_chunk_loaded(position) {
-                BlockEntityLookup::Loaded(heart) => heart,
-                BlockEntityLookup::Unloaded => return None,
-            }
+        let mut owner = if broken_block == &Block::CREAKING_HEART {
+            self.get_block_entity(position)
         } else {
-            None
+            self.get_existing_block_entity(position)
         };
         let state_id = broken_block_state.id;
-        let experience =
-            self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
+        let experience = self.fire_block_break_event(
+            position,
+            broken_block,
+            state_id,
+            cause,
+            owner.as_deref(),
+            &mut flags,
+        )?;
         let broken_block_state = self.player_will_destroy(
             position,
             broken_block,
             broken_block_state,
             cause,
             mining_tool.is_some(),
+            &mut owner,
         )?;
         let infested = broken_block.id.host_by_infested().is_some();
         let tool = mining_tool
@@ -7690,55 +7885,43 @@ impl World {
             } else {
                 position.to_f64()
             }),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: owner.clone(),
+            }),
             this_entity: breaker,
             killed_by_player: Some(cause.is_some()),
             ..Default::default()
         };
-        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
-            .then(|| crate::block::roll_loot(self, broken_block, &params));
-        // Publish the removal before a drop listener can replace the air.
-        let removed = if broken_block == &Block::CREAKING_HEART {
-            Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
+        let (broken_state_id, new_state_id) = if broken_block == &Block::CREAKING_HEART {
+            let removed = self.remove_creaking_heart(position, state_id, flags, owner.as_ref(), |entity| {
                 if let Some(player) = cause {
                     crate::block::blocks::creaking_heart::CreakingHeartBlock::player_will_destroy(
                         self, position, entity, player, experience,
                     );
                 }
-            })?)
-        } else if infested {
-            Some(self.remove_infested_block(position, broken_block_state.id, flags)?)
+            })?;
+            if drops {
+                let items = crate::block::roll_loot(self, broken_block, position, &params);
+                crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+            }
+            removed
         } else {
-            None
+            self.replace_broken_block_state(
+                position,
+                broken_block_state.id,
+                flags,
+                drops,
+                cause.is_some(),
+                &params,
+            )?
         };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
-            Some((previous, replacement))
-        } else {
-            None
-        };
-
-        let pending = (removed.is_none() && committed.is_none()).then_some(broken_block_state.id);
-        if drops && !self.drop_break_loot(position, broken_block, &params, rolled, pending) {
-            return None;
-        }
-
-        let block_entity = cause
-            .filter(|_| broken_block != &Block::CREAKING_HEART)
-            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block.has_block_entity())
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
             InfestedBlock::spawn_after_break(self, position, spawn_tool);
         }
-        if let Some((player, entity)) = block_entity
+        if let Some(player) = cause.filter(|player| !player.is_creative())
+            && let Some(entity) = owner
             && let Some(tool) = tool
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
@@ -7756,23 +7939,6 @@ impl World {
         Some(broken_state_id)
     }
 
-    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
-    /// still `pending` removal, which stops the break; a moved player still loses the block,
-    /// or it could be mined again.
-    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
-    fn drop_break_loot(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        broken_block: &'static Block,
-        params: &loot::LootContextParameters,
-        rolled: Option<Vec<ItemStack>>,
-        pending: Option<BlockStateId>,
-    ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
-        pending.is_none_or(|state| self.get_block_state_id(position) == state)
-    }
-
     pub(crate) fn remove_creaking_heart(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -7782,16 +7948,9 @@ impl World {
         on_removed: impl FnOnce(&dyn BlockEntity),
     ) -> Option<(BlockStateId, BlockStateId)> {
         let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let change = self.write_block_state_checked(
-            position,
-            replacement,
-            |id| id == expected,
-            |live| match (heart, live) {
-                (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
-                (None, None) => true,
-                _ => false,
-            },
-        )?;
+        let change = self.write_block_state_if(position, replacement, flags, |id| {
+            id == expected && self.matches_block_entity_owner(position, id, heart)
+        })?;
         // A death or drop listener can place a new heart, even with the same state.
         if let Some(entity) = change.outgoing_entity.as_deref() {
             on_removed(entity);
@@ -7802,38 +7961,49 @@ impl World {
         ))
     }
 
-    fn remove_infested_block(
+    fn replace_broken_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
+        drops: bool,
+        player_break: bool,
+        params: &loot::LootContextParameters,
     ) -> Option<(BlockStateId, BlockStateId)> {
+        let block = Block::from_state_id(expected);
+        let owner = params.block_entity();
+        // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
+        let rolled = (drops && !player_break)
+            .then(|| crate::block::roll_loot(self, block, position, params));
         let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let previous =
-            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
-        Some((previous, replacement))
-    }
-
-    fn replace_broken_block_state(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        flags: BlockFlags,
-        committed: Option<(BlockChange, BlockStateId)>,
-    ) -> (BlockStateId, BlockStateId) {
-        if let Some((previous, replacement)) = committed {
-            return (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            );
+        let change = self.write_block_state_if(position, replacement, flags, |state| {
+            state == expected && self.matches_block_entity_owner(position, state, owner.as_ref())
+        })?;
+        // Infested blocks must publish removal before drop listeners can replace the air.
+        let effects_first = player_break || block.id.host_by_infested().is_some();
+        let drop_loot = || {
+            if drops {
+                let items = rolled
+                    .unwrap_or_else(|| crate::block::roll_loot(self, block, position, params));
+                crate::block::drop_rolled_loot(self, block, position, true, params, items);
+            }
+        };
+        let notify = drops && flags.contains(BlockFlags::NOTIFY_LISTENERS);
+        let previous = if effects_first {
+            let previous = self.on_block_state_set(position, change, replacement, flags);
+            drop_loot();
+            previous
+        } else {
+            if notify {
+                self.queue_current_block(position);
+            }
+            drop_loot();
+            self.on_block_state_set(position, change, replacement, flags)
+        };
+        if notify {
+            self.queue_current_block(position);
         }
-        // Level.destroyBlock: the fluid's legacy block, air when empty.
-        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-        (
-            self.set_block_state(position, replacement, flags),
-            replacement,
-        )
+        Some((previous, replacement))
     }
 
     fn fire_block_break_event(
@@ -7842,13 +8012,12 @@ impl World {
         broken_block: &'static Block,
         state: BlockStateId,
         cause: Option<&Arc<Player>>,
+        owner: Option<&dyn BlockEntity>,
         flags: &mut BlockFlags,
     ) -> Option<u32> {
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && self
-                .get_block_entity(position)
-                .is_some_and(|entity| entity.drops_for_creative_player())
+            && owner.is_some_and(BlockEntity::drops_for_creative_player)
         {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
@@ -7955,7 +8124,7 @@ impl World {
         };
         let mut items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
         if !items.is_empty()
-            && let Some(block_entity) = self.get_block_entity(position)
+            && let Some(block_entity) = params.block_entity()
         {
             for stack in &mut items {
                 if Block::from_item_id(stack.item.id) == Some(block) {
@@ -7991,28 +8160,25 @@ impl World {
         let params = loot::LootContextParameters {
             world: Some(self),
             tool: tool.filter(|item| !item.is_empty()),
+            broken_block: Some(loot::BrokenBlock {
+                position: *position,
+                entity: self.get_existing_block_entity(position),
+            }),
             block_state: Some(broken_block_state),
             position: Some(position.to_f64()),
             ..Default::default()
         };
-        let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
-        let removed = if infested {
-            let Some(change) = self.remove_infested_block(position, broken_block_state.id, flags)
-            else {
-                return false;
-            };
-            Some(change)
-        } else {
-            None
+        let Some((broken_state_id, new_state_id)) = self.replace_broken_block_state(
+            position,
+            broken_block_state.id,
+            flags,
+            claims_drops,
+            false,
+            &params,
+        ) else {
+            return false;
         };
-
-        if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
-        }
-
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
         if let Some(spawn_tool) = spawn_tool {
             InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }
@@ -8759,6 +8925,7 @@ impl World {
         source_position: &BlockPos,
         source_block: &Block,
         include_fluid: bool,
+        restored: Option<&Arc<dyn BlockEntity>>,
     ) {
         let (block, fluid) = if include_fluid {
             let (block, fluid) = self.get_block_and_fluid(position);
@@ -8775,7 +8942,8 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled || restored.is_some_and(|owner| !self.is_registered_block_entity(owner))
+        {
             return;
         }
 
@@ -8801,22 +8969,54 @@ impl World {
         pos: &BlockPos,
         changed_block: &Block,
     ) {
+        self.for_each_comparator(pos, |target| self.update_neighbor(target, changed_block));
+    }
+
+    fn for_each_comparator(&self, pos: &BlockPos, mut notify: impl FnMut(&BlockPos)) {
         for direction in BlockDirection::horizontal() {
             let mut relative_pos = pos.offset(direction.to_offset());
             if self.is_loaded(&relative_pos) {
                 let state = self.get_block_state(&relative_pos);
                 if state.id.to_block() == &Block::COMPARATOR {
-                    self.update_neighbor(&relative_pos, changed_block);
+                    notify(&relative_pos);
                 } else if state.is_solid_block() {
                     relative_pos = relative_pos.offset(direction.to_offset());
                     if self.is_loaded(&relative_pos) {
                         let second_state = self.get_block_state(&relative_pos);
                         if second_state.id.to_block() == &Block::COMPARATOR {
-                            self.update_neighbor(&relative_pos, changed_block);
+                            notify(&relative_pos);
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn connected_chest(&self, position: &BlockPos, state: BlockStateId) -> Option<BlockPos> {
+        if !matches!(
+            block_entity_type_name(state),
+            Some("chest" | "trapped_chest")
+        ) {
+            return None;
+        }
+        crate::block::blocks::chests::connected_half(
+            self,
+            state.to_block(),
+            position,
+            pumpkin_data::block_properties::ChestLikeProperties::from_state_id(state),
+        )
+    }
+
+    fn for_each_input_comparator(
+        &self,
+        position: &BlockPos,
+        state: BlockStateId,
+        notify: impl Fn(&BlockPos),
+    ) {
+        self.for_each_comparator(position, &notify);
+        // Both halves expose the combined inventory to comparators.
+        if let Some(other) = self.connected_chest(position, state) {
+            self.for_each_comparator(&other, notify);
         }
     }
 
@@ -8912,7 +9112,15 @@ impl World {
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
-        let existing = self.get_block_entity(&pos)?;
+        self.load_nbt_into_block_entity(&self.get_block_entity(&pos)?, tag)
+    }
+
+    fn load_nbt_into_block_entity(
+        self: &Arc<Self>,
+        existing: &Arc<dyn BlockEntity>,
+        tag: &NbtCompound,
+    ) -> Option<bool> {
+        let pos = existing.get_position();
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
 
@@ -8928,16 +9136,18 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
-        let mut full_nbt = NbtCompound::new();
-        reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        if !self.replace_block_entity(existing, reloaded.clone()) {
+            return None;
+        }
+        if !self.is_registered_block_entity(&reloaded) {
+            return Some(changed);
+        }
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
-            self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
+            self.notify_restored_comparators(&reloaded);
         }
 
         Some(changed)
@@ -8962,13 +9172,14 @@ impl World {
         };
         state_id = input.overwrite_defined_properties(state_id);
 
-        let replaced_state_id = self.set_block_state(pos, state_id, flags);
-        let nbt_affected = input
-            .nbt
-            .as_ref()
-            .is_some_and(|tag| self.load_block_entity_nbt(*pos, tag) == Some(true));
-
-        replaced_state_id != state_id || nbt_affected
+        let Some(placement) = self.place_block_state_if(pos, state_id, flags, |_| true) else {
+            return false;
+        };
+        let changed = placement
+            .entity
+            .zip(input.nbt.as_ref())
+            .and_then(|(owner, tag)| self.load_nbt_into_block_entity(&owner, tag));
+        placement.previous != state_id || changed == Some(true)
     }
 
     pub fn replace_with_state_for_neighbor_update(
@@ -9127,103 +9338,218 @@ impl World {
         });
     }
 
-    pub(crate) fn get_block_entity_if_chunk_loaded(&self, pos: &BlockPos) -> BlockEntityLookup {
-        use pumpkin_data::block_properties::CreakingHeartLikeProperties;
+    pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        match self.get_block_entity_if_chunk_loaded(block_pos) {
+            BlockEntityLookup::Unloaded => None,
+            BlockEntityLookup::Loaded(entity) => entity,
+        }
+    }
 
-        if !self.is_in_build_limit(*pos) {
-            // No chunk load can provide a block entity outside the world.
+    /// Distinguishes an unavailable chunk from a loaded position without a block entity.
+    pub(crate) fn get_block_entity_if_chunk_loaded(
+        &self,
+        block_pos: &BlockPos,
+    ) -> BlockEntityLookup {
+        let mut rebuilt_chest = None;
+        let result = self.lookup_block_entity(
+            block_pos,
+            BlockEntityMode::Immediate {
+                rebuilt_chest: &mut rebuilt_chest,
+            },
+        );
+        // A loaded half need not be ticking, so invalidate the pair after releasing the chunk locks.
+        if let Some(state) = rebuilt_chest
+            && self.connected_chest(block_pos, state).is_some()
+        {
+            self.refresh_input_comparators(block_pos);
+            // Reading a comparator can unpack loot and dispatch synchronous plugin callbacks.
+            if let BlockEntityLookup::Loaded(Some(entity)) = &result
+                && !self.is_registered_block_entity(entity)
+            {
+                return BlockEntityLookup::Loaded(
+                    self.get_existing_block_entity(block_pos).filter(|current| {
+                        current.resource_location() == entity.resource_location()
+                    }),
+                );
+            }
+        }
+        result
+    }
+
+    // The menu must finish the player's loot roll before refreshing a rebuilt pair.
+    pub(crate) fn chest_for_menu(
+        &self,
+        pos: &BlockPos,
+        rebuilt: &mut Option<BlockStateId>,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        match self.lookup_block_entity(
+            pos,
+            BlockEntityMode::Immediate {
+                rebuilt_chest: rebuilt,
+            },
+        ) {
+            BlockEntityLookup::Loaded(entity) => entity,
+            BlockEntityLookup::Unloaded => None,
+        }
+    }
+
+    /// Gets the live or saved entity without creating a default for a missing record.
+    pub fn get_existing_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        match self.lookup_block_entity(block_pos, BlockEntityMode::Existing) {
+            BlockEntityLookup::Unloaded => None,
+            BlockEntityLookup::Loaded(entity) => entity,
+        }
+    }
+
+    fn lookup_block_entity(
+        &self,
+        block_pos: &BlockPos,
+        mode: BlockEntityMode<'_>,
+    ) -> BlockEntityLookup {
+        if !self.is_in_build_limit(*block_pos) {
             return BlockEntityLookup::Loaded(None);
         }
-        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let chunk_pos = block_pos.chunk_position();
         self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
-                let state = chunk.section.get_block_absolute_y(
-                    relative.x as usize,
-                    relative.y,
-                    relative.z as usize,
-                )?;
-                if !state.to_block().has_block_entity() {
-                    return None;
-                }
-                self.promote_block_entity(chunk, pos).or_else(|| {
-                    // A legacy protector can load a generated heart before chunk activation.
-                    if state.to_block() != &Block::CREAKING_HEART
-                        || !CreakingHeartLikeProperties::from_state_id(state).natural
-                        || chunk
-                            .pending_block_entities
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(pos)
-                    {
-                        return None;
-                    }
-                    crate::block::entities::creaking_heart::recover_generated_hearts(chunk);
-                    self.promote_block_entity(chunk, pos)
-                })
+                self.get_block_entity_in_chunk(chunk, block_pos, mode)
             })
             .map_or(BlockEntityLookup::Unloaded, BlockEntityLookup::Loaded)
     }
 
-    pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
-        if let Some(entity) = self.get_live_block_entity(block_pos) {
-            return Some(entity);
-        }
-        let chunk_pos = block_pos.chunk_position();
-
-        self.level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                self.promote_block_entity(chunk, block_pos)
-            })
-            .flatten()
-    }
-
-    fn promote_block_entity(
+    fn get_block_entity_in_chunk(
         &self,
         chunk: &ChunkData,
         block_pos: &BlockPos,
+        mode: BlockEntityMode<'_>,
     ) -> Option<Arc<dyn BlockEntity>> {
+        let relative = block_pos.chunk_relative_position();
+        chunk
+            .section
+            .read_block_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+                |state| {
+                    if matches!(mode, BlockEntityMode::Activate { .. })
+                        && block_entity_type_name(state).is_none()
+                    {
+                        self.detach_block_entity(chunk, block_pos);
+                        return None;
+                    }
+                    self.resolve_block_entity(chunk, block_pos, state, mode)
+                },
+            )
+            .flatten()
+    }
+
+    fn resolve_block_entity(
+        &self,
+        chunk: &ChunkData,
+        block_pos: &BlockPos,
+        block_state: BlockStateId,
+        mode: BlockEntityMode<'_>,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        let expected_name = block_entity_type_name(block_state)?;
+        let from_template = matches!(
+            mode,
+            BlockEntityMode::Activate {
+                from_template: true,
+                ..
+            }
+        );
+        let create_if_missing = !matches!(mode, BlockEntityMode::Existing);
+        let matches_state = |entity: &Arc<dyn BlockEntity>| {
+            block_entity_path(entity.resource_location()) == Some(expected_name)
+        };
         let chunk_pos = block_pos.chunk_position();
-        // Keep the saved entry locked until the live entity is installed so removal
-        // cannot delete the NBT between reading and promoting it.
-        let pending = chunk
+        if let Some(entity) = self.get_live_block_entity(block_pos)
+            && matches_state(&entity)
+        {
+            return Some(entity);
+        }
+
+        let mut pending = chunk
             .pending_block_entities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(live) = self
-            .block_entities
-            .get(&chunk_pos)
-            .and_then(|entities| entities.get(block_pos).cloned())
+        let mut entries = self.block_entities.entry(chunk_pos);
+        if let Entry::Occupied(entries) = &mut entries
+            && let Some(entity) = entries.get().get(block_pos)
         {
-            return Some(live);
+            if matches_state(entity) {
+                return Some(entity.clone());
+            }
+            if !matches!(mode, BlockEntityMode::Activate { .. }) {
+                return None;
+            }
+            entries.get_mut().remove(block_pos);
+            self.custom_block_entity_data.remove(block_pos);
+            chunk.mark_dirty(true);
         }
-        let nbt = pending.get(block_pos)?;
-        let entity = block_entity_from_nbt(nbt)?;
+        let promoted = pending.get(block_pos).and_then(|nbt| {
+            let entity = block_entity_from_nbt(nbt)?;
+            (entity.get_position() == *block_pos && matches_state(&entity)).then_some((entity, nbt))
+        });
+        let entity = match promoted {
+            Some((entity, nbt)) => {
+                if let Some(custom_data) = nbt
+                    .get_compound("PumpkinCustomData")
+                    .or_else(|| nbt.get_compound("BukkitValues"))
+                {
+                    self.custom_block_entity_data
+                        .insert(*block_pos, custom_data.clone());
+                }
+                entity
+            }
+            // An invalid saved heart must not adopt a protector before activation repairs it.
+            None if expected_name == "creaking_heart"
+                && matches!(mode, BlockEntityMode::Immediate { .. })
+                && pending.contains_key(block_pos) =>
+            {
+                return None;
+            }
+            None if create_if_missing => {
+                if matches!(mode, BlockEntityMode::Activate { .. })
+                    && pending.remove(block_pos).is_some()
+                {
+                    chunk.mark_dirty(true);
+                }
+                if expected_name == "bed" {
+                    Arc::new(crate::block::entities::bed::BedBlockEntity::new(*block_pos))
+                        as Arc<dyn BlockEntity>
+                } else {
+                    let entity = crate::block::entities::create_block_entity_for_state(
+                        block_state,
+                        *block_pos,
+                    )?;
+                    if let BlockEntityMode::Immediate { rebuilt_chest }
+                    | BlockEntityMode::Activate { rebuilt_chest, .. } = mode
+                        && matches!(expected_name, "chest" | "trapped_chest")
+                    {
+                        *rebuilt_chest = Some(block_state);
+                    }
+                    pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
+                    chunk.mark_dirty(true);
+                    entity
+                }
+            }
+            _ => return None,
+        };
         if let Some(weak) = self.weak_self() {
             entity.set_world(weak);
         }
-        let mut live = self.block_entities.entry(chunk_pos).or_default();
-        if let Some(entity) = live.get(block_pos) {
-            return Some(entity.clone());
-        }
-        if let Some(custom_data) = nbt
-            .get_compound("PumpkinCustomData")
-            .or_else(|| nbt.get_compound("BukkitValues"))
-        {
-            self.custom_block_entity_data
-                .insert(*block_pos, custom_data.clone());
-        }
-        live.insert(*block_pos, entity.clone());
-        // MovingBlocks::tick holds the order lock while it reads block_entities.
-        drop(live);
+        entries.or_default().insert(*block_pos, entity.clone());
         if MovingBlocks::is_moving_block(entity.as_ref()) {
-            self.moving_blocks.track_restored(*block_pos);
+            if from_template {
+                self.moving_blocks.track(*block_pos);
+            } else {
+                self.moving_blocks.track_restored(*block_pos);
+            }
         }
         Some(entity)
     }
 
-    /// Vanilla `MovingPistonBlock.getCollisionShape`, block-local: the moved block at its
-    /// current offset.
-    #[must_use]
     pub fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
         self.get_block_entity(pos)
             .as_deref()
@@ -9245,7 +9571,7 @@ impl World {
         state_id: BlockStateId,
         position: BlockPos,
     ) -> Option<NbtCompound> {
-        self.get_block_entity(&position)?
+        self.get_existing_block_entity(&position)?
             .bedrock_block_actor_data(state_id)
     }
 
@@ -9298,103 +9624,179 @@ impl World {
             .collect()
     }
 
-    fn pending_block_entity_nbt(
-        block_entity: &dyn BlockEntity,
-        block_pos: BlockPos,
-        chunk_data_nbt: Option<&NbtCompound>,
-    ) -> Option<NbtCompound> {
-        let mut full_nbt = chunk_data_nbt?.clone();
-        full_nbt.put_string("id", block_entity.resource_location().to_string());
-        full_nbt.put_int("x", block_pos.0.x);
-        full_nbt.put_int("y", block_pos.0.y);
-        full_nbt.put_int("z", block_pos.0.z);
-        if block_entity.has_loot_table() {
-            let mut internal = NbtCompound::new();
-            block_entity.write_internal(&mut internal);
-            for key in ["LootTable", "LootTableSeed"] {
-                if let Some(value) = internal.child_tags.remove(key) {
-                    full_nbt.put(key, value);
-                }
-            }
-        }
-        Some(full_nbt)
+    pub fn add_block_entity(&self, entity: Arc<dyn BlockEntity>) {
+        self.register_block_entity(entity, BlockEntityRegistration::Add);
     }
 
-    pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
-        if let Some(weak) = self.weak_self() {
-            block_entity.set_world(weak);
+    pub(crate) fn add_block_entity_if_vacant(&self, entity: Arc<dyn BlockEntity>) {
+        let position = entity.get_position();
+        if !self.register_block_entity(entity, BlockEntityRegistration::Vacant) {
+            tracing::debug!(?position, "Skipped stale moving piston installation");
         }
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        let pending_nbt = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        );
+    }
 
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
+    /// Installs reconstructed data if the original entity still owns the loaded block position.
+    pub fn replace_block_entity(
+        &self,
+        previous: &Arc<dyn BlockEntity>,
+        entity: Arc<dyn BlockEntity>,
+    ) -> bool {
+        self.register_block_entity(entity, BlockEntityRegistration::Replace(previous))
+    }
 
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
+    /// Restores an entity reconstructed from `nbt` while the position has the expected owner.
+    /// Installs the raw pending record before updating clients and comparators.
+    /// Returns `false` if the position is unavailable, the block is incompatible, or the owner differs before installation.
+    #[must_use]
+    pub fn restore_block_entity(
+        self: &Arc<Self>,
+        previous: Option<&Arc<dyn BlockEntity>>,
+        entity: &Arc<dyn BlockEntity>,
+        nbt: &NbtCompound,
+    ) -> bool {
+        let position = entity.get_position();
+        if !self.is_in_build_limit(position)
+            || !self.register_block_entity(
+                entity.clone(),
+                BlockEntityRegistration::Restore { previous, nbt },
+            )
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            return false;
         }
+        self.notify_restored_comparators(entity);
+        true
+    }
 
-        // Track after the insert: the moving block tick drops tracked positions it can't find.
-        let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
-        self.block_entities
-            .entry(chunk_pos)
-            .or_default()
-            .insert(block_pos, block_entity);
-        if moving {
-            self.moving_blocks.track(block_pos);
-        }
-
-        if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
+    fn notify_restored_comparators(self: &Arc<Self>, entity: &Arc<dyn BlockEntity>) {
+        let position = entity.get_position();
+        if self.is_registered_block_entity(entity) {
+            let state = self.get_block_state_id(&position);
+            self.for_each_input_comparator(&position, state, |target| {
+                neighbor_updater::update_restored_comparator(
+                    self,
+                    target,
+                    state.to_block(),
+                    entity,
+                );
             });
         }
     }
 
-    pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
-        self.store_block_entity_nbt(block_pos, nbt, None);
+    fn register_block_entity(
+        &self,
+        entity: Arc<dyn BlockEntity>,
+        registration: BlockEntityRegistration<'_>,
+    ) -> bool {
+        let position = entity.get_position();
+        let chunk_pos = position.chunk_position();
+        let relative = position.chunk_relative_position();
+        let source = match registration {
+            BlockEntityRegistration::Restore { nbt, .. } => Some(nbt),
+            _ => None,
+        };
+        let mut nbt = source
+            .cloned()
+            .unwrap_or_else(|| block_entity_nbt(entity.as_ref()));
+        if let Some(weak) = self.weak_self() {
+            entity.set_world(weak);
+        }
+        let registered_entity = entity.clone();
+        let installed = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                chunk.section.read_block_absolute_y(
+                    relative.x as usize,
+                    relative.y,
+                    relative.z as usize,
+                    |state| {
+                        if !block_entity_type_name(state).is_some_and(|name| {
+                            Some(name) == block_entity_path(entity.resource_location())
+                        }) {
+                            return false;
+                        }
+                        let mut pending = chunk
+                            .pending_block_entities
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let entries = self.block_entities.entry(chunk_pos);
+                        let current = match &entries {
+                            Entry::Occupied(entries) => entries.get().get(&position),
+                            Entry::Vacant(_) => None,
+                        };
+                        let matches_owner = match registration {
+                            BlockEntityRegistration::Add => true,
+                            BlockEntityRegistration::Replace(previous)
+                            | BlockEntityRegistration::Restore {
+                                previous: Some(previous),
+                                ..
+                            } => current.is_some_and(|live| Arc::ptr_eq(live, previous)),
+                            BlockEntityRegistration::Vacant
+                            | BlockEntityRegistration::Restore { previous: None, .. } => {
+                                current.is_none()
+                            }
+                        };
+                        if !matches_owner {
+                            return false;
+                        }
+                        if let Some(source) = source {
+                            nbt.child_tags.remove("BukkitValues");
+                            nbt.child_tags.remove("PumpkinCustomData");
+                            nbt.put_string("id", entity.resource_location().to_string());
+                            nbt.put_int("x", position.0.x);
+                            nbt.put_int("y", position.0.y);
+                            nbt.put_int("z", position.0.z);
+                            if let Some(custom_data) = source
+                                .get_compound("PumpkinCustomData")
+                                .or_else(|| source.get_compound("BukkitValues"))
+                            {
+                                self.custom_block_entity_data
+                                    .insert(position, custom_data.clone());
+                            } else {
+                                self.custom_block_entity_data.remove(&position);
+                            }
+                        }
+                        // Keep a caller's raw restore record even for a Bedrock-only actor.
+                        if state.to_block().has_block_entity() || source.is_some() {
+                            if let Some(custom_data) = self.custom_block_entity_data.get(&position)
+                            {
+                                nbt.put_compound("PumpkinCustomData", custom_data.clone());
+                            }
+                            pending.insert(position, nbt);
+                        }
+                        entries.or_default().insert(position, entity);
+                        if MovingBlocks::is_moving_block(registered_entity.as_ref()) {
+                            self.moving_blocks.track(position);
+                        }
+                        chunk.mark_dirty(true);
+                        true
+                    },
+                )
+            })
+            .flatten()
+            .unwrap_or(false);
+        if installed {
+            if matches!(
+                registration,
+                BlockEntityRegistration::Restore {
+                    previous: Some(_),
+                    ..
+                }
+            ) && self.is_registered_block_entity(&registered_entity)
+            {
+                self.close_container_screens_at(&position);
+            }
+            self.broadcast_block_entity(&registered_entity);
+        }
+        installed
     }
 
-    fn store_block_entity_nbt(
-        &self,
-        block_pos: BlockPos,
-        nbt: &NbtCompound,
-        expected: Option<&Arc<dyn BlockEntity>>,
-    ) {
+    pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let mut pending = chunk
                 .pending_block_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A listener or a concurrent removal can detach the entity during serialization.
-            if let Some(expected) = expected
-                && !self
-                    .get_live_block_entity(&block_pos)
-                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
-            {
-                return;
-            }
             pending.insert(block_pos, nbt.clone());
             chunk
                 .block_entity_snapshot_revision
@@ -9404,44 +9806,77 @@ impl World {
         });
     }
 
-    pub fn remove_block_entity(&self, block_pos: &BlockPos) {
-        let chunk_pos = block_pos.chunk_position();
-        let remove_live = || {
-            let removed = self
-                .block_entities
-                .get_mut(&chunk_pos)
-                .is_some_and(|mut live| live.remove(block_pos).is_some());
-            if removed {
-                self.block_entities
-                    .remove_if(&chunk_pos, |_, entities| entities.is_empty());
-            }
-            removed
-        };
-        // The NBT copy also serves lazy loading; leaving it revives removed entities.
-        if self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                let mut pending = chunk
-                    .pending_block_entities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed_live = remove_live();
-                let removed_pending = pending.remove(block_pos).is_some();
-                if removed_live || removed_pending {
-                    self.custom_block_entity_data.remove(block_pos);
-                    chunk.mark_dirty(true);
-                }
-            })
-            .is_none()
-            && remove_live()
-        {
-            self.custom_block_entity_data.remove(block_pos);
+    fn detach_block_entity(&self, chunk: &ChunkData, position: &BlockPos) -> bool {
+        let chunk_pos = position.chunk_position();
+        let mut pending = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entities = self.block_entities.entry(chunk_pos).or_default();
+        let removed_live = entities.remove(position).is_some();
+        let removed_pending = pending.remove(position).is_some();
+        if removed_live || removed_pending {
+            self.custom_block_entity_data.remove(position);
+            chunk.mark_dirty(true);
         }
-        self.moving_blocks.untrack(block_pos);
+        drop(entities);
+        self.moving_blocks.untrack(position);
+        drop(pending);
+        self.block_entities
+            .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+        removed_live || removed_pending
+    }
+
+    fn refresh_rebuilt_chest(&self, position: &BlockPos) {
+        if let Some(state) = self.get_block_state_id_if_loaded(position)
+            && self.connected_chest(position, state).is_some()
+        {
+            self.refresh_input_comparators(position);
+        }
+    }
+
+    pub(crate) fn refresh_input_comparators(&self, position: &BlockPos) {
+        if let Some(input) = self.get_block_state_id_if_loaded(position)
+            && input.has_analog_output_signal()
+        {
+            self.for_each_input_comparator(position, input, |target| {
+                self.refresh_comparator(target);
+            });
+        }
+    }
+
+    fn refresh_comparator(&self, target: &BlockPos) {
+        use crate::block::blocks::redstone::{
+            abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+        };
+        let state = self.get_block_state(target);
+        if state.id.to_block() == &Block::COMPARATOR {
+            ComparatorBlock.update_powered(self, *target, state, &Block::COMPARATOR);
+        }
+    }
+
+    pub fn remove_block_entity(&self, position: &BlockPos) {
+        let chunk_pos = position.chunk_position();
+        if let Some(removed) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            self.detach_block_entity(chunk, position)
+        }) {
+            // Invalidate the signal independently of any interrupted restore callback.
+            if removed {
+                self.refresh_input_comparators(position);
+            }
+        } else {
+            self.block_entities.remove_if_mut(&chunk_pos, |_, entries| {
+                if entries.remove(position).is_some() {
+                    self.custom_block_entity_data.remove(position);
+                }
+                entries.is_empty()
+            });
+            self.moving_blocks.untrack(position);
+        }
     }
 
     fn index_test_instance_pois(&self, chunk_pos: Vector2<i32>) {
-        let positions = self
+        let mut positions = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk
@@ -9450,15 +9885,18 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()
                     .filter_map(|(pos, nbt)| {
-                        (nbt.get_string("id")
-                            == Some(
-                                crate::block::entities::test_instance_block::TestInstanceBlockBlockEntity::ID,
-                            ))
+                        (pos.chunk_position() == chunk_pos
+                            && nbt.get_string("id").and_then(block_entity_path)
+                                == Some("test_instance_block"))
                         .then_some(*pos)
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        positions.retain(|pos| {
+            self.get_block_state_id_if_loaded(pos)
+                .is_some_and(|id| id.to_block_id() == Block::TEST_INSTANCE_BLOCK.id)
+        });
         if positions.is_empty() {
             return;
         }
@@ -9472,64 +9910,124 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
-        let positions: Vec<BlockPos> = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk
+        let mut detached = Vec::new();
+        let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let is_valid_position =
+                |pos| chunk.contains_block_position(pos) && self.is_in_build_limit(pos);
+            let pending: Vec<_> = {
+                let mut records = chunk
                     .pending_block_entities
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .keys()
-                    .copied()
-                    .collect()
-            })
-            .unwrap_or_default();
-        for pos in positions {
-            let already_loaded = self
-                .block_entities
-                .get(&chunk_pos)
-                .is_some_and(|m| m.contains_key(&pos));
-            if !already_loaded && let Some(entity) = self.get_block_entity(&pos) {
-                self.update_block_entity(&entity);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let count = records.len();
+                records.retain(|position, _| is_valid_position(*position));
+                if records.len() != count {
+                    chunk.mark_dirty(true);
+                }
+                records.keys().copied().collect()
+            };
+            let legacy = chunk.legacy_block_entity_positions();
+            let checked_legacy = legacy.is_some();
+            let mut migrated = Vec::new();
+            for pos in pending.into_iter().chain(legacy.into_iter().flatten()) {
+                if !is_valid_position(pos) {
+                    continue;
+                }
+                let mut rebuilt_chest = None;
+                let previous = self.get_live_block_entity(&pos);
+                let current = self.get_block_entity_in_chunk(
+                    chunk,
+                    &pos,
+                    BlockEntityMode::Activate {
+                        from_template: false,
+                        rebuilt_chest: &mut rebuilt_chest,
+                    },
+                );
+                if let Some(old) = previous {
+                    if current.as_ref().is_some_and(|new| Arc::ptr_eq(new, &old)) {
+                        continue;
+                    }
+                    detached.push(pos);
+                }
+                if let Some(entity) = current {
+                    migrated.push((entity, rebuilt_chest.is_some()));
+                }
             }
+            if checked_legacy {
+                chunk.finish_block_entity_recovery();
+            }
+            migrated
+        }) else {
+            return;
+        };
+        for pos in detached {
+            self.close_container_screens_at(&pos);
+        }
+        // Promotion preserves the persisted record and its custom data.
+        for (entity, rebuilt_chest) in migrated {
+            if rebuilt_chest && self.is_registered_block_entity(&entity) {
+                self.refresh_rebuilt_chest(&entity.get_position());
+            }
+            self.broadcast_block_entity(&entity);
         }
     }
 
-    pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
-        let block_pos = block_entity.get_position();
-        let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
+    pub(crate) fn matches_block_entity_owner(
+        &self,
+        position: &BlockPos,
+        state: BlockStateId,
+        expected: Option<&Arc<dyn BlockEntity>>,
+    ) -> bool {
+        expected.map_or_else(
+            || {
+                self.get_live_block_entity(position).is_none_or(|current| {
+                    block_entity_path(current.resource_location()) != block_entity_type_name(state)
+                })
+            },
+            |entity| self.is_registered_block_entity(entity),
+        )
+    }
 
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+    pub(crate) fn is_registered_block_entity(&self, entity: &Arc<dyn BlockEntity>) -> bool {
+        self.get_live_block_entity(&entity.get_position())
+            .is_some_and(|current| Arc::ptr_eq(&current, entity))
+    }
+
+    pub(crate) fn broadcast_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        if !self.is_registered_block_entity(entity) {
+            return;
+        }
+        let position = entity.get_position();
+        let chunk = position.chunk_position();
+        if let Some(nbt) = entity.chunk_data_nbt() {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_to_chunk(
-                chunk_pos,
+                chunk,
                 &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
+                    position,
+                    VarInt(entity.get_id() as i32),
                     bytes.as_ref().into(),
                 ),
             );
         }
-
-        if let Some(full_nbt) = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
-        }
-
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
+        let state = self.get_block_state_id(&position);
+        if let Some(data) = bedrock_chest_block_actor(state, position)
+            .or_else(|| entity.bedrock_block_actor_data(state))
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            self.broadcast_to_chunk_bedrock(chunk, &CBlockActorData::new(position, data));
         }
+    }
+
+    pub(crate) fn sync_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        self.level
+            .read_chunk_sync(&entity.get_position().chunk_position(), |chunk| {
+                self.write_block_entities_to_chunk(chunk, std::slice::from_ref(entity));
+            });
+    }
+
+    pub fn update_block_entity(&self, entity: &Arc<dyn BlockEntity>) {
+        self.sync_block_entity(entity);
+        self.broadcast_block_entity(entity);
     }
 
     pub fn spawn_structure_entity(
@@ -10798,6 +11296,17 @@ fn merge_entity_records(data: &mut Vec<NbtCompound>, live: bool, fresh: Vec<NbtC
     }
 }
 
+fn should_changed_state_keep_block_entity(old: BlockStateId, new: BlockStateId) -> bool {
+    use pumpkin_data::tag::{Block as BlockTag, Taggable};
+
+    [
+        &BlockTag::MINECRAFT_COPPER_CHESTS,
+        &BlockTag::MINECRAFT_COPPER_GOLEM_STATUES,
+    ]
+    .into_iter()
+    .any(|tag| old.to_block().has_tag(tag) && new.to_block().has_tag(tag))
+}
+
 fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     block_entity.write_internal(&mut nbt);
@@ -10808,12 +11317,20 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 mod tests {
     use pumpkin_data::{
         Block,
-        block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
+        block_properties::{
+            BedPart, ChestLikeProperties, ChestType, HorizontalFacing,
+            WhiteBedLikeProperties as BedProperties,
+        },
+        item::Item,
+        item_stack::ItemStack,
     };
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_world::chunk::io::Dirtiable;
+    use pumpkin_world::{
+        chunk::{ChunkData, format::anvil::SingleChunkDataSerializer, io::Dirtiable},
+        world::BlockFlags,
+    };
     use uuid::Uuid;
 
     use super::{
@@ -10822,7 +11339,15 @@ mod tests {
     };
 
     use crate::{
-        plugin::{BoxFuture, EventRwHandler, server::packet::PacketSentEvent},
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::entity::entity_spawn::EntitySpawnEvent,
+            block::{block_drop_item::BlockDropItemEvent, block_physics::BlockPhysicsEvent},
+            player::{
+                inventory_close::InventoryCloseEvent, inventory_interact::InventoryClickEvent,
+            },
+            server::packet::PacketSentEvent,
+        },
         server::Server,
     };
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
@@ -11320,6 +11845,2160 @@ mod tests {
             .collect()
     }
 
+    fn block_record(id: &str, pos: BlockPos) -> NbtCompound {
+        let mut nbt = record(None, id);
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        nbt
+    }
+
+    fn load_test_chunk(world: &super::World, position: BlockPos) -> Arc<ChunkData> {
+        let pos = position.chunk_position();
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        world.level.loaded_chunks.insert(pos, chunk.clone());
+        chunk
+    }
+
+    fn pending_record(chunk: &ChunkData, position: BlockPos) -> Option<NbtCompound> {
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&position)
+            .cloned()
+    }
+
+    #[tokio::test]
+    async fn block_loot_does_not_copy_a_replacement_inventory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::loot::{BrokenBlock, LootContextParameters};
+        use pumpkin_data::{data_component_impl::ContainerImpl, item::Item, item_stack::ItemStack};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let params = LootContextParameters {
+            world: Some(&world),
+            position: Some(pos.to_f64()),
+            broken_block: Some(BrokenBlock {
+                position: pos,
+                entity: None,
+            }),
+            ..Default::default()
+        };
+        // A neighbor callback installed a shulker before the old block rolled its loot.
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let inventory = world
+            .get_block_entity(&pos)
+            .and_then(crate::block::entities::BlockEntity::get_inventory)
+            .ok_or("missing shulker")?;
+        inventory.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+        let drops = crate::block::collect_loot(&world, &Block::DIRT, &pos, &params);
+        let dirt = drops.first().ok_or("missing dirt drop")?;
+        assert!(dirt.get_data_component::<ContainerImpl>().is_none());
+        assert!(super::loot::evaluate_predicate_value(
+            &serde_json::json!({
+                "type": "location_check",
+                "predicate": { "block": { "blocks": "minecraft:shulker_box", "nbt": {} } }
+            }),
+            &params,
+        ));
+        let drops = crate::block::collect_loot(
+            &world,
+            &Block::SHULKER_BOX,
+            &pos,
+            &LootContextParameters::default(),
+        );
+        let stack = drops.first().ok_or("missing shulker drop")?;
+        let contents = stack
+            .get_data_component::<ContainerImpl>()
+            .ok_or("missing inventory")?;
+        let [(slot, item)] = contents.items.as_slice() else {
+            return Err("expected one occupied shulker slot".into());
+        };
+        assert_eq!(
+            (*slot, item.get_item(), item.item_count),
+            (0, &Item::DIAMOND, 3)
+        );
+        let pot = pos.east();
+        let mut props = pumpkin_data::block_properties::DecoratedPotLikeProperties::default(
+            &Block::DECORATED_POT,
+        );
+        props.cracked = true;
+        let cracked = props.to_state_id(&Block::DECORATED_POT);
+        world.set_block_state(&pot, cracked, BlockFlags::NOTIFY_ALL);
+        let entity = world.get_live_block_entity(&pot).ok_or("missing pot")?;
+        let pot_entity = entity
+            .as_any()
+            .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()
+            .unwrap();
+        pot_entity.decorations.lock().unwrap().front =
+            Some(ItemStack::new(1, &Item::FLOW_POTTERY_SHERD));
+        for position in [None, Some(pos.to_f64())] {
+            let context = LootContextParameters {
+                position,
+                block_state: Some(cracked.to_state()),
+                ..Default::default()
+            };
+            let sherds = crate::block::collect_loot(&world, &Block::DECORATED_POT, &pot, &context);
+            assert_eq!(
+                sherds.first().map(ItemStack::get_item),
+                Some(&Item::FLOW_POTTERY_SHERD)
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn replacement_workstation_does_not_inherit_tickets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let station = Block::BARREL.default_state.id;
+        let flags = BlockFlags::UPDATE_KNOWN_SHAPE;
+        let claim = || world.portal_poi.lock().unwrap().acquire_ticket(&pos);
+        world.set_block_state(&pos, station, flags);
+        assert!(claim());
+        let mut open = pumpkin_data::block_properties::BarrelLikeProperties::from_state_id(station);
+        open.open = true;
+        world.set_block_state(&pos, open.to_state_id(&Block::BARREL), flags);
+        assert!(!claim());
+        // Pause the removal before its callbacks, then let a second writer replace the barrel.
+        let air = Block::AIR.default_state.id;
+        let change = world
+            .write_block_state_if(&pos, air, flags, |_| true)
+            .unwrap();
+        // Inject the stale claim seen when placement wins the index lock before removal.
+        world
+            .portal_poi
+            .lock()
+            .unwrap()
+            .add_poi(pos, pumpkin_data::poi_type::PoiType::Fisherman);
+        assert!(claim());
+        world.set_block_state(&pos, station, flags);
+        assert!(claim(), "replacement inherited an exhausted ticket");
+        world.on_block_state_set(&pos, change, air, flags);
+        assert_eq!(
+            world.portal_poi.lock().unwrap().get_type(&pos),
+            Some(pumpkin_data::poi_type::PoiType::Fisherman)
+        );
+        assert!(!claim());
+        // A signal reader saw the barrel before a concurrent removal.
+        let state = world.get_block_state(&pos);
+        world.remove_block_entity(&pos);
+        assert!(
+            crate::block::container_comparator_output(&crate::block::GetComparatorOutputArgs {
+                world: &world,
+                block: &Block::BARREL,
+                state,
+                position: &pos,
+                direction: pumpkin_data::BlockDirection::West,
+            })
+            .is_none()
+        );
+        assert!(world.get_live_block_entity(&pos).is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct PlaceStoneOnDrop {
+        clear: bool,
+    }
+
+    impl EventRwHandler<BlockDropItemEvent> for PlaceStoneOnDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(
+                    event
+                        .world
+                        .portal_poi
+                        .lock()
+                        .unwrap()
+                        .get_type(&event.block_pos),
+                    None
+                );
+                assert_eq!(
+                    event
+                        .world
+                        .unsent_block_changes
+                        .lock()
+                        .unwrap()
+                        .get(&event.block_pos),
+                    Some(&Block::AIR.default_state.id)
+                );
+                event.world.set_block_state(
+                    &event.block_pos,
+                    Block::STONE.default_state.id,
+                    if self.clear {
+                        BlockFlags::NOTIFY_ALL
+                    } else {
+                        BlockFlags::UPDATE_KNOWN_SHAPE
+                    },
+                );
+                if self.clear {
+                    event.world.set_block_state(
+                        &event.block_pos,
+                        Block::AIR.default_state.id,
+                        BlockFlags::UPDATE_KNOWN_SHAPE,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn natural_break_updates_bell_poi_before_drop_listener()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{dimension::Dimension, poi_type::PoiType};
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::NOTIFY_ALL);
+        let poi = || world.portal_poi.lock().unwrap().get_type(&pos);
+        assert_eq!(poi(), Some(PoiType::Meeting));
+        server.plugin_manager.register_blocking(
+            Arc::new(PlaceStoneOnDrop { clear: false }),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        world.unsent_block_changes.lock().unwrap().clear();
+        assert!(world.break_block_naturally(
+            &pos,
+            Some(ItemStack::new(1, &Item::IRON_PICKAXE)),
+            false,
+            BlockFlags::NOTIFY_ALL
+        ));
+        assert_eq!(world.get_block(&pos), &Block::STONE);
+        assert_eq!(
+            world.unsent_block_changes.lock().unwrap().get(&pos),
+            Some(&Block::STONE.default_state.id)
+        );
+        assert_eq!(poi(), None);
+        // A second writer replaced air with stone before the bell removal callbacks.
+        let bell = Block::BELL.default_state.id;
+        world.set_block_state(&pos, bell, BlockFlags::NOTIFY_ALL);
+        assert_eq!(poi(), Some(PoiType::Meeting));
+        let air = Block::AIR.default_state.id;
+        let change = world
+            .write_block_state_if(&pos, air, BlockFlags::NOTIFY_ALL, |_| true)
+            .unwrap();
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.on_block_state_set(&pos, change, air, BlockFlags::NOTIFY_ALL);
+        let after_removal = poi();
+        world.set_block_state(
+            &pos,
+            Block::NETHER_PORTAL.default_state.id,
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        assert_eq!(poi(), Some(PoiType::NetherPortal));
+        world.set_block_state(&pos, bell, BlockFlags::NOTIFY_ALL);
+        assert_eq!((after_removal, poi()), (None, Some(PoiType::Meeting)));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn silk_touch_drop_listener_replaces_infested_stone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        world.set_block_state(
+            &pos,
+            Block::INFESTED_STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(PlaceStoneOnDrop { clear: true }),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        let mut pickaxe = ItemStack::new(1, &Item::IRON_PICKAXE);
+        pickaxe.add_enchantment(&pumpkin_data::Enchantment::SILK_TOUCH, 1);
+        assert!(world.break_block_naturally(&pos, Some(pickaxe), false, BlockFlags::NOTIFY_ALL));
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert_eq!(
+            world.unsent_block_changes.lock().unwrap().get(&pos),
+            Some(&Block::AIR.default_state.id)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn comparator_reads_honey_from_state_without_an_entity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::blocks::redstone::{
+            abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+        };
+        use pumpkin_data::block_properties::{BeeNestLikeProperties, ComparatorLikeProperties};
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let mut hive = BeeNestLikeProperties::default(&Block::BEEHIVE);
+        hive.honey_level = 4;
+        world.set_block_state(
+            &pos,
+            hive.to_state_id(&Block::BEEHIVE),
+            BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        world.remove_block_entity(&pos);
+        let mut props = ComparatorLikeProperties::default(&Block::COMPARATOR);
+        props.facing = HorizontalFacing::East;
+        let state = props.to_state_id(&Block::COMPARATOR).to_state();
+        assert_eq!(
+            ComparatorBlock.get_power(&world, pos.west(), state, &Block::COMPARATOR),
+            4
+        );
+        assert!(world.get_live_block_entity(&pos).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn tick_comparator(world: &Arc<super::World>, side: &BlockPos) -> bool {
+        use pumpkin_data::block_properties::ComparatorLikeProperties;
+        world
+            .block_registry
+            .get_pumpkin_block(Block::COMPARATOR.id)
+            .unwrap()
+            .on_scheduled_tick(crate::block::OnScheduledTickArgs {
+                world,
+                block: &Block::COMPARATOR,
+                position: side,
+            });
+        ComparatorLikeProperties::from_state_id(world.get_block_state_id(side)).powered
+    }
+
+    struct RemoveOnComparator(BlockPos, Mutex<Vec<BlockPos>>);
+
+    impl EventRwHandler<BlockPhysicsEvent> for RemoveOnComparator {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let pos = self.0;
+                let world = &event.world;
+                if event.block_pos == pos.north() {
+                    // Restore inside a neighbor cascade so both notifications are queued.
+                    let old = world.get_live_block_entity(&pos).unwrap();
+                    let nbt = block_record("minecraft:barrel", pos);
+                    let new = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+                    assert!(world.restore_block_entity(Some(&old), &new, &nbt));
+                } else if event.block_pos == pos.east() || event.block_pos == pos.west().west() {
+                    let remove = {
+                        let mut targets = self.1.lock().unwrap();
+                        targets.push(event.block_pos);
+                        targets.len() == 3 // First notification of the second restore.
+                    };
+                    if remove {
+                        world.remove_block_entity(&pos);
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_stops_comparator_updates_after_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{
+            block_properties::{ComparatorLikeProperties, HorizontalFacing},
+            dimension::Dimension,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, pos);
+        world.set_block_state(&pos, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(
+            &pos.west(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let downstream = pos.east().east();
+        for (side, facing) in [
+            (pos.east(), HorizontalFacing::West),
+            (downstream, HorizontalFacing::West),
+            (pos.west().west(), HorizontalFacing::East),
+        ] {
+            world.set_block_state(
+                &side.down(),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let mut props =
+                ComparatorLikeProperties::from_state_id(Block::COMPARATOR.default_state.id);
+            props.facing = facing;
+            world.set_block_state(
+                &side,
+                props.to_state_id(&Block::COMPARATOR),
+                BlockFlags::NOTIFY_ALL,
+            );
+            assert_eq!(
+                world.get_block_state_id(&side),
+                props.to_state_id(&Block::COMPARATOR)
+            );
+            assert!(!world.is_block_tick_scheduled(&side, &Block::COMPARATOR));
+        }
+        let handler = Arc::new(RemoveOnComparator(pos, Mutex::default()));
+        server.plugin_manager.register_blocking(
+            handler.clone(),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        world.update_neighbor(&pos.north(), &Block::BARREL);
+        let targets = handler.1.lock().unwrap().clone();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains(&pos.east()) && targets.contains(&pos.west().west()));
+        let sides = [pos.east(), pos.west().west()];
+        let advance = || {
+            // Consume the next comparator batch at its scheduled delay.
+            assert!(chunk.block_ticks.step_tick().is_empty());
+            chunk
+                .block_ticks
+                .step_tick()
+                .into_iter()
+                .map(|t| t.position)
+                .collect::<Vec<_>>()
+        };
+        world
+            .get_live_block_entity(&pos)
+            .unwrap()
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        for side in &sides {
+            assert!(tick_comparator(&world, side));
+            assert!(!world.is_block_tick_scheduled(side, &Block::COMPARATOR));
+        }
+        assert_eq!(advance(), [downstream]);
+        assert!(tick_comparator(&world, &downstream));
+        world.update_neighbor(&pos.north(), &Block::BARREL);
+        assert_eq!(handler.1.lock().unwrap().len(), 3);
+        assert!(world.get_live_block_entity(&pos).is_none());
+        let due = advance();
+        assert_eq!(due.len(), 2);
+        for side in &sides {
+            assert!(due.contains(side));
+            assert!(!tick_comparator(&world, side));
+        }
+        assert_eq!(advance(), [downstream]);
+        assert!(!tick_comparator(&world, &downstream));
+        assert!(world.get_live_block_entity(&pos).is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ReplaceShulkerOnDrop {
+        calls: std::sync::atomic::AtomicUsize,
+        viewer: Arc<crate::entity::player::simulated_player::SimulatedPlayer>,
+    }
+    impl EventRwHandler<BlockDropItemEvent> for ReplaceShulkerOnDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                match self
+                    .calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                {
+                    0 => event.cancelled = true,
+                    1 => {
+                        let pos = &event.block_pos;
+                        let world = &event.world;
+                        assert_eq!(
+                            world.get_block(pos),
+                            &Block::AIR,
+                            "drop event before removal"
+                        );
+                        assert_eq!(
+                            self.viewer.player().open_container_pos.load(),
+                            None,
+                            "detached shulker is still open"
+                        );
+                        world.set_block_state(
+                            pos,
+                            Block::SHULKER_BOX.default_state.id,
+                            BlockFlags::UPDATE_KNOWN_SHAPE,
+                        );
+                        self.viewer
+                            .use_block(pos, pumpkin_util::Hand::Right)
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            })
+        }
+    }
+
+    struct ReplaceOnTemplateClose(BlockPos);
+    impl EventRwHandler<InventoryCloseEvent> for ReplaceOnTemplateClose {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut InventoryCloseEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world = event.player.world();
+                let pos = self.0;
+                if world.get_block(&pos) == &Block::BARREL {
+                    world.set_block_state(
+                        &pos,
+                        Block::AIR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                    world.set_block_state(
+                        &pos,
+                        Block::BARREL.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                    world
+                        .get_block_entity(&pos)
+                        .unwrap()
+                        .get_inventory()
+                        .unwrap()
+                        .set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+                } else {
+                    world.set_block_state(
+                        &pos,
+                        Block::DIRT.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn template_close_preserves_replacement_inventory_and_queues_live_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::generation::structure::template::BlockPlacer;
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        let chunk = load_test_chunk(&world, pos);
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "TemplateViewer",
+                pos.north().north().to_f64(),
+                pumpkin_util::GameMode::Survival,
+            )
+            .await?;
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceOnTemplateClose(pos)),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        let mut placer = super::block_placer::WorldBlockPlacer::new(&world);
+        let open = || -> Result<(), Box<dyn std::error::Error>> {
+            world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+            viewer.use_block(&pos, pumpkin_util::Hand::Right)?;
+            assert_eq!(viewer.player().open_container_pos.load(), Some(pos));
+            Ok(())
+        };
+        open()?;
+        placer.set_block_with_nbt(
+            &pos.0,
+            Block::BARREL.default_state,
+            block_record("minecraft:barrel", pos),
+        );
+        placer.finalize();
+        let inventory = || {
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+        };
+        assert_eq!(inventory().get_stack(0).item_count, 3);
+
+        world.set_block_entity_custom_data(
+            &pos,
+            "test",
+            "marker",
+            pumpkin_nbt::tag::NbtTag::Int(42),
+        );
+        chunk.mark_dirty(false);
+        placer.set_block_with_nbt(
+            &pos.0,
+            Block::BARREL.default_state,
+            block_record("minecraft:barrel", pos),
+        );
+        assert!(inventory().get_stack(0).is_empty());
+        assert!(
+            world
+                .get_block_entity_custom_data(&pos, "test", "marker")
+                .is_none()
+        );
+        assert!(chunk.is_dirty());
+        let reload = ChunkData::from_bytes(&chunk.to_pump_bytes()?, pos.chunk_position())?;
+        assert!(
+            pending_record(&reload, pos)
+                .unwrap()
+                .get_compound("PumpkinCustomData")
+                .is_none()
+        );
+
+        open()?;
+        placer.set_block_state(&pos.0, Block::STONE.default_state);
+        placer.finalize();
+        assert_eq!(world.get_block(&pos), &Block::DIRT);
+        world.queue_block_updates(&placer.changed_positions);
+        assert_eq!(
+            world.unsent_block_changes.lock().unwrap().get(&pos),
+            Some(&Block::DIRT.default_state.id)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn strict_template_refreshes_tagged_inputs_over_stone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::structure_block::{
+            StructurePlacementSettings, capture_structure_template_from_world,
+            place_structure_template_in_world,
+        };
+        use pumpkin_util::math::vector3::Vector3;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let source = pos.south().south();
+        world.set_block_state(
+            &source,
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world
+            .get_block_entity(&source)
+            .unwrap()
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        let capture = |at| {
+            capture_structure_template_from_world(&world, at, Vector3::new(1, 1, 1), "test", &[])
+        };
+        let reader = pos.west();
+        add_chest_reader(&world, reader, HorizontalFacing::East);
+        let settings = StructurePlacementSettings {
+            strict: true,
+            ..Default::default()
+        };
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        assert!(place_structure_template_in_world(
+            &world,
+            &capture(source),
+            pos,
+            &settings
+        ));
+        assert!(world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        assert!(tick_comparator(&world, &reader));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn strict_template_refreshes_a_replaced_barrel_without_neighbor_physics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_strict_inventory_replacement(&Block::BARREL, true).await
+    }
+
+    #[tokio::test]
+    async fn strict_template_refreshes_an_untagged_barrel_reset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_strict_inventory_replacement(&Block::BARREL, false).await
+    }
+
+    #[tokio::test]
+    async fn strict_template_refreshes_the_other_chest_half_on_reset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        check_strict_inventory_replacement(&Block::CHEST, false).await
+    }
+
+    async fn check_strict_inventory_replacement(
+        block: &'static Block,
+        tagged: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::structure_block::{
+            StructurePlacementSettings, capture_structure_template_from_world,
+            place_structure_template_in_world,
+        };
+        use pumpkin_util::math::vector3::Vector3;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let (reader, facing) = if block == &Block::CHEST {
+            pair_reloaded_chest(&world, pos)?;
+            // Only the first half is in the template. The reader faces the untouched half.
+            (pos.east().east(), HorizontalFacing::West)
+        } else {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+            (pos.west(), HorizontalFacing::East)
+        };
+        let mut template =
+            capture_structure_template_from_world(&world, pos, Vector3::new(1, 1, 1), "test", &[]);
+        if !tagged {
+            let mut cell = template.palettes[0].blocks()[0].clone();
+            cell.nbt = None;
+            template.palettes[0] =
+                pumpkin_world::generation::structure::template::Palette::new(vec![cell]);
+        }
+        add_chest_reader(&world, reader, facing);
+        let inventory = world
+            .get_block_entity(&pos)
+            .unwrap()
+            .get_inventory()
+            .unwrap();
+        inventory.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        assert!(tick_comparator(&world, &reader));
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        let settings = StructurePlacementSettings {
+            strict: true,
+            ..Default::default()
+        };
+        assert!(place_structure_template_in_world(
+            &world, &template, pos, &settings
+        ));
+        assert!(world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        assert!(!tick_comparator(&world, &reader));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn processed_template_uses_the_final_entity_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::generation::structure::template::BlockPlacer;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, pos);
+        world.set_block_state(
+            &pos,
+            Block::TRAPPED_CHEST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let inventory = || {
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+        };
+        inventory().set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+        let mut nbt = block_record("minecraft:chest", pos);
+        nbt.put_int("TemplateMarker", 17);
+        let mut placer = super::block_placer::WorldBlockPlacer::new(&world);
+        placer.set_block_with_nbt(&pos.0, Block::TRAPPED_CHEST.default_state, nbt);
+        assert!(inventory().get_stack(0).is_empty());
+        let installed = pending_record(&chunk, pos).unwrap();
+        assert_eq!(installed.get_string("id"), Some("minecraft:trapped_chest"));
+        assert_eq!(installed.get_int("TemplateMarker"), Some(17));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn template_queue_ignores_unloaded_positions_and_repeated_stale_states()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(5, 64, 5);
+        load_test_chunk(&world, pos);
+        let missing = BlockPos::new(320, 64, 320);
+        world.set_block_state(
+            &pos,
+            Block::DIRT.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        world.queue_block_updates(&[
+            (pos, Block::STONE.default_state.id),
+            (missing, Block::STONE.default_state.id),
+            (pos, Block::AIR.default_state.id),
+        ]);
+        let (current, queued_missing) = {
+            let queued = world.unsent_block_changes.lock().unwrap();
+            (queued.get(&pos).copied(), queued.contains_key(&missing))
+        };
+        assert_eq!(current, Some(Block::DIRT.default_state.id));
+        assert!(!queued_missing);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    struct RemoveOnClose(BlockPos, std::sync::atomic::AtomicUsize);
+    impl EventRwHandler<InventoryCloseEvent> for RemoveOnClose {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut InventoryCloseEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    let world = event.player.world();
+                    world.set_block_state(
+                        &self.0,
+                        Block::AIR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn explosion_drops_only_the_shulker_that_was_removed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::explosion::{BlockInteraction, Explosion};
+        use crate::plugin::EventPriority;
+        use pumpkin_data::{data_component_impl::ContainerImpl, dimension::Dimension};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use pumpkin_util::{GameMode, Hand};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        load_test_chunk(&world, pos);
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "BoxViewer",
+                pos.north().north().to_f64(),
+                GameMode::Creative,
+            )
+            .await?;
+        let handler = Arc::new(ReplaceShulkerOnDrop {
+            calls: AtomicUsize::new(0),
+            viewer: viewer.clone(),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        for cancelled in [true, false] {
+            world.set_block_state(
+                &pos,
+                Block::SHULKER_BOX.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            world
+                .get_live_block_entity(&pos)
+                .and_then(crate::block::entities::BlockEntity::get_inventory)
+                .ok_or("missing shulker")?
+                .set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+            if !cancelled {
+                viewer.use_block(&pos, Hand::Right)?;
+                assert_eq!(viewer.player().open_container_pos.load(), Some(pos));
+            }
+            Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy).explode(&world);
+            if cancelled {
+                assert_eq!(handler.calls.load(Ordering::Relaxed), 1);
+                assert_eq!(world.get_block(&pos), &Block::AIR);
+                assert!(world.entities.load().is_empty());
+            }
+        }
+        assert_eq!(handler.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            world.unsent_block_changes.lock().unwrap().get(&pos),
+            Some(&Block::SHULKER_BOX.default_state.id)
+        );
+        let entities = world.entities.load_full();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.get_item_entity());
+        let item = drops.next().ok_or("missing shulker drop")?;
+        assert!(drops.next().is_none(), "duplicated the shulker drop");
+        let diamonds = {
+            let stack = item.get_item_stack().lock().unwrap();
+            let contents = stack
+                .get_data_component::<ContainerImpl>()
+                .ok_or("missing inventory")?;
+            assert_eq!(contents.items[0].1.item, &Item::DIAMOND);
+            contents.items[0].1.item_count
+        };
+        assert_eq!(diamonds, 3);
+        assert_eq!(world.get_block(&pos), &Block::SHULKER_BOX);
+        assert_eq!(viewer.player().open_container_pos.load(), Some(pos));
+
+        // Closing the successor can itself remove the box from a plugin callback.
+        let close = Arc::new(RemoveOnClose(pos, AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking(close.clone(), EventPriority::Normal, None);
+        let player = viewer.player();
+        let screen = player.current_screen_handler.lock().unwrap().clone();
+        let cursor = screen.lock().unwrap().get_behaviour().cursor_stack.clone();
+        *cursor.lock().unwrap() = ItemStack::new(2, &Item::EMERALD);
+        player.on_handled_screen_closed();
+        assert_eq!(close.1.load(Ordering::Relaxed), 1, "duplicate close");
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert!(cursor.lock().unwrap().is_empty());
+        assert_eq!(viewer.inventory_count(&Item::EMERALD), 2);
+        let state = Block::SHULKER_BOX.default_state.id;
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        viewer.use_block(&pos, Hand::Right)?;
+        assert_eq!(player.open_container_pos.load(), Some(pos));
+        viewer.disconnect().await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ReplaceOnClick(Arc<crate::entity::player::simulated_player::SimulatedPlayer>);
+    impl EventRwHandler<InventoryClickEvent> for ReplaceOnClick {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut InventoryClickEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event
+                    .clicked_item
+                    .as_ref()
+                    .is_some_and(|s| s.item == &Item::DIAMOND)
+                {
+                    let world = event.player.world();
+                    let pos = event.player.open_container_pos.load().unwrap();
+                    let flags = BlockFlags::NOTIFY_ALL;
+                    let state = Block::SHULKER_BOX.default_state.id;
+                    world.set_block_state(&pos, Block::AIR.default_state.id, flags);
+                    world.set_block_state(&pos, state, flags);
+                    let owner = world.get_block_entity(&pos).unwrap();
+                    let stack = ItemStack::new(1, &Item::EMERALD);
+                    owner.get_inventory().unwrap().set_stack(0, stack);
+                    self.0.use_block(&pos, pumpkin_util::Hand::Right).unwrap();
+                }
+            })
+        }
+    }
+
+    struct RemoveOnThrow(BlockPos);
+    impl EventRwHandler<EntitySpawnEvent> for RemoveOnThrow {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type.parse::<u16>() == Ok(pumpkin_data::entity::EntityType::ITEM.id)
+                {
+                    event.world.set_block_state(
+                        &self.0,
+                        Block::AIR.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shulker_click_cannot_retarget_or_deadlock_on_throw()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::EventPriority;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_protocol::{
+            VarInt,
+            codec::item_stack_seralizer::OptionalItemStackHash,
+            java::server::play::{SClickSlot, SlotActionType},
+        };
+        use pumpkin_util::{GameMode, Hand};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        load_test_chunk(&world, pos);
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "BoxClick",
+                pos.north().north().to_f64(),
+                GameMode::Survival,
+            )
+            .await?;
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let inventory = || {
+            world
+                .get_block_entity(&pos)
+                .unwrap()
+                .get_inventory()
+                .unwrap()
+        };
+        inventory().set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        viewer.use_block(&pos, Hand::Right)?;
+        let player = viewer.player();
+        let packet = || SClickSlot {
+            sync_id: VarInt(i32::from(
+                player
+                    .screen_handler_sync_id
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )),
+            revision: VarInt(0),
+            slot: 0,
+            button: 0,
+            mode: SlotActionType::Throw,
+            length_of_array: VarInt(0),
+            array_of_changed_slots: Vec::new(),
+            carried_item: OptionalItemStackHash(None),
+        };
+        server.plugin_manager.register_blocking(
+            Arc::new(ReplaceOnClick(viewer.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        player.on_slot_click(packet(), &server);
+        assert_eq!(
+            inventory().get_stack(0).item,
+            &Item::EMERALD,
+            "stale click reached the replacement"
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(RemoveOnThrow(pos)),
+            EventPriority::Normal,
+            None,
+        );
+        let (done, completed) = std::sync::mpsc::channel();
+        let (actor, srv, click) = (player.clone(), server.clone(), packet());
+        std::thread::spawn(move || {
+            actor.on_slot_click(click, &srv);
+            done.send(()).unwrap();
+        });
+        completed.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert_eq!(player.open_container_pos.load(), None);
+        let entities = world.entities.load_full();
+        let mut drops = entities
+            .iter()
+            .filter_map(|entity| entity.get_item_entity());
+        assert_eq!(
+            drops.next().unwrap().get_item_stack().lock().unwrap().item,
+            &Item::EMERALD
+        );
+        assert!(drops.next().is_none());
+        viewer.disconnect().await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vacant_piston_restore_preserves_raw_data_until_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::block_entity_from_nbt;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let position = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, position);
+        world.set_block_state(
+            &position,
+            Block::MOVING_PISTON.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        assert_eq!(world.get_block(&position), &Block::MOVING_PISTON);
+        assert!(world.get_block_entity(&position).is_none());
+        let mut nbt = block_record("minecraft:piston", position.east());
+        world.add_block_entity_nbt(position, &nbt);
+        world.migrate_pending_block_entities(position.chunk_position());
+        assert!(pending_record(&chunk, position).is_none());
+        nbt.put_int("x", position.0.x);
+        nbt.put_float("progress", 1.0);
+        nbt.put_int("RawMarker", 17);
+        let piston = block_entity_from_nbt(&nbt).ok_or("invalid piston fixture")?;
+        assert!(world.get_live_block_entity(&position).is_none());
+        assert!(world.restore_block_entity(None, &piston, &nbt));
+        assert!(!world.moving_blocks.is_empty());
+        assert!(
+            world
+                .write_block_state_if(
+                    &position,
+                    Block::AIR.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                    |state| world.matches_block_entity_owner(&position, state, None)
+                )
+                .is_none()
+        );
+        let late = block_entity_from_nbt(&nbt).ok_or("missing delayed piston")?;
+        world.add_block_entity_if_vacant(late.clone());
+        assert!(!world.restore_block_entity(None, &late, &nbt));
+        assert!(!world.restore_block_entity(Some(&late), &late, &nbt));
+        assert!(world.is_registered_block_entity(&piston));
+
+        assert_eq!(
+            pending_record(&chunk, position).and_then(|tag| tag.get_int("RawMarker")),
+            Some(17)
+        );
+        world.set_block_state(
+            &position,
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        assert!(world.moving_blocks.is_empty());
+        piston.tick(&world);
+        let stale = piston
+            .as_any()
+            .downcast_ref::<crate::block::entities::piston::PistonBlockEntity>()
+            .ok_or("not a piston")?;
+        stale.last_progress.store(0.5);
+        stale.current_progress.store(0.5);
+        stale.finish(&world);
+        assert_eq!(stale.last_progress.load(), 0.5);
+        assert_eq!(stale.current_progress.load(), 0.5);
+        stale.current_progress.store(0.0);
+        piston.tick(&world);
+        assert_eq!(stale.current_progress.load(), 0.0);
+        world.update_block_entity(&piston);
+        let successor = pending_record(&chunk, position).ok_or("missing successor record")?;
+        assert_eq!(successor.get_string("id"), Some("minecraft:barrel"));
+        assert_eq!(successor.get_int("RawMarker"), None);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn block_entity_misses_do_not_create_records_and_stale_owners_allow_breaks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
+
+        use crate::plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::block::block_break::BlockBreakEvent,
+        };
+
+        struct CancelBreak;
+        impl EventRwHandler<BlockBreakEvent> for CancelBreak {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<crate::server::Server>,
+                event: &'a mut BlockBreakEvent,
+            ) -> BoxFuture<'a, ()> {
+                event.cancelled = true;
+                Box::pin(async {})
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let position = BlockPos::new(40, 64, 40);
+        let chunk_pos = position.chunk_position();
+        let chunk = load_test_chunk(&world, position);
+        chunk.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
+
+        let pot = position.east();
+        let mut props = pumpkin_data::block_properties::DecoratedPotLikeProperties::default(
+            &Block::DECORATED_POT,
+        );
+        props.cracked = true;
+        chunk.set_block_absolute_y(9, 64, 8, props.to_state_id(&Block::DECORATED_POT));
+        assert!(world.get_block_drops(&pot, None, None).is_empty());
+        assert!(pending_record(&chunk, pot).is_none());
+        assert!(world.get_existing_block_entity(&position).is_none());
+        assert!(
+            !world.block_entities.contains_key(&chunk_pos),
+            "lookup miss left a map"
+        );
+        let stale: Arc<dyn BlockEntity> = Arc::new(FurnaceBlockEntity::new(position));
+        assert!(!world.replace_block_entity(&stale, Arc::new(FurnaceBlockEntity::new(position))));
+        assert!(
+            !world.block_entities.contains_key(&chunk_pos),
+            "rejected replace left a map"
+        );
+
+        assert!(world.get_block_entity(&position).is_some());
+        assert!(world.block_entities.contains_key(&chunk_pos));
+        chunk.set_block_absolute_y(8, 64, 8, Block::BARREL.default_state.id);
+        assert!(world.get_block_entity(&position).is_none());
+        assert!(world.get_live_block_entity(&position).is_some());
+        world.migrate_pending_block_entities(chunk_pos);
+        let replacement = world
+            .get_block_entity(&position)
+            .ok_or("missing repaired owner")?;
+        assert_eq!(replacement.resource_location(), "minecraft:barrel");
+        world.sync_block_entities_to_chunk(&chunk, false);
+        let saved = pending_record(&chunk, position).ok_or("missing repaired record")?;
+        assert_eq!(saved.get_string("id"), Some("minecraft:barrel"));
+        chunk.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
+        assert!(world.break_block_naturally(&position, None, false, BlockFlags::SKIP_DROPS));
+        assert!(world.get_live_block_entity(&position).is_none());
+        assert!(pending_record(&chunk, position).is_none());
+        world.set_block_state(
+            &position,
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        chunk.set_block_absolute_y(8, 64, 8, Block::DECORATED_POT.default_state.id);
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "PotBreaker",
+                position.north().north().to_f64(),
+                pumpkin_util::GameMode::Survival,
+            )
+            .await?;
+        // The random world spawn can put this position inside spawn protection.
+        player.set_permission_level(pumpkin_util::PermissionLvl::Four)?;
+        player.player().inventory().set_stack_in_hand(
+            pumpkin_util::Hand::Right,
+            pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::IRON_PICKAXE),
+        );
+        assert!(player.player().break_block(&world, &position));
+        assert_eq!(world.get_block(&position), &Block::AIR);
+        assert!(world.get_live_block_entity(&position).is_none());
+        assert!(pending_record(&chunk, position).is_none());
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(CancelBreak), EventPriority::Normal, None);
+        chunk.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
+        chunk.mark_dirty(false);
+        assert!(!player.player().break_block(&world, &position));
+        assert!(world.get_live_block_entity(&position).is_none());
+        assert!(pending_record(&chunk, position).is_none());
+        assert!(!chunk.is_dirty());
+        player.disconnect().await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn placement_recovers_stale_records_and_preserves_valid_saved_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let furnace = BlockPos::new(8, 64, 8);
+        let barrel = furnace.east();
+        let chunk = load_test_chunk(&world, furnace);
+
+        let mut namespace = NbtCompound::new();
+        namespace.put_int("marker", 42);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_compound("test", namespace);
+        for (position, saved_position, id, data_key) in [
+            (furnace, furnace, "minecraft:sign", "BukkitValues"),
+            (
+                furnace.north(),
+                furnace.north(),
+                "plugin:furnace",
+                "PumpkinCustomData",
+            ),
+            (
+                furnace.south(),
+                furnace,
+                "minecraft:furnace",
+                "PumpkinCustomData",
+            ),
+        ] {
+            let mut stale = block_record(id, saved_position);
+            stale.put_compound(data_key, custom_data.clone());
+            world.add_block_entity_nbt(position, &stale);
+            assert_eq!(world.get_block(&position), &Block::AIR);
+            world.set_block_state(
+                &position,
+                Block::FURNACE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let entity = world
+                .get_existing_block_entity(&position)
+                .ok_or("furnace blocked by stale saved record")?;
+            assert_eq!(entity.resource_location(), "minecraft:furnace");
+            assert_eq!(entity.get_position(), position);
+            assert!(
+                !world.has_block_entity_custom_data(&position, "test", "marker"),
+                "recovered furnace inherited custom data from {id} at {saved_position:?}"
+            );
+            let stored =
+                pending_record(&chunk, position).ok_or("missing recovered furnace record")?;
+            assert_eq!(stored.get_string("id"), Some("minecraft:furnace"));
+            assert!(stored.get_compound("PumpkinCustomData").is_none());
+            assert!(stored.get_compound("BukkitValues").is_none());
+        }
+
+        let mut saved = block_record(":barrel", barrel);
+        saved.put_compound("BukkitValues", custom_data);
+        pumpkin_inventory::sync_write_items_to_nbt(
+            &[ItemStack::new(3, &Item::IRON_ORE)],
+            &mut saved,
+        );
+        world.add_block_entity_nbt(barrel, &saved);
+        world.set_block_state(
+            &barrel,
+            Block::BARREL.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.sync_block_entities_to_chunk(&chunk, true);
+        let chunk_pos = barrel.chunk_position();
+        let reopened = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, std::sync::Arc::new(reopened));
+        world.migrate_pending_block_entities(chunk_pos);
+        let inventory = world
+            .get_existing_block_entity(&barrel)
+            .and_then(crate::block::entities::BlockEntity::get_inventory)
+            .ok_or("missing saved barrel inventory")?;
+        let item = inventory.get_stack(0);
+        assert_eq!((item.get_item(), item.item_count), (&Item::IRON_ORE, 3));
+        assert_eq!(
+            world.get_block_entity_custom_data(&barrel, "test", "marker"),
+            Some(pumpkin_nbt::tag::NbtTag::Int(42))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bed_placement_retains_both_bedrock_block_actors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let foot = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, foot);
+        let bed = &Block::RED_BED;
+        let mut foot_state = BedProperties::default(bed);
+        foot_state.part = BedPart::Foot;
+        let head = foot.offset(foot_state.facing.to_offset());
+        for pos in [foot, head] {
+            world.set_block_state(
+                &pos.down(),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+
+        let state = foot_state.to_state_id(bed);
+        let flags = BlockFlags::NOTIFY_ALL;
+        let change = world
+            .write_block_state_if(&foot, state, flags, |_| true)
+            .ok_or("missing bed chunk")?;
+        let owner = world.get_live_block_entity(&foot);
+        let mut data = block_record("minecraft:bed", foot);
+        data.put_int("marker", 42);
+        let restored = crate::block::entities::block_entity_from_nbt(&data).ok_or("missing bed")?;
+        assert!(world.restore_block_entity(owner.as_ref(), &restored, &data));
+        world.on_block_state_set(&foot, change, state, flags);
+        assert!(world.is_registered_block_entity(&restored));
+        assert_eq!(world.get_block(&head), bed);
+        assert_eq!(
+            BedProperties::from_state_id(world.get_block_state_id(&head)).part,
+            BedPart::Head
+        );
+        for pos in [foot, head] {
+            let actor = world
+                .bedrock_block_entity_data(world.get_block_state_id(&pos), pos)
+                .ok_or("missing bed actor")?;
+            assert_eq!(actor.get_string("id"), Some("Bed"));
+        }
+        assert!(pending_record(&chunk, head).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn furnace_lookup_preserves_identity_through_placement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let state = Block::FURNACE.default_state.id;
+        for (position, flags) in [
+            (pos, BlockFlags::NOTIFY_ALL),
+            (pos.east(), BlockFlags::SKIP_BLOCK_ADDED_CALLBACK),
+        ] {
+            let change = world
+                .write_block_state_if(&position, state, flags, |_| true)
+                .ok_or("missing chunk")?;
+            let furnace = world
+                .get_live_block_entity(&position)
+                .ok_or("missing furnace before callback")?;
+            let inventory = furnace
+                .clone()
+                .get_inventory()
+                .ok_or("missing furnace inventory")?;
+            inventory.set_stack(
+                0,
+                pumpkin_data::item_stack::ItemStack::new(3, &pumpkin_data::item::Item::IRON_ORE),
+            );
+            world.on_block_state_set(&position, change, state, flags);
+            assert_eq!(inventory.get_stack(0).item_count, 3);
+            assert!(world.is_registered_block_entity(&furnace));
+            assert_eq!(furnace.resource_location(), "minecraft:furnace");
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn block_entity_retention_follows_copper_families_and_repairs_missing_owners()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let place = |block: &'static Block| {
+            world.set_block_state(
+                &pos,
+                block.default_state.id,
+                BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+            );
+            world
+                .get_live_block_entity(&pos)
+                .ok_or("missing registered owner")
+        };
+        let wood = place(&Block::CHEST)?;
+        let copper = place(&Block::COPPER_CHEST)?;
+        assert!(!Arc::ptr_eq(&wood, &copper));
+        let inventory = copper
+            .clone()
+            .get_inventory()
+            .ok_or("missing copper chest inventory")?;
+        inventory.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+        world.set_block_state(
+            &pos,
+            Block::EXPOSED_COPPER_CHEST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        assert!(world.is_registered_block_entity(&copper));
+        assert_eq!(inventory.get_stack(0).item_count, 3);
+        let statue = place(&Block::COPPER_GOLEM_STATUE)?;
+        assert!(Arc::ptr_eq(
+            &statue,
+            &place(&Block::OXIDIZED_COPPER_GOLEM_STATUE)?
+        ));
+        let furnace = place(&Block::FURNACE)?;
+        world.remove_block_entity(&pos);
+        let mut state =
+            pumpkin_data::block_properties::FurnaceLikeProperties::default(&Block::FURNACE);
+        state.lit = true;
+        world.set_block_state(
+            &pos,
+            state.to_state_id(&Block::FURNACE),
+            BlockFlags::empty(),
+        );
+        let repaired = world
+            .get_live_block_entity(&pos)
+            .ok_or("missing lit furnace")?;
+        assert!(!Arc::ptr_eq(&furnace, &repaired));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delayed_removal_drains_only_the_outgoing_furnace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
+        use pumpkin_inventory::Inventory;
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        load_test_chunk(&world, pos);
+        let install = || {
+            world.set_block_state(
+                &pos,
+                Block::FURNACE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let furnace = Arc::new(FurnaceBlockEntity::new(pos));
+            furnace
+                .recipes_used
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert("minecraft:iron_ingot_from_smelting_iron_ore".into(), 10);
+            furnace.set_stack(0, ItemStack::new(3, &Item::IRON_ORE));
+            world.add_block_entity(furnace.clone());
+            furnace
+        };
+        let original = install();
+        let chest = Block::CHEST.default_state.id;
+        let flags = BlockFlags::NOTIFY_ALL;
+        let change = world
+            .write_block_state_if(&pos, chest, flags, |_| true)
+            .ok_or("missing chunk")?;
+        assert_eq!(original.get_stack(0).item_count, 3);
+        let replacement = install();
+        world.on_block_state_set(&pos, change, chest, flags);
+        assert!(original.get_stack(0).is_empty());
+        let remaining = |furnace: &FurnaceBlockEntity| {
+            furnace
+                .recipes_used
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        };
+        assert_eq!((remaining(&original), remaining(&replacement)), (0, 1));
+        assert_eq!(replacement.get_stack(0).item_count, 3);
+        assert!(world.is_registered_block_entity(&(replacement as Arc<dyn BlockEntity>)));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replaced_placement_preserves_command_block_settings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
+        use std::sync::atomic::Ordering;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        assert!(world.level_info.load().game_rules.send_command_feedback);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = load_test_chunk(&world, pos);
+        let state = Block::COMMAND_BLOCK.default_state.id;
+        let flags = BlockFlags::NOTIFY_ALL;
+        let change = world
+            .write_block_state_if(&pos, state, flags, |_| true)
+            .ok_or("missing chunk")?;
+        let replacement = Arc::new(CommandBlockEntity::new(pos, false, false));
+        world.add_block_entity(replacement.clone());
+        world.on_block_state_set(&pos, change, state, flags);
+        assert!(!replacement.track_output.load(Ordering::Relaxed));
+        assert!(world.is_registered_block_entity(&(replacement as Arc<dyn BlockEntity>)));
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.send_command_feedback = false;
+            info
+        });
+        world.set_block_state(&pos.east(), state, flags);
+        assert_eq!(
+            pending_record(&chunk, pos.east()).and_then(|nbt| nbt.get_bool("TrackOutput")),
+            Some(false)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn add_chest_reader(world: &Arc<super::World>, reader: BlockPos, facing: HorizontalFacing) {
+        let flags = BlockFlags::NOTIFY_ALL;
+        world.set_block_state(&reader.down(), Block::STONE.default_state.id, flags);
+        let mut props =
+            pumpkin_data::block_properties::ComparatorLikeProperties::default(&Block::COMPARATOR);
+        props.facing = facing;
+        world.set_block_state(&reader, props.to_state_id(&Block::COMPARATOR), flags);
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+    }
+
+    struct ReloadChestOnPhysics(BlockPos, std::sync::atomic::AtomicBool);
+
+    impl EventRwHandler<BlockPhysicsEvent> for ReloadChestOnPhysics {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPhysicsEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.block_pos == self.0.east()
+                    && !self.1.swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    assert!(
+                        event
+                            .world
+                            .load_block_entity_nbt(self.0, &NbtCompound::new())
+                            .is_some()
+                    );
+                }
+            })
+        }
+    }
+
+    struct OnUnpack(BlockPos, fn(&Arc<super::World>, BlockPos));
+
+    impl EventRwHandler<crate::plugin::api::events::world::loot_generate::LootGenerateEvent>
+        for OnUnpack
+    {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _: &'a mut crate::plugin::api::events::world::loot_generate::LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world =
+                    server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                (self.1)(&world, self.0);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn paired_chest_rejects_detached_hopper_input() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        let other = pos.east();
+        load_test_chunk(&world, pos);
+        let chest = pair_reloaded_chest(&world, pos)?;
+        add_chest_reader(&world, other.east(), HorizontalFacing::West);
+        world.remove_block_entity(&other);
+        *chest.loot_table.lock().unwrap() = Some("minecraft:blocks/dirt".into());
+        server.plugin_manager.register_blocking(
+            Arc::new(OnUnpack(other, |world, pos| {
+                world.remove_block_entity(&pos);
+            })),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        let input =
+            crate::block::entities::hopper::HopperBlockEntity::get_container_at(&world, &other);
+        assert!(world.get_live_block_entity(&other).is_none());
+        assert!(input.is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn paired_chest_updates_after_unpack() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(40, 64, 40);
+        let other = pos.east();
+        load_test_chunk(&world, pos);
+        let chest = pair_reloaded_chest(&world, pos)?;
+        world.remove_block_entity(&other);
+        *chest.loot_table.lock().unwrap() = Some("minecraft:blocks/dirt".into());
+        let (viewer, peer) =
+            crate::entity::ai::test_support::java_sound_recipient(&server, &world, "LootViewer")?;
+        viewer.set_gamemode(pumpkin_util::GameMode::Spectator);
+        let registry = &world.block_registry;
+        let menu =
+            || registry.get_screen_handler_factory(&Block::CHEST, &viewer, &other, &server, &world);
+        assert!(menu().is_none() && world.get_live_block_entity(&other).is_none());
+        assert!(chest.loot_table.lock().unwrap().is_some());
+        viewer.set_gamemode(pumpkin_util::GameMode::Survival);
+        let waterlog = |target| {
+            server.plugin_manager.register_blocking(
+                Arc::new(OnUnpack(target, |world, pos| {
+                    assert!(world.get_block_entity(&pos).is_some());
+                    assert!(!world.is_block_tick_scheduled(&pos.east(), &Block::COMPARATOR));
+                    if let Some(wet) =
+                        Block::CHEST.set_waterlogged(world.get_block_state_id(&pos), true)
+                    {
+                        world.set_block_state(&pos, wet, BlockFlags::UPDATE_KNOWN_SHAPE);
+                    }
+                })),
+                crate::plugin::EventPriority::Normal,
+                Some("waterlog".into()),
+            );
+        };
+
+        // Without a comparator, only the opener can roll the second half.
+        let mut packed = block_record("minecraft:chest", other);
+        packed.put_string("LootTable", "minecraft:blocks/dirt".into());
+        for target in [other, pos] {
+            let dry = world.get_block_state_id(&target);
+            world.add_block_entity_nbt(other, &packed);
+            let clicked = world.get_existing_block_entity(&other).unwrap();
+            assert!(clicked.has_loot_table());
+            waterlog(target);
+            assert!(menu().is_none(), "state changed at {target:?}");
+            drop(server.plugin_manager.unregister_handlers("waterlog"));
+            assert!(!clicked.has_loot_table());
+            assert!(chest.loot_table.lock().unwrap().is_some());
+            world.set_block_state(&target, dry, BlockFlags::UPDATE_KNOWN_SHAPE);
+            world.remove_block_entity(&other);
+        }
+
+        waterlog(other);
+        add_chest_reader(&world, other.east(), HorizontalFacing::West);
+        assert!(menu().is_none());
+        drop(server.plugin_manager.unregister_handlers("waterlog"));
+        assert!(world.is_block_tick_scheduled(&other.east(), &Block::COMPARATOR));
+        assert!(menu().is_some());
+        assert!(
+            chest
+                .items
+                .read()
+                .unwrap()
+                .iter()
+                .any(|stack| stack.item == &Item::DIRT)
+        );
+
+        world.remove_block_entity(&other);
+        *chest.loot_table.lock().unwrap() = Some("minecraft:blocks/dirt".into());
+        server.plugin_manager.register_blocking(
+            Arc::new(OnUnpack(other, |world, pos| {
+                world.set_block_state(
+                    &pos,
+                    Block::BARREL.default_state.id,
+                    BlockFlags::UPDATE_KNOWN_SHAPE,
+                );
+            })),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        let refused = menu().is_none();
+        assert_eq!(world.get_block(&other), &Block::BARREL);
+        assert!(refused);
+        let client = viewer.client.java().unwrap();
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets = crate::entity::ai::test_support::read_java_packets_through_marker(
+            &mut decoder,
+            pumpkin_data::packet::CURRENT_MC_VERSION,
+            1,
+        )
+        .await?;
+        let key = b"container.spectatorCantOpen";
+        assert!(
+            packets
+                .iter()
+                .any(|packet| packet.payload.windows(key.len()).any(|part| part == key))
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn pair_reloaded_chest(
+        world: &Arc<super::World>,
+        position: BlockPos,
+    ) -> Result<Arc<crate::block::entities::chest::ChestBlockEntity>, Box<dyn std::error::Error>>
+    {
+        use crate::block::entities::chest::ChestBlockEntity;
+        let neighbor = position.east();
+        let block = &Block::CHEST;
+        let mut properties = ChestLikeProperties::default(block);
+        properties.facing = HorizontalFacing::North;
+        properties.r#type = ChestType::Single;
+        let flags = BlockFlags::NOTIFY_ALL;
+        world.set_block_state(&neighbor, properties.to_state_id(block), flags);
+        properties.r#type = ChestType::Left;
+        let state = properties.to_state_id(block);
+        let change = world
+            .write_block_state_if(&position, state, flags, |_| true)
+            .ok_or("missing chest chunk")?;
+        let original = world
+            .get_existing_block_entity(&position)
+            .ok_or("missing original chest")?;
+        let reloaded = Arc::new(ChestBlockEntity::new(position));
+        assert!(world.replace_block_entity(&original, reloaded.clone()));
+        assert_eq!(
+            ChestLikeProperties::from_state_id(world.get_block_state_id(&neighbor)).r#type,
+            ChestType::Single
+        );
+
+        world.on_block_state_set(&position, change, state, flags);
+
+        assert_eq!(
+            ChestLikeProperties::from_state_id(world.get_block_state_id(&neighbor)).r#type,
+            ChestType::Right
+        );
+        assert!(world.is_registered_block_entity(
+            &(reloaded.clone() as Arc<dyn crate::block::entities::BlockEntity>)
+        ));
+        Ok(reloaded)
+    }
+
+    fn check_chest_command_repairs(
+        world: &Arc<super::World>,
+        neighbor: BlockPos,
+        check_pair: impl Fn(),
+    ) {
+        let dry = world.get_block_state_id(&neighbor);
+        let wet = Block::CHEST.set_waterlogged(dry, true).unwrap();
+        let flags = BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
+        for state in [dry, wet, dry] {
+            let input = crate::command::argument_types::block::BlockInput::new(
+                &Block::CHEST,
+                state,
+                vec![],
+                None,
+            );
+            let previous = world.get_block_state_id(&neighbor);
+            let changed = world.place_block_input(&neighbor, &input, flags);
+            assert_eq!(changed, previous != state);
+            if changed {
+                world.update_neighbours_on_block_set(&neighbor, previous);
+            }
+            check_pair();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chest_placement_pairs_after_reload_and_refreshes_both_comparator_inputs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::blocks::redstone::{
+            abstract_redstone_gate::RedstoneGateBlock, comparator::ComparatorBlock,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let position = BlockPos::new(47, 64, 40);
+        let neighbor = position.east();
+        let chunk = load_test_chunk(&world, position);
+        let partner = load_test_chunk(&world, neighbor);
+        let chest = pair_reloaded_chest(&world, position)?;
+        let reader = position.west();
+        add_chest_reader(&world, reader, HorizontalFacing::East);
+        world
+            .get_live_block_entity(&neighbor)
+            .unwrap()
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        assert!(tick_comparator(&world, &reader));
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        world.remove_block_entity(&neighbor);
+        assert!(world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        let run_tick = || {
+            assert!(chunk.block_ticks.step_tick().is_empty());
+            let due = chunk.block_ticks.step_tick();
+            assert!(due.iter().any(|tick| tick.position == reader));
+            tick_comparator(&world, &reader)
+        };
+        assert!(!run_tick());
+        assert!(world.get_live_block_entity(&neighbor).is_none());
+        let inventory: Arc<dyn pumpkin_inventory::Inventory> = chest.clone();
+        for slot in 0..inventory.size() {
+            inventory.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+        }
+        assert!(tick_comparator(&world, &reader));
+        assert_eq!(ComparatorBlock.get_output_level(&world, reader), 15);
+        assert!(!world.is_block_tick_scheduled(&reader, &Block::COMPARATOR));
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "ChestViewer",
+                position.north().north().to_f64(),
+                pumpkin_util::GameMode::Creative,
+            )
+            .await?;
+        let check_pair = || {
+            // The rebuilt half can be loaded outside the ticking chunk.
+            assert!(run_tick());
+            assert_eq!(ComparatorBlock.get_output_level(&world, reader), 8);
+            world.remove_block_entity(&neighbor);
+            assert!(run_tick());
+            assert_eq!(ComparatorBlock.get_output_level(&world, reader), 15);
+        };
+        viewer.use_block(&position, pumpkin_util::Hand::Right)?;
+        assert_eq!(viewer.player().open_container_pos.load(), Some(position));
+        viewer.player().close_handled_screen();
+        check_pair();
+
+        // A hopper can rebuild the missing half even when no items move.
+        let combined =
+            crate::block::entities::hopper::HopperBlockEntity::get_container_at(&world, &neighbor)
+                .unwrap();
+        assert_eq!(combined.size(), 54);
+        check_pair();
+
+        let dry = world.get_block_state_id(&neighbor);
+        let wet = Block::CHEST.set_waterlogged(dry, true).unwrap();
+        check_chest_command_repairs(&world, neighbor, check_pair);
+        let placement = world
+            .place_block_state_if(&neighbor, dry, BlockFlags::NOTIFY_ALL, |_| true)
+            .unwrap();
+        assert_eq!(placement.previous, dry);
+        check_pair();
+
+        let legacy = legacy_chunk(&partner)?;
+        world
+            .level
+            .loaded_chunks
+            .insert(neighbor.chunk_position(), Arc::new(legacy));
+        world.migrate_pending_block_entities(neighbor.chunk_position());
+        check_pair();
+
+        world.set_block_state(&neighbor, wet, BlockFlags::UPDATE_KNOWN_SHAPE);
+        assert!(
+            !world.is_block_tick_scheduled(&reader, &Block::COMPARATOR),
+            "silent update notified the opposite reader"
+        );
+        world.remove_block_entity(&neighbor);
+        world.set_block_state(&neighbor, dry, BlockFlags::NOTIFY_ALL);
+        check_pair();
+
+        add_chest_reader(&world, neighbor.east(), HorizontalFacing::West);
+        let reload = Arc::new(ReloadChestOnPhysics(neighbor, false.into()));
+        server.plugin_manager.register_blocking(
+            reload.clone(),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+        let nbt = block_record("minecraft:chest", neighbor);
+        let restored = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+        assert!(world.restore_block_entity(None, &restored, &nbt));
+        assert!(reload.1.load(std::sync::atomic::Ordering::Relaxed));
+        check_pair();
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn legacy_chunk(saved: &ChunkData) -> Result<ChunkData, Box<dyn std::error::Error>> {
+        use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava};
+        let bytes = saved.to_bytes()?;
+        let mut cursor = std::io::Cursor::new(bytes.as_ref());
+        let mut nbt = Nbt::read(&mut NbtReadHelperJava::new(&mut cursor))?;
+        nbt.root_tag
+            .child_tags
+            .remove("PumpkinBlockEntityRecordsChecked");
+        Ok(ChunkData::from_bytes(
+            &nbt.write(),
+            Vector2::new(saved.x, saved.z),
+        )?)
+    }
+
+    #[tokio::test]
+    async fn legacy_block_entity_recovery_survives_chunk_relighting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_world::{
+            ProtoChunk,
+            chunk_system::chunk_state::{Chunk, StagedChunkEnum},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk_pos = Vector2::new(0, 0);
+        let furnace = BlockPos::new(8, 64, 8);
+        let barrel = furnace.east();
+        let saved = ChunkData::empty(0, 0);
+        saved.set_block_absolute_y(8, 64, 8, Block::FURNACE.default_state.id);
+        saved.set_block_absolute_y(9, 64, 8, Block::BARREL.default_state.id);
+        saved.set_block_absolute_y(7, 64, 8, Block::TEST_INSTANCE_BLOCK.default_state.id);
+        let mut bed = BedProperties::default(&Block::RED_BED);
+        bed.facing = HorizontalFacing::South;
+        for (z, part) in [(8, BedPart::Foot), (9, BedPart::Head)] {
+            bed.part = part;
+            saved.set_block_absolute_y(8, 80, z, bed.to_state_id(&Block::RED_BED));
+        }
+        let mut barrel_nbt = block_record("minecraft:barrel", barrel);
+        let mut custom = NbtCompound::new();
+        custom.put_int("marker", 42);
+        barrel_nbt.put_compound("PumpkinCustomData", custom);
+        saved
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(barrel, barrel_nbt.clone());
+        let legacy = legacy_chunk(&saved)?;
+        let mut proto = ProtoChunk::from_chunk_data(&legacy, &world.level.world_gen.load());
+        proto.stage = StagedChunkEnum::Full;
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&world.dimension, &LightingEngineConfig::Default);
+        let Chunk::Level(chunk) = chunk else {
+            return Err("relit chunk did not reach the level stage".into());
+        };
+        assert_eq!(
+            chunk.section.get_block_absolute_y(8, 64, 8),
+            Some(Block::FURNACE.default_state.id)
+        );
+        assert!(pending_record(&chunk, furnace).is_none());
+        world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+        let air = barrel.east();
+        let mut stale = barrel_nbt.clone();
+        stale.put_int("x", air.0.x);
+        world.add_block_entity_nbt(air, &stale);
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk_pos);
+        world.update_active_chunks();
+        assert_eq!(
+            world
+                .bedrock_chunk_block_actors(&chunk)
+                .iter()
+                .filter(|actor| actor.get_string("id") == Some("Bed")
+                    && actor.get_byte("color") == Some(14))
+                .count(),
+            2
+        );
+        assert_eq!(
+            world
+                .portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_type(&furnace.west()),
+            Some(pumpkin_data::poi_type::PoiType::TestInstance)
+        );
+
+        let reopened = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
+        assert!(pending_record(&reopened, air).is_none());
+        let recovered = pending_record(&reopened, furnace).ok_or("missing recovered furnace")?;
+        assert_eq!(recovered.get_string("id"), Some("minecraft:furnace"));
+        assert_eq!(pending_record(&reopened, barrel), Some(barrel_nbt));
+        assert!(reopened.legacy_block_entity_positions().is_none());
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, std::sync::Arc::new(reopened));
+        world.set_block_state(&air, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
+        assert!(!world.custom_block_entity_data.contains_key(&air));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn dense_furnace_anvil_fixture(
+        chunk_pos: Vector2<i32>,
+        full_sections: i32,
+        misplaced: &[BlockPos],
+    ) -> NbtCompound {
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::chunk::format::anvil::WORLD_DATA_VERSION;
+
+        let mut furnace = NbtCompound::new();
+        furnace.put_string("Name", "minecraft:furnace".into());
+        let mut block_states = NbtCompound::new();
+        block_states.put_list("palette", vec![NbtTag::Compound(furnace)]);
+
+        let sections = (0..full_sections)
+            .map(|y| {
+                let mut section = NbtCompound::new();
+                section.put_int("Y", y);
+                section.put_compound("block_states", block_states.clone());
+                NbtTag::Compound(section)
+            })
+            .collect();
+        let mut legacy = NbtCompound::new();
+        legacy.put_int("DataVersion", WORLD_DATA_VERSION);
+        legacy.put_int("xPos", chunk_pos.x);
+        legacy.put_int("zPos", chunk_pos.y);
+        legacy.put_int("yPos", 0);
+        legacy.put_string("Status", "minecraft:full".into());
+        legacy.put_list("sections", sections);
+        let mut records = Vec::new();
+        for pos in misplaced {
+            records.push(NbtTag::Compound(block_record("minecraft:furnace", *pos)));
+        }
+        let mut valid = block_record("minecraft:furnace", BlockPos::new(0, 0, 0));
+        let mut custom = NbtCompound::new();
+        custom.put_int("marker", 42);
+        valid.put_compound("PumpkinCustomData", custom);
+        records.push(NbtTag::Compound(valid));
+        legacy.put_list("block_entities", records);
+        legacy
+    }
+
+    #[tokio::test]
+    async fn dense_legacy_block_entity_chunk_round_trips_in_pump_format()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::Nbt;
+        use pumpkin_world::chunk::{
+            format::pump::PumpFile,
+            io::{FileIO, LoadedData, file_manager::ChunkFileManager},
+            palette::BlockPalette,
+        };
+
+        // Sixteen full sections reach the old decoder limit. Recovery must save the next one too.
+        const FULL_SECTIONS: i32 = 17;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk_pos = Vector2::new(0, 0);
+        let below_sections = BlockPos::new(0, -1, 0);
+        let above_sections = BlockPos::new(0, 300, 0);
+        assert!(world.is_in_build_limit(below_sections));
+        assert!(world.is_in_build_limit(above_sections));
+        let misplaced = [
+            BlockPos::new(-1, 0, 0),
+            BlockPos::new(0, 10_000, 0),
+            below_sections,
+            above_sections,
+        ];
+        let legacy = dense_furnace_anvil_fixture(chunk_pos, FULL_SECTIONS, &misplaced);
+        let chunk = Arc::new(ChunkData::from_bytes(
+            &Nbt::from(legacy).write(),
+            chunk_pos,
+        )?);
+        let converted = ChunkData::from_bytes(&chunk.to_pump_bytes()?, chunk_pos)?;
+        for pos in misplaced {
+            assert!(pending_record(&chunk, pos).is_some());
+            assert!(pending_record(&converted, pos).is_none());
+        }
+        assert!(pending_record(&converted, BlockPos::new(0, 0, 0)).is_some());
+        assert!(!chunk.is_dirty());
+
+        world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+        world.migrate_pending_block_entities(chunk_pos);
+        assert!(chunk.is_dirty());
+
+        let level_folder = &world.level.level_folder;
+        let writer = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        writer
+            .save_chunks(level_folder, vec![(chunk_pos, chunk)])
+            .await?;
+        writer.flush_all().await;
+        drop(writer);
+
+        let reader = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        reader.fetch_chunks(level_folder, &[chunk_pos], tx).await;
+        let reloaded = match rx.recv().await {
+            Some(LoadedData::Loaded(chunk)) => chunk,
+            Some(LoadedData::Error((_, error))) => return Err(error.into()),
+            _ => return Err("recovered Pump chunk is missing".into()),
+        };
+        assert!(reloaded.legacy_block_entity_positions().is_none());
+        let last = BlockPalette::SIZE as i32 - 1;
+        let last_furnace = BlockPos::new(last, FULL_SECTIONS * BlockPalette::SIZE as i32 - 1, last);
+        let retained_marker = {
+            let records = reloaded
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(records.len(), FULL_SECTIONS as usize * BlockPalette::VOLUME);
+            assert!(misplaced.iter().all(|pos| !records.contains_key(pos)));
+            assert_eq!(
+                records
+                    .get(&last_furnace)
+                    .and_then(|record| record.get_string("id")),
+                Some("minecraft:furnace")
+            );
+            records
+                .get(&BlockPos::new(0, 0, 0))
+                .and_then(|record| record.get_compound("PumpkinCustomData"))
+                .and_then(|custom| custom.get_int("marker"))
+        };
+        assert_eq!(retained_marker, Some(42));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn free_creaking_damage_listener_changes_the_island_plan()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -11475,10 +14154,14 @@ mod tests {
             .get_block_entity(&position)
             .ok_or("missing original heart")?;
         let replaced = world
-            .write_block_state_if(&position, chest, |_| true)
+            .write_block_state_if(&position, chest, BlockFlags::NOTIFY_ALL, |_| true)
             .ok_or("missing fixture chunk")?;
         assert_eq!(replaced.previous, heart);
-        assert!(!world.block_entities.contains_key(&chunk_pos));
+        assert!(
+            world
+                .get_live_block_entity(&position)
+                .is_some_and(|entity| entity.resource_location() == "minecraft:chest")
+        );
         assert_eq!(
             world.set_block_state(&position, heart, BlockFlags::NOTIFY_ALL),
             chest
@@ -12077,7 +14760,7 @@ mod tests {
         let detached = world.get_block_entity(&pos).ok_or("missing heart")?;
         let furnace = Block::FURNACE.default_state.id;
         let change = world
-            .write_block_state_if(&pos, furnace, |_| true)
+            .write_block_state_if(&pos, furnace, BlockFlags::NOTIFY_ALL, |_| true)
             .ok_or("missing chunk")?;
         let mut props = FurnaceLikeProperties::from_state_id(furnace);
         props.lit = true;
@@ -12105,7 +14788,7 @@ mod tests {
             BlockFlags::NOTIFY_ALL,
         );
         let change = world
-            .write_block_state_if(&pos, furnace, |_| true)
+            .write_block_state_if(&pos, furnace, BlockFlags::NOTIFY_ALL, |_| true)
             .ok_or("missing chunk")?;
         world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         world.set_block_state(&pos, lit, BlockFlags::NOTIFY_ALL);
@@ -12117,6 +14800,63 @@ mod tests {
             world
                 .get_live_block_entity(&pos)
                 .is_some_and(|live| std::sync::Arc::ptr_eq(&live, &nested))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_summon_restores_the_original_skull_and_its_plugin_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::world::BlockFlags;
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(7, 65, 8);
+        let chunk = load_test_chunk(&world, pos);
+        let skull = Block::WITHER_SKELETON_SKULL.default_state.id;
+        world.set_block_state(&pos, skull, BlockFlags::NOTIFY_ALL);
+        let original = world.get_live_block_entity(&pos).ok_or("missing skull")?;
+        world.set_block_entity_custom_data(
+            &pos,
+            "test",
+            "marker",
+            pumpkin_nbt::tag::NbtTag::Int(42),
+        );
+        let mut raw = pending_record(&chunk, pos).unwrap();
+        raw.put_int("ForeignField", 73);
+        raw.put_string("CustomName", "old".to_owned());
+        raw.put_compound("profile", NbtCompound::new());
+        raw.put_compound("BukkitValues", NbtCompound::new());
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .insert(pos, raw);
+        let other = pos.east();
+        assert_eq!(world.get_block(&other), &Block::AIR);
+        assert!(!world.clear_summon_blocks(&[(pos, skull), (other, skull)]));
+        assert_eq!(world.get_block_state_id(&pos), skull);
+        let restored = pending_record(&chunk, pos).unwrap();
+        assert_eq!(restored.get_int("ForeignField"), Some(73));
+        for key in ["CustomName", "profile", "BukkitValues"] {
+            assert!(!restored.child_tags.contains_key(key));
+        }
+        assert!(
+            world
+                .get_live_block_entity(&pos)
+                .is_some_and(|live| std::sync::Arc::ptr_eq(&live, &original))
+        );
+        assert_eq!(
+            world.get_block_entity_custom_data(&pos, "test", "marker"),
+            Some(pumpkin_nbt::tag::NbtTag::Int(42))
+        );
+        world.sync_block_entities_to_chunk(&chunk, true);
+        assert_eq!(
+            pending_record(&chunk, pos).and_then(|tag| tag
+                .get_compound("PumpkinCustomData")?
+                .get_compound("test")?
+                .get_int("marker")),
+            Some(42)
         );
         world.level.shutdown().await;
         Ok(())
@@ -12176,7 +14916,7 @@ mod tests {
         );
         let air = Block::AIR.default_state.id;
         let change = world
-            .write_block_state_if(&pos, air, |_| true)
+            .write_block_state_if(&pos, air, BlockFlags::NOTIFY_LISTENERS, |_| true)
             .ok_or("missing chunk")?;
         world.set_block_state(
             &pos,
@@ -13004,67 +15744,67 @@ mod tests {
         loading.send_change();
     }
 
+    struct PausedSnapshot {
+        value: std::sync::atomic::AtomicI32,
+        captured: std::sync::mpsc::Sender<()>,
+        resume: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl crate::block::entities::BlockEntity for PausedSnapshot {
+        fn write_nbt(&self, nbt: &mut NbtCompound) {
+            let value = self.value.load(std::sync::atomic::Ordering::Relaxed);
+            let resume = self.resume.lock().unwrap().take();
+            if let Some(resume) = resume {
+                self.captured.send(()).unwrap();
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+            nbt.put_int("value", value);
+        }
+
+        fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
+            panic!("the snapshot fixture is never loaded")
+        }
+
+        fn resource_location(&self) -> &'static str {
+            crate::block::entities::chest::ChestBlockEntity::ID
+        }
+
+        fn get_position(&self) -> BlockPos {
+            BlockPos::new(1, 64, 1)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
     #[tokio::test]
     async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
-        use pumpkin_world::chunk::ChunkData;
+        use crate::block::entities::BlockEntity;
+        use pumpkin_world::level::ChunkSaveHook;
         use std::{
-            any::Any,
             sync::{Arc, Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed, mpsc},
             time::Duration,
         };
 
-        struct PausedSnapshot {
-            value: AtomicI32,
-            captured: mpsc::Sender<()>,
-            resume: Mutex<Option<mpsc::Receiver<()>>>,
-        }
-
-        impl BlockEntity for PausedSnapshot {
-            fn write_nbt(&self, nbt: &mut NbtCompound) {
-                let value = self.value.load(Relaxed);
-                let resume = self.resume.lock().unwrap().take();
-                if let Some(resume) = resume {
-                    self.captured.send(()).unwrap();
-                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                nbt.put_int("value", value);
-            }
-
-            fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
-                panic!("the snapshot fixture is never loaded")
-            }
-
-            fn resource_location(&self) -> &'static str {
-                ChestBlockEntity::ID
-            }
-
-            fn get_position(&self) -> BlockPos {
-                BlockPos::new(1, 64, 1)
-            }
-
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
-
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let chunk = ChunkData::empty_sync(0, 0);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), chunk.clone());
+        let pos = BlockPos::new(1, 64, 1);
+        let chunk = load_test_chunk(&world, pos);
         let (captured_tx, captured_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
         let entity = Arc::new(PausedSnapshot {
             value: AtomicI32::new(1),
             captured: captured_tx,
-            resume: Mutex::new(Some(resume_rx)),
+            resume: Mutex::new(None),
         });
         let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
+        chunk.set_block_absolute_y(1, 64, 1, Block::CHEST.default_state.id);
         world.add_block_entity(entity.clone());
+        *entity.resume.lock().unwrap() = Some(resume_rx);
         std::thread::scope(|scope| {
             scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
             captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -13073,32 +15813,61 @@ mod tests {
             resume_tx.send(()).unwrap();
         });
         assert_eq!(
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&entity.get_position())
-                .and_then(|nbt| nbt.get_int("value")),
+            pending_record(&chunk, pos).and_then(|tag| tag.get_int("value")),
             Some(2)
         );
 
         let (resume_tx, resume_rx) = mpsc::channel();
         *entity.resume.lock().unwrap() = Some(resume_rx);
-        let pos = entity.get_position();
         std::thread::scope(|scope| {
             scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
             captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             world.remove_block_entity(&pos);
             resume_tx.send(()).unwrap();
         });
-        assert!(
-            !chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .contains_key(&pos)
+        assert!(pending_record(&chunk, pos).is_none());
+        assert!(world.get_existing_block_entity(&pos).is_none());
+
+        // Rollback reinstalls the exact same Arc. A snapshot taken before the
+        // clear must retry even though the owner still matches.
+        world.add_block_entity(entity.clone());
+        let (resume_tx, resume_rx) = mpsc::channel();
+        *entity.resume.lock().unwrap() = Some(resume_rx);
+        std::thread::scope(|scope| {
+            scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
+            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            entity.value.store(7, Relaxed);
+            let state = Block::CHEST.default_state.id;
+            assert!(!world.clear_summon_blocks(&[(pos, state), (pos.east(), state)]));
+            resume_tx.send(()).unwrap();
+        });
+        assert_eq!(
+            pending_record(&chunk, pos).and_then(|tag| tag.get_int("value")),
+            Some(7)
         );
-        assert!(world.get_block_entity(&pos).is_none());
+
+        // A snapshot can retain the chunk after the scheduler unpublishes it.
+        chunk.mark_dirty(true);
+        let (resume_tx, resume_rx) = mpsc::channel();
+        *entity.resume.lock().unwrap() = Some(resume_rx);
+        std::thread::scope(|scope| {
+            scope.spawn(|| world.before_chunk_save(&chunk, false));
+            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            entity.value.store(3, Relaxed);
+            world
+                .level
+                .loaded_chunks
+                .remove(&pos.chunk_position())
+                .unwrap();
+            world.before_chunk_save(&chunk, true);
+            assert!(world.get_live_block_entity(&pos).is_none());
+            entity.value.store(4, Relaxed);
+            resume_tx.send(()).unwrap();
+        });
+        assert_eq!(
+            pending_record(&chunk, pos).and_then(|tag| tag.get_int("value")),
+            Some(3)
+        );
 
         world.level.shutdown().await;
         Ok(())
@@ -13124,11 +15893,13 @@ mod tests {
         let hopper_pos = BlockPos::new(1, 64, 1);
         let hopper = Arc::new(HopperBlockEntity::new(hopper_pos));
         hopper.cooldown_time.store(8, Relaxed);
+        chunk.set_block_absolute_y(1, 64, 1, Block::HOPPER.default_state.id);
         world.add_block_entity(hopper.clone());
 
         let spawner_pos = BlockPos::new(2, 64, 1);
         let spawner = Arc::new(MobSpawnerBlockEntity::new(spawner_pos, None));
         spawner.delay.store(200, Relaxed);
+        chunk.set_block_absolute_y(2, 64, 1, Block::SPAWNER.default_state.id);
         world.add_block_entity(spawner.clone());
 
         world.sync_block_entities_to_chunk(&chunk, false);
@@ -13182,6 +15953,7 @@ mod tests {
             .insert(Vector2::new(0, 0), chunk.clone());
 
         let pos = BlockPos::new(1, 64, 1);
+        chunk.set_block_absolute_y(1, 64, 1, Block::MOVING_PISTON.default_state.id);
         let moving = Arc::new(PistonBlockEntity::new(
             pos,
             Block::STONE.default_state,
@@ -13237,6 +16009,7 @@ mod tests {
         let furnace = Arc::new(FurnaceBlockEntity::new(furnace_pos));
         furnace.set_stack(0, ItemStack::new(1, &Item::RAW_IRON));
         furnace.set_lit_time_remaining(30);
+        chunk.set_block_absolute_y(1, 64, 1, Block::FURNACE.default_state.id);
         world.add_block_entity(furnace.clone());
 
         let jukebox_pos = BlockPos::new(2, 64, 1);
@@ -13247,14 +16020,10 @@ mod tests {
         playing.put("RecordItem", disc);
         playing.put_long("ticks_since_song_started", 1);
         let jukebox = Arc::new(JukeboxBlockEntity::from_nbt(&playing, jukebox_pos));
-        world.add_block_entity(jukebox.clone());
         let mut jukebox_props = JukeboxLikeProperties::default(&Block::JUKEBOX);
         jukebox_props.has_record = true;
-        world.write_block_state_if(
-            &jukebox_pos,
-            jukebox_props.to_state_id(&Block::JUKEBOX),
-            |_| true,
-        );
+        chunk.set_block_absolute_y(2, 64, 1, jukebox_props.to_state_id(&Block::JUKEBOX));
+        world.add_block_entity(jukebox.clone());
 
         world.sync_block_entities_to_chunk(&chunk, false);
         chunk.mark_dirty(false);
@@ -13333,6 +16102,11 @@ mod tests {
         set_test_ticket(&world, chunk_pos, true);
         world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
 
+        world.set_block_state(
+            &chest_pos,
+            Block::CHEST.default_state.id,
+            BlockFlags::empty(),
+        );
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
 
@@ -13434,6 +16208,11 @@ mod tests {
         set_test_ticket(&world, chunk_pos, true);
         world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
 
+        world.set_block_state(
+            &chest_pos,
+            Block::CHEST.default_state.id,
+            BlockFlags::empty(),
+        );
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
         world.save().await?;
@@ -13513,6 +16292,11 @@ mod tests {
         .await?;
         world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
 
+        world.set_block_state(
+            &chest_pos,
+            Block::CHEST.default_state.id,
+            BlockFlags::empty(),
+        );
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
         world.save().await?;

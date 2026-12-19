@@ -50,10 +50,10 @@ impl BlockBehaviour for JukeboxBlock {
         props.to_state_id(args.block)
     }
 
-    /// Called when the jukebox is placed - creates the block entity
     fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = JukeboxBlockEntity::new_in(args.world, *args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
+        if let Some(entity) = args.block_entity {
+            entity.set_world(Arc::downgrade(args.world));
+        }
     }
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {
@@ -150,8 +150,15 @@ impl BlockBehaviour for JukeboxBlock {
     }
 
     fn get_weak_redstone_power(&self, args: GetRedstonePowerArgs<'_>) -> u8 {
-        if Self::jukebox_entity(args.world, args.position, JukeboxBlockEntity::is_playing)
-            .unwrap_or(false)
+        if args
+            .world
+            .get_existing_block_entity(args.position)
+            .is_some_and(|entity| {
+                entity
+                    .as_any()
+                    .downcast_ref::<JukeboxBlockEntity>()
+                    .is_some_and(JukeboxBlockEntity::is_playing)
+            })
         {
             15
         } else {
@@ -160,13 +167,10 @@ impl BlockBehaviour for JukeboxBlock {
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        Some(
-            Self::jukebox_entity(
-                args.world,
-                args.position,
-                JukeboxBlockEntity::get_comparator_output,
-            )
-            .unwrap_or(0),
-        )
+        let entity = args.world.get_existing_block_entity(args.position)?;
+        entity
+            .as_any()
+            .downcast_ref::<JukeboxBlockEntity>()
+            .map(JukeboxBlockEntity::get_comparator_output)
     }
 }

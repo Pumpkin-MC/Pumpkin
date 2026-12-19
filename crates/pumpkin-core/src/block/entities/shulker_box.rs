@@ -85,8 +85,13 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .update_viewer_count::<Self>(self, world, &self.position);
     }
 
-    fn on_block_replaced(self: Arc<Self>, _world: &Arc<World>, _position: &BlockPos) {
-        // Shulker boxes retain items when broken
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        // The dropped box retains its contents. Only close viewers of this inventory.
+        for player in world.players.load().iter() {
+            if player.open_container_pos.load() == Some(*position) {
+                player.try_close_detached_shulker();
+            }
+        }
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {

@@ -360,9 +360,6 @@ impl BlockBehaviour for CrafterBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         let state = args.world.get_block_state(args.position);
         let props = CrafterLikeProperties::from_state_id(state.id);
-        let crafter_block_entity = CrafterBlockEntity::new(*args.position);
-        crafter_block_entity.set_triggered(props.triggered);
-        args.world.add_block_entity(Arc::new(crafter_block_entity));
 
         if props.triggered {
             args.world.schedule_block_tick(
@@ -441,7 +438,7 @@ impl BlockBehaviour for CrafterBlock {
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        if let Some(block_entity) = args.world.get_block_entity(args.position) {
+        if let Some(block_entity) = args.world.get_existing_block_entity(args.position) {
             let crafter = block_entity.as_any().downcast_ref::<CrafterBlockEntity>()?;
             Some(crafter.get_redstone_signal())
         } else {

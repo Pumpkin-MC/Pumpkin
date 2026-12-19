@@ -170,6 +170,8 @@ use crate::block::blocks::vault::VaultBlock;
 use crate::block::blocks::vine::VineBlock;
 use crate::block::blocks::walls::WallBlock;
 use crate::block::blocks::wither_skull::WitherSkeletonSkullBlock;
+use crate::block::entities::BlockEntity;
+use crate::block::entities::block_entity_path;
 use crate::block::fluid::lava::FlowingLava;
 use crate::block::fluid::water::FlowingWater;
 use crate::block::{
@@ -882,71 +884,24 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
-            )
-            .is_none()
-        {
+        if !Self::place_block_with_item_data(
+            &world,
+            &final_block_pos,
+            new_state,
+            expected,
+            (!held_stack.is_empty()).then_some(held_stack),
+        ) {
             return Ok(None);
         }
-
-        world.play_bedrock_level_sound(
-            "place",
-            &final_block_pos.to_centered_f64(),
-            BlockState::to_be_network_id(new_state) as i32,
-        );
-
-        if !held_stack.is_empty() && placed_block.has_block_entity() {
-            if let Some(block_entity_data) = held_stack
-                .get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>(
-            ) && let Some(existing_be) = world.get_block_entity(&final_block_pos)
-            {
-                let expected_id = existing_be
-                    .resource_location()
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(existing_be.resource_location());
-                let id_matches = block_entity_data
-                    .nbt
-                    .get_string("id")
-                    .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches {
-                    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                    existing_be.write_internal(&mut nbt);
-                    for (k, v) in &block_entity_data.nbt.child_tags {
-                        if !matches!(k.as_ref(), "x" | "y" | "z" | "id") {
-                            nbt.child_tags.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
-                        world.add_block_entity(reloaded);
-                    }
-                }
-            }
-            if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
-                block_entity.apply_item_components(held_stack);
-            }
+        let (actual, current) = world.get_block_and_state_id(&final_block_pos);
+        if actual == new_state.to_block() {
+            self.player_placed(&world, actual, current, &final_block_pos, face, player);
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::PlacedBlock {
+                    block_id: format!("minecraft:{}", actual.name),
+                },
+            );
         }
-
-        self.player_placed(
-            &world,
-            placed_block,
-            new_state,
-            &final_block_pos,
-            face,
-            player,
-        );
-
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlacedBlock {
-                block_id: format!("minecraft:{}", placed_block.name),
-            },
-        );
-
         world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::BlockPlace.name(),
             final_block_pos.to_centered_f64(),
@@ -955,8 +910,65 @@ impl BlockRegistry {
                 Some(world.get_block_state(&final_block_pos)),
             ),
         );
-        Ok(Some((final_block_pos, new_state)))
+        Ok(Some((
+            final_block_pos,
+            world.get_block_state_id(&final_block_pos),
+        )))
     }
+
+    fn place_block_with_item_data(
+        world: &Arc<World>,
+        position: &BlockPos,
+        state: BlockStateId,
+        expected: BlockStateId,
+        stack: Option<&ItemStack>,
+    ) -> bool {
+        let Some(placement) =
+            world.place_block_state_if(position, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected && current != state
+            })
+        else {
+            return false;
+        };
+        world.play_bedrock_level_sound(
+            "place",
+            &position.to_centered_f64(),
+            BlockState::to_be_network_id(state) as i32,
+        );
+        if let (Some(mut entity), Some(stack)) = (placement.entity, stack)
+            && world.is_registered_block_entity(&entity)
+        {
+            if let Some(data) =
+                stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
+                && let Some(expected) = block_entity_path(entity.resource_location())
+            {
+                let id_matches = data
+                    .nbt
+                    .get_string("id")
+                    .is_none_or(|id| block_entity_path(id) == Some(expected));
+                if id_matches {
+                    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+                    entity.write_internal(&mut nbt);
+                    for (key, value) in &data.nbt.child_tags {
+                        if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
+                            nbt.child_tags.insert(key.clone(), value.clone());
+                        }
+                    }
+                    if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
+                        if !world.replace_block_entity(&entity, reloaded.clone()) {
+                            return true;
+                        }
+                        entity = reloaded;
+                    }
+                }
+            }
+            if world.is_registered_block_entity(&entity) {
+                entity.apply_item_components(stack);
+            }
+        }
+        true
+    }
+
     #[allow(clippy::expect_used)]
     pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
         let ids = T::ids();
@@ -1284,25 +1296,19 @@ impl BlockRegistry {
         }
     }
 
-    pub fn on_placed(
+    pub(crate) fn on_placed(
         &self,
         world: &Arc<World>,
         block: &Block,
-        state_id: BlockStateId,
+        placed_entity: Option<&Arc<dyn BlockEntity>>,
         position: &BlockPos,
         old_state_id: BlockStateId,
         notify: bool,
-    ) {
-        let state = world.get_block_state(position);
-        // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
-        if state.has_block_entity()
-            && block != &Block::MOVING_PISTON
-            && world.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(state.id, *position)
-        {
-            world.add_block_entity(entity);
-        }
+    ) -> Option<BlockStateId> {
+        let state_id = world
+            .get_block_state_id_if_loaded(position)
+            .filter(|&state| Block::from_state_id(state) == block)?;
+        let block_entity = placed_entity.filter(|entity| world.is_registered_block_entity(entity));
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1313,8 +1319,14 @@ impl BlockRegistry {
                 old_state_id,
                 position,
                 notify,
+                block_entity,
             });
         }
+        if let Some(entity) = block_entity {
+            // A placement callback can reenter world code and install another entity.
+            world.broadcast_block_entity(entity);
+        }
+        Some(state_id)
     }
 
     pub fn on_placed_fluid(
@@ -1736,6 +1748,208 @@ mod replacement_tests {
         Block, BlockState,
         block_properties::{GlowLichenLikeProperties, SnowLikeProperties},
     };
+
+    fn barrel_item() -> pumpkin_data::item_stack::ItemStack {
+        use pumpkin_data::{
+            data_component_impl::{BlockEntityDataImpl, CustomNameImpl},
+            item::Item,
+            item_stack::ItemStack,
+        };
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::text::TextComponent;
+        let mut stack = ItemStack::new(1, &Item::BARREL);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", ":barrel".to_string());
+        pumpkin_inventory::sync_write_items_to_nbt(&[ItemStack::new(3, &Item::IRON_ORE)], &mut nbt);
+        stack.set_data_component(BlockEntityDataImpl { nbt });
+        stack.set_data_component(CustomNameImpl {
+            name: TextComponent::text("Tools"),
+        });
+
+        stack
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn placed_barrel_keeps_item_data_and_wall_sign_opens_its_editor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::item::Item;
+        use pumpkin_util::{
+            GameMode, Hand, PermissionLvl, math::position::BlockPos, text::TextComponent,
+        };
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let clicked = pos.south();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &clicked,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "BarrelPlacer",
+                pos.north().north().to_f64(),
+                GameMode::Survival,
+            )
+            .await?;
+        player.set_permission_level(PermissionLvl::Four)?;
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert!(world.get_existing_block_entity(&pos).is_none());
+        let hand = player.player().inventory();
+        hand.set_stack_in_hand(Hand::Right, barrel_item());
+        player.use_block(&clicked, Hand::Right)?;
+        assert_eq!(world.get_block(&pos), &Block::BARREL);
+        assert!(hand.get_stack_in_hand(Hand::Right).is_empty());
+        let configured = world
+            .get_existing_block_entity(&pos)
+            .ok_or("missing configured barrel")?;
+        assert_eq!(
+            configured.get_custom_name().map(TextComponent::get_text),
+            Some("Tools".to_string())
+        );
+        let inventory = configured
+            .get_inventory()
+            .ok_or("missing barrel inventory")?;
+        let iron = inventory.get_stack(0);
+        assert_eq!((iron.get_item(), iron.item_count), (&Item::IRON_ORE, 3));
+        let support = clicked.east();
+        world.set_block_state(
+            &support,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        hand.set_stack_in_hand(
+            Hand::Right,
+            pumpkin_data::item_stack::ItemStack::new(1, &Item::OAK_SIGN),
+        );
+        player.use_block(&support, Hand::Right)?;
+        let sign_pos = support.north();
+        assert_eq!(world.get_block(&sign_pos), &Block::OAK_WALL_SIGN);
+        let owner = world
+            .get_live_block_entity(&sign_pos)
+            .ok_or("missing wall sign")?;
+        let sign = crate::block::entities::sign::SignEntityRef::from_block_entity(owner.as_ref())
+            .ok_or("wrong sign owner")?;
+        assert_eq!(
+            *sign
+                .currently_editing_player()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(player.player().gameprofile.id)
+        );
+        player.disconnect().await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn placed_item_and_command_ignore_a_barrel_installed_by_a_reentrant_callback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::BlockRegistry;
+        use crate::block::entities::{BlockEntity, barrel::BarrelBlockEntity};
+        use crate::world::World;
+        use pumpkin_data::item::Item;
+        use pumpkin_data::item_stack::ItemStack;
+        use pumpkin_inventory::Inventory;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+        use std::sync::Arc;
+
+        struct ReentrantRemoval(BlockPos);
+
+        impl BlockEntity for ReentrantRemoval {
+            fn resource_location(&self) -> &'static str {
+                "minecraft:furnace"
+            }
+
+            fn get_position(&self) -> BlockPos {
+                self.0
+            }
+
+            fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
+                Self(position)
+            }
+
+            fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, pos: &BlockPos) {
+                world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                world.set_block_state(pos, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
+                let replacement = Arc::new(BarrelBlockEntity::new(*pos));
+                replacement.set_stack(0, ItemStack::new(7, &Item::DIAMOND));
+                world.add_block_entity(replacement);
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        let stack = barrel_item();
+        assert!(!BlockRegistry::place_block_with_item_data(
+            &world,
+            &BlockPos::new(8, i32::MAX, 8),
+            Block::BARREL.default_state.id,
+            Block::AIR.default_state.id,
+            Some(&stack)
+        ));
+        for command in [false, true] {
+            world.set_block_state(
+                &pos,
+                Block::FURNACE.default_state.id,
+                BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+            );
+            world.add_block_entity(Arc::new(ReentrantRemoval(pos)));
+            if command {
+                let input = crate::command::argument_types::block::BlockInput::new(
+                    &Block::BARREL,
+                    Block::BARREL.default_state.id,
+                    Vec::new(),
+                    Some(NbtCompound::new()),
+                );
+                assert!(world.place_block_input(&pos, &input, BlockFlags::NOTIFY_ALL));
+            } else {
+                assert!(BlockRegistry::place_block_with_item_data(
+                    &world,
+                    &pos,
+                    Block::BARREL.default_state.id,
+                    Block::FURNACE.default_state.id,
+                    Some(&stack),
+                ));
+            }
+            let replacement = world
+                .get_block_entity(&pos)
+                .ok_or("missing replacement barrel")?;
+            assert!(replacement.get_custom_name().is_none());
+            let inventory = replacement
+                .get_inventory()
+                .ok_or("missing replacement inventory")?;
+            let contents = inventory.get_stack(0);
+            assert_eq!(
+                (contents.get_item(), contents.item_count),
+                (&Item::DIAMOND, 7)
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn sculk_vein_can_be_replaced_when_dry_or_waterlogged() {

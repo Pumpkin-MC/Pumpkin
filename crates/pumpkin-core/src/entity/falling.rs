@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use crate::{
     block::{
         blocks::{falling::FallingBlock, speleothem},
-        entities::block_entity_from_nbt,
+        entities::{BlockEntity, block_entity_from_nbt},
         registry::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
@@ -138,15 +138,15 @@ impl FallingEntity {
     }
 
     /// Vanilla merges `TileEntityData` over the landed block's block entity.
-    fn apply_block_data(&self, world: &Arc<World>, pos: BlockPos) {
+    fn apply_block_data(&self, world: &Arc<World>, owner: Option<&Arc<dyn BlockEntity>>) {
+        let Some(block_entity) = owner else {
+            return;
+        };
         let block_data = self
             .block_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(data) = block_data.as_ref() else {
-            return;
-        };
-        let Some(block_entity) = world.get_block_entity(&pos) else {
             return;
         };
         let mut merged = NbtCompound::new();
@@ -157,8 +157,9 @@ impl FallingEntity {
                 merged.child_tags.insert(key.clone(), value.clone());
             }
         }
+        drop(block_data);
         if let Some(reloaded) = block_entity_from_nbt(&merged) {
-            world.add_block_entity(reloaded);
+            world.replace_block_entity(block_entity, reloaded);
         }
     }
 
@@ -284,23 +285,23 @@ impl EntityBase for FallingEntity {
                     {
                         state_id = waterlogged;
                     }
-                    if world.cancelled_by_plugin(|| {
+                    let cancelled = world.cancelled_by_plugin(|| {
                         EntityChangeBlockEvent::new(
                             entity.entity_id,
                             landing_pos,
                             Block::from_state_id(state_id).to_resource_location(),
                         )
-                    }) || world
-                        .set_block_state_if(&landing_pos, state_id, BlockFlags::NOTIFY_ALL, |now| {
-                            now == current_state.id
-                        })
-                        .is_none()
+                    });
+                    if !cancelled
+                        && let Some(placement) = world.place_block_state_if(
+                            &landing_pos,
+                            state_id,
+                            BlockFlags::NOTIFY_ALL,
+                            |now| now == current_state.id,
+                        )
                     {
-                        // Vanilla drops the block when `setBlock` refuses; here also when the cell changed under the event.
-                        self.drop_as_item(true);
-                    } else {
-                        self.apply_block_data(&world, landing_pos);
                         self.on_land(&world, Block::from_state_id(state_id), landing_pos);
+                        self.apply_block_data(&world, placement.entity.as_ref());
                         // block updates to watchers before the despawn, else a invisible block gap until the tick flush.
                         let placed = world.get_block_state_id(&landing_pos);
                         world.send_to_tracking_players_editioned(
@@ -308,6 +309,8 @@ impl EntityBase for FallingEntity {
                             &CBlockUpdate::new(landing_pos, i32::from(placed.as_u16()).into()),
                             &CUpdateBlock::new(landing_pos, BlockState::to_be_network_id(placed)),
                         );
+                    } else {
+                        self.drop_as_item(true);
                     }
                 } else {
                     self.drop_as_item(true);

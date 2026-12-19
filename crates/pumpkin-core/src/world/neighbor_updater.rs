@@ -7,12 +7,17 @@ use pumpkin_world::world::BlockFlags;
 use tracing::error;
 
 use super::World;
+use crate::block::entities::BlockEntity;
 
 /// Default limit for Vanilla for updating neighbors
 const MAX_CHAINED_UPDATES: usize = 1_000_000;
 
-#[derive(Clone, Copy)]
 enum UpdateKind {
+    RestoredComparator {
+        position: BlockPos,
+        source_block: BlockId,
+        owner: Arc<dyn BlockEntity>,
+    },
     Neighbor {
         position: BlockPos,
         source_position: BlockPos,
@@ -31,7 +36,9 @@ enum UpdateKind {
 impl UpdateKind {
     const fn position(&self) -> &BlockPos {
         match self {
-            Self::Neighbor { position, .. } | Self::Shape { position, .. } => position,
+            Self::RestoredComparator { position, .. }
+            | Self::Neighbor { position, .. }
+            | Self::Shape { position, .. } => position,
         }
     }
 }
@@ -135,6 +142,22 @@ pub(super) fn update_neighbor(world: &Arc<World>, position: &BlockPos, source_bl
     );
 }
 
+pub(super) fn update_restored_comparator(
+    world: &Arc<World>,
+    position: &BlockPos,
+    source_block: &Block,
+    owner: &Arc<dyn BlockEntity>,
+) {
+    submit(
+        world,
+        std::iter::once(UpdateKind::RestoredComparator {
+            position: *position,
+            source_block: source_block.id,
+            owner: owner.clone(),
+        }),
+    );
+}
+
 pub(super) fn update_shape(
     world: &Arc<World>,
     position: &BlockPos,
@@ -205,6 +228,22 @@ fn pop_update() -> Option<QueuedUpdate<Arc<World>>> {
 fn execute(update: QueuedUpdate<Arc<World>>) {
     let QueuedUpdate { world, kind } = update;
     match kind {
+        UpdateKind::RestoredComparator {
+            position,
+            source_block,
+            owner,
+        } => {
+            // A restore inside a cascade queues all directions before the first callback.
+            if world.is_registered_block_entity(&owner) {
+                world.execute_neighbor_update(
+                    &position,
+                    &position,
+                    source_block.to_block(),
+                    false,
+                    Some(&owner),
+                );
+            }
+        }
         UpdateKind::Neighbor {
             position,
             source_position,
@@ -216,6 +255,7 @@ fn execute(update: QueuedUpdate<Arc<World>>) {
                 &source_position,
                 source_block.to_block(),
                 include_fluid,
+                None,
             );
         }
         UpdateKind::Shape {

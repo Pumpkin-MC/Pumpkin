@@ -6,7 +6,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, EmitsRedstonePowerArgs, GetComparatorOutputArgs, GetRedstonePowerArgs,
     GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs,
-    OnStateReplacedArgs, PathComputationType, PlacedArgs, UseWithItemArgs,
+    OnStateReplacedArgs, PathComputationType, UseWithItemArgs,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
@@ -168,11 +168,6 @@ impl LecternBlock {
 }
 
 impl BlockBehaviour for LecternBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = LecternBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = LecternLikeProperties::default(args.block);
         props.facing = args
@@ -304,7 +299,7 @@ impl BlockBehaviour for LecternBlock {
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         let props = LecternLikeProperties::from_state_id(args.state.id);
         if props.has_book
-            && let Some(block_entity) = args.world.get_block_entity(args.position)
+            && let Some(block_entity) = args.world.get_existing_block_entity(args.position)
             && let Some(lectern_entity) = block_entity.as_any().downcast_ref::<LecternBlockEntity>()
         {
             Some(lectern_entity.comparator_output())

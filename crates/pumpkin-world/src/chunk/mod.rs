@@ -1,4 +1,5 @@
 use crate::chunk::format::LightContainer;
+use crate::generation::section_coords;
 use crate::tick::scheduler::ChunkTickScheduler;
 use palette::{BiomePalette, BlockPalette, has_random_ticking_fluid};
 use pumpkin_data::block_properties::{blocks_movement, has_random_ticks, is_air};
@@ -225,6 +226,7 @@ pub struct ChunkSections {
     pub randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
+    block_entity_records_checked: AtomicBool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -572,6 +574,7 @@ impl ChunkSections {
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
+            block_entity_records_checked: AtomicBool::new(true),
         }
     }
 
@@ -580,6 +583,7 @@ impl ChunkSections {
         block_sections: Box<[BlockPalette]>,
         biome_sections: Box<[BiomePalette]>,
         min_y: i32,
+        block_entity_records_checked: bool,
     ) -> Self {
         assert_eq!(
             block_sections.len(),
@@ -597,7 +601,20 @@ impl ChunkSections {
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
+            block_entity_records_checked: AtomicBool::new(block_entity_records_checked),
         }
+    }
+
+    pub(crate) fn block_entity_records_checked(&self) -> bool {
+        self.block_entity_records_checked.load(Ordering::Acquire)
+    }
+
+    /// Checks whether the absolute height is backed by this chunk's block sections.
+    #[must_use]
+    pub fn contains_absolute_y(&self, y: i32) -> bool {
+        y.checked_sub(self.min_y)
+            .and_then(|relative_y| usize::try_from(relative_y).ok())
+            .is_some_and(|relative_y| relative_y / BlockPalette::SIZE < self.count)
     }
 
     #[must_use]
@@ -607,13 +624,19 @@ impl ChunkSections {
         y: i32,
         relative_z: usize,
     ) -> Option<BlockStateId> {
-        let y = y - self.min_y;
-        if y < 0 {
-            None
-        } else {
-            let relative_y = y as usize;
-            self.get_relative_block(relative_x, relative_y, relative_z)
-        }
+        self.read_block_absolute_y(relative_x, y, relative_z, std::convert::identity)
+    }
+
+    /// Reads the block while keeping the section locked through the supplied operation.
+    pub fn read_block_absolute_y<R>(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+        read: impl FnOnce(BlockStateId) -> R,
+    ) -> Option<R> {
+        let relative_y = usize::try_from(y.checked_sub(self.min_y)?).ok()?;
+        self.read_relative_block(relative_x, relative_y, relative_z, read)
     }
 
     pub fn set_block_absolute_y(
@@ -692,6 +715,17 @@ impl ChunkSections {
         relative_y: usize,
         relative_z: usize,
     ) -> Option<BlockStateId> {
+        self.read_relative_block(relative_x, relative_y, relative_z, std::convert::identity)
+    }
+
+    #[inline]
+    fn read_relative_block<R>(
+        &self,
+        relative_x: usize,
+        relative_y: usize,
+        relative_z: usize,
+        read: impl FnOnce(BlockStateId) -> R,
+    ) -> Option<R> {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
@@ -701,7 +735,7 @@ impl ChunkSections {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(section_index)
-            .map(|section| section.get(relative_x, relative_y, relative_z))
+            .map(|section| read(section.get(relative_x, relative_y, relative_z)))
     }
 
     /// Sets the given block in the chunk, returning the old block state ID
@@ -874,7 +908,77 @@ impl ChunkSections {
     }
 }
 
+#[must_use]
+pub fn block_entity_type_name(state_id: BlockStateId) -> Option<&'static str> {
+    use pumpkin_data::tag::{self, Taggable};
+
+    let block = state_id.to_block();
+    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+        .get(usize::from(block.block_entity_type))
+        .copied()
+        // Beds have a Bedrock block actor even without a Java block entity type.
+        .or_else(|| {
+            (block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS))
+                .then_some("bed")
+        })
+}
+
 impl ChunkData {
+    #[must_use]
+    pub fn contains_block_position(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk_position();
+        chunk.x == self.x && chunk.y == self.z && self.section.contains_absolute_y(pos.0.y)
+    }
+
+    /// Finds candidate positions for the one-time repair of older chunk saves.
+    #[must_use]
+    pub fn legacy_block_entity_positions(&self) -> Option<Vec<BlockPos>> {
+        if self.section.block_entity_records_checked() {
+            return None;
+        }
+
+        let origin_x = section_coords::section_to_block(self.x);
+        let origin_z = section_coords::section_to_block(self.z);
+        let is_block_entity = |state| block_entity_type_name(state).is_some();
+        let sections = self
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut positions = Vec::new();
+        for (section_index, palette) in sections.iter().enumerate() {
+            if !palette.contains_matching(is_block_entity) {
+                continue;
+            }
+            positions.extend(
+                palette
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, state)| is_block_entity(*state))
+                    .filter_map(|(index, _)| {
+                        let x = origin_x + (index % CHUNK_WIDTH) as i32;
+                        let y = self.section.min_y.checked_add(
+                            (section_index * CHUNK_WIDTH + index / CHUNK_AREA) as i32,
+                        )?;
+                        let z = origin_z + (index / CHUNK_WIDTH % CHUNK_WIDTH) as i32;
+                        Some(BlockPos::new(x, y, z))
+                    }),
+            );
+        }
+        Some(positions)
+    }
+
+    /// Marks a legacy chunk checked after any recovered records have been stored.
+    pub fn finish_block_entity_recovery(&self) {
+        if !self
+            .section
+            .block_entity_records_checked
+            .swap(true, Ordering::AcqRel)
+        {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
     #[must_use]
     pub fn empty(x: i32, z: i32) -> Self {
         Self {

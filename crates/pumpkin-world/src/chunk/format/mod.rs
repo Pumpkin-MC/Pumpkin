@@ -86,6 +86,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     "InhabitedTime",
     "PumpkinCustomData",
     "BukkitValues",
+    BLOCK_ENTITY_RECORDS_CHECKED_TAG,
 ];
 
 fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
@@ -97,6 +98,11 @@ fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
     }
     preserved
 }
+
+const LEGACY_BLOCK_ENTITY_LIMIT: usize = 65_536;
+const DENSE_BLOCK_ENTITIES: u8 = 1 << 7;
+const BLOCK_ENTITY_RECORDS_CHECKED: u8 = 1 << 6;
+const BLOCK_ENTITY_RECORDS_CHECKED_TAG: &str = "PumpkinBlockEntityRecordsChecked";
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -291,6 +297,11 @@ where
         position: BlockPos::new(x, y, z),
         value,
     })
+}
+
+fn pump_block_entity_limit(section_count: usize) -> usize {
+    // Keep the original allowance for older files with records outside their stored sections.
+    LEGACY_BLOCK_ENTITY_LIMIT.max(section_count * BlockPalette::VOLUME)
 }
 
 /// Restores the sky sections a writer left out because they are uniformly lit. Everything above
@@ -762,6 +773,9 @@ impl ChunkData {
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
+            block_entity_records_checked: AtomicBool::new(
+                root_tag.get_bool(BLOCK_ENTITY_RECORDS_CHECKED_TAG) == Some(true),
+            ),
         };
 
         let heightmaps = root_tag.get_compound("Heightmaps").map_or(
@@ -899,6 +913,7 @@ impl ChunkData {
             .light_populated
             .load(std::sync::atomic::Ordering::Relaxed);
 
+        let block_entity_records_checked = self.section.block_entity_records_checked();
         let block_entities_nbt = {
             let entities_guard = self
                 .pending_block_entities
@@ -1098,6 +1113,9 @@ impl ChunkData {
             block_entities_list.push(NbtTag::Compound(entity_comp));
         }
         root_compound.put_list("block_entities", block_entities_list);
+        if block_entity_records_checked {
+            root_compound.put_bool(BLOCK_ENTITY_RECORDS_CHECKED_TAG, true);
+        }
 
         root_compound.put_bool("isLightOn", is_light_correct);
         root_compound.put_long(
@@ -1129,12 +1147,19 @@ impl ChunkData {
         custom_biome_name: impl Fn(u8) -> Option<Box<str>>,
     ) -> Result<Bytes, ChunkSerializingError> {
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
+        let block_entity_records_checked = self.section.block_entity_records_checked();
         let block_entities_nbt = {
             let entities_guard = self
                 .pending_block_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            entities_guard.values().cloned().collect::<Vec<_>>()
+            // Conversion precedes activation. Restrict unique keys to the stored volume
+            // so stale records cannot push a chunk over the Pump reader's limit.
+            entities_guard
+                .iter()
+                .filter(|(pos, _)| self.contains_block_position(**pos))
+                .map(|(_, nbt)| nbt.clone())
+                .collect::<Vec<_>>()
         };
 
         let light_lock = self
@@ -1181,12 +1206,22 @@ impl ChunkData {
         let has_preserved = !preserved_tags.is_empty();
 
         let mut flags = u8::from(is_light_correct);
+        // Older v4 readers regenerate a chunk on count overflow. Make them refuse
+        // dense chunks as unsupported before reaching that check.
+        let mut data_version = WORLD_DATA_VERSION;
+        if block_entities_nbt.len() > LEGACY_BLOCK_ENTITY_LIMIT {
+            flags |= DENSE_BLOCK_ENTITIES;
+            data_version |= i32::MIN;
+        }
         if has_custom {
             flags |= 1 << 4;
         }
         // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
         if has_preserved {
             flags |= 1 << 5;
+        }
+        if block_entity_records_checked {
+            flags |= BLOCK_ENTITY_RECORDS_CHECKED;
         }
 
         let status_u8 = match self.status {
@@ -1241,7 +1276,7 @@ impl ChunkData {
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
         out.put_u8(PUMP_CHUNK_VERSION);
-        out.put_i32(WORLD_DATA_VERSION);
+        out.put_i32(data_version);
         out.put_i32(self.x);
         out.put_i32(self.z);
         out.put_i32(self.section.min_y);
@@ -1419,7 +1454,6 @@ impl ChunkData {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
         const MAX_TICKS: usize = 65_536;
-        const MAX_BLOCK_ENTITIES: usize = 65_536;
 
         if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1436,7 +1470,13 @@ impl ChunkData {
         }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
-        let data_version = buf.get_i32();
+        let stored_version = buf.get_i32();
+        let dense = is_v4 && stored_version < 0;
+        let data_version = if dense {
+            stored_version & i32::MAX
+        } else {
+            stored_version
+        };
         check_chunk_data_version(data_version)?;
         if !is_v4 && data_version < WORLD_DATA_VERSION {
             // Legacy PCHK v1/v2/v3 payloads store raw numeric IDs tied to a single DataVersion.
@@ -1454,6 +1494,9 @@ impl ChunkData {
         let min_y = buf.get_i32();
         let status_u8 = buf.get_u8();
         let flags = buf.get_u8();
+        if dense != (flags & DENSE_BLOCK_ENTITIES != 0) {
+            return Err(ChunkParsingError::UnsupportedDataVersion(stored_version));
+        }
         let inhabited_time = buf.get_u64();
 
         let status = match status_u8 {
@@ -1638,6 +1681,9 @@ impl ChunkData {
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
+            block_entity_records_checked: AtomicBool::new(
+                flags & BLOCK_ENTITY_RECORDS_CHECKED != 0,
+            ),
         };
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),
@@ -1741,10 +1787,14 @@ impl ChunkData {
             ));
         }
         let be_count = buf.get_u32() as usize;
-        if be_count > MAX_BLOCK_ENTITIES {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(
-                "Invalid block entity count".into(),
-            ));
+        if dense && be_count <= LEGACY_BLOCK_ENTITY_LIMIT {
+            return Err(ChunkParsingError::UnsupportedDataVersion(stored_version));
+        }
+        let be_limit = pump_block_entity_limit(section_count);
+        if be_count > be_limit {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Block entity count {be_count} exceeds maximum {be_limit}"
+            )));
         }
         let mut block_entities = FxHashMap::default();
         for _ in 0..be_count {
@@ -2246,6 +2296,56 @@ mod tests {
             NbtTag::List(sections.into_iter().map(NbtTag::Compound).collect()),
         );
         pumpkin_nbt::Nbt::new(String::new(), root)
+    }
+
+    #[test]
+    fn legacy_block_entity_recovery_marker_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let chunk_pos = Vector2::new(2, -3);
+        let original = ChunkData::empty(chunk_pos.x, chunk_pos.y);
+
+        original
+            .section
+            .block_entity_records_checked
+            .store(false, Relaxed);
+
+        original
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put_int("FixtureRootTag", 42);
+
+        for state in [&Block::AIR, &Block::CHEST] {
+            original.set_block_absolute_y(3, 80, 11, state.default_state.id);
+            let expected = if state == &Block::AIR {
+                vec![]
+            } else {
+                vec![BlockPos::new(35, 80, -37)]
+            };
+            for serialize in [ChunkData::to_bytes, ChunkData::to_pump_bytes] {
+                let decoded = ChunkData::from_bytes(&serialize(&original)?, chunk_pos)?;
+                assert_eq!(
+                    decoded.legacy_block_entity_positions(),
+                    Some(expected.clone())
+                );
+                assert!(!decoded.dirty.load(Relaxed));
+                decoded.finish_block_entity_recovery();
+                assert!(decoded.dirty.load(Relaxed));
+                let checked = ChunkData::from_bytes(&serialize(&decoded)?, chunk_pos)?;
+                assert_eq!(checked.legacy_block_entity_positions(), None);
+                checked.finish_block_entity_recovery();
+                assert!(!checked.dirty.load(Relaxed));
+                assert_eq!(
+                    checked
+                        .preserved_tags
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_int("FixtureRootTag"),
+                    Some(42)
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -2754,6 +2854,64 @@ mod tests {
             reloaded.root_tag.get_int("DataVersion"),
             Some(WORLD_DATA_VERSION)
         );
+    }
+
+    #[test]
+    fn dense_pump_refuses_legacy_readers_only_above_the_old_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pos = Vector2::new(0, 0);
+        let chunk = ChunkData::empty(0, 0);
+        let last = BlockPos::new(0, 256, 0);
+        {
+            let mut records = chunk.pending_block_entities.lock().unwrap();
+            for index in 0..=65_536 {
+                let p = BlockPos::new(index % 16, index / 256, (index / 16) % 16);
+                let mut nbt = NbtCompound::new();
+                nbt.put_int("x", p.0.x);
+                nbt.put_int("y", p.0.y);
+                nbt.put_int("z", p.0.z);
+                nbt.put_string("id", "minecraft:barrel".to_owned());
+                records.insert(p, nbt);
+            }
+        }
+        let version = |bytes: &[u8]| i32::from_be_bytes(bytes[5..9].try_into().unwrap());
+        let dense = chunk.to_pump_bytes()?;
+        // The old reader makes this check before decoding the count.
+        assert!(matches!(
+            check_chunk_data_version(version(&dense)),
+            Err(ChunkParsingError::UnsupportedDataVersion(_))
+        ));
+        let decoded = ChunkData::internal_from_pump_bytes(&dense, pos)?;
+        assert!(
+            decoded
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .remove(&last)
+                .is_some()
+        );
+        let ordinary = decoded.to_pump_bytes()?;
+        assert_eq!(version(&ordinary), WORLD_DATA_VERSION);
+        assert_eq!(
+            ChunkData::internal_from_pump_bytes(&ordinary, pos)?
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .len(),
+            65_536
+        );
+        let mut malformed = ordinary.to_vec();
+        malformed[5..9].copy_from_slice(&dense[5..9]);
+        assert!(ChunkData::internal_from_pump_bytes(&malformed, pos).is_err());
+        malformed[22] = dense[22];
+        assert!(ChunkData::internal_from_pump_bytes(&malformed, pos).is_err());
+        let mut invalid = dense.to_vec();
+        invalid[4] = 3;
+        assert!(ChunkData::internal_from_pump_bytes(&invalid, pos).is_err());
+        invalid[4] = 4;
+        invalid[5..9].copy_from_slice(&(-1i32).to_be_bytes());
+        assert!(ChunkData::internal_from_pump_bytes(&invalid, pos).is_err());
+        Ok(())
     }
 
     #[test]

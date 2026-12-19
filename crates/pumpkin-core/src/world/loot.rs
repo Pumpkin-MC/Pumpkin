@@ -1,4 +1,4 @@
-use crate::{entity::EntityBase, world::World};
+use crate::{block::entities::BlockEntity, entity::EntityBase, world::World};
 use pumpkin_data::BlockState;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EnchantmentsImpl;
@@ -12,16 +12,26 @@ pub use pumpkin_util::loot_table::{
     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
     LootTable,
 };
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+use std::sync::Arc;
 
 mod generation;
 mod predicates;
+
+/// A break captures absence too, so callbacks cannot lend a successor's inventory to the drop.
+#[derive(Clone)]
+pub struct BrokenBlock {
+    pub position: BlockPos,
+    pub entity: Option<Arc<dyn BlockEntity>>,
+}
 
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
     pub world: Option<&'a World>,
     pub explosion_radius: Option<f32>,
     pub block_state: Option<&'static BlockState>,
+    pub broken_block: Option<BrokenBlock>,
     pub killed_by_player: Option<bool>,
     pub luck: f32,
     pub this_entity: Option<&'a dyn EntityBase>,
@@ -38,6 +48,18 @@ pub struct LootContextParameters<'a> {
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
+}
+
+impl LootContextParameters<'_> {
+    pub(crate) fn block_entity(&self) -> Option<Arc<dyn BlockEntity>> {
+        let pos = BlockPos::floored_v(self.position?);
+        if let Some(broken) = &self.broken_block
+            && broken.position == pos
+        {
+            return broken.entity.clone();
+        }
+        self.world?.get_existing_block_entity(&pos)
+    }
 }
 
 fn enchantment_level_chance(

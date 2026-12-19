@@ -361,6 +361,12 @@ impl BlockBehaviour for CommandBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
+        let Some(entity) = args.block_entity else {
+            return;
+        };
+        let Some(command_entity) = entity.as_any().downcast_ref::<CommandBlockEntity>() else {
+            return;
+        };
         let send_command_feedback = args
             .world
             .level_info
@@ -368,40 +374,28 @@ impl BlockBehaviour for CommandBlock {
             .game_rules
             .send_command_feedback;
 
-        let command_entity = if let Some(block_entity) = args.world.get_block_entity(args.position)
-            && let Ok(existing) = Arc::downcast::<CommandBlockEntity>(block_entity)
-        {
-            existing
-                .track_output
-                .store(send_command_feedback, Ordering::Relaxed);
-            if args.block.id == Block::CHAIN_COMMAND_BLOCK.id {
-                existing.auto.store(true, Ordering::Relaxed);
-            }
-            existing
-        } else {
-            let entity = Arc::new(CommandBlockEntity::new(
-                *args.position,
-                send_command_feedback,
-                args.block.id == Block::CHAIN_COMMAND_BLOCK.id,
-            ));
-            args.world.add_block_entity(entity.clone());
-            entity
-        };
+        command_entity
+            .track_output
+            .store(send_command_feedback, Ordering::Relaxed);
+        if args.block.id == Block::CHAIN_COMMAND_BLOCK.id {
+            command_entity.auto.store(true, Ordering::Relaxed);
+        }
 
         if args.world.level_info.load().game_rules.command_blocks_work {
             Self::update(
                 args.world,
                 args.block,
-                &command_entity,
+                command_entity,
                 args.position,
                 block_receives_redstone_power(args.world, args.position),
             );
         }
+        args.world.sync_block_entity(entity);
     }
 
     fn get_comparator_output(&self, args: crate::block::GetComparatorOutputArgs<'_>) -> Option<u8> {
         {
-            let entity = args.world.get_block_entity(args.position);
+            let entity = args.world.get_existing_block_entity(args.position);
 
             entity.map_or_else(
                 || {

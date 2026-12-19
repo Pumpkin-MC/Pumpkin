@@ -4,9 +4,9 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::bell::BellBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, ExplodeArgs,
-    GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-    OnProjectileHitArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
+    BlockBehaviour, BlockHitResult, CanPlaceAtArgs, ExplodeArgs, GetStateForNeighborUpdateArgs,
+    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, OnSyncedBlockEventArgs,
+    PathComputationType,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
@@ -157,16 +157,6 @@ impl BlockBehaviour for BellBlock {
                     .map(|bell| bell.trigger_event(args.world, args.r#type, args.data))
             })
             .unwrap_or(false)
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        let world: &World = args.world;
-        world.remove_block_entity(args.position);
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(BellBlockEntity::new(*args.position)));
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

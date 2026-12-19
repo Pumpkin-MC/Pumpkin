@@ -12,10 +12,10 @@ use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 
 use crate::{
     block::{
-        BlockBehaviour, BrokenArgs, CanPlaceAtArgs, EmitsRedstonePowerArgs,
-        GetComparatorOutputArgs, GetRedstonePowerArgs, GetStateForNeighborUpdateArgs,
-        NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs,
-        PlacedArgs, PlayerPlacedArgs, registry::BlockActionResult,
+        BlockBehaviour, CanPlaceAtArgs, EmitsRedstonePowerArgs, GetComparatorOutputArgs,
+        GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
+        OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs, PlayerPlacedArgs,
+        registry::BlockActionResult,
     },
     entity::decoration::item_frame::ItemFrameEntity,
     world::World,
@@ -83,9 +83,6 @@ impl BlockBehaviour for ComparatorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let comparator = ComparatorBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(comparator));
-
         RedstoneGateBlock::update_target(
             self,
             args.world,
@@ -97,10 +94,6 @@ impl BlockBehaviour for ComparatorBlock {
 
     fn player_placed(&self, args: PlayerPlacedArgs<'_>) {
         RedstoneGateBlock::player_placed(self, args);
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        args.world.remove_block_entity(args.position);
     }
 
     fn get_state_for_neighbor_update(

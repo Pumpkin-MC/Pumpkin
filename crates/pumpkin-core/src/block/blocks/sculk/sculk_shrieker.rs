@@ -88,7 +88,7 @@ impl SculkShriekerBlock {
         pos: &BlockPos,
         f: impl FnOnce(&SculkShriekerBlockEntity) -> R,
     ) -> Option<R> {
-        let entity = world.get_block_entity(pos)?;
+        let entity = world.get_existing_block_entity(pos)?;
         entity
             .as_any()
             .downcast_ref::<SculkShriekerBlockEntity>()

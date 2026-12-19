@@ -29,7 +29,7 @@ use crate::{
         ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
-    world::loot::LootContextParameters,
+    world::loot::{BrokenBlock, LootContextParameters},
 };
 
 use super::{BlockFlags, World};
@@ -1000,6 +1000,51 @@ impl<'a> Explosion<'a> {
         (!event.cancelled).then_some(event.affected_blocks)
     }
 
+    fn destroy_block(
+        args: &ExplodeArgs<'_>,
+        state: &'static BlockState,
+        drop_items: bool,
+        base_params: &LootContextParameters,
+    ) -> Option<Vec<ItemStack>> {
+        let (world, pos, block) = (args.world, args.position, args.block);
+        let owner = world.get_existing_block_entity(pos);
+        let rolled = drop_items.then(|| {
+            let params = LootContextParameters {
+                block_state: Some(state),
+                broken_block: Some(BrokenBlock {
+                    position: *pos,
+                    entity: owner.clone(),
+                }),
+                position: Some(pos.to_centered_f64()),
+                ..base_params.clone()
+            };
+            roll_loot(world, block, pos, &params)
+        });
+        // A drop event belongs only to a successful removal. Cancellation suppresses items.
+        match world
+            .block_registry
+            .get_pumpkin_block(block.id)
+            .map_or(ExplosionRemoval::Default, |behavior| {
+                behavior.remove_on_explosion(args, state.id)
+            }) {
+            ExplosionRemoval::Skip => return None,
+            ExplosionRemoval::Removed => {}
+            ExplosionRemoval::Default => {
+                world.set_block_state_if(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |id| {
+                    id == state.id && world.matches_block_entity_owner(pos, id, owner.as_ref())
+                })?;
+                if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+                    world.close_container_screens_at(pos);
+                }
+            }
+        }
+        Some(rolled.map_or_else(Vec::new, |items| {
+            let drops = finish_loot(world, block, pos, items);
+            world.queue_current_block(pos);
+            drops
+        }))
+    }
+
     fn trigger_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) {
         for pos in blocks {
             // Vanilla `interactWithBlocks` reads the live state.
@@ -1066,48 +1111,22 @@ impl<'a> Explosion<'a> {
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     let drop_items =
                         pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
-                    let items = drop_items.then(|| {
-                        let params = LootContextParameters {
-                            block_state: Some(state),
-                            // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
-                            position: Some(pos.to_centered_f64()),
-                            ..base_params.clone()
-                        };
-                        roll_loot(world, block, &params)
-                    });
-                    let infested = block.id.host_by_infested().is_some();
                     let args = ExplodeArgs {
                         world,
                         block,
                         position: pos,
                         explosion: self,
                     };
-                    let removal = pumpkin_block.map_or(ExplosionRemoval::Default, |behavior| {
-                        behavior.remove_on_explosion(&args, state.id)
-                    });
-                    if matches!(removal, ExplosionRemoval::Skip) {
+                    let Some(items) = Self::destroy_block(&args, state, drop_items, &base_params)
+                    else {
                         continue;
+                    };
+                    for stack in items {
+                        add_or_append_stack(&mut drops, stack, *pos);
                     }
-                    if infested
-                        && world
-                            .remove_infested_block(pos, state.id, BlockFlags::NOTIFY_ALL)
-                            .is_none()
-                    {
-                        continue;
+                    if drop_items && block.id.host_by_infested().is_some() {
+                        InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
                     }
-                    if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, items) {
-                            add_or_append_stack(&mut drops, stack, *pos);
-                        }
-                    }
-                    if infested {
-                        if drop_items {
-                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                        }
-                    } else if matches!(removal, ExplosionRemoval::Default) {
-                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
-                    }
-                    world.close_container_screens_at(pos);
 
                     if let Some(pumpkin_block) = pumpkin_block {
                         pumpkin_block.explode(args);

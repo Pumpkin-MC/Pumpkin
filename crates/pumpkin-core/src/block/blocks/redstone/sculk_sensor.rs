@@ -318,18 +318,6 @@ impl BlockBehaviour for SculkSensorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let calibrated = args.block.id == BlockId::CALIBRATED_SCULK_SENSOR;
-        if args.world.get_block_entity(args.position).is_none() {
-            if calibrated {
-                args.world
-                    .add_block_entity(Arc::new(CalibratedSculkSensorBlockEntity::new(
-                        *args.position,
-                    )));
-            } else {
-                args.world
-                    .add_block_entity(Arc::new(SculkSensorBlockEntity::new(*args.position)));
-            }
-        }
         if args.old_state_id.to_block() != args.block
             && !args
                 .world
@@ -380,7 +368,7 @@ impl BlockBehaviour for SculkSensorBlock {
             return Some(0);
         }
 
-        let be = args.world.get_block_entity(args.position)?;
+        let be = args.world.get_existing_block_entity(args.position)?;
         let frequency = if let Some(sensor) = be.as_any().downcast_ref::<SculkSensorBlockEntity>() {
             &sensor.last_vibration_frequency
         } else {
@@ -446,6 +434,40 @@ impl BlockBehaviour for SculkSensorBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sculk_sensor_placement_resets_power_unless_a_tick_is_pending()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        world.level.loaded_chunks.insert(
+            BlockPos::new(0, 64, 0).chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        for (x, block) in [
+            (2, &Block::SCULK_SENSOR),
+            (6, &Block::CALIBRATED_SCULK_SENSOR),
+        ] {
+            let powered = with_phase(block.default_state.id, SculkSensorPhase::Active, 12);
+            for scheduled in [false, true] {
+                let pos = BlockPos::new(x, 64, if scheduled { 6 } else { 2 });
+                if scheduled {
+                    world.schedule_block_tick(block, pos, 2, TickPriority::Normal);
+                }
+                assert_eq!(world.is_block_tick_scheduled(&pos, block), scheduled);
+                world.set_block_state(&pos, powered, BlockFlags::NOTIFY_LISTENERS);
+                assert!(world.get_live_block_entity(&pos).is_some());
+                let expected = if scheduled {
+                    powered
+                } else {
+                    with_phase(powered, SculkSensorPhase::Active, 0)
+                };
+                assert_eq!(world.get_block_state_id(&pos), expected);
+            }
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn sculk_sensor_strong_power_only_directed_downwards() {

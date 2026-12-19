@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::atomic::Ordering;
 
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
@@ -103,10 +103,6 @@ impl BlockBehaviour for PotentSulfurBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        if args.world.get_block_entity(args.position).is_none() {
-            args.world
-                .add_block_entity(Arc::new(PotentSulfurBlockEntity::new(*args.position)));
-        }
         let props = PotentSulfurLikeProperties::from_state_id(args.state_id);
         Self::notify_eruption_started(args.world, args.position, props.potent_sulfur_state);
     }

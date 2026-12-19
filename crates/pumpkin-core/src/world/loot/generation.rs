@@ -472,12 +472,7 @@ impl Generator<'_, '_> {
             }
             Kind::Dynamic(name) => {
                 if matches!(name, "minecraft:sherds" | "sherds")
-                    && let Some(world) = self.params.world
-                    && let Some(pos) = self.params.position
-                    && let Some(entity) =
-                        world.get_block_entity(&pumpkin_util::math::position::BlockPos::floored_v(
-                            pos,
-                        ))
+                    && let Some(entity) = self.params.block_entity()
                     && let Some(pot) = entity
                         .as_any()
                         .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()

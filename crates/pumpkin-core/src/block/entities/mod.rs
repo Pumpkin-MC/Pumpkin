@@ -172,6 +172,7 @@ pub trait BlockEntity: Any + Send + Sync {
     /// applied to a live block entity in a world.
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
 
+    /// The outgoing entity is already detached. Use `self` because the position may have a new owner.
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
         if let Some(inventory) = self.get_inventory() {
             world.scatter_inventory(position, &inventory);
@@ -381,10 +382,26 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
     T::from_nbt(nbt, BlockPos::new(x, y, z))
 }
 
+pub(crate) fn block_entity_path(id: &str) -> Option<&str> {
+    let path = id
+        .strip_prefix("minecraft:")
+        .or_else(|| id.strip_prefix(':'))
+        .unwrap_or(id);
+    (!path.contains(':')).then_some(path)
+}
+
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
     let id = nbt.get_string("id")?;
+    let qualified;
+    let id = if id.starts_with("minecraft:") {
+        id
+    } else {
+        let id = block_entity_path(id)?;
+        qualified = format!("minecraft:{id}");
+        &qualified
+    };
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
@@ -549,6 +566,22 @@ pub fn create_block_entity_for_state(
     }
     let name = BLOCK_ENTITY_TYPES.get(block.block_entity_type as usize)?;
     match *name {
+        // A moving piston needs the displaced state and direction from the movement operation.
+        "piston" => None,
+        "crafter" => {
+            let entity = crafter::CrafterBlockEntity::new(position);
+            let properties =
+                pumpkin_data::block_properties::CrafterLikeProperties::from_state_id(state_id);
+            entity.set_triggered(properties.triggered);
+            Some(Arc::new(entity))
+        }
+        "test_block" => {
+            use test_block::{TestBlockBlockEntity, TestBlockMode};
+            let mode = TestBlockMode::from_block_state(state_id).unwrap_or(TestBlockMode::Start);
+            Some(Arc::new(TestBlockBlockEntity::new_with_mode(
+                position, mode,
+            )))
+        }
         "structure_block" => {
             let mode = structure_block::StructureBlockBlockEntity::mode_from_block_state(state_id)
                 .unwrap_or(StructureblockMode::Load);
