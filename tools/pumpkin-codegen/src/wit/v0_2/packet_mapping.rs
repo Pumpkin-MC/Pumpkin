@@ -697,6 +697,26 @@ fn process_struct(
             let wit_field = field_name.to_snake_case();
             let (type_ident, is_ref, is_slice) = get_type_info(&field.ty);
 
+            // Preserve the scalar speed in the WIT 0.2 particle record.
+            if struct_name == "CParticle" {
+                match field_name.as_str() {
+                    "max_speed" => {
+                        field_inits.push_str(if mode == MappingMode::Serialize {
+                            "max_speed: pumpkin_util::math::vector3::Vector3::new(data.max_speed, data.max_speed, data.max_speed),\n"
+                        } else {
+                            "max_speed: self.max_speed.x,\n"
+                        });
+                        continue;
+                    }
+                    "randomization" => {
+                        if mode == MappingMode::Serialize {
+                            field_inits.push_str("randomization: Default::default(),\n");
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if type_ident == "DynamicRecipe" {
                 if mode == MappingMode::Serialize {
                     field_inits.push_str(&format!("                {}: &[],\n", field_name));
@@ -794,7 +814,10 @@ fn emit_struct_output(
             output.push_str(field_inits);
             output.push_str("            };\n");
             output.push_str("            let mut buf = Vec::new();\n");
-            if attr_name == "java_packet" {
+            if struct_name == "CParticle" {
+                // A plugin may supply malformed particle options.
+                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf).ok()?;\n");
+            } else if attr_name == "java_packet" {
                 output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf).unwrap();\n");
             } else {
                 output.push_str("            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();\n");

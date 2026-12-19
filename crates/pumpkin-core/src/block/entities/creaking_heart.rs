@@ -743,7 +743,7 @@ impl CreakingHeartBlockEntity {
             } else {
                 (creaking, heart)
             };
-            world.spawn_trail_particle(source, target, color, rng.random_range(10..50));
+            world.spawn_trail_particle(source, target, color, rng.random_range(10..50), true);
         }
     }
 
