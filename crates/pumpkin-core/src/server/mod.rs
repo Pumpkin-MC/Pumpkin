@@ -2099,13 +2099,19 @@ impl Server {
         avg_nanos as f64 / 1_000_000.0
     }
 
-    /// Returns the Ticks Per Second (TPS).
+    /// Returns the effective Ticks Per Second (TPS).
     pub fn get_tps(&self) -> f64 {
         let mspt = self.get_mspt();
         if mspt <= 0.0 {
             return 0.0;
         }
-        1000.0 / mspt
+        let tps = 1000.0 / mspt;
+        // The ticker waits out the rest of each tick unless it is sprinting.
+        if self.tick_rate_manager.is_sprinting() {
+            tps
+        } else {
+            tps.min(f64::from(self.tick_rate_manager.tickrate()))
+        }
     }
 
     /// Returns a copy of the last 100 tick times.
@@ -2526,6 +2532,31 @@ mod tests {
         server.remove_player(&player);
         drop(player);
         assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tps_is_capped_at_the_current_tick_rate() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::server;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        server.update_tick_times(1_000_000);
+        assert_eq!(server.get_tps(), 20.0);
+
+        server.tick_rate_manager.set_tick_rate(&server, 40.0);
+        assert_eq!(server.get_tps(), 40.0);
+
+        server.tick_rate_manager.request_game_to_sprint(&server, 10);
+        assert_eq!(server.get_tps(), 1000.0);
+        server.tick_rate_manager.stop_sprinting(&server);
+
+        // 1 ms and 199 ms average to 100 ms, below the 40 TPS target.
+        server.update_tick_times(199_000_000);
+        assert_eq!(server.get_tps(), 10.0);
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
