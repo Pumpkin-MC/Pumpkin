@@ -110,7 +110,7 @@ async fn late_peaceful_despawns_wither_before_explosion() -> Result<(), Box<dyn 
         assert!(world.spawn_entity(entity.clone()), "fixture must spawn");
     }
 
-    world.tick(&server);
+    world.tick(&server).await?;
 
     assert!(
         present_during_tick.load(Relaxed),

@@ -76,7 +76,7 @@ pub async fn run_attack_event_test(
     })
     .await?;
     for _ in 0..MAX_POLL_TICKS {
-        server.tick();
+        server.tick().await.map_err(|error| error.to_string())?;
         tokio::time::sleep(Duration::from_millis(5)).await;
         if !recorder.seen().is_empty() {
             break;

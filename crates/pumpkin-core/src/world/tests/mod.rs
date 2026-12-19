@@ -73,15 +73,28 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(cow.as_ref());
     wait_for_exit().await?;
     entity.base_tick(cow.as_ref());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(entity.pos.load(), exit.to_f64());
 
     cow.teleport(entry.to_f64(), None, None, world.clone());
     enter(cow.as_ref());
     wait_for_exit().await?;
+    entity.invalidate_pending_teleports();
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(entity.pos.load(), entry.to_f64());
+    assert!(
+        entity
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    );
+
+    enter(cow.as_ref());
+    wait_for_exit().await?;
     let other = entry.add(0, 0, 5).to_f64();
     cow.teleport(other, None, None, world.clone());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(entity.pos.load(), other);
 
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gateway")?;
@@ -89,7 +102,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(player.as_ref());
     wait_for_exit().await?;
     player.request_teleport(other, 0.0, 0.0);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(player.position(), other);
 
     // An old pearl result must not release a newer use of the same gateway.
@@ -110,10 +123,10 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
         .pop()
         .ok_or("missing second exit")?;
     world.pending_portal_teleports.push(stale);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(pearl.get_entity().pos.load(), entry.to_f64());
     world.pending_portal_teleports.push(latest);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports().await?;
     assert_eq!(pearl.get_entity().pos.load(), exit.to_f64());
     Ok(())
 }
@@ -597,7 +610,7 @@ async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
         );
 
         world.set_difficulty(Difficulty::Peaceful);
-        server.tick();
+        server.tick().await?;
 
         let base = wither.get_entity();
         assert_eq!(
@@ -640,7 +653,7 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
             .add_passenger(player_vehicle.clone(), passenger.clone())
     );
 
-    server.tick();
+    server.tick().await?;
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);
 
     let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
@@ -649,7 +662,7 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
         boat.get_entity()
             .add_passenger(boat.clone(), player_vehicle)
     );
-    server.tick();
+    server.tick().await?;
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 2);
 
     server.shutdown().await;
@@ -3590,6 +3603,72 @@ async fn unload_defers_if_another_spawn_moved_during_the_transfer()
         );
     }
     reopened.level.shutdown().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn portal_lookup_retains_an_unloaded_exit_until_the_transfer_finishes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    let id = cow.get_entity().entity_id;
+    world.spawn_entity_non_save(cow.clone());
+    world.level.maintain_regions().await?;
+    let destination = Vector3::new(528.5, 64.0, 0.5);
+    let chunk = BlockPos::floored_v(destination).chunk_position();
+    let exit = || {
+        super::portal::PortalDestination::Ready(super::portal::TeleportTransition::absolute(
+            world.clone(),
+            destination,
+            None,
+            None,
+        ))
+    };
+    let mut lookup = std::pin::pin!(world.queue_portal_teleport(
+        id,
+        cow.get_entity().invalidate_pending_teleports(),
+        super::TeleportCause::NetherPortal,
+        exit(),
+    ));
+    assert!(futures::poll!(&mut lookup).is_pending());
+    assert!(world.pending_portal_teleports.is_empty());
+    let loaded = pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y);
+    world.level.loaded_chunks.insert(chunk, loaded.clone());
+    world.level.chunk_listener.process_new_chunk(chunk, &loaded);
+    tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await?;
+    assert!(world.level.is_chunk_retained(&chunk));
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(cow.get_entity().pos.load(), destination);
+    assert!(world.pending_portal_teleports.is_empty());
+    assert!(!world.level.is_chunk_retained(&chunk));
+
+    // A newer teleport wins even if a previous lookup finished first.
+    world
+        .queue_portal_teleport(
+            id,
+            cow.get_entity().invalidate_pending_teleports(),
+            super::TeleportCause::NetherPortal,
+            exit(),
+        )
+        .await;
+    cow.get_entity().invalidate_pending_teleports();
+    let newer = Vector3::new(529.5, 64.0, 0.5);
+    cow.get_entity().set_pos(newer);
+    world.drain_pending_portal_teleports().await?;
+    assert_eq!(cow.get_entity().pos.load(), newer);
+    assert!(!world.level.is_chunk_retained(&chunk));
     world.level.shutdown().await;
     Ok(())
 }
