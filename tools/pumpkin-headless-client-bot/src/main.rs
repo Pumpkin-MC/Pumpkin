@@ -19,6 +19,16 @@ async fn main() -> ExitCode {
         .thread_name(|i| format!("Rayon-Headless-Bot-{i}"))
         .build_global();
 
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let regional = match arguments.as_slice() {
+        [] => false,
+        [flag] if flag == "--regional" => true,
+        _ => {
+            eprintln!("Usage: pumpkin-headless-client-bot [--regional]");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let start = Instant::now();
     println!("Starting pumpkin-headless-client-bot (single server + headless bots)...");
 
@@ -30,7 +40,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let server = match harness::create_test_server(&temp_dir).await {
+    let server = match harness::create_test_server(&temp_dir, regional).await {
         Ok(s) => s,
         Err(err) => {
             eprintln!("{err}");

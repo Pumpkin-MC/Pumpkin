@@ -1202,7 +1202,6 @@ mod tests {
     };
     use pumpkin_data::dimension::Dimension;
     use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
-    use std::thread::{self, ThreadId};
 
     struct IgnoreEvent;
     impl<E: Payload> EventRwHandler<E> for IgnoreEvent {
@@ -1232,7 +1231,7 @@ mod tests {
     struct ObserveChargeTick {
         entity: Entity,
         charge: Arc<dyn EntityBase>,
-        tick: Mutex<Option<(ThreadId, bool)>>,
+        tick: Mutex<Option<bool>>,
     }
 
     impl EntityBase for ObserveChargeTick {
@@ -1250,8 +1249,7 @@ mod tests {
 
         fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
             let removed = self.charge.get_entity().is_removed();
-            *self.tick.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((thread::current().id(), removed));
+            *self.tick.lock().unwrap_or_else(PoisonError::into_inner) = Some(removed);
         }
     }
 
@@ -1279,7 +1277,7 @@ mod tests {
                     uuid::Uuid::new_v4(),
                 ));
             }
-            world.tick(&server);
+            world.tick(&server).await?;
             let (entity_count, ticks_until_probe) = {
                 let schedule = world
                     .island_schedule
@@ -1331,8 +1329,7 @@ mod tests {
             world.add_entity_silent(observer.clone());
 
             assert!(!charge.get_entity().is_removed());
-            let world_thread = thread::current().id();
-            world.tick(&server);
+            world.tick(&server).await?;
 
             assert_eq!(owner.get_entity().tick_count.load(Relaxed), 0);
             assert!(
@@ -1341,8 +1338,8 @@ mod tests {
             );
             assert_eq!(
                 *observer.tick.lock().unwrap_or_else(PoisonError::into_inner),
-                Some((world_thread, true)),
-                "the later entity must tick on the world thread after the impact",
+                Some(true),
+                "the later entity must tick after the impact",
             );
             server.stop();
             server.shutdown().await;
