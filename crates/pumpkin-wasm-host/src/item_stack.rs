@@ -88,7 +88,7 @@ impl ItemStackInterfaceHost for PluginHostState {
     fn get_items_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
         use pumpkin_data::tag::Taggable;
         Ok(pumpkin_data::item::Item::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+            .map(|vals| vals.iter().map(str::to_string).collect())
             .unwrap_or_default())
     }
 
@@ -98,13 +98,12 @@ impl ItemStackInterfaceHost for PluginHostState {
             return Ok(Vec::new());
         };
         let item_id = item.id;
-        Ok(
-            pumpkin_data::loaded_tags::all(pumpkin_data::tag::RegistryKey::Item)
-                .into_iter()
-                .filter(|(_, ids)| ids.contains(&item_id))
-                .map(|(name, _)| name.to_string())
-                .collect(),
-        )
+        Ok(pumpkin_data::loaded_tags::snapshot()
+            .all(pumpkin_data::tag::RegistryKey::Item)
+            .into_iter()
+            .filter(|(_, ids)| ids.contains(&item_id))
+            .map(|(name, _)| name.to_string())
+            .collect())
     }
 }
 
@@ -299,13 +298,12 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let stack = stack.lock().await;
         let item_id = stack.item.id;
-        Ok(
-            pumpkin_data::loaded_tags::all(pumpkin_data::tag::RegistryKey::Item)
-                .into_iter()
-                .filter(|(_, ids)| ids.contains(&item_id))
-                .map(|(name, _)| name.to_string())
-                .collect(),
-        )
+        Ok(pumpkin_data::loaded_tags::snapshot()
+            .all(pumpkin_data::tag::RegistryKey::Item)
+            .into_iter()
+            .filter(|(_, ids)| ids.contains(&item_id))
+            .map(|(name, _)| name.to_string())
+            .collect())
     }
 
     async fn is_correct_for_drops(

@@ -26,10 +26,10 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use rand::seq::IndexedRandom;
 
 use super::villager::{
-    apply_potion, apply_random_dye, apply_stew_effect, trigger_trade_advancement,
+    apply_potion, apply_random_dye, apply_random_potion, apply_stew_effect,
+    trigger_trade_advancement,
 };
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::behavior::fleeing::{self, Flee};
@@ -86,14 +86,7 @@ fn add_offers_from_dynamic_trades(
 
         match &trade.modifier {
             DynamicTradeModifier::RandomDyes => apply_random_dye(rng, &mut output),
-            DynamicTradeModifier::RandomPotion => {
-                if let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
-                    .values()
-                    .choose(rng)
-                {
-                    apply_potion(&mut output, potion_name);
-                }
-            }
+            DynamicTradeModifier::RandomPotion => apply_random_potion(rng, &mut output),
             DynamicTradeModifier::SuspiciousStew(effects) => {
                 apply_stew_effect(rng, &mut output, effects);
             }

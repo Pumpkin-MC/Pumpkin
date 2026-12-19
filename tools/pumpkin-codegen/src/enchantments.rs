@@ -1814,15 +1814,23 @@ pub fn build() -> TokenStream {
                 }
             }
 
+            /// The enchantments in `set` as loaded, in its order.
+            // TODO: enchantments a data pack adds are left out: gameplay only knows the
+            // built-in ones, not the loaded registry.
+            #[must_use]
+            pub fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Self> {
+                set.ids()
+                    .iter()
+                    .filter_map(|&id| u8::try_from(id).ok().and_then(Self::from_id))
+                    .collect()
+            }
+
             pub fn can_enchant(&self, item: &'static Item) -> bool {
                 self.supported_items.contains(item.id)
             }
             pub fn is_primary_item(&self, item: &'static Item) -> bool {
-                if let Some(primary) = self.primary_items {
-                    primary.contains(item.id)
-                } else {
-                    self.can_enchant(item)
-                }
+                self.can_enchant(item)
+                    && self.primary_items.is_none_or(|primary| primary.contains(item.id))
             }
             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
                 if self == other {

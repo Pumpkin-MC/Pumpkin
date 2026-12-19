@@ -187,7 +187,7 @@ pub fn build() -> TokenStream {
                         min_cost,
                         max_cost_span,
                     } => {
-                        let keys: Vec<&str> = EnchantmentProvider::members(*enchantments).iter().map(|e| e.registry_key).collect();
+                        let keys: Vec<&str> = Enchantment::members(*enchantments).iter().map(|e| e.registry_key).collect();
                         f.debug_struct("ByCostWithDifficulty")
                             .field("enchantments", &keys)
                             .field("min_cost", min_cost)
@@ -198,7 +198,7 @@ pub fn build() -> TokenStream {
                         enchantments,
                         cost,
                     } => {
-                        let keys: Vec<&str> = EnchantmentProvider::members(*enchantments).iter().map(|e| e.registry_key).collect();
+                        let keys: Vec<&str> = Enchantment::members(*enchantments).iter().map(|e| e.registry_key).collect();
                         f.debug_struct("ByCost")
                             .field("enchantments", &keys)
                             .field("cost", cost)
@@ -290,21 +290,13 @@ pub fn build() -> TokenStream {
                         max_cost_span,
                     } => {
                         let cost = *min_cost + (special_multiplier * *max_cost_span as f32).round() as i32;
-                        Self::select_by_cost(item, &Self::members(*enchantments), cost)
+                        Self::select_by_cost(item, &Enchantment::members(*enchantments), cost)
                     }
                     EnchantmentProviderKind::ByCost {
                         enchantments,
                         cost,
-                    } => Self::select_by_cost(item, &Self::members(*enchantments), *cost),
+                    } => Self::select_by_cost(item, &Enchantment::members(*enchantments), *cost),
                 }
-            }
-
-            /// The enchantments in `set` as loaded, in its order.
-            fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Enchantment> {
-                set.ids()
-                    .iter()
-                    .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
-                    .collect()
             }
 
             /// Evaluates and applies the enchantments directly to an `ItemStack`.
@@ -315,8 +307,10 @@ pub fn build() -> TokenStream {
                 }
             }
 
-            /// Selects enchantments by cost with conflict resolution, matching vanilla
-            /// `EnchantmentHelper.enchantItem`.
+            /// Selects enchantments by cost with conflict resolution, after vanilla
+            /// `EnchantmentHelper.selectEnchantment`.
+            // TODO: vanilla also randomizes the cost, drops enchantments whose cost range misses it
+            // and stops adding at random.
             #[must_use]
             pub fn select_by_cost(
                 item: &'static Item,
@@ -326,7 +320,7 @@ pub fn build() -> TokenStream {
                 let candidates: Vec<&'static Enchantment> = possible_enchantments
                     .iter()
                     .copied()
-                    .filter(|e| e.can_enchant(item))
+                    .filter(|e| e.is_primary_item(item))
                     .collect();
 
                 if candidates.is_empty() || initial_cost <= 0 {

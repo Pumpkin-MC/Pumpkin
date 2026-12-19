@@ -54,7 +54,7 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
             .iter()
             .map(|s| {
                 if s.contains(':') {
-                    (*s).to_string()
+                    s.to_string()
                 } else {
                     format!("minecraft:{s}")
                 }
@@ -71,7 +71,7 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
             .iter()
             .map(|s| {
                 if s.contains(':') {
-                    (*s).to_string()
+                    s.to_string()
                 } else {
                     format!("minecraft:{s}")
                 }

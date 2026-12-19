@@ -108,7 +108,7 @@ fn resolve_item_tag(tag: &str) -> Option<Vec<&'static Item>> {
     let item_names = pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Item, tag)?;
 
     let mut items = Vec::new();
-    for name in item_names {
+    for name in item_names.iter() {
         let key = name.strip_prefix("minecraft:").unwrap_or(name);
         if let Some(item) = Item::from_registry_key(key) {
             items.push(item);

@@ -473,7 +473,7 @@ pub fn find_nearest_structure_for_destination(
         };
         tag::get_tag_values(RegistryKey::WorldgenStructure, &tag_key)?
             .iter()
-            .filter_map(|name| StructureKeys::from_name(name))
+            .filter_map(StructureKeys::from_name)
             .collect()
     } else {
         let key_name = destination

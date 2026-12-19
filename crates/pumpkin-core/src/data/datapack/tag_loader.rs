@@ -325,8 +325,9 @@ fn visit<'a, T: Copy>(
         }
     }
     let mut tag: Vec<(String, T)> = Vec::new();
+    let mut added = HashSet::new();
     let mut add = |id: &str, element: T| {
-        if !tag.iter().any(|(added, _)| added == id) {
+        if added.insert(id.to_owned()) {
             tag.push((id.to_owned(), element));
         }
     };
@@ -361,8 +362,7 @@ fn visit<'a, T: Copy>(
 const fn has_element_ids(registry: RegistryKey) -> bool {
     !matches!(
         registry,
-        RegistryKey::BlockSoundSet
-            | RegistryKey::VillagerTrade
+        RegistryKey::VillagerTrade
             | RegistryKey::WorldgenConfiguredFeature
             | RegistryKey::WorldgenFlatLevelGeneratorPreset
             | RegistryKey::WorldgenStructure

@@ -1,3 +1,4 @@
+use pumpkin_data::loaded_tags::Ids;
 use pumpkin_data::structures::{
     ConcentricRingsStructurePlacement, FrequencyReductionMethod, RandomSpreadStructurePlacement,
     SpreadType, StructurePlacement, StructurePlacementCalculator, StructurePlacementType,
@@ -130,7 +131,7 @@ struct StrongholdRingBounds {
     min_radius_sq: i64,
     max_radius_sq: i64,
     tasks: Box<[RingTask]>,
-    preferred_biomes: &'static [u16],
+    preferred_biomes: Ids,
     resolved: Box<[OnceLock<(i32, i32)>]>,
     fallback_router: OnceLock<Arc<ProtoMultiNoiseRouter>>,
 }
@@ -274,7 +275,7 @@ impl GlobalStructureCache {
         tasks
             .into_par_iter()
             .panic_fuse()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, &preferred_biomes))
             .collect()
     }
 
@@ -287,14 +288,14 @@ impl GlobalStructureCache {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
         tasks
             .into_iter()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, &preferred_biomes))
             .collect()
     }
 
     fn ring_tasks(
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
-    ) -> (Vec<RingTask>, &'static [u16]) {
+    ) -> (Vec<RingTask>, Ids) {
         let distance_param = f64::from(placement.distance);
         let mut spread = placement.spread;
         let count = placement.count;
@@ -306,7 +307,7 @@ impl GlobalStructureCache {
                 .strip_prefix('#')
                 .unwrap_or(placement.preferred_biomes),
         )
-        .unwrap_or(&[]);
+        .unwrap_or_default();
 
         let mut random = LegacyRand::from_seed(seed as u64);
         let mut angle = random.next_f64() * PI * 2.0;
@@ -438,7 +439,7 @@ impl GlobalStructureCache {
                 },
                 |job| &job.multi_noise,
             );
-            Self::search_ring(bounds.tasks[index], multi_noise, bounds.preferred_biomes)
+            Self::search_ring(bounds.tasks[index], multi_noise, &bounds.preferred_biomes)
         })
     }
 

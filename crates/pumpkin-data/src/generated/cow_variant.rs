@@ -76,12 +76,12 @@ impl CowVariant {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
         if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             Self::Cold
         } else if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             Self::Warm
         } else {

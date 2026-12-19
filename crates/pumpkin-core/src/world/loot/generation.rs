@@ -420,7 +420,7 @@ impl Generator<'_, '_> {
             return result;
         }
         if let Kind::Tag(name, true) = entry.kind() {
-            for name in Item::get_tag_values(name).unwrap_or_default() {
+            for name in Item::get_tag_values(name).unwrap_or_default().iter() {
                 if let Some(item) = Item::from_registry_key(name.trim_start_matches("minecraft:")) {
                     output.push(Candidate {
                         entry,
@@ -505,7 +505,7 @@ impl Generator<'_, '_> {
                 }
             }
             Kind::Tag(name, _) => {
-                for name in Item::get_tag_values(name).unwrap_or_default() {
+                for name in Item::get_tag_values(name).unwrap_or_default().iter() {
                     if let Some(item) =
                         Item::from_registry_key(name.trim_start_matches("minecraft:"))
                     {
@@ -770,15 +770,15 @@ impl Generator<'_, '_> {
                                 };
                                 tag::get_tag_values(RegistryKey::Instrument, &tag_key)
                                     .filter(|vals| !vals.is_empty())
-                                    .map(|vals| {
+                                    .and_then(|vals| {
                                         let idx =
                                             self.rng.next_bounded_i32(vals.len() as i32) as usize;
-                                        let name = vals[idx];
-                                        if name.contains(':') {
+                                        let name = vals.get(idx)?;
+                                        Some(if name.contains(':') {
                                             name.to_string()
                                         } else {
                                             format!("minecraft:{name}")
-                                        }
+                                        })
                                     })
                             },
                         );
@@ -916,7 +916,7 @@ impl Generator<'_, '_> {
                         let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
                             resolve_enchantment_options(&options)
                                 .into_iter()
-                                .filter(|enc| is_book || enc.can_enchant(stack.item))
+                                .filter(|enc| is_book || enc.is_primary_item(stack.item))
                                 .filter_map(|enc| {
                                     (1..=enc.max_level)
                                         .rev()
@@ -1006,7 +1006,7 @@ fn resolve_enchantment_options(
                 format!("minecraft:{raw_tag}")
             };
             if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
-                for name in names {
+                for name in names.iter() {
                     if let Some(enc) = Enchantment::from_name(name) {
                         result.push(enc);
                     }

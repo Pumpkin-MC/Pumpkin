@@ -27,14 +27,12 @@ fn is_full_water_source(block: &Block, state: &BlockState) -> bool {
     block == &Block::WATER && WaterLikeProperties::from_state_id(state.id).level == 0
 }
 
-fn pick_random_tagged_block(
-    tag_keys: &[&'static str],
-    rng: &mut impl RngExt,
-) -> Option<&'static Block> {
-    if tag_keys.is_empty() {
+fn pick_random_tagged_block(tag: &tag::Tag, rng: &mut impl RngExt) -> Option<&'static Block> {
+    let names = tag.values();
+    if names.is_empty() {
         return None;
     }
-    Block::from_registry_key(tag_keys[rng.random_range(0..tag_keys.len())])
+    Block::from_registry_key(names.get(rng.random_range(0..names.len()))?)
 }
 
 fn pick_coral_growth(
@@ -45,8 +43,7 @@ fn pick_coral_growth(
     if attempt == 0
         && let Some(face) = clicked_face
         && let Some(horizontal) = face.to_horizontal_facing()
-        && let Some(wall_coral) =
-            pick_random_tagged_block(tag::Block::MINECRAFT_WALL_CORALS.values(), rng)
+        && let Some(wall_coral) = pick_random_tagged_block(&tag::Block::MINECRAFT_WALL_CORALS, rng)
     {
         let mut state_id = wall_coral.default_state.id;
         if LadderLikeProperties::handles_block_id(wall_coral.id) {
@@ -60,7 +57,7 @@ fn pick_coral_growth(
 
     if rng.random_range(0..4u8) == 0
         && let Some(underwater) =
-            pick_random_tagged_block(tag::Block::MINECRAFT_UNDERWATER_BONEMEALS.values(), rng)
+            pick_random_tagged_block(&tag::Block::MINECRAFT_UNDERWATER_BONEMEALS, rng)
     {
         let state_id = underwater
             .set_waterlogged(underwater.default_state.id, true)

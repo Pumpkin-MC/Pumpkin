@@ -39745,12 +39745,12 @@ pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str,
 }
 #[doc = r" The members' names of `tag` as loaded."]
 #[must_use]
-pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<&'static [&'static str]> {
+pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<crate::loaded_tags::Names> {
     crate::loaded_tags::values(tag_category, tag)
 }
 #[doc = r" The members of `tag` as loaded."]
 #[must_use]
-pub fn get_tag_ids(tag_category: RegistryKey, tag: &str) -> Option<&'static [u16]> {
+pub fn get_tag_ids(tag_category: RegistryKey, tag: &str) -> Option<crate::loaded_tags::Ids> {
     crate::loaded_tags::ids(tag_category, tag)
 }
 pub trait Taggable {
@@ -39767,7 +39767,7 @@ pub trait Taggable {
         tag.contains(self.registry_id())
     }
     #[must_use]
-    fn get_tag_values(tag: &str) -> Option<&'static [&'static str]> {
+    fn get_tag_values(tag: &str) -> Option<crate::loaded_tags::Names> {
         get_tag_values(Self::tag_key(), tag)
     }
 }

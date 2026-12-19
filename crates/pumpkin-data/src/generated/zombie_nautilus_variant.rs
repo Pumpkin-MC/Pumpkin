@@ -69,7 +69,7 @@ impl ZombieNautilusVariant {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
         if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_CORAL_VARIANT_ZOMBIE_NAUTILUS
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             Self::Warm
         } else {

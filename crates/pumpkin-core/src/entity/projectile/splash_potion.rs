@@ -90,7 +90,7 @@ fn potion_has_tag(stack: &ItemStack, tag: pumpkin_data::tag::Tag) -> bool {
         .and_then(|id| u8::try_from(id).ok())
         .and_then(pumpkin_data::potion::Potion::from_id)
         .is_some_and(|potion| {
-            tag.values().contains(&potion.name) || tag.contains(u16::from(potion.id))
+            tag.values().contains(potion.name) || tag.contains(u16::from(potion.id))
         })
 }
 

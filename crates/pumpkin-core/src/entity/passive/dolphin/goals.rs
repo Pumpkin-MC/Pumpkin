@@ -141,7 +141,7 @@ impl Goal for DolphinSwimToTreasureGoal {
         let wanted: Vec<_> = tag::WorldgenStructure::MINECRAFT_DOLPHIN_LOCATED
             .values()
             .iter()
-            .filter_map(|name| StructureKeys::from_name(name))
+            .filter_map(StructureKeys::from_name)
             .collect();
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
         for key in wanted {

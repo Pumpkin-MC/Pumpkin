@@ -70,14 +70,13 @@ impl HostEnchantmentManagerWithStore<PluginHostState> for HasSelf<PluginHostStat
                 supported_items: vanilla
                     .supported_items
                     .values()
-                    .first()
-                    .copied()
+                    .get(0)
                     .unwrap_or("")
                     .to_string(),
                 weight: vanilla.weight.max(1) as u32,
                 slots: vanilla.slots.iter().map(to_wit_slot).collect(),
                 exclusive_set: vanilla.exclusive_set.map_or_else(Vec::new, |tag| {
-                    tag.values().iter().map(|s| (*s).to_string()).collect()
+                    tag.values().iter().map(str::to_string).collect()
                 }),
             }));
         }

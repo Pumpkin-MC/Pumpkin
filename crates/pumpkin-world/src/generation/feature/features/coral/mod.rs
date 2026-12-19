@@ -1,7 +1,7 @@
 use crate::{generation::proto_chunk::GenerationCache, world::WorldPortalExt};
 use pumpkin_data::{
     Block, BlockDirection, BlockId, BlockState,
-    block_properties::{LadderLikeProperties, SeaPickleLikeProperties},
+    block_properties::{BlockProperties, LadderLikeProperties, SeaPickleLikeProperties},
     tag,
 };
 use pumpkin_util::{
@@ -74,9 +74,15 @@ impl CoralFeature {
             else {
                 continue;
             };
-            let mut props = LadderLikeProperties::default(wall_coral);
-            props.facing = dir;
-            let block_state = props.to_state_id(wall_coral).to_state();
+            // Vanilla `RotatedBlockProvider` sets the facing only where the block has one.
+            // TODO: it also turns blocks with other properties beside the facing, or an axis.
+            let mut state_id = wall_coral.default_state.id;
+            if LadderLikeProperties::handles_block_id(wall_coral.id) {
+                let mut props = LadderLikeProperties::from_state_id(state_id);
+                props.facing = dir;
+                state_id = props.to_state_id(wall_coral);
+            }
+            let block_state = state_id.to_state();
 
             if block_registry.can_place_at(wall_coral, block_state, chunk, &dir_pos) {
                 chunk.set_block_state(&dir_pos.0, block_state);

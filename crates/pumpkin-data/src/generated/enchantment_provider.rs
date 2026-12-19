@@ -32,7 +32,7 @@ impl core::fmt::Debug for EnchantmentProviderKind {
                 min_cost,
                 max_cost_span,
             } => {
-                let keys: Vec<&str> = EnchantmentProvider::members(*enchantments)
+                let keys: Vec<&str> = Enchantment::members(*enchantments)
                     .iter()
                     .map(|e| e.registry_key)
                     .collect();
@@ -43,7 +43,7 @@ impl core::fmt::Debug for EnchantmentProviderKind {
                     .finish()
             }
             Self::ByCost { enchantments, cost } => {
-                let keys: Vec<&str> = EnchantmentProvider::members(*enchantments)
+                let keys: Vec<&str> = Enchantment::members(*enchantments)
                     .iter()
                     .map(|e| e.registry_key)
                     .collect();
@@ -234,19 +234,12 @@ impl EnchantmentProvider {
                 max_cost_span,
             } => {
                 let cost = *min_cost + (special_multiplier * *max_cost_span as f32).round() as i32;
-                Self::select_by_cost(item, &Self::members(*enchantments), cost)
+                Self::select_by_cost(item, &Enchantment::members(*enchantments), cost)
             }
             EnchantmentProviderKind::ByCost { enchantments, cost } => {
-                Self::select_by_cost(item, &Self::members(*enchantments), *cost)
+                Self::select_by_cost(item, &Enchantment::members(*enchantments), *cost)
             }
         }
-    }
-    #[doc = r" The enchantments in `set` as loaded, in its order."]
-    fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Enchantment> {
-        set.ids()
-            .iter()
-            .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
-            .collect()
     }
     #[doc = r" Evaluates and applies the enchantments directly to an `ItemStack`."]
     pub fn apply_to_stack(&self, stack: &mut ItemStack, special_multiplier: f32) {
@@ -255,8 +248,8 @@ impl EnchantmentProvider {
             stack.enchant(enchantment, level);
         }
     }
-    #[doc = r" Selects enchantments by cost with conflict resolution, matching vanilla"]
-    #[doc = r" `EnchantmentHelper.enchantItem`."]
+    #[doc = r" Selects enchantments by cost with conflict resolution, after vanilla"]
+    #[doc = r" `EnchantmentHelper.selectEnchantment`."]
     #[must_use]
     pub fn select_by_cost(
         item: &'static Item,
@@ -266,7 +259,7 @@ impl EnchantmentProvider {
         let candidates: Vec<&'static Enchantment> = possible_enchantments
             .iter()
             .copied()
-            .filter(|e| e.can_enchant(item))
+            .filter(|e| e.is_primary_item(item))
             .collect();
         if candidates.is_empty() || initial_cost <= 0 {
             return Vec::new();

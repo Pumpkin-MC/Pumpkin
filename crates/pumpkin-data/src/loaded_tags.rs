@@ -5,9 +5,10 @@
 //! atomic load more.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwapOption;
 
@@ -60,6 +61,8 @@ impl Tag {
     }
 
     /// Its built-in members, for what vanilla decides by class rather than by this tag.
+    // TODO: signs, boats, illagers and crops are class checks in vanilla too, but still read
+    // the loaded tag.
     #[must_use]
     pub const fn built_in_ids(&self) -> &'static [u16] {
         self.ids
@@ -67,35 +70,108 @@ impl Tag {
 
     /// Its members' names as loaded.
     #[must_use]
-    pub fn values(&self) -> &'static [&'static str] {
-        self.loaded().map_or(&[], |(values, _)| values)
+    pub fn values(&self) -> Names {
+        with_loaded(|loaded| self.members(loaded).map(|members| members.names()))
+            .unwrap_or_default()
     }
 
     /// Its members as loaded.
     #[must_use]
-    pub fn ids(&self) -> &'static [u16] {
-        self.loaded().map_or(&[], |(_, ids)| ids)
+    pub fn ids(&self) -> Ids {
+        with_loaded(|loaded| self.members(loaded).map(|members| members.ids())).unwrap_or_default()
     }
 
     #[must_use]
     pub fn contains(&self, id: u16) -> bool {
-        self.ids().contains(&id)
+        with_loaded(|loaded| {
+            self.members(loaded)
+                .is_some_and(|members| members.id_slice().contains(&id))
+        })
     }
 
-    /// Its members as loaded; none when the load dropped it.
-    fn loaded(&self) -> Option<Members> {
-        if !CHANGED.load(Ordering::Acquire) {
-            return Some((self.values, self.ids));
-        }
-        let loaded = LOADED.load();
-        let slot = loaded
-            .as_deref()
-            .and_then(|loaded| loaded.slots.get(usize::from(self.index)));
-        match slot {
-            None | Some(Slot::BuiltIn) => Some((self.values, self.ids)),
-            Some(Slot::Loaded(members)) => Some(*members),
+    /// Its members in `loaded`; none when the load dropped it.
+    fn members<'a>(&self, loaded: Option<&'a Loaded>) -> Option<Members<'a>> {
+        match loaded.and_then(|loaded| loaded.slots.get(usize::from(self.index))) {
+            None | Some(Slot::BuiltIn) => Some(Members::BuiltIn(self.values, self.ids)),
+            Some(Slot::Loaded(tag)) => Some(Members::Loaded(tag)),
             Some(Slot::Missing) => None,
         }
+    }
+}
+
+/// A tag's member ids, kept past a reload while held.
+#[derive(Clone, Debug)]
+pub enum Ids {
+    BuiltIn(&'static [u16]),
+    Loaded(Arc<[u16]>),
+}
+
+impl Default for Ids {
+    fn default() -> Self {
+        Self::BuiltIn(&[])
+    }
+}
+
+impl Deref for Ids {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        match self {
+            Self::BuiltIn(ids) => ids,
+            Self::Loaded(ids) => ids,
+        }
+    }
+}
+
+/// A tag's member names, kept past a reload while held.
+#[derive(Clone, Debug)]
+pub enum Names {
+    BuiltIn(&'static [&'static str]),
+    Loaded(Arc<[Box<str>]>),
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self::BuiltIn(&[])
+    }
+}
+
+impl Names {
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let (built_in, loaded): (&[&str], &[Box<str>]) = match self {
+            Self::BuiltIn(names) => (names, &[]),
+            Self::Loaded(names) => (&[], names),
+        };
+        built_in
+            .iter()
+            .copied()
+            .chain(loaded.iter().map(AsRef::as_ref))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::BuiltIn(names) => names.len(),
+            Self::Loaded(names) => names.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&str> {
+        match self {
+            Self::BuiltIn(names) => names.get(index).copied(),
+            Self::Loaded(names) => names.get(index).map(AsRef::as_ref),
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.iter().any(|member| member == name)
     }
 }
 
@@ -109,21 +185,21 @@ pub enum HolderSet {
 impl HolderSet {
     /// Its members, in order.
     #[must_use]
-    pub fn ids(&self) -> &'static [u16] {
+    pub fn ids(&self) -> Ids {
         match self {
             Self::Tag(tag) => tag.ids(),
-            Self::Direct(ids) => ids,
+            Self::Direct(ids) => Ids::BuiltIn(ids),
         }
     }
 
     #[must_use]
     pub fn contains(&self, id: u16) -> bool {
-        self.ids().contains(&id)
+        match self {
+            Self::Tag(tag) => tag.contains(id),
+            Self::Direct(ids) => ids.contains(&id),
+        }
     }
 }
-
-/// A tag's members: their names and ids.
-type Members = (&'static [&'static str], &'static [u16]);
 
 /// A tag as a load resolved it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,9 +208,53 @@ pub struct ResolvedTag {
     pub ids: Vec<u16>,
 }
 
+/// A loaded tag, its lists shared with whoever still reads them.
+struct LoadedTag {
+    names: Arc<[Box<str>]>,
+    ids: Arc<[u16]>,
+}
+
+impl From<ResolvedTag> for LoadedTag {
+    fn from(tag: ResolvedTag) -> Self {
+        Self {
+            names: tag.values.into_iter().map(Into::into).collect(),
+            ids: tag.ids.into(),
+        }
+    }
+}
+
+/// A tag's members, where a lookup found them.
+enum Members<'a> {
+    BuiltIn(&'static [&'static str], &'static [u16]),
+    Loaded(&'a LoadedTag),
+}
+
+impl<'a> Members<'a> {
+    fn names(&self) -> Names {
+        match self {
+            Self::BuiltIn(names, _) => Names::BuiltIn(names),
+            Self::Loaded(tag) => Names::Loaded(Arc::clone(&tag.names)),
+        }
+    }
+
+    fn ids(&self) -> Ids {
+        match self {
+            Self::BuiltIn(_, ids) => Ids::BuiltIn(ids),
+            Self::Loaded(tag) => Ids::Loaded(Arc::clone(&tag.ids)),
+        }
+    }
+
+    fn id_slice(&self) -> &'a [u16] {
+        match self {
+            Self::BuiltIn(_, ids) => ids,
+            Self::Loaded(tag) => &tag.ids,
+        }
+    }
+}
+
 enum Slot {
     BuiltIn,
-    Loaded(Members),
+    Loaded(LoadedTag),
     /// The load dropped it: it is missing a required entry.
     Missing,
 }
@@ -143,56 +263,19 @@ struct Loaded {
     /// By built-in tag index.
     slots: Box<[Slot]>,
     /// Tags that are not built in, by registry and full name.
-    added: HashMap<RegistryKey, BTreeMap<&'static str, Members>>,
+    added: HashMap<RegistryKey, BTreeMap<String, LoadedTag>>,
 }
 
 /// A data pack load changed a tag: lookups stop at this while it is false.
 static CHANGED: AtomicBool = AtomicBool::new(false);
 static LOADED: ArcSwapOption<Loaded> = ArcSwapOption::const_empty();
 
-/// Lists handed out as `'static`, each once: readers keep them past the load they came from,
-/// so a reload that gives a tag the same members again reuses them.
-#[derive(Default)]
-struct Interned {
-    ids: HashSet<&'static [u16]>,
-    values: HashSet<&'static [&'static str]>,
-    names: HashSet<&'static str>,
-}
-
-static INTERNED: Mutex<Option<Interned>> = Mutex::new(None);
-
-impl Interned {
-    fn ids(&mut self, ids: Vec<u16>) -> &'static [u16] {
-        if let Some(&ids) = self.ids.get(ids.as_slice()) {
-            return ids;
-        }
-        let ids: &'static [u16] = Box::leak(ids.into_boxed_slice());
-        self.ids.insert(ids);
-        ids
+/// Runs `read` on the last load; none while no data pack changed a tag.
+fn with_loaded<R>(read: impl FnOnce(Option<&Loaded>) -> R) -> R {
+    if !CHANGED.load(Ordering::Acquire) {
+        return read(None);
     }
-
-    fn name(&mut self, name: String) -> &'static str {
-        if let Some(&name) = self.names.get(name.as_str()) {
-            return name;
-        }
-        let name: &'static str = Box::leak(name.into_boxed_str());
-        self.names.insert(name);
-        name
-    }
-
-    fn values(&mut self, values: Vec<String>) -> &'static [&'static str] {
-        let values: Vec<&'static str> = values.into_iter().map(|v| self.name(v)).collect();
-        if let Some(&values) = self.values.get(values.as_slice()) {
-            return values;
-        }
-        let values: &'static [&'static str] = Box::leak(values.into_boxed_slice());
-        self.values.insert(values);
-        values
-    }
-
-    fn members(&mut self, tag: ResolvedTag) -> Members {
-        (self.values(tag.values), self.ids(tag.ids))
-    }
+    read(LOADED.load().as_deref())
 }
 
 /// Puts the tags of a load in use. Each registry in `tags` gets exactly the tags given; a
@@ -204,8 +287,6 @@ pub fn load(tags: HashMap<RegistryKey, BTreeMap<String, ResolvedTag>>) {
         LOADED.store(None);
         return;
     }
-    let mut guard = INTERNED.lock().unwrap_or_else(PoisonError::into_inner);
-    let interned = guard.get_or_insert_default();
     let mut slots: Box<[Slot]> = std::iter::repeat_with(|| Slot::BuiltIn)
         .take(BUILT_IN_TAG_COUNT)
         .collect();
@@ -220,16 +301,15 @@ pub fn load(tags: HashMap<RegistryKey, BTreeMap<String, ResolvedTag>>) {
                 Some(tag) if tag.ids == built_in.ids && tag.values == built_in.values => {
                     Slot::BuiltIn
                 }
-                Some(tag) => Slot::Loaded(interned.members(tag)),
+                Some(tag) => Slot::Loaded(tag.into()),
             };
         }
-        let registry_added: BTreeMap<&'static str, Members> = resolved
+        let registry_added = resolved
             .into_iter()
-            .map(|(name, tag)| (interned.name(name), interned.members(tag)))
+            .map(|(name, tag)| (name, tag.into()))
             .collect();
         added.insert(registry, registry_added);
     }
-    drop(guard);
     LOADED.store(Some(Arc::new(Loaded { slots, added })));
     CHANGED.store(true, Ordering::Release);
 }
@@ -244,69 +324,79 @@ fn full_id(tag: &str) -> Cow<'_, str> {
     }
 }
 
-/// The members of the tag `tag` names, with or without `#` or `minecraft:`.
-fn find(registry: RegistryKey, tag: &str) -> Option<Members> {
+/// Runs `read` on the members of the tag `tag` names, with or without `#` or `minecraft:`.
+fn find<R>(registry: RegistryKey, tag: &str, read: impl FnOnce(Members<'_>) -> R) -> Option<R> {
     let name = full_id(tag);
-    if let Some(built_in) = get_latest_map(registry).get(&*name) {
-        return built_in.loaded();
-    }
-    if !CHANGED.load(Ordering::Acquire) {
-        return None;
-    }
-    let loaded = LOADED.load();
-    loaded
-        .as_deref()?
-        .added
-        .get(&registry)?
-        .get(&*name)
-        .copied()
+    with_loaded(|loaded| {
+        let members = match get_latest_map(registry).get(&*name) {
+            Some(built_in) => built_in.members(loaded)?,
+            None => Members::Loaded(loaded?.added.get(&registry)?.get(&*name)?),
+        };
+        Some(read(members))
+    })
 }
 
 /// The members' names of `tag` as loaded; none when there is no such tag.
 #[must_use]
-pub fn values(registry: RegistryKey, tag: &str) -> Option<&'static [&'static str]> {
-    find(registry, tag).map(|(values, _)| values)
+pub fn values(registry: RegistryKey, tag: &str) -> Option<Names> {
+    find(registry, tag, |members| members.names())
 }
 
 /// The members of `tag` as loaded; none when there is no such tag.
 #[must_use]
-pub fn ids(registry: RegistryKey, tag: &str) -> Option<&'static [u16]> {
-    find(registry, tag).map(|(_, ids)| ids)
+pub fn ids(registry: RegistryKey, tag: &str) -> Option<Ids> {
+    find(registry, tag, |members| members.ids())
 }
 
 /// Whether `id` is in `tag` as loaded; none when there is no such tag.
 #[must_use]
 pub fn contains(registry: RegistryKey, tag: &str, id: u16) -> Option<bool> {
-    ids(registry, tag).map(|ids| ids.contains(&id))
+    find(registry, tag, |members| members.id_slice().contains(&id))
 }
 
-/// Every tag of `registry` as loaded, by full name.
+/// The tags of one load: a reload does not change them.
+pub struct Snapshot(Option<Arc<Loaded>>);
+
+/// The tags as loaded now.
 #[must_use]
-pub fn all(registry: RegistryKey) -> Vec<(&'static str, &'static [u16])> {
-    let mut tags: Vec<(&'static str, &'static [u16])> = get_latest_map(registry)
-        .values()
-        .filter_map(|tag| tag.loaded().map(|(_, ids)| (tag.name, ids)))
-        .collect();
-    if CHANGED.load(Ordering::Acquire)
-        && let Some(added) = LOADED
-            .load()
-            .as_deref()
-            .and_then(|loaded| loaded.added.get(&registry))
-    {
-        tags.extend(added.iter().map(|(&name, &(_, ids))| (name, ids)));
+pub fn snapshot() -> Snapshot {
+    Snapshot(
+        CHANGED
+            .load(Ordering::Acquire)
+            .then(|| LOADED.load_full())
+            .flatten(),
+    )
+}
+
+impl Snapshot {
+    /// Every tag of `registry`, by full name.
+    #[must_use]
+    pub fn all(&self, registry: RegistryKey) -> Vec<(&str, &[u16])> {
+        let loaded = self.0.as_deref();
+        let mut tags: Vec<(&str, &[u16])> = get_latest_map(registry)
+            .values()
+            .filter_map(|tag| Some((tag.name, tag.members(loaded)?.id_slice())))
+            .collect();
+        if let Some(added) = loaded.and_then(|loaded| loaded.added.get(&registry)) {
+            tags.extend(added.iter().map(|(name, tag)| (name.as_str(), &*tag.ids)));
+        }
+        tags
     }
-    tags
-}
 
-/// The registries whose tags go to a `version` client: vanilla leaves out those without tags
-/// (`TagNetworkSerialization.serializeTagsToNetwork`).
-#[must_use]
-pub fn network_registries(version: JavaMinecraftVersion) -> Vec<RegistryKey> {
-    RegistryKey::NETWORK_KEYS
-        .iter()
-        .copied()
-        .filter(|key| key.is_valid_for_version(version) && !all(*key).is_empty())
-        .collect()
+    /// The tags that go to a `version` client: vanilla leaves out registries without tags
+    /// (`TagNetworkSerialization.serializeTagsToNetwork`).
+    #[must_use]
+    pub fn network_tags(
+        &self,
+        version: JavaMinecraftVersion,
+    ) -> Vec<(RegistryKey, Vec<(&str, &[u16])>)> {
+        RegistryKey::NETWORK_KEYS
+            .iter()
+            .filter(|key| key.is_valid_for_version(version))
+            .map(|&key| (key, self.all(key)))
+            .filter(|(_, tags)| !tags.is_empty())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -336,28 +426,38 @@ mod tests {
             ]),
         )]));
 
-        assert_eq!(regular.ids(), [*first]);
+        let held = regular.ids();
+        assert_eq!(*held, [*first]);
         assert!(!regular.contains(rest[0]));
         let set = HolderSet::Tag(regular);
         assert!(set.contains(*first) && !set.contains(rest[0]));
         assert!(screaming.ids().is_empty());
+        assert!(ids(RegistryKey::Instrument, "#minecraft:screaming_goat_horns").is_none());
         assert_eq!(
-            ids(RegistryKey::Instrument, "#minecraft:screaming_goat_horns"),
-            None
+            ids(RegistryKey::Instrument, "test:added").as_deref(),
+            Some(rest)
         );
-        assert_eq!(ids(RegistryKey::Instrument, "test:added"), Some(rest));
-        assert_eq!(
-            values(RegistryKey::Instrument, "regular_goat_horns"),
-            Some(&["changed"][..])
+        assert!(
+            values(RegistryKey::Instrument, "regular_goat_horns")
+                .is_some_and(|names| names.iter().eq(["changed"]))
         );
-        let names: Vec<&str> = all(RegistryKey::Instrument)
+        let before_reload = snapshot();
+        let names: Vec<&str> = before_reload
+            .all(RegistryKey::Instrument)
             .iter()
             .map(|(n, _)| *n)
             .collect();
         assert!(names.contains(&"test:added") && !names.contains(&screaming.name()));
 
         load(HashMap::new());
-        assert_eq!(regular.ids(), built_in);
-        assert_eq!(ids(RegistryKey::Instrument, "test:added"), None);
+        assert_eq!(*regular.ids(), *built_in);
+        assert!(ids(RegistryKey::Instrument, "test:added").is_none());
+        // What was read before the reload stays as it was.
+        assert_eq!(*held, [*first]);
+        assert!(
+            before_reload
+                .all(RegistryKey::Instrument)
+                .contains(&("test:added", rest))
+        );
     }
 }

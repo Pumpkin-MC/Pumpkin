@@ -170,8 +170,8 @@ fn owned_ingredient_options(ingredient: &OwnedRecipeIngredient) -> Vec<ItemDescr
             }
 
             pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Item, tag)
-                .into_iter()
-                .flatten()
+                .unwrap_or_default()
+                .iter()
                 .filter_map(|&id| Item::from_id(id))
                 .filter_map(|item| item_descriptor(item.registry_key))
                 .fold(Vec::new(), push_unique)

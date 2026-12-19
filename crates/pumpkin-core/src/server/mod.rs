@@ -150,6 +150,8 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    /// Held while the enabled packs are loaded and sent out.
+    datapack_reload: std::sync::Mutex<()>,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -391,6 +393,7 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_reload: std::sync::Mutex::new(()),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -1010,19 +1013,29 @@ impl Server {
     // TODO: load off this thread into new state and swap it in at once, like vanilla
     // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
+        self.load_datapacks();
+
+        let source = crate::command::CommandSender::Console.into_source(server);
+        let _ = self
+            .datapack_manager
+            .execute_function(server, &source, "#minecraft:load");
+    }
+
+    /// Loads the packs enabled now and sends them out. One reload at a time, so the last one
+    /// to finish is the one for the last selection.
+    fn load_datapacks(&self) {
+        let _reloading = self
+            .datapack_reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
         self.broadcast_tags();
 
-        let source = crate::command::CommandSender::Console.into_source(server);
-        let _ = self
-            .datapack_manager
-            .execute_function(server, &source, "#minecraft:load");
-
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
@@ -1037,12 +1050,12 @@ impl Server {
 
     /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
     fn broadcast_tags(&self) {
-        let tags = pumpkin_data::loaded_tags::network_registries(CURRENT_MC_VERSION);
+        let tags = pumpkin_data::loaded_tags::snapshot();
         let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
         let Ok(data) = JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION) else {
             return;
         };
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let ClientPlatform::Java(java_client) = player.client.as_ref() {
                 java_client.try_enqueue_packet(data.clone());
             }

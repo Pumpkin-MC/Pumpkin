@@ -27,7 +27,7 @@ impl WolfVariant {
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_JUNGLE
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             return Self::Rusty;
         }
@@ -36,13 +36,13 @@ impl WolfVariant {
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_SAVANNA
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             return Self::Spotted;
         }
         if crate::tag::WorldgenBiome::MINECRAFT_IS_BADLANDS
             .values()
-            .contains(&bare)
+            .contains(bare)
         {
             return Self::Striped;
         }
