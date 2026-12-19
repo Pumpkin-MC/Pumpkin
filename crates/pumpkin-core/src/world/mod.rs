@@ -5003,15 +5003,7 @@ impl World {
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13
         {
-            let version = client.version.load();
-            let mut tags = Vec::new();
-            for &key in pumpkin_data::tag::RegistryKey::NETWORK_KEYS {
-                if pumpkin_data::tag::get_registry_key_tags(version, key)
-                    .is_some_and(|map| !map.is_empty())
-                {
-                    tags.push(key);
-                }
-            }
+            let tags = pumpkin_data::loaded_tags::network_registries(client.version.load());
             let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
             client.send_packet(&packet).await;
         }
@@ -8639,7 +8631,7 @@ impl World {
         structures: &pumpkin_data::tag::Tag,
     ) -> bool {
         let wanted: Vec<_> = structures
-            .0
+            .values()
             .iter()
             .filter_map(|name| pumpkin_data::structures::StructureKeys::from_name(name))
             .collect();

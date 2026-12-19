@@ -705,7 +705,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 anvil_cost: vanilla.anvil_cost,
                 supported_items: vanilla
                     .supported_items
-                    .0
+                    .values()
                     .first()
                     .copied()
                     .unwrap_or("")
@@ -717,7 +717,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                     .map(super::enchantment::to_wit_slot)
                     .collect(),
                 exclusive_set: vanilla.exclusive_set.map_or_else(Vec::new, |tag| {
-                    tag.0.iter().map(|s| (*s).to_string()).collect()
+                    tag.values().iter().map(|s| (*s).to_string()).collect()
                 }),
             }));
         }

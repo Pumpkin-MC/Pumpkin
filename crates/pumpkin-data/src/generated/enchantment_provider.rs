@@ -10,12 +10,12 @@ pub enum EnchantmentProviderKind {
         level: i32,
     },
     ByCostWithDifficulty {
-        enchantments: &'static [&'static Enchantment],
+        enchantments: crate::loaded_tags::HolderSet,
         min_cost: i32,
         max_cost_span: i32,
     },
     ByCost {
-        enchantments: &'static [&'static Enchantment],
+        enchantments: crate::loaded_tags::HolderSet,
         cost: i32,
     },
 }
@@ -32,7 +32,10 @@ impl core::fmt::Debug for EnchantmentProviderKind {
                 min_cost,
                 max_cost_span,
             } => {
-                let keys: Vec<&str> = enchantments.iter().map(|e| e.registry_key).collect();
+                let keys: Vec<&str> = EnchantmentProvider::members(*enchantments)
+                    .iter()
+                    .map(|e| e.registry_key)
+                    .collect();
                 f.debug_struct("ByCostWithDifficulty")
                     .field("enchantments", &keys)
                     .field("min_cost", min_cost)
@@ -40,7 +43,10 @@ impl core::fmt::Debug for EnchantmentProviderKind {
                     .finish()
             }
             Self::ByCost { enchantments, cost } => {
-                let keys: Vec<&str> = enchantments.iter().map(|e| e.registry_key).collect();
+                let keys: Vec<&str> = EnchantmentProvider::members(*enchantments)
+                    .iter()
+                    .map(|e| e.registry_key)
+                    .collect();
                 f.debug_struct("ByCost")
                     .field("enchantments", &keys)
                     .field("cost", cost)
@@ -73,44 +79,9 @@ impl EnchantmentProvider {
     pub const MOB_SPAWN_EQUIPMENT: Self = Self {
         name: "minecraft:mob_spawn_equipment",
         kind: EnchantmentProviderKind::ByCostWithDifficulty {
-            enchantments: &[
-                &Enchantment::AQUA_AFFINITY,
-                &Enchantment::BANE_OF_ARTHROPODS,
-                &Enchantment::BLAST_PROTECTION,
-                &Enchantment::BREACH,
-                &Enchantment::CHANNELING,
-                &Enchantment::DENSITY,
-                &Enchantment::DEPTH_STRIDER,
-                &Enchantment::EFFICIENCY,
-                &Enchantment::FEATHER_FALLING,
-                &Enchantment::FIRE_ASPECT,
-                &Enchantment::FIRE_PROTECTION,
-                &Enchantment::FLAME,
-                &Enchantment::FORTUNE,
-                &Enchantment::IMPALING,
-                &Enchantment::INFINITY,
-                &Enchantment::KNOCKBACK,
-                &Enchantment::LOOTING,
-                &Enchantment::LOYALTY,
-                &Enchantment::LUCK_OF_THE_SEA,
-                &Enchantment::LUNGE,
-                &Enchantment::LURE,
-                &Enchantment::MULTISHOT,
-                &Enchantment::PIERCING,
-                &Enchantment::POWER,
-                &Enchantment::PROJECTILE_PROTECTION,
-                &Enchantment::PROTECTION,
-                &Enchantment::PUNCH,
-                &Enchantment::QUICK_CHARGE,
-                &Enchantment::RESPIRATION,
-                &Enchantment::RIPTIDE,
-                &Enchantment::SHARPNESS,
-                &Enchantment::SILK_TOUCH,
-                &Enchantment::SMITE,
-                &Enchantment::SWEEPING_EDGE,
-                &Enchantment::THORNS,
-                &Enchantment::UNBREAKING,
-            ],
+            enchantments: crate::loaded_tags::HolderSet::Tag(
+                &crate::tag::Enchantment::MINECRAFT_ON_MOB_SPAWN_EQUIPMENT,
+            ),
             min_cost: 5i32,
             max_cost_span: 17i32,
         },
@@ -263,12 +234,19 @@ impl EnchantmentProvider {
                 max_cost_span,
             } => {
                 let cost = *min_cost + (special_multiplier * *max_cost_span as f32).round() as i32;
-                Self::select_by_cost(item, enchantments, cost)
+                Self::select_by_cost(item, &Self::members(*enchantments), cost)
             }
             EnchantmentProviderKind::ByCost { enchantments, cost } => {
-                Self::select_by_cost(item, enchantments, *cost)
+                Self::select_by_cost(item, &Self::members(*enchantments), *cost)
             }
         }
+    }
+    #[doc = r" The enchantments in `set` as loaded, in its order."]
+    fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Enchantment> {
+        set.ids()
+            .iter()
+            .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
+            .collect()
     }
     #[doc = r" Evaluates and applies the enchantments directly to an `ItemStack`."]
     pub fn apply_to_stack(&self, stack: &mut ItemStack, special_multiplier: f32) {

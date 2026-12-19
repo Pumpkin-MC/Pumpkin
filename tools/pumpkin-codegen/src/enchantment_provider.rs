@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -37,7 +37,6 @@ struct ProviderEntry {
 
 pub fn build() -> TokenStream {
     let provider_dir = Path::new("../../assets/datapack/data/minecraft/enchantment_provider");
-    let tags_dir = Path::new("../../assets/datapack/data/minecraft/tags/enchantment");
 
     let mut raw_files: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     if provider_dir.is_dir() {
@@ -84,42 +83,26 @@ pub fn build() -> TokenStream {
                 }
             }
             "minecraft:by_cost_with_difficulty" | "by_cost_with_difficulty" => {
-                let enc_names = extract_enchantments(raw.enchantments.as_ref(), tags_dir);
-                let enc_idents: Vec<_> = enc_names
-                    .iter()
-                    .map(|name| {
-                        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
-                        let ident = format_ident!("{}", bare.to_shouty_snake_case());
-                        quote! { &Enchantment::#ident }
-                    })
-                    .collect();
+                let enchantments = enchantment_holder_set(raw.enchantments.as_ref());
                 let min_cost = raw.min_cost.unwrap_or(5);
                 let max_cost_span = raw.max_cost_span.unwrap_or(17);
                 quote! {
                     EnchantmentProviderKind::ByCostWithDifficulty {
-                        enchantments: &[ #( #enc_idents ),* ],
+                        enchantments: #enchantments,
                         min_cost: #min_cost,
                         max_cost_span: #max_cost_span,
                     }
                 }
             }
             "minecraft:by_cost" | "by_cost" => {
-                let enc_names = extract_enchantments(raw.enchantments.as_ref(), tags_dir);
-                let enc_idents: Vec<_> = enc_names
-                    .iter()
-                    .map(|name| {
-                        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
-                        let ident = format_ident!("{}", bare.to_shouty_snake_case());
-                        quote! { &Enchantment::#ident }
-                    })
-                    .collect();
+                let enchantments = enchantment_holder_set(raw.enchantments.as_ref());
                 let cost = match raw.cost {
                     Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(1) as i32,
                     _ => 1,
                 };
                 quote! {
                     EnchantmentProviderKind::ByCost {
-                        enchantments: &[ #( #enc_idents ),* ],
+                        enchantments: #enchantments,
                         cost: #cost,
                     }
                 }
@@ -181,12 +164,12 @@ pub fn build() -> TokenStream {
                 level: i32,
             },
             ByCostWithDifficulty {
-                enchantments: &'static [&'static Enchantment],
+                enchantments: crate::loaded_tags::HolderSet,
                 min_cost: i32,
                 max_cost_span: i32,
             },
             ByCost {
-                enchantments: &'static [&'static Enchantment],
+                enchantments: crate::loaded_tags::HolderSet,
                 cost: i32,
             },
         }
@@ -204,7 +187,7 @@ pub fn build() -> TokenStream {
                         min_cost,
                         max_cost_span,
                     } => {
-                        let keys: Vec<&str> = enchantments.iter().map(|e| e.registry_key).collect();
+                        let keys: Vec<&str> = EnchantmentProvider::members(*enchantments).iter().map(|e| e.registry_key).collect();
                         f.debug_struct("ByCostWithDifficulty")
                             .field("enchantments", &keys)
                             .field("min_cost", min_cost)
@@ -215,7 +198,7 @@ pub fn build() -> TokenStream {
                         enchantments,
                         cost,
                     } => {
-                        let keys: Vec<&str> = enchantments.iter().map(|e| e.registry_key).collect();
+                        let keys: Vec<&str> = EnchantmentProvider::members(*enchantments).iter().map(|e| e.registry_key).collect();
                         f.debug_struct("ByCost")
                             .field("enchantments", &keys)
                             .field("cost", cost)
@@ -307,13 +290,21 @@ pub fn build() -> TokenStream {
                         max_cost_span,
                     } => {
                         let cost = *min_cost + (special_multiplier * *max_cost_span as f32).round() as i32;
-                        Self::select_by_cost(item, enchantments, cost)
+                        Self::select_by_cost(item, &Self::members(*enchantments), cost)
                     }
                     EnchantmentProviderKind::ByCost {
                         enchantments,
                         cost,
-                    } => Self::select_by_cost(item, enchantments, *cost),
+                    } => Self::select_by_cost(item, &Self::members(*enchantments), *cost),
                 }
+            }
+
+            /// The enchantments in `set` as loaded, in its order.
+            fn members(set: crate::loaded_tags::HolderSet) -> Vec<&'static Enchantment> {
+                set.ids()
+                    .iter()
+                    .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
+                    .collect()
             }
 
             /// Evaluates and applies the enchantments directly to an `ItemStack`.
@@ -502,75 +493,26 @@ fn scan_dir(dir: &Path, prefix: &str, registry: &mut BTreeMap<String, (String, S
     }
 }
 
-fn extract_enchantments(val: Option<&serde_json::Value>, tags_dir: &Path) -> Vec<String> {
-    let Some(val) = val else {
-        return Vec::new();
+/// An enchantment `HolderSet`: a tag stays a tag, so data packs that change it reach the provider.
+fn enchantment_holder_set(val: Option<&serde_json::Value>) -> TokenStream {
+    if let Some(tag) = val
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| s.strip_prefix('#'))
+    {
+        let ident = format_ident!("{}", tag.replace([':', '/'], "_").to_uppercase());
+        return quote! { crate::loaded_tags::HolderSet::Tag(&crate::tag::Enchantment::#ident) };
+    }
+    let names: Vec<&str> = match val {
+        Some(serde_json::Value::String(s)) => vec![s.as_str()],
+        Some(serde_json::Value::Array(arr)) => {
+            arr.iter().filter_map(serde_json::Value::as_str).collect()
+        }
+        _ => Vec::new(),
     };
-
-    let mut result = Vec::new();
-    match val {
-        serde_json::Value::String(s) => {
-            if s.starts_with('#') {
-                let mut visited = HashSet::new();
-                resolve_tag_recursive(s, tags_dir, &mut visited, &mut result);
-            } else {
-                let bare = s.strip_prefix("minecraft:").unwrap_or(s);
-                result.push(bare.to_string());
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    if s.starts_with('#') {
-                        let mut visited = HashSet::new();
-                        resolve_tag_recursive(s, tags_dir, &mut visited, &mut result);
-                    } else {
-                        let bare = s.strip_prefix("minecraft:").unwrap_or(s);
-                        result.push(bare.to_string());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-
-    result.sort();
-    result.dedup();
-    result
-}
-
-fn resolve_tag_recursive(
-    tag: &str,
-    tags_dir: &Path,
-    visited: &mut HashSet<String>,
-    output: &mut Vec<String>,
-) {
-    let tag_name = tag.strip_prefix('#').unwrap_or(tag);
-    if !visited.insert(tag_name.to_string()) {
-        return;
-    }
-
-    let bare = tag_name.strip_prefix("minecraft:").unwrap_or(tag_name);
-    let tag_file = tags_dir.join(format!("{bare}.json"));
-    if !tag_file.exists() {
-        return;
-    }
-
-    let content = fs::read_to_string(&tag_file).unwrap_or_default();
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
-        return;
-    };
-
-    if let Some(values) = json.get("values").and_then(|v| v.as_array()) {
-        for v in values {
-            if let Some(s) = v.as_str() {
-                if s.starts_with('#') {
-                    resolve_tag_recursive(s, tags_dir, visited, output);
-                } else {
-                    let enc = s.strip_prefix("minecraft:").unwrap_or(s);
-                    output.push(enc.to_string());
-                }
-            }
-        }
-    }
+    let ids = names.iter().map(|name| {
+        let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+        let ident = format_ident!("{}", bare.to_shouty_snake_case());
+        quote! { Enchantment::#ident.id as u16 }
+    });
+    quote! { crate::loaded_tags::HolderSet::Direct(&[ #( #ids ),* ]) }
 }

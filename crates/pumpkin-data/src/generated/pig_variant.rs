@@ -75,12 +75,12 @@ impl PigVariant {
     pub fn select_for_biome(biome_name: &str) -> Self {
         let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
         if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS
-            .0
+            .values()
             .contains(&bare)
         {
             Self::Cold
         } else if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS
-            .0
+            .values()
             .contains(&bare)
         {
             Self::Warm

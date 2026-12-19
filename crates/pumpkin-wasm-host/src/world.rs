@@ -626,10 +626,10 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         };
         let block_id = block.id.as_u16();
         Ok(
-            pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::Block)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&block_id))
-                .map(|(name, _)| (*name).to_string())
+            pumpkin_data::loaded_tags::all(pumpkin_data::tag::RegistryKey::Block)
+                .into_iter()
+                .filter(|(_, ids)| ids.contains(&block_id))
+                .map(|(name, _)| name.to_string())
                 .collect(),
         )
     }
@@ -665,10 +665,10 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         };
         let entity_id = entity_type.id;
         Ok(
-            pumpkin_data::tag::get_latest_map(pumpkin_data::tag::RegistryKey::EntityType)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&entity_id))
-                .map(|(tag_name, _)| (*tag_name).to_string())
+            pumpkin_data::loaded_tags::all(pumpkin_data::tag::RegistryKey::EntityType)
+                .into_iter()
+                .filter(|(_, ids)| ids.contains(&entity_id))
+                .map(|(tag_name, _)| tag_name.to_string())
                 .collect(),
         )
     }

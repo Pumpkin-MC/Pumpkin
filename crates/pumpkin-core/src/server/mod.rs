@@ -9,6 +9,7 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -27,6 +28,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -1005,11 +1007,14 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    // TODO: load off this thread into new state and swap it in at once, like vanilla
+    // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.broadcast_tags();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
@@ -1026,6 +1031,20 @@ impl Server {
                 if let Ok(data) = java_client.serialize_packet(&add_packet) {
                     java_client.try_enqueue_packet(data);
                 }
+            }
+        }
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let tags = pumpkin_data::loaded_tags::network_registries(CURRENT_MC_VERSION);
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let Ok(data) = JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION) else {
+            return;
+        };
+        for player in self.get_all_players() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                java_client.try_enqueue_packet(data.clone());
             }
         }
     }

@@ -256,11 +256,7 @@ impl MapData {
         world_gen.sample_biome_ids_grid(start_x, start_z, scale, sea_level, 128, &mut biome_ids);
         let watery: Vec<bool> = biome_ids
             .iter()
-            .map(|&id| {
-                WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES
-                    .1
-                    .contains(&u16::from(id))
-            })
+            .map(|&id| WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES.contains(u16::from(id)))
             .collect();
 
         for x in 1..127 {

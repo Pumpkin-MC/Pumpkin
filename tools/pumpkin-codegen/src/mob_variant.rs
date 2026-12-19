@@ -132,9 +132,9 @@ fn build_entity_variant(
             #[must_use]
             pub fn select_for_biome(biome_name: &str) -> Self {
                 let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
-                if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS.0.contains(&bare) {
+                if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS.values().contains(&bare) {
                     Self::Cold
-                } else if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS.0.contains(&bare) {
+                } else if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS.values().contains(&bare) {
                     Self::Warm
                 } else {
                     Self::Temperate
@@ -147,7 +147,7 @@ fn build_entity_variant(
             #[must_use]
             pub fn select_for_biome(biome_name: &str) -> Self {
                 let bare = biome_name.strip_prefix("minecraft:").unwrap_or(biome_name);
-                if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_CORAL_VARIANT_ZOMBIE_NAUTILUS.0.contains(&bare) {
+                if crate::tag::WorldgenBiome::MINECRAFT_SPAWNS_CORAL_VARIANT_ZOMBIE_NAUTILUS.values().contains(&bare) {
                     Self::Warm
                 } else {
                     Self::Temperate

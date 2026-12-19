@@ -19,7 +19,11 @@ impl CoralMushroomFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let block = CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random);
+        let Some(block) =
+            CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random)
+        else {
+            return false;
+        };
 
         let height = random.next_bounded_i32(3) + 3;
         let width = random.next_bounded_i32(3) + 3;
