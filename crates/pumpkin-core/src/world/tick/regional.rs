@@ -1947,6 +1947,32 @@ mod tests {
         Ok(())
     }
 
+    struct MoveOnPush(crate::entity::Entity);
+
+    impl EntityBase for MoveOnPush {
+        fn get_entity(&self) -> &crate::entity::Entity {
+            &self.0
+        }
+
+        fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+            None
+        }
+
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn is_pushable(&self) -> bool {
+            true
+        }
+
+        fn push(&self, player: &dyn EntityBase) {
+            player
+                .get_entity()
+                .set_pos(pumpkin_util::math::vector3::Vector3::new(4104., 64., 8.));
+        }
+    }
+
     #[tokio::test]
     async fn a_player_moving_after_the_push_retries_only_pickup()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1958,6 +1984,13 @@ mod tests {
         let chunks = load_distant_chunks(&world);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Walker")?;
         player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        assert!(
+            world.add_entity_silent(Arc::new(MoveOnPush(crate::entity::Entity::new(
+                world.clone(),
+                Vector3::new(8.1, 64., 8.),
+                &pumpkin_data::entity::EntityType::COW,
+            ))))
+        );
         world.level.maintain_regions_for(chunks).await?;
         let route = world.regions().region_at(chunks[0]).unwrap();
         let destination = world.regions().region_at(chunks[1]).unwrap();
@@ -1967,27 +2000,20 @@ mod tests {
             ..LocalPlayerTick::default()
         };
         let before = player.tick_counter.load(Ordering::Relaxed);
-        owner
-            .try_run(|_| {
-                turn.ticked = world.try_tick_player(&server, &player, route);
-                assert!(turn.ticked);
-                player.push_entities();
-                player.get_entity().set_pos(Vector3::new(4104., 64., 8.));
-            })?
-            .ok_or("Player's region was busy")?;
-
-        world.maintain_regions().await?;
+        turn.push = true;
         let done = owner
             .try_run(|context| {
-                world.try_player_interactions(
-                    context,
-                    &player,
-                    &mut turn.push,
-                    &super::super::touch_entities,
-                )
+                turn.ticked = world.try_tick_player(&server, &player, route);
+                assert!(turn.ticked);
+                world.try_player_interactions(context, &player, &mut turn.push, &|_, _| {
+                    panic!("pickup ran before the new region was acquired")
+                })
             })?
             .ok_or("Player's region was busy")??;
         assert!(!done);
+        assert!(!turn.push);
+        assert_eq!(player.get_entity().chunk_pos.load(), chunks[1]);
+        world.maintain_regions().await?;
         let held = world
             .regions()
             .owner(destination)?

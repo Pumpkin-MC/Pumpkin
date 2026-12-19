@@ -2069,7 +2069,30 @@ impl TrackingBatch {
         for player in players {
             player.send_velocity_changes();
         }
-        EntityTracker::update_tracked(world, entities, players);
+        // A viewer can be a tick behind when this entity moves. Its
+        // region is already held, so check visibility before consuming the
+        // move even though the viewer's own velocity update must wait.
+        if players.len() < world.players.load().len()
+            && entities.iter().any(|tracked| tracked.has_viewers())
+        {
+            let mut viewers = players.to_vec();
+            let mut seen: FxHashSet<_> = players.iter().map(|p| p.gameprofile.id).collect();
+            for tracked in entities {
+                for (id, viewer) in tracked
+                    .seen_by
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                {
+                    if seen.insert(*id) {
+                        viewers.push(viewer.player.clone());
+                    }
+                }
+            }
+            EntityTracker::update_tracked(world, entities, &viewers);
+        } else {
+            EntityTracker::update_tracked(world, entities, players);
+        }
     }
 }
 
@@ -2516,6 +2539,50 @@ mod tests {
                     .await?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_deferred_viewer_loses_sight_of_a_moving_entity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        player.get_entity().set_pos(Vector3::new(8., 64., 8.));
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4., 64., 8.),
+            &EntityType::COW,
+        ));
+        assert!(world.add_entity_silent(cow.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(cow.get_entity().entity_id)
+            .ok_or("Missing cow tracker")?;
+        tracked.insert_viewer(&player).ok_or("Missing viewer")?;
+        player.get_entity().velocity_dirty.store(true, Relaxed);
+        cow.get_entity().set_pos(Vector3::new(4104., 64., 8.));
+        world.maintain_regions().await?;
+
+        let batch = TrackingBatch {
+            players: Vec::new(),
+            entities: vec![tracked.clone()],
+        };
+        let routes = batch.routes(&world).ok_or("Missing tracking regions")?;
+        assert_eq!(routes.len(), 2);
+        let pending = world
+            .run_region_groups(vec![(routes, batch)], |world, _, batches| {
+                TrackingBatch::apply(world, batches);
+                Ok(Vec::new())
+            })
+            .await?;
+        assert!(pending.is_empty());
+        assert!(!tracked.is_seen_by(&player.gameprofile.id));
+        assert!(player.get_entity().velocity_dirty.load(Relaxed));
+        server.shutdown().await;
         Ok(())
     }
 

@@ -46,6 +46,7 @@ use crate::entity::{
     vehicle::minecart::AbstractMinecart, velocity_transfer::PUSH_STRENGTH,
 };
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
+use crate::plugin::api::events::entity::entity_combust::EntityCombustEvent;
 use crate::plugin::api::events::{
     block::{block_explode::BlockExplodeEvent, entity_block_form::EntityBlockFormEvent},
     entity::{
@@ -171,6 +172,7 @@ impl Schedule {
 #[must_use]
 pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
+        || plugins.has_handlers::<EntityCombustEvent>()
         || plugins.has_handlers::<EntityDamageEvent>()
         || plugins.has_handlers::<EntityDamageByEntityEvent>()
         || plugins.has_handlers::<EntityDamageByBlockEvent>()
@@ -1574,6 +1576,18 @@ mod tests {
         server.stop();
         server.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn combustion_listener_requires_ordered_entity_ticks() {
+        let plugins = PluginManager::new(Vec::new());
+        assert!(!plugins_observe_entity_ticks(&plugins));
+        plugins.register_blocking::<EntityCombustEvent, _>(
+            Arc::new(IgnoreEvent),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(plugins_observe_entity_ticks(&plugins));
     }
 
     #[test]

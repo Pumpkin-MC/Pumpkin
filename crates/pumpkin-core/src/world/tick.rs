@@ -927,14 +927,29 @@ impl World {
             .map(|(index, player)| (index, player, push_first))
             .collect();
         let work = Arc::new(work);
+        let mut retrying = false;
         while !pending.is_empty() {
-            let items = pending
-                .into_iter()
-                .filter_map(|item| {
-                    let regions = self.player_interaction_regions(&item.1);
-                    (!regions.is_empty()).then_some((regions, item))
-                })
-                .collect();
+            let mut items = Vec::with_capacity(pending.len());
+            for item in pending {
+                let mut regions = self.player_interaction_regions(&item.1);
+                while retrying
+                    && regions.is_empty()
+                    && Arc::ptr_eq(&item.1.world(), self)
+                    && !item.1.get_entity().is_removed()
+                {
+                    // A retired owner can disappear before the replacement is
+                    // published. Only a first attempt can be a new login.
+                    self.maintain_regions().await?;
+                    regions = self.player_interaction_regions(&item.1);
+                    if !self.regions().needs_maintenance() {
+                        break;
+                    }
+                }
+                if !regions.is_empty() {
+                    items.push((regions, item));
+                }
+            }
+            retrying = true;
             let work = work.clone();
             pending = self
                 .run_region_groups(items, move |world, context, mut players| {
@@ -964,7 +979,7 @@ impl World {
                 .regions()
                 .published_region_for_member(player.get_entity().region_member())
             else {
-                return Ok(true);
+                return Ok(false);
             };
             if !context.contains_route(route)
                 || self
