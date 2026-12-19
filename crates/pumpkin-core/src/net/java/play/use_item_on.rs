@@ -288,6 +288,7 @@ impl JavaClient {
         face: BlockDirection,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
+        let placement_world = player.world();
         match server.block_registry.place_block(
             player,
             block,
@@ -305,7 +306,7 @@ impl JavaClient {
                 Ok(true)
             }
             Ok(None) => {
-                resend_use_item_on(player, &player.world(), location, face);
+                resend_use_item_on(player, &placement_world, location, face);
                 Ok(false)
             }
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
@@ -411,8 +412,9 @@ mod tests {
         codec::var_int::VarInt, java::client::play::CKeepAlive,
         java::packet_decoder::TCPNetworkDecoder, ser::NetworkReadExt,
     };
+    use pumpkin_util::permission::PermissionLvl;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct CancelInteract(AtomicBool);
     impl EventRwHandler<PlayerInteractEvent> for CancelInteract {
@@ -425,14 +427,38 @@ mod tests {
         }
     }
 
-    struct CancelPlace(AtomicBool);
+    struct CancelPlace(AtomicBool, AtomicUsize);
     impl EventRwHandler<BlockPlaceEvent> for CancelPlace {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut BlockPlaceEvent,
         ) -> BoxFuture<'a, ()> {
-            Box::pin(async move { event.cancelled = self.0.load(Ordering::Relaxed) })
+            Box::pin(async move {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = self.0.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    struct SwitchWorld(AtomicBool, Arc<World>);
+    impl EventRwHandler<BlockPlaceEvent> for SwitchWorld {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.load(Ordering::Relaxed) {
+                    event.cancelled = true;
+                    event
+                        .player
+                        .living_entity
+                        .entity
+                        .world
+                        .store(self.1.clone());
+                }
+            })
         }
     }
 
@@ -444,7 +470,7 @@ mod tests {
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
         let cancel_interact = Arc::new(CancelInteract(AtomicBool::new(false)));
-        let cancel_place = Arc::new(CancelPlace(AtomicBool::new(false)));
+        let cancel_place = Arc::new(CancelPlace(AtomicBool::new(false), AtomicUsize::new(0)));
         server.plugin_manager.register_blocking(
             cancel_interact.clone(),
             EventPriority::Normal,
@@ -453,6 +479,17 @@ mod tests {
         server
             .plugin_manager
             .register_blocking(cancel_place.clone(), EventPriority::Normal, None);
+
+        let switch_world = Arc::new(SwitchWorld(
+            AtomicBool::new(false),
+            server.create_world(
+                "other-world".into(),
+                pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
+            ),
+        ));
+        server
+            .plugin_manager
+            .register_blocking(switch_world.clone(), EventPriority::Normal, None);
 
         let clicked = BlockPos::new(8, 63, 8);
         let neighbour = BlockPos::new(8, 64, 8);
@@ -466,6 +503,7 @@ mod tests {
             BlockFlags::NOTIFY_ALL,
         );
         player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
         player
             .inventory()
             .set_stack(0, ItemStack::new(8, &Item::STONE));
@@ -483,7 +521,11 @@ mod tests {
             sequence: VarInt(1),
         };
 
-        for (marker, cancel) in [(1, &cancel_interact.0), (2, &cancel_place.0)] {
+        for (marker, cancel, switches_world) in [
+            (1, &cancel_interact.0, false),
+            (2, &cancel_place.0, false),
+            (3, &switch_world.0, true),
+        ] {
             cancel.store(true, Ordering::Relaxed);
             // drop what the setup sent so only the answer to the click is read
             assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -507,16 +549,25 @@ mod tests {
             .filter(|p| p.id == BLOCK_UPDATE.0)
             .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
             .collect::<Result<_, _>>()?;
-            assert!(
-                resent.contains(&clicked),
-                "clicked block not resent: {resent:?}"
-            );
-            assert!(
-                resent.contains(&neighbour),
-                "neighbour not resent after cancel {marker}: {resent:?}"
-            );
+            if switches_world {
+                assert!(
+                    resent.is_empty(),
+                    "blocks of another world resent: {resent:?}"
+                );
+                player.living_entity.entity.world.store(world.clone());
+            } else {
+                assert!(
+                    resent.contains(&clicked),
+                    "clicked block not resent: {resent:?}"
+                );
+                assert!(
+                    resent.contains(&neighbour),
+                    "neighbour not resent after cancel {marker}: {resent:?}"
+                );
+            }
             cancel.store(false, Ordering::Relaxed);
         }
+        assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
         server.shutdown().await;
         Ok(())
