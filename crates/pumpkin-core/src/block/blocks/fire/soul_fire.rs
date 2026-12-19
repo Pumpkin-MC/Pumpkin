@@ -53,7 +53,6 @@ impl BlockBehaviour for SoulFireBlock {
                 Block::AIR.default_state.id,
                 BlockFlags::NOTIFY_NEIGHBORS,
             );
-            return;
         }
     }
 

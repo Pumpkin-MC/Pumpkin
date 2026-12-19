@@ -78,6 +78,12 @@ impl BlockEntity for VaultBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        // Vanilla uses the vault config ranges: activationRange 4.0 for
+        // Inactive -> Active, and the larger deactivationRange 4.5 for
+        // Active -> Inactive (squared: 16.0 and 20.25).
+        const ACTIVATION_RANGE_SQ: f64 = 16.0;
+        const DEACTIVATION_RANGE_SQ: f64 = 20.25;
+
         let block = world.get_block(&self.position);
         if block.id != BlockId::VAULT {
             return;
@@ -97,12 +103,6 @@ impl BlockEntity for VaultBlockEntity {
         {
             return;
         }
-
-        // Vanilla uses the vault config ranges: activationRange 4.0 for
-        // Inactive -> Active, and the larger deactivationRange 4.5 for
-        // Active -> Inactive (squared: 16.0 and 20.25).
-        const ACTIVATION_RANGE_SQ: f64 = 16.0;
-        const DEACTIVATION_RANGE_SQ: f64 = 20.25;
         let center = self.position.to_centered_f64();
         let mut has_connected_players = false;
         for player in world.players.load().iter() {

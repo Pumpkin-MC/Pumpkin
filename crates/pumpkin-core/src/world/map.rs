@@ -435,12 +435,12 @@ impl MapData {
 
                 let color_base = block.map_color;
 
-                let mut brightness = 2; // Normal
+                let mut brightness = MAP_BRIGHTNESS_NORMAL;
                 if prev_y != -1 {
                     if top_y > prev_y {
-                        brightness = 3; // High
+                        brightness = MAP_BRIGHTNESS_HIGH;
                     } else if top_y < prev_y {
-                        brightness = 1; // Low
+                        brightness = MAP_BRIGHTNESS_LOW;
                     }
                 }
                 prev_y = top_y;
