@@ -6,8 +6,9 @@ impl PendingConnection {
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
     pub async fn handle_known_packs(&mut self, server: &Server) {
         let version = CURRENT_MC_VERSION;
-        let synced = server.datapack_manager.get_all_synced_registries();
-        for reg in &synced {
+        let synced = server.datapack_manager.synced_registries();
+        self.synced_registries = synced.holders.clone();
+        for reg in &synced.registries {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
                 .await;
         }

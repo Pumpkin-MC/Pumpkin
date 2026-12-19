@@ -9,12 +9,10 @@ use crate::entity::decoration::painting::PaintingEntity;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
-use pumpkin_data::data_component_impl::PaintingVariantImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::painting_variant::PaintingVariant;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -58,29 +56,15 @@ impl ItemBehaviour for HangingEntityItem {
                 return BlockActionResult::Fail;
             }
 
-            let variant = if let Some(comp) = item.get_data_component::<PaintingVariantImpl>() {
-                if let Some(v) = PaintingVariant::from_name(&comp.value) {
-                    if !PaintingEntity::painting_fits(&world, location, face, v) {
-                        return BlockActionResult::Consume;
-                    }
-                    v
-                } else {
-                    return BlockActionResult::Consume;
-                }
-            } else {
-                let Some(v) = PaintingEntity::choose_variant(&world, location, face) else {
-                    return BlockActionResult::Consume;
-                };
-                v
+            let Some(variant) = PaintingEntity::choose_variant(&world, location, face) else {
+                return BlockActionResult::Consume;
             };
-
-            let spawn_pos = PaintingEntity::calculate_center_pos(
-                location,
-                face,
-                variant.width(),
-                variant.height(),
+            let chosen = (variant.width(), variant.height());
+            let entity = Entity::new(
+                world.clone(),
+                PaintingEntity::calculate_center_pos(location, face, chosen.0, chosen.1),
+                &EntityType::PAINTING,
             );
-            let entity = Entity::new(world.clone(), spawn_pos, &EntityType::PAINTING);
             entity
                 .data
                 .store(i32::from(face.to_index()), Ordering::Relaxed);
@@ -90,6 +74,20 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
+            let Some((width, height)) = painting.dimensions() else {
+                return BlockActionResult::Consume;
+            };
+            if (width, height) != chosen {
+                if !PaintingEntity::painting_fits(&world, location, face, width, height) {
+                    return BlockActionResult::Consume;
+                }
+                painting
+                    .entity
+                    .set_pos(PaintingEntity::calculate_center_pos(
+                        location, face, width, height,
+                    ));
+            }
+            let spawn_pos = painting.entity.pos.load();
             world.play_sound(
                 Sound::EntityPaintingPlace,
                 SoundCategory::Blocks,

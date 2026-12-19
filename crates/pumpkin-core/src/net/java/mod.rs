@@ -28,7 +28,7 @@ use pumpkin_protocol::java::server::play::{
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
-    codec::var_int::VarInt,
+    codec::{synced_registries::SyncedRegistries, var_int::VarInt},
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
@@ -166,6 +166,7 @@ pub struct JavaClient {
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
     /// for a plugin that converts them.
     pub version: AtomicCell<JavaMinecraftVersion>,
+    pub synced_registries: Arc<SyncedRegistries>,
     /// The client's game profile information. Direct field (lock-free).
     pub gameprofile: GameProfile,
     /// The client's configuration settings. Lock-free `ArcSwap`.
@@ -256,6 +257,7 @@ impl JavaClient {
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
+            synced_registries: pending.synced_registries,
             version: pending.version,
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
@@ -1476,7 +1478,11 @@ impl JavaClient {
             id if id == SSetCreativeSlot::to_id(version) => {
                 self.handle_set_creative_slot(
                     player,
-                    SSetCreativeSlot::read(&mut payload, &version)?,
+                    SSetCreativeSlot::read_with_registries(
+                        &mut payload,
+                        &version,
+                        &self.synced_registries,
+                    )?,
                 )?;
             }
             id if id == SSwingArm::to_id(version) => {
