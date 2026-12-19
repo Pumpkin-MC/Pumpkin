@@ -99,9 +99,11 @@ impl CustomWasmGoal {
         };
 
         if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(|| server.runtime.block_on(run));
+            tokio::task::block_in_place(|| {
+                pumpkin_plugin_runtime::block_on_with_region(&server.runtime, run);
+            });
         } else {
-            server.runtime.block_on(run);
+            pumpkin_plugin_runtime::block_on_with_region(&server.runtime, run);
         }
     }
 }

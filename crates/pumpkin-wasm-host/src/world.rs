@@ -170,10 +170,10 @@ impl WasmChunkGenerator {
         // Tokio runtime probably won't be available since chunk gen happens on rayon
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(|| {
-                self.server.runtime.block_on(run);
+                pumpkin_plugin_runtime::block_on_with_region(&self.server.runtime, run);
             });
         } else {
-            self.server.runtime.block_on(run);
+            pumpkin_plugin_runtime::block_on_with_region(&self.server.runtime, run);
         }
     }
 }

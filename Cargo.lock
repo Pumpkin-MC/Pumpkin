@@ -3415,6 +3415,7 @@ name = "pumpkin-plugin-runtime"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
  "futures",
+ "pumpkin-scheduler",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
