@@ -262,14 +262,11 @@ impl StructureContext<'_> {
         wanted: &[StructureKeys],
     ) -> bool {
         let dimension = &self.generator.dimension;
-        let bottom_y = dimension.min_y as i8;
-        let shape = self
-            .generator
-            .settings
-            .shape
-            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-        let min_y = i32::from(shape.min_y.max(bottom_y));
-        let height = shape.height.min(dimension.height as u16);
+        let shape = &self.generator.settings.shape;
+        let min_y = i32::from(shape.min_y).max(dimension.min_y);
+        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+        let dimension_top_y = dimension.min_y + dimension.height;
+        let height = (shape_top_y.min(dimension_top_y) - min_y).max(0) as u16;
         ProtoChunk::structure_references_in_chunk(
             self,
             pos.0.x >> 4,

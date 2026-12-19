@@ -723,8 +723,8 @@ impl Level {
                 let section_count = chunk.section.count;
 
                 // Use the bitmask to skip sections
-let mask = chunk.section.randomly_ticking_mask.load();
-if mask.iter().any(|&word| word != 0) {
+                let mask = chunk.section.randomly_ticking_mask.load();
+                if mask.iter().any(|&word| word != 0) {
                     let sections = chunk
                         .section
                         .block_sections
@@ -732,9 +732,9 @@ if mask.iter().any(|&word| word != 0) {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let min_y = chunk.section.min_y;
 
-    for i in crate::chunk::iter_random_tick_sections(mask)
-        .take_while(|&i| i < section_count.min(sections.len()))
-    {
+                    for i in crate::chunk::iter_random_tick_sections(mask)
+                        .take_while(|&i| i < section_count.min(sections.len()))
+                    {
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
                             let r = rand::random::<u32>();

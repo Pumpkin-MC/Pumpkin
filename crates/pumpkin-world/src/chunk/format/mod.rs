@@ -1462,7 +1462,6 @@ impl ChunkData {
         if !matches!(version, 1..=PUMP_CHUNK_VERSION) {
             return Err(ChunkParsingError::UnsupportedPumpChunkVersion(version));
         }
-        }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
         let data_version = buf.get_i32();

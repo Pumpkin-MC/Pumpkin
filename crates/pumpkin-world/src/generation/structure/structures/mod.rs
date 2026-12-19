@@ -745,12 +745,15 @@ impl StructurePiecesCollector {
                     && let Some(placed) =
                         crate::generation::feature::placed_features::PLACED_FEATURES.get(&feature)
                 {
-                    let center = cache.get_center_chunk();
+                    let (generation_bottom_y, generation_height) = {
+                        let center = cache.get_center_chunk();
+                        (center.generation_bottom_y(), center.generation_height())
+                    };
                     placed.generate(
                         cache,
                         block_registry,
-                        center.generation_bottom_y(),
-                        center.generation_height(),
+                        generation_bottom_y,
+                        generation_height,
                         feature,
                         random,
                         pool.pos,
