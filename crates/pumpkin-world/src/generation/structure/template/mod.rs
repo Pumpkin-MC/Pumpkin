@@ -59,7 +59,11 @@ pub use template_piece::TemplatePiece;
 pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
-    fn add_block_entity(&mut self, nbt: NbtCompound);
+    fn set_block_with_nbt(&mut self, pos: &Vector3<i32>, state: &BlockState, nbt: NbtCompound);
+    /// World generation needs records for untagged cells. Live writes create their own entities.
+    fn needs_default_block_entity_nbt(&self) -> bool {
+        true
+    }
     fn add_template_entity(&mut self, _nbt: NbtCompound, _finalize: bool) {}
     /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
     /// `None` if this placer has no such heightmap.
@@ -219,12 +223,12 @@ pub fn place_template_with_options(
             continue;
         }
 
-        placer.set_block_state(&world_pos, state);
-
         // Create block entities for interactive blocks (furnaces, chests, etc.)
         let final_block = pumpkin_data::Block::from_id(state.id.to_block_id());
         let block_entity_id = get_block_entity_id(final_block.name);
-        if block_entity_nbt.is_some() || block_entity_id.is_some() {
+        if block_entity_nbt.is_some()
+            || (block_entity_id.is_some() && placer.needs_default_block_entity_nbt())
+        {
             let fallback_id = block_entity_id.unwrap_or(final_block.name);
             let mut placed_nbt = NbtCompound::new();
 
@@ -251,7 +255,9 @@ pub fn place_template_with_options(
                 placed_nbt.put_long("LootTableSeed", random.next_i64());
             }
 
-            placer.add_block_entity(placed_nbt);
+            placer.set_block_with_nbt(&world_pos, state, placed_nbt);
+        } else {
+            placer.set_block_state(&world_pos, state);
         }
     }
 }
@@ -403,7 +409,14 @@ mod tests {
             self.0.push(state.id);
         }
 
-        fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+        fn set_block_with_nbt(
+            &mut self,
+            pos: &Vector3<i32>,
+            state: &BlockState,
+            _nbt: NbtCompound,
+        ) {
+            self.set_block_state(pos, state);
+        }
 
         fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
             None

@@ -25,7 +25,11 @@ impl BedrockClient {
         };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
-        let (responses, inventory_updated) = {
+        let inventory_updated = {
+            let mut inventory_updated = false;
+            let mut refresh_cursor = false;
+            let mut refresh_screen = false;
+            let mut refresh_grid = false;
             let current_screen_handler = player
                 .current_screen_handler
                 .lock()
@@ -825,6 +829,23 @@ impl BedrockClient {
                     );
                 }
 
+                // Error responses carry no slots. Earlier actions can still have committed
+                // before a later action found a detached box or an invalid source.
+                // Trading and crafting can move payments or remainders into the
+                // inventory even when only the screen slots appear in updates.
+                inventory_updated |= result != 0 && !updates.is_empty();
+                for update in &updates {
+                    match update.container_name.container_name {
+                        ContainerName::Inventory
+                        | ContainerName::CombinedHotBarAndInventory
+                        | ContainerName::HotBar => inventory_updated = true,
+                        ContainerName::Cursor => refresh_cursor |= result != 0,
+                        ContainerName::CraftingInput if screen_handler.window_type().is_none() => {
+                            refresh_grid |= result != 0;
+                        }
+                        _ => refresh_screen |= result != 0,
+                    }
+                }
                 let mut container_infos = Vec::new();
                 if result == 0 {
                     for update in updates {
@@ -862,30 +883,35 @@ impl BedrockClient {
                 });
             }
 
-            // Send updates to Java client
             screen_handler.send_content_updates();
-
-            // Collect inventory updates if we modified player inventory
-            let mut inventory_updated = false;
-            for response in &responses {
-                if response.result == 0 {
-                    for info in &response.containers {
-                        if info.full_container_name.container_name == ContainerName::Inventory
-                            || info.full_container_name.container_name
-                                == ContainerName::CombinedHotBarAndInventory
-                            || info.full_container_name.container_name == ContainerName::HotBar
-                        {
-                            inventory_updated = true;
-                        }
-                    }
+            self.try_enqueue_client_packet(&CItemStackResponse { responses });
+            if refresh_screen && !player.detached_shulker(&*screen_handler) {
+                screen_handler.sync_state();
+            }
+            if refresh_grid {
+                // Player inventory content excludes the four UI crafting slots.
+                for (index, slot) in
+                    (28..32).zip(screen_handler.get_behaviour().slots.iter().skip(1))
+                {
+                    send_bedrock_inventory_slot(
+                        self,
+                        (59, ContainerName::CraftingInput, index),
+                        &slot.get_cloned_stack(),
+                    );
                 }
             }
-
-            (responses, inventory_updated)
+            if refresh_cursor {
+                let cursor = screen_handler
+                    .get_behaviour()
+                    .cursor_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let stack = NetworkItemStackDescriptor::from(&*cursor);
+                drop(cursor);
+                self.send_cursor_content(stack);
+            }
+            inventory_updated
         };
-
-        // Send Bedrock specific responses and updates
-        self.try_enqueue_client_packet(&CItemStackResponse { responses });
 
         if inventory_updated {
             player.update_bedrock_shield_sneaking();
@@ -1707,6 +1733,390 @@ mod tests {
             map_bedrock_container_slot(&handler, ContainerName::CraftingInput, 40),
             Some(9)
         );
+    }
+
+    async fn request_player(
+        server: &Arc<crate::server::Server>,
+    ) -> Result<(Arc<BedrockClient>, Arc<Player>), Box<dyn std::error::Error>> {
+        use crate::net::{
+            ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client,
+        };
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let client = test_client(server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::new_v4(),
+                name: "PartialRequest".into(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            pumpkin_util::GameMode::Survival,
+        ));
+        assert!(server.admit_player(&world, &player));
+        Ok((client, player))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_failed_request_resends_committed_inventory_and_cursor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::bedrock::nethernet::test_packets;
+        use pumpkin_protocol::{
+            bedrock::{
+                client::item_stack_response::CItemStackResponse,
+                server::item_stack_request::{
+                    ItemStackRequest, ItemStackRequestAction, SItemStackRequest,
+                },
+            },
+            packet::Packet,
+            serial::PacketRead,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let (client, player) = request_player(&server).await?;
+        let stack = ItemStack::new(3, &Item::DIAMOND);
+        let uid = stack.uid;
+        player.inventory().main_inventory.write().unwrap()[0] = stack;
+        let slot = |container_name| ItemStackRequestSlotInfo {
+            container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot_id: 0,
+            stack_id: 0,
+        };
+        let swap = ItemStackRequestAction::Swap {
+            slot1: slot(ContainerName::Inventory),
+            slot2: slot(ContainerName::Cursor),
+        };
+        let reject = || ItemStackRequestAction::Drop {
+            count: 1,
+            source: slot(ContainerName::Inventory),
+            randomly: false,
+        };
+        let request = |actions| SItemStackRequest {
+            requests: vec![ItemStackRequest {
+                request_id: VarInt(7),
+                actions,
+                filter_strings: vec![],
+                filter_cause: 0,
+            }],
+        };
+        test_packets(&client).await;
+        client.handle_item_stack_request(&player, request(vec![swap, reject()]));
+        assert!(player.inventory().main_inventory.read().unwrap()[0].is_empty());
+        let mut response = false;
+        let mut refreshed = Vec::new();
+        for packet in test_packets(&client).await {
+            let mut payload = packet.as_ref();
+            let id = VarUInt::read(&mut payload)?.0 as i32;
+            if id == CItemStackResponse::PACKET_ID {
+                assert_eq!(VarUInt::read(&mut payload)?.0, 1);
+                assert_eq!(u8::read(&mut payload)?, 1);
+                assert_eq!(VarInt::read(&mut payload)?.0, 7);
+                assert!(!bool::read(&mut payload)?);
+                response = true;
+            } else if response && id == CInventoryContent::PACKET_ID {
+                let window = VarUInt::read(&mut payload)?.0;
+                let slots = VarUInt::read(&mut payload)?.0;
+                let first = NetworkItemStackDescriptor::read(&mut payload)?;
+                if window == 59 {
+                    assert_eq!(slots, 1);
+                    assert_eq!(first.net_id, Some(uid));
+                    assert_eq!(first.stack_size, 3);
+                } else {
+                    assert_eq!(slots, 36);
+                    assert_eq!(first.stack_size, 0);
+                }
+                refreshed.push(window);
+            }
+        }
+        assert!(response);
+        assert_eq!(refreshed, [59, 0]);
+        client.handle_item_stack_request(&player, request(vec![reject()]));
+        assert!(!test_packets(&client).await.iter().any(|packet| {
+            VarUInt::read(&mut packet.as_ref()).unwrap().0 as i32 == CInventoryContent::PACKET_ID
+        }));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn expected_transfer_packet(
+        client: &BedrockClient,
+        destination: &ItemStackRequestSlotInfo,
+        item: NetworkItemStackDescriptor,
+    ) -> Result<bytes::Bytes, Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::client::inventory_slot::CInventorySlot;
+        Ok(
+            if destination.container_name.container_name == ContainerName::LevelEntity {
+                let mut slots = vec![NetworkItemStackDescriptor::default(); 27];
+                slots[0] = item;
+                client.serialize_packet(&CInventoryContent {
+                    container_id: VarUInt(1),
+                    slots,
+                    full_container_name: FullContainerName {
+                        container_name: ContainerName::LevelEntity,
+                        dynamic_id: None,
+                    },
+                    storage_item: NetworkItemStackDescriptor::default(),
+                })?
+            } else {
+                client.serialize_packet(&CInventorySlot {
+                    container_id: VarUInt(if destination.slot_id == 28 { 59 } else { 1 }),
+                    slot: VarUInt(u32::from(destination.slot_id)),
+                    full_container_name: Some(FullContainerName {
+                        container_name: ContainerName::CraftingInput,
+                        dynamic_id: None,
+                    }),
+                    storage_item: None,
+                    item,
+                })?
+            },
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_failed_transfer_refreshes_grid_and_open_chest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::bedrock::nethernet::test_packets;
+        use pumpkin_protocol::{
+            bedrock::{
+                client::item_stack_response::CItemStackResponse,
+                server::item_stack_request::{
+                    ItemStackRequest, ItemStackRequestAction, SItemStackRequest,
+                },
+            },
+            packet::Packet,
+            serial::PacketRead,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let (client, player) = request_player(&server).await?;
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        let slot = |container_name, slot_id| ItemStackRequestSlotInfo {
+            container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot_id,
+            stack_id: 0,
+        };
+        for destination in [
+            slot(ContainerName::CraftingInput, 32),
+            slot(ContainerName::LevelEntity, 0),
+            slot(ContainerName::CraftingInput, 28),
+        ] {
+            if destination.slot_id == 32 {
+                let handler = CraftingTableScreenHandler::new(1, player.inventory(), None);
+                player.open_handled_screen_direct(
+                    Arc::new(Mutex::new(handler)),
+                    &pumpkin_util::text::TextComponent::text("Craft"),
+                );
+            } else if destination.container_name.container_name == ContainerName::LevelEntity {
+                let handler =
+                    pumpkin_inventory::generic_container_screen_handler::create_generic_9x3(
+                        1,
+                        player.inventory(),
+                        Arc::new(SimpleInventory::new(27)),
+                        player.as_ref(),
+                    );
+                player.open_handled_screen_direct(
+                    Arc::new(Mutex::new(handler)),
+                    &pumpkin_util::text::TextComponent::text("Chest"),
+                );
+            } else {
+                player.on_handled_screen_closed();
+            }
+            let stack = ItemStack::new(3, &Item::DIAMOND);
+            let item = NetworkItemStackDescriptor::from(&stack);
+            player.inventory().main_inventory.write().unwrap()[0] = stack;
+            let expected = expected_transfer_packet(&client, &destination, item)?;
+            let slot_id = destination.slot_id;
+            let swap = ItemStackRequestAction::Swap {
+                slot1: slot(ContainerName::Inventory, 0),
+                slot2: destination,
+            };
+            let reject = ItemStackRequestAction::Drop {
+                count: 1,
+                source: slot(ContainerName::Inventory, 0),
+                randomly: false,
+            };
+            test_packets(&client).await;
+            client.handle_item_stack_request(
+                &player,
+                SItemStackRequest {
+                    requests: vec![ItemStackRequest {
+                        request_id: VarInt(7),
+                        actions: vec![swap, reject],
+                        filter_strings: vec![],
+                        filter_cause: 0,
+                    }],
+                },
+            );
+            let packets = test_packets(&client).await;
+            let response = packets
+                .iter()
+                .position(|packet| {
+                    VarUInt::read(&mut packet.as_ref()).unwrap().0 as i32
+                        == CItemStackResponse::PACKET_ID
+                })
+                .unwrap();
+            assert!(
+                packets[response + 1..].contains(&expected),
+                "missing correction for slot {slot_id}"
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    async fn assert_inventory_after_rejection(
+        client: &BedrockClient,
+        player: &Arc<Player>,
+        expected_item: &'static Item,
+        expected_count: u32,
+        second: pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::bedrock::nethernet::test_packets;
+        use pumpkin_protocol::{
+            bedrock::{
+                client::item_stack_response::CItemStackResponse,
+                server::item_stack_request::{
+                    ItemStackRequest, ItemStackRequestAction, SItemStackRequest,
+                },
+            },
+            packet::Packet,
+            serial::PacketRead,
+        };
+        test_packets(client).await;
+        client.handle_item_stack_request(
+            player,
+            SItemStackRequest {
+                requests: vec![ItemStackRequest {
+                    request_id: VarInt(11),
+                    actions: vec![
+                        ItemStackRequestAction::CraftRecipe {
+                            recipe_id: VarUInt(1),
+                            repetitions: 1,
+                        },
+                        second,
+                    ],
+                    filter_strings: vec![],
+                    filter_cause: 0,
+                }],
+            },
+        );
+        assert_eq!(player.inventory().count_item(expected_item), expected_count);
+        let packets = test_packets(client).await;
+        let response = packets
+            .iter()
+            .position(|packet| {
+                let mut payload = packet.as_ref();
+                VarUInt::read(&mut payload).unwrap().0 as i32 == CItemStackResponse::PACKET_ID
+                    && VarUInt::read(&mut payload).unwrap().0 == 1
+                    && u8::read(&mut payload).unwrap() == 1
+            })
+            .ok_or("missing error response")?;
+        let expected = client.serialize_packet(&CInventoryContent {
+            container_id: VarUInt(0),
+            slots: player
+                .inventory()
+                .main_inventory
+                .read()
+                .unwrap()
+                .iter()
+                .map(NetworkItemStackDescriptor::from)
+                .collect(),
+            full_container_name: FullContainerName {
+                container_name: ContainerName::Inventory,
+                dynamic_id: None,
+            },
+            storage_item: NetworkItemStackDescriptor::default(),
+        })?;
+        assert!(
+            packets[response + 1..].contains(&expected),
+            "missing post-error inventory"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_offer_selection_resends_payment_inventory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
+        use pumpkin_protocol::{
+            bedrock::server::item_stack_request::ItemStackRequestAction,
+            java::client::play::MerchantOffer,
+        };
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let (client, player) = request_player(&server).await?;
+        player.inventory().main_inventory.write().unwrap()[0] = ItemStack::new(9, &Item::EMERALD);
+        let offer = MerchantOffer {
+            base_cost_a: ItemStack::new(9, &Item::EMERALD).into(),
+            output: ItemStack::new(1, &Item::BOOKSHELF).into(),
+            cost_b: None,
+            reward_exp: true,
+            uses: 0,
+            max_uses: 12,
+            xp: 2,
+            special_price: 0,
+            price_multiplier: 0.05,
+            demand: 0,
+        };
+        let handler = MerchantScreenHandler::new(
+            1,
+            player.inventory(),
+            Arc::new(SimpleInventory::new(3)),
+            vec![offer],
+        );
+        player.open_handled_screen_direct(
+            Arc::new(Mutex::new(handler)),
+            &pumpkin_util::text::TextComponent::text("Trade"),
+        );
+        let invalid = ItemStackRequestAction::CraftRecipe {
+            recipe_id: VarUInt(2),
+            repetitions: 1,
+        };
+        assert_inventory_after_rejection(&client, &player, &Item::EMERALD, 0, invalid).await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_craft_resends_remainder_inventory() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let (client, player) = request_player(&server).await?;
+        let handler = CraftingTableScreenHandler::new(1, player.inventory(), None);
+        let slots = &handler.get_behaviour().slots;
+        slots[1].set_stack(ItemStack::new(2, &Item::HONEY_BOTTLE));
+        slots[0].set_stack(ItemStack::EMPTY.clone());
+        assert_eq!(slots[0].get_stack().item.id, Item::SUGAR.id);
+        player.open_handled_screen_direct(
+            Arc::new(Mutex::new(handler)),
+            &pumpkin_util::text::TextComponent::text("Craft"),
+        );
+        let invalid = ItemStackRequestAction::Drop {
+            count: 1,
+            source: ItemStackRequestSlotInfo {
+                container_name: FullContainerName {
+                    container_name: ContainerName::Inventory,
+                    dynamic_id: None,
+                },
+                slot_id: 8,
+                stack_id: 0,
+            },
+            randomly: false,
+        };
+        assert_inventory_after_rejection(&client, &player, &Item::GLASS_BOTTLE, 1, invalid).await?;
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]

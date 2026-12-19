@@ -99,6 +99,8 @@ fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
     preserved
 }
 
+const LEGACY_BLOCK_ENTITY_LIMIT: usize = 65_536;
+const DENSE_BLOCK_ENTITIES: u8 = 1 << 7;
 const BLOCK_ENTITY_RECORDS_CHECKED: u8 = 1 << 6;
 const BLOCK_ENTITY_RECORDS_CHECKED_TAG: &str = "PumpkinBlockEntityRecordsChecked";
 
@@ -299,8 +301,7 @@ where
 
 fn pump_block_entity_limit(section_count: usize) -> usize {
     // Keep the original allowance for older files with records outside their stored sections.
-    const LEGACY_LIMIT: usize = 65_536;
-    LEGACY_LIMIT.max(section_count * BlockPalette::VOLUME)
+    LEGACY_BLOCK_ENTITY_LIMIT.max(section_count * BlockPalette::VOLUME)
 }
 
 /// Restores the sky sections a writer left out because they are uniformly lit. Everything above
@@ -1205,6 +1206,13 @@ impl ChunkData {
         let has_preserved = !preserved_tags.is_empty();
 
         let mut flags = u8::from(is_light_correct);
+        // Older v4 readers regenerate a chunk on count overflow. Make them refuse
+        // dense chunks as unsupported before reaching that check.
+        let mut data_version = WORLD_DATA_VERSION;
+        if block_entities_nbt.len() > LEGACY_BLOCK_ENTITY_LIMIT {
+            flags |= DENSE_BLOCK_ENTITIES;
+            data_version |= i32::MIN;
+        }
         if has_custom {
             flags |= 1 << 4;
         }
@@ -1268,7 +1276,7 @@ impl ChunkData {
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
         out.put_u8(PUMP_CHUNK_VERSION);
-        out.put_i32(WORLD_DATA_VERSION);
+        out.put_i32(data_version);
         out.put_i32(self.x);
         out.put_i32(self.z);
         out.put_i32(self.section.min_y);
@@ -1462,7 +1470,13 @@ impl ChunkData {
         }
         let is_v4 = version >= PUMP_CHUNK_VERSION;
 
-        let data_version = buf.get_i32();
+        let stored_version = buf.get_i32();
+        let dense = is_v4 && stored_version < 0;
+        let data_version = if dense {
+            stored_version & i32::MAX
+        } else {
+            stored_version
+        };
         check_chunk_data_version(data_version)?;
         if !is_v4 && data_version < WORLD_DATA_VERSION {
             // Legacy PCHK v1/v2/v3 payloads store raw numeric IDs tied to a single DataVersion.
@@ -1480,6 +1494,9 @@ impl ChunkData {
         let min_y = buf.get_i32();
         let status_u8 = buf.get_u8();
         let flags = buf.get_u8();
+        if dense != (flags & DENSE_BLOCK_ENTITIES != 0) {
+            return Err(ChunkParsingError::UnsupportedDataVersion(stored_version));
+        }
         let inhabited_time = buf.get_u64();
 
         let status = match status_u8 {
@@ -1770,6 +1787,9 @@ impl ChunkData {
             ));
         }
         let be_count = buf.get_u32() as usize;
+        if dense && be_count <= LEGACY_BLOCK_ENTITY_LIMIT {
+            return Err(ChunkParsingError::UnsupportedDataVersion(stored_version));
+        }
         let be_limit = pump_block_entity_limit(section_count);
         if be_count > be_limit {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
@@ -2834,6 +2854,64 @@ mod tests {
             reloaded.root_tag.get_int("DataVersion"),
             Some(WORLD_DATA_VERSION)
         );
+    }
+
+    #[test]
+    fn dense_pump_refuses_legacy_readers_only_above_the_old_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pos = Vector2::new(0, 0);
+        let chunk = ChunkData::empty(0, 0);
+        let last = BlockPos::new(0, 256, 0);
+        {
+            let mut records = chunk.pending_block_entities.lock().unwrap();
+            for index in 0..=65_536 {
+                let p = BlockPos::new(index % 16, index / 256, (index / 16) % 16);
+                let mut nbt = NbtCompound::new();
+                nbt.put_int("x", p.0.x);
+                nbt.put_int("y", p.0.y);
+                nbt.put_int("z", p.0.z);
+                nbt.put_string("id", "minecraft:barrel".to_owned());
+                records.insert(p, nbt);
+            }
+        }
+        let version = |bytes: &[u8]| i32::from_be_bytes(bytes[5..9].try_into().unwrap());
+        let dense = chunk.to_pump_bytes()?;
+        // The old reader makes this check before decoding the count.
+        assert!(matches!(
+            check_chunk_data_version(version(&dense)),
+            Err(ChunkParsingError::UnsupportedDataVersion(_))
+        ));
+        let decoded = ChunkData::internal_from_pump_bytes(&dense, pos)?;
+        assert!(
+            decoded
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .remove(&last)
+                .is_some()
+        );
+        let ordinary = decoded.to_pump_bytes()?;
+        assert_eq!(version(&ordinary), WORLD_DATA_VERSION);
+        assert_eq!(
+            ChunkData::internal_from_pump_bytes(&ordinary, pos)?
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .len(),
+            65_536
+        );
+        let mut malformed = ordinary.to_vec();
+        malformed[5..9].copy_from_slice(&dense[5..9]);
+        assert!(ChunkData::internal_from_pump_bytes(&malformed, pos).is_err());
+        malformed[22] = dense[22];
+        assert!(ChunkData::internal_from_pump_bytes(&malformed, pos).is_err());
+        let mut invalid = dense.to_vec();
+        invalid[4] = 3;
+        assert!(ChunkData::internal_from_pump_bytes(&invalid, pos).is_err());
+        invalid[4] = 4;
+        invalid[5..9].copy_from_slice(&(-1i32).to_be_bytes());
+        assert!(ChunkData::internal_from_pump_bytes(&invalid, pos).is_err());
+        Ok(())
     }
 
     #[test]

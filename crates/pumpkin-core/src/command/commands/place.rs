@@ -437,7 +437,7 @@ impl CommandExecutor for PlaceStructureExecutor {
 
                     for cx in start_cx..=end_cx {
                         for cz in start_cz..=end_cz {
-                            let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
+                            let mut chunk = ProtoChunk::for_placement(cx, cz, &world_gen);
                             let chunk_min_y = chunk.bottom_y() as i32;
                             let chunk_height = chunk.height() as i32;
                             let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
@@ -500,7 +500,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                             }
 
                             apply_delta(
-                                &chunk,
+                                &mut chunk,
                                 &snapshot,
                                 cx,
                                 cz,
@@ -508,10 +508,6 @@ impl CommandExecutor for PlaceStructureExecutor {
                                 chunk_height,
                                 &mut placer,
                             );
-
-                            for nbt in chunk.pending_block_entities.drain(..) {
-                                placer.block_entity_nbts.push(nbt);
-                            }
                             for nbt in chunk.take_pending_structure_entities() {
                                 placer.structure_entity_nbts.push((nbt, true));
                             }
@@ -578,7 +574,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
         let world_gen = context.world().level.world_gen();
         let cx = block_pos.0.x >> 4;
         let cz = block_pos.0.z >> 4;
-        let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
+        let mut chunk = ProtoChunk::for_placement(cx, cz, &world_gen);
         let generation_bottom_y = chunk.generation_bottom_y();
         let generation_height = chunk.generation_height();
         let chunk_min_y = chunk.bottom_y() as i32;
@@ -621,7 +617,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
 
         let mut placer = WorldBlockPlacer::new(context.world());
         apply_delta(
-            &chunk,
+            &mut chunk,
             &snapshot,
             cx,
             cz,
@@ -629,10 +625,6 @@ impl CommandExecutor for PlaceFeatureExecutor {
             chunk_height,
             &mut placer,
         );
-
-        for nbt in chunk.pending_block_entities.drain(..) {
-            placer.block_entity_nbts.push(nbt);
-        }
 
         placer.finalize();
         context
@@ -675,7 +667,7 @@ fn snapshot_blocks(
 }
 
 fn apply_delta(
-    chunk: &ProtoChunk,
+    chunk: &mut ProtoChunk,
     snapshot: &[BlockStateId],
     cx: i32,
     cz: i32,
@@ -687,6 +679,18 @@ fn apply_delta(
     // against it. Applying the delta therefore intentionally propagates air
     // changes too, which can replace real terrain where a piece carved that
     // synthetic stone.
+    // A piece can overwrite an earlier piece. Only the last record for a changed
+    // position can belong to the final state.
+    let mut records: std::collections::HashMap<_, _> = chunk
+        .pending_block_entities
+        .drain(..)
+        .filter_map(|nbt| {
+            Some((
+                Vector3::new(nbt.get_int("x")?, nbt.get_int("y")?, nbt.get_int("z")?),
+                nbt,
+            ))
+        })
+        .collect();
     let mut idx = 0usize;
     for x in 0..CHUNK_DIM {
         for y in min_y..min_y + height {
@@ -694,7 +698,17 @@ fn apply_delta(
                 let pos = Vector3::new((cx << 4) + x, y, (cz << 4) + z);
                 let new_id = chunk.get_block_state(&pos);
                 if new_id != snapshot[idx] {
-                    placer.set_block_state(&pos, new_id.to_state());
+                    if let Some(nbt) = records.remove(&pos)
+                        && let Some(name) = pumpkin_world::chunk::block_entity_type_name(new_id)
+                        && nbt
+                            .get_string("id")
+                            .and_then(crate::block::entities::block_entity_path)
+                            == Some(name)
+                    {
+                        placer.set_block_with_nbt(&pos, new_id.to_state(), nbt);
+                    } else {
+                        placer.set_block_state(&pos, new_id.to_state());
+                    }
                 }
                 idx += 1;
             }
@@ -767,4 +781,72 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 ),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn placement_delta_discards_superseded_records() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let first = BlockPos::new(2, 64, 2);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(first.chunk_position(), chunk.clone());
+        let mut generated = ProtoChunk::for_placement(0, 0, &world.level.world_gen());
+        let snapshot = snapshot_blocks(&generated, 0, 0, 64, 1);
+        let record = |x, id: &str, marker| {
+            let mut tag = NbtCompound::new();
+            tag.put_string("id", id.to_owned());
+            tag.put_int("x", x);
+            tag.put_int("y", 64);
+            tag.put_int("z", 2);
+            tag.put_int("Marker", marker);
+            tag
+        };
+        for x in 2..=5 {
+            generated.set_block_state(x, 64, 2, Block::BARREL.default_state);
+            generated.add_block_entity(record(x, "minecraft:barrel", 1));
+        }
+        generated.set_block_state(2, 64, 2, Block::AIR.default_state);
+        generated.set_block_state(2, 64, 2, Block::BARREL.default_state);
+        generated.add_block_entity(record(3, "minecraft:barrel", 2));
+        generated.set_block_state(4, 64, 2, Block::AIR.default_state);
+        generated.add_block_entity(record(5, "minecraft:chest", 3));
+        // A processor changed a tagged barrel to stone. A later piece places
+        // a fresh barrel here, without supplying any data.
+        generated.set_block_with_nbt(
+            &Vector3::new(6, 64, 2),
+            Block::STONE.default_state,
+            record(6, "minecraft:barrel", 4),
+        );
+        generated.set_block_state(6, 64, 2, Block::BARREL.default_state);
+        let mut placer = WorldBlockPlacer::new(&world);
+        apply_delta(&mut generated, &snapshot, 0, 0, 64, 1, &mut placer);
+        placer.finalize();
+        let marker = |x| {
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .get(&BlockPos::new(x, 64, 2))
+                .and_then(|tag| tag.get_int("Marker"))
+        };
+        assert_eq!(marker(2), None);
+        assert_eq!(marker(3), Some(2));
+        assert_eq!(marker(4), None);
+        assert_eq!(world.get_block(&BlockPos::new(4, 64, 2)), &Block::AIR);
+        assert_eq!(marker(5), None);
+        assert_eq!(world.get_block(&BlockPos::new(6, 64, 2)), &Block::BARREL);
+        assert_eq!(marker(6), None);
+        world.level.shutdown().await;
+        Ok(())
+    }
 }

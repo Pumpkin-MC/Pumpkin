@@ -200,6 +200,8 @@ impl BlockEntity for SkullBlockEntity {
 }
 
 impl SkullBlockEntity {
+    pub(crate) const MODELED_FIELDS: [&'static str; 4] =
+        ["profile", "custom_name", "CustomName", "note_block_sound"];
     pub const ID: &'static str = "minecraft:skull";
     #[must_use]
     pub const fn new(position: BlockPos) -> Self {

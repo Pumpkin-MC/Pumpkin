@@ -219,6 +219,35 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn template_pistons_tick_in_placement_order() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::Block;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_world::{chunk::ChunkData, generation::structure::template::BlockPlacer};
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let first = BlockPos::new(8, 64, 8);
+        let second = first.west();
+        world
+            .level
+            .loaded_chunks
+            .insert(first.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut placer = crate::world::block_placer::WorldBlockPlacer::new(&world);
+        for pos in [first, second] {
+            let mut tag = NbtCompound::new();
+            tag.put_string("id", "minecraft:piston".to_owned());
+            tag.put_int("x", pos.0.x);
+            tag.put_int("y", pos.0.y);
+            tag.put_int("z", pos.0.z);
+            placer.set_block_with_nbt(&pos.0, Block::MOVING_PISTON.default_state, tag);
+        }
+        let order = world.moving_blocks.order.read().unwrap().clone();
+        assert!(order[&first] > RESTORED);
+        assert!(order[&second] > order[&first]);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn near_reaches_across_chunk_borders() {
         let moving = MovingBlocks::default();

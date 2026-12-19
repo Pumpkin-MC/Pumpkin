@@ -163,6 +163,7 @@ pub struct ProtoChunk {
     /// it can name a section that no longer emits, but never miss one that does.
     pub(crate) emitter_sections: SectionMask,
     feature_writes: Option<VanillaFeatureWrites>,
+    placement_delta: bool,
     pub flat_biome_map: Box<[u8]>,
     pub flat_surface_height_map: [i16; CHUNK_AREA],
     pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
@@ -432,6 +433,15 @@ impl ProtoChunk {
             || self.structure_references.iter().any(|(k, _)| *k == key)
     }
 
+    /// A synthetic command chunk has no checkpointed entities. Discard records
+    /// as their blocks are replaced, even if a later piece puts the same type back.
+    #[must_use]
+    pub fn for_placement(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
+        let mut chunk = Self::new(x, z, generator);
+        chunk.placement_delta = true;
+        chunk
+    }
+
     #[must_use]
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
@@ -494,6 +504,7 @@ impl ProtoChunk {
             flat_block_map: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
+            placement_delta: false,
             flat_biome_map: vec![
                 Biome::PLAINS.id;
                 biome_coords::from_block(CHUNK_DIM as i32) as usize
@@ -1249,10 +1260,12 @@ impl ProtoChunk {
         // A later feature or template can replace a generated sculk growth.
         if !self.pending_block_entities.is_empty() {
             let previous = self.flat_block_map[index].to_block_id();
-            if matches!(
-                previous,
-                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
-            ) && previous != block_state.id.to_block_id()
+            if previous != block_state.id.to_block_id()
+                && (matches!(
+                    previous,
+                    BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
+                ) || (self.placement_delta
+                    && crate::chunk::block_entity_type_name(self.flat_block_map[index]).is_some()))
             {
                 let pos = BlockPos::new((self.x << 4) + local_x, y, (self.z << 4) + local_z);
                 self.pending_block_entities
@@ -2470,7 +2483,19 @@ impl BlockPlacer for ProtoChunk {
         Self::set_block_state(self, pos.x, pos.y, pos.z, state);
     }
 
-    fn add_block_entity(&mut self, nbt: NbtCompound) {
+    fn needs_default_block_entity_nbt(&self) -> bool {
+        !self.placement_delta
+    }
+
+    fn set_block_with_nbt(&mut self, pos: &Vector3<i32>, state: &BlockState, mut nbt: NbtCompound) {
+        Self::set_block_state(self, pos.x, pos.y, pos.z, state);
+        if self.placement_delta {
+            // A processor can leave the original tag on a non-entity block.
+            let Some(name) = crate::chunk::block_entity_type_name(state.id) else {
+                return;
+            };
+            nbt.put_string("id", format!("minecraft:{name}"));
+        }
         self.add_block_entity(nbt);
     }
 
