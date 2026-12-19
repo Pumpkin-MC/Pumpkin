@@ -3327,7 +3327,12 @@ impl World {
                 let world = world.clone();
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
+                    let scheduled_fluid = scheduled_tick.value;
                     let fluid = world.get_fluid(&pos);
+                    // Match block ticks: only run when the saved target still occupies the cell.
+                    if fluid.id != scheduled_fluid.id {
+                        continue;
+                    }
                     if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
                         pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
                     }

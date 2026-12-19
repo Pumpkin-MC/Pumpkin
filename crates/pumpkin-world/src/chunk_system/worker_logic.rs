@@ -127,8 +127,13 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
                 && proto.structure_starts.is_empty()
                 && proto.structure_references.is_empty()
             {
+                // Reconstruction helpers require Biomes then StructureStart; they advance
+                // the stage themselves. Features is restored after for the relight path.
+                proto.stage = StagedChunkEnum::Biomes;
                 generator.with_structure_context(|ctx| {
                     proto.set_structure_starts_in(ctx);
+                });
+                generator.with_structure_context(|ctx| {
                     proto.set_structure_references_in(ctx);
                 });
             }

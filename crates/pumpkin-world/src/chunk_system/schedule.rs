@@ -557,9 +557,24 @@ impl GenerationSchedule {
         None
     }
 
-    /// Fail listeners and drop a generation task that can never become ready because a
+    /// Remove a node and its outgoing edges without treating dependents as satisfied.
+    /// Unlike [`Self::drop_node`], this does not decrement in-degree or queue successors.
+    fn cancel_node(&mut self, node: NodeKey) {
+        self.blocked_stages.remove(&node);
+        let Some(old) = self.graph.nodes.remove(node) else {
+            return;
+        };
+        let mut edge = old.edge;
+        while !edge.is_null() {
+            let cur = self.graph.edges.remove(edge).expect("edge exists");
+            edge = cur.next;
+        }
+    }
+
+    /// Fail listeners and cancel a generation task that can never become ready because a
     /// dependency chunk was refused (unsupported version). Preserves the refused chunk's
-    /// stored data; only unblocks dependents.
+    /// stored data. Cancels this stage and later stages on the same chunk so a failed
+    /// prerequisite cannot release edges and let successors run.
     fn fail_task_for_refused_dependency(
         &mut self,
         node_key: NodeKey,
@@ -570,16 +585,22 @@ impl GenerationSchedule {
             return;
         };
         let pos = node.pos;
+        let stage = node.stage;
         self.waiting_for_chunks.remove(&node_key);
         self.listener.fail_single_chunk_listeners(pos, error);
         if let Some(holder) = self.chunk_map.get_mut(&pos) {
-            for task in &mut holder.tasks {
-                if *task == node_key {
-                    *task = NodeKey::null();
+            for i in (stage as usize)..holder.tasks.len() {
+                let task = holder.tasks[i];
+                if task.is_null() {
+                    continue;
                 }
+                holder.tasks[i] = NodeKey::null();
+                self.waiting_for_chunks.remove(&task);
+                self.cancel_node(task);
             }
+        } else {
+            self.cancel_node(node_key);
         }
-        self.drop_node(node_key);
     }
 
     /// After a chunk is refused, fail any parked generation tasks that required it.
