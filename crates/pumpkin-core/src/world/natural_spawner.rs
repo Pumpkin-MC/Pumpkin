@@ -550,8 +550,9 @@ pub fn spawn_for_chunk(
 ) {
     for category in spawn_list {
         if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
-            let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
-            if random_pos.0.y > world.min_y {
+            let chunk_min_y = chunk.section.min_y;
+            let random_pos = get_random_pos_within(chunk_min_y, &chunk_pos, chunk);
+            if random_pos.0.y > chunk_min_y {
                 spawn_category_for_position(
                     category,
                     world,

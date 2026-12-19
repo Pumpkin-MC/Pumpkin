@@ -64,7 +64,13 @@ impl WorldGenerationCache {
                     .heightmap
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(heightmap, x & 15, z & 15, min_y)
+                    .get_with_height(
+                        heightmap,
+                        x & 15,
+                        z & 15,
+                        chunk.section.min_y,
+                        (chunk.section.count * 16) as u32,
+                    )
                     + 1
             })
     }

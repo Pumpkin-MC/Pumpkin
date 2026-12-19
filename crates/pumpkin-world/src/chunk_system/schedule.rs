@@ -1374,6 +1374,39 @@ impl GenerationSchedule {
                 );
                 self.listener.fail_single_chunk_listeners(fail_pos, &error);
                 if let Some(mut holder) = self.chunk_map.remove(&pos) {
+                    // Tasks of other chunks that depend on this one would otherwise be released
+                    // by `drop_node` and their requests left pending, so fail them up front.
+                    let mut edge_heads = vec![holder.occupied_by];
+                    for key in holder
+                        .tasks
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(holder.occupied))
+                    {
+                        if let Some(node) = self.graph.nodes.get(key) {
+                            edge_heads.push(node.edge);
+                        }
+                    }
+                    let mut dependents = Vec::new();
+                    for mut edge in edge_heads {
+                        while !edge.is_null() {
+                            let Some(e) = self.graph.edges.get(edge) else {
+                                break;
+                            };
+                            if let Some(target) = self.graph.nodes.get(e.to)
+                                && target.pos != fail_pos
+                            {
+                                dependents.push(target.pos);
+                            }
+                            edge = e.next;
+                        }
+                    }
+                    for dependent in dependents {
+                        self.listener.fail_single_chunk_listeners(
+                            dependent,
+                            &format!("Depends on chunk {fail_pos:?}, which cannot be loaded: {error}"),
+                        );
+                    }
                     if !holder.occupied.is_null() {
                         if self.graph.nodes.contains_key(holder.occupied) {
                             self.drop_node(holder.occupied);

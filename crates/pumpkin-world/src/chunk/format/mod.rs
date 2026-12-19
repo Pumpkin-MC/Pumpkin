@@ -665,6 +665,8 @@ impl ChunkData {
                 .heightmap
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+            // The persisted sky-light cut height was derived from the maps just replaced.
+            crate::lighting::SkyLightHeightMigration::discard_persisted(&chunk);
         }
         Ok(chunk)
     }
@@ -1397,6 +1399,20 @@ impl ChunkData {
                 .motion_blocking_no_leaves
                 .as_ref()
                 .is_some_and(|a| a.len() != expected_hm_longs);
+        if needs_recompute && section_count > 0 {
+            // `calculate_heightmap` offsets every height by `min_y`, so a stored value that is
+            // not section-aligned or whose section span leaves the i32 range would overflow
+            // there instead of failing cleanly.
+            let span = i32::try_from(section_count * 16).ok();
+            let valid = min_y.rem_euclid(16) == 0
+                && min_y.checked_sub(1).is_some()
+                && span.is_some_and(|span| min_y.checked_add(span).is_some());
+            if !valid {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Invalid chunk geometry: min_y {min_y} with {section_count} sections"
+                )));
+            }
+        }
         let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
@@ -1422,6 +1438,8 @@ impl ChunkData {
                 .heightmap
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+            // The persisted sky-light cut height was derived from the maps just replaced.
+            crate::lighting::SkyLightHeightMigration::discard_persisted(&chunk);
         }
         Ok(chunk)
     }
