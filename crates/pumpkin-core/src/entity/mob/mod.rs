@@ -1850,10 +1850,8 @@ impl MobEntity {
 
         let mut links = entity_islands::links_of(mob);
         links.extend(goals.links);
-        let moved = entity
-            .bounding_box
-            .load()
-            .expand(horizontal, vertical, horizontal);
+        let bounding_box = entity.bounding_box.load();
+        let moved = bounding_box.expand(horizontal, vertical, horizontal);
         game_event_listener_links(
             &world,
             mob.movement_emission().emits_events(),
@@ -1861,7 +1859,7 @@ impl MobEntity {
             &mut links,
         );
         let mut reach = AuditedReach {
-            bounding_box: entity.bounding_box.load(),
+            bounding_box,
             motion: (horizontal, vertical),
             entities: goals.entities,
             players: goals.players,
