@@ -47,6 +47,8 @@ impl ItemBehaviour for FishingRodItem {
                 (crate::enchantment::helper::EnchantmentHelper::modify_fishing_time_reduction(
                     &rod, 0.0,
                 ) * 20.0) as i32;
+            let luck_bonus =
+                crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(&rod, 0.0);
             let player_pos = player.position();
             let y_angle = -yaw.to_radians() - std::f32::consts::PI;
             let x_angle = -pitch.to_radians();
@@ -60,7 +62,12 @@ impl ItemBehaviour for FishingRodItem {
                 player_pos.z - f64::from(y_cos) * 0.3,
             );
             let bobber_entity = Entity::new(world.clone(), spawn_pos, &EntityType::FISHING_BOBBER);
-            let bobber = FishingBobberEntity::new_with_rod(bobber_entity, player, time_reduction);
+            let bobber = FishingBobberEntity::new_with_rod(
+                bobber_entity,
+                player,
+                time_reduction,
+                luck_bonus,
+            );
             bobber.entity.pos.store(spawn_pos);
 
             let dir = Vector3::new(
