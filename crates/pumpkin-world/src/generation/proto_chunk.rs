@@ -430,7 +430,7 @@ impl ProtoChunk {
         }
         if layout_changed && saved_stage >= StagedChunkEnum::Lighting {
             proto_chunk.light.sky_light = (0..expected_sections)
-                .map(|_| LightContainer::new_empty(15))
+                .map(|_| LightContainer::new_empty(0))
                 .collect();
             proto_chunk.light.block_light = (0..expected_sections)
                 .map(|_| LightContainer::new_empty(0))
