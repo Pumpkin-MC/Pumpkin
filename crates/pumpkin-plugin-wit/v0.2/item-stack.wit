@@ -36,7 +36,7 @@ interface item-stack {
     resource item-stack {
         constructor(registry-key: string, count: u8);
 
-        /// Returns the unique registry key of the item (e.g., "minecraft:diamond").
+        /// Returns the unique registry key of the item, without the `minecraft:` namespace (e.g., "diamond").
         get-registry-key: async func() -> string;
         
         /// Returns the number of items in the stack.

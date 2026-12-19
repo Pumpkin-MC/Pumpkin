@@ -21,6 +21,7 @@ interface command {
         then: func(node: command-node);
         execute-with-handler-id: func(handler-id: u32);
         suggest-with-handler-id: func(handler-id: u32);
+        /// Not implemented: the host returns an error, which traps the plugin instance.
         require-with-handler-id: func(handler-id: u32);
     }
 
