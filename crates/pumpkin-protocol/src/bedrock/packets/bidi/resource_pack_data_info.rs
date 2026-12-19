@@ -9,7 +9,7 @@ use crate::{
 
 /// Information describing a resource pack to be streamed in chunks to the client.
 #[packet(82)]
-pub struct CResourcePackDataInfo {
+pub struct BResourcePackDataInfo {
     /// Identifier of the pack (e.g. `UUID` or `UUID_version`).
     pub pack_id: String,
     /// Maximum size of chunks in bytes (typically 1 MB = 1,048,576).
@@ -26,7 +26,7 @@ pub struct CResourcePackDataInfo {
     pub pack_type: u8,
 }
 
-impl CResourcePackDataInfo {
+impl BResourcePackDataInfo {
     pub const TYPE_INVALID: u8 = 0;
     pub const TYPE_ADDON: u8 = 1;
     pub const TYPE_CACHED: u8 = 2;
@@ -38,7 +38,7 @@ impl CResourcePackDataInfo {
     pub const TYPE_WORLD_TEMPLATE: u8 = 8;
 }
 
-impl PacketWrite for CResourcePackDataInfo {
+impl PacketWrite for BResourcePackDataInfo {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.pack_id.write(writer)?;
         self.max_chunk_size.write(writer)?;
@@ -51,7 +51,7 @@ impl PacketWrite for CResourcePackDataInfo {
     }
 }
 
-impl PacketRead for CResourcePackDataInfo {
+impl PacketRead for BResourcePackDataInfo {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         let pack_id = String::read(reader)?;
         let max_chunk_size = u32::read(reader)?;
@@ -86,20 +86,20 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let packet = CResourcePackDataInfo {
+        let packet = BResourcePackDataInfo {
             pack_id: "test-uuid-123_1.0.0".to_string(),
             max_chunk_size: 1048576,
             chunk_count: 5,
             compressed_pack_size: 5000000,
             file_hash: vec![0xab; 32],
             is_premium: false,
-            pack_type: CResourcePackDataInfo::TYPE_RESOURCES,
+            pack_type: BResourcePackDataInfo::TYPE_RESOURCES,
         };
 
         let mut bytes = Vec::new();
         packet.write(&mut bytes).unwrap();
 
-        let decoded = CResourcePackDataInfo::read(&mut bytes.as_slice()).unwrap();
+        let decoded = BResourcePackDataInfo::read(&mut bytes.as_slice()).unwrap();
         assert_eq!(decoded.pack_id, packet.pack_id);
         assert_eq!(decoded.max_chunk_size, packet.max_chunk_size);
         assert_eq!(decoded.chunk_count, packet.chunk_count);

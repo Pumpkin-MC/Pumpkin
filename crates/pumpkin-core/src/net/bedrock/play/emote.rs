@@ -2,7 +2,7 @@
 use super::*;
 
 impl BedrockClient {
-    pub fn handle_emote(&self, player: &Arc<Player>, packet: SEmote<'_>) {
+    pub fn handle_emote(&self, player: &Arc<Player>, packet: BEmote<'_>) {
         if !player.has_client_loaded() {
             return;
         }
@@ -18,8 +18,7 @@ impl BedrockClient {
 
         let mut broadcast_packet = packet;
         broadcast_packet.actor_runtime_id = VarULong(entity.entity_id as u64);
-        broadcast_packet.flags |=
-            pumpkin_protocol::bedrock::packets::server::emote::EMOTE_FLAG_SERVER_SIDE;
+        broadcast_packet.flags |= pumpkin_protocol::bedrock::packets::bidi::EMOTE_FLAG_SERVER_SIDE;
 
         world.broadcast_packet_except_editioned(
             &[player.gameprofile.id],

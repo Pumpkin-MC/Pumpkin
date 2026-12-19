@@ -2151,7 +2151,7 @@ pub enum TextContent {
     Translate {
         /// The translation key (e.g. "multiplayer.player.joined").
         translate: Cow<'static, str>,
-        /// Bedrock translation key. If specified, Bedrock clients receive an `SText::translation` packet.
+        /// Bedrock translation key. If specified, Bedrock clients receive an `BText::translation` packet.
         #[serde(skip, default)]
         bedrock_translate: Option<Cow<'static, str>>,
         /// Substitution parameters for the translation.

@@ -3216,7 +3216,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CBossEvent(data) => {
-            let p = pumpkin_protocol::bedrock::packets::client::CBossEvent {
+            let p = pumpkin_protocol::bedrock::packets::bidi::BBossEvent {
                 target_actor_id: pumpkin_protocol::bedrock::types::ActorUniqueID(
                     data.boss_entity_id.try_into().unwrap(),
                 ),
@@ -3267,8 +3267,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CDisconnect(data) => {
-            let p = pumpkin_protocol::bedrock::packets::client::CDisconnect {
-                reason: data.reason.try_into().unwrap(),
+            let p = pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
+                reason: data.reason.into(),
                 messages: (!data.skip_message).then(|| {
                     pumpkin_protocol::bedrock::types::DisconnectPacketMessages {
                         message: data.message.clone(),
@@ -3443,7 +3443,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
             Some(buf.into())
         }
         BClientboundPacket::CPlayerHotbar(data) => {
-            let p = pumpkin_protocol::bedrock::packets::client::CPlayerHotbar {
+            let p = pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
                 selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(
                     data.selected_slot.try_into().unwrap(),
                 ),
@@ -3615,9 +3615,9 @@ pub fn deserialize_bedrock_serverbound_packet(
                 is_cache_supported: p.is_cache_supported.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::packets::server::SContainerClose as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BContainerClose as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::packets::server::SContainerClose as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BContainerClose as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SContainerClose(crate::pumpkin::plugin::bedrock_packets::SContainerClose {
                 container_id: p.container_id.try_into().ok()?,
                 container_type: p.container_type.try_into().ok()?,
@@ -3631,14 +3631,16 @@ pub fn deserialize_bedrock_serverbound_packet(
                 state: p.state.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::packets::server::SDisconnect as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::packets::server::SDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BDisconnect as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let skip_message = p.messages.is_none();
+            let (message, filtered_message) = p.messages.map(|m| (m.message, m.filtered_message)).unwrap_or_default();
             Some(BServerboundPacket::SDisconnect(crate::pumpkin::plugin::bedrock_packets::SDisconnect {
-                reason: p.reason.0.try_into().ok()?,
-                skip_message: p.skip_message.try_into().ok()?,
-                message: p.message.into(),
-                filtered_message: p.filtered_message.into(),
+                reason: p.reason.into(),
+                skip_message,
+                message,
+                filtered_message,
             }))
         }
         id if id == <pumpkin_protocol::bedrock::packets::server::SPacketViolationWarning as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
@@ -3651,9 +3653,9 @@ pub fn deserialize_bedrock_serverbound_packet(
                 violation_context: p.violation_context.into(),
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::packets::server::SPlayerHotbar as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::packets::server::SPlayerHotbar as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SPlayerHotbar(crate::pumpkin::plugin::bedrock_packets::SPlayerHotbar {
                 selected_slot: p.selected_slot.0.try_into().ok()?,
                 container_id: p.container_id.try_into().ok()?,
@@ -3675,9 +3677,9 @@ pub fn deserialize_bedrock_serverbound_packet(
                 client_network_version: p.client_network_version.try_into().ok()?,
             }))
         }
-        id if id == <pumpkin_protocol::bedrock::packets::server::SResourcePackChunkRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
+        id if id == <pumpkin_protocol::bedrock::packets::bidi::BResourcePackChunkRequest as pumpkin_protocol::Packet>::PACKET_ID as i32 => {
             use pumpkin_protocol::BServerPacket;
-            let p = <pumpkin_protocol::bedrock::packets::server::SResourcePackChunkRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
+            let p = <pumpkin_protocol::bedrock::packets::bidi::BResourcePackChunkRequest as pumpkin_protocol::BServerPacket>::read(&mut Cursor::new(payload)).ok()?;
             Some(BServerboundPacket::SResourcePackChunkRequest(crate::pumpkin::plugin::bedrock_packets::SResourcePackChunkRequest {
                 pack_id: p.pack_id.into(),
                 chunk_index: p.chunk_index.try_into().ok()?,
@@ -3731,7 +3733,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CBl
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CBossEvent {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BBossEvent {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CBossEvent(crate::pumpkin::plugin::bedrock_packets::CBossEvent {
             boss_entity_id: self.target_actor_id.0.try_into().unwrap(),
@@ -3780,10 +3782,10 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CCo
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CDisconnect {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BDisconnect {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CDisconnect(crate::pumpkin::plugin::bedrock_packets::CDisconnect {
-            reason: self.reason as i32,
+            reason: self.reason.into(),
             skip_message: self.messages.is_none(),
             message: self
                 .messages
@@ -3957,7 +3959,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CPl
     }
 }
 
-impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::client::CPlayerHotbar {
+impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
     fn to_wit(&self) -> BClientboundPacket {
         BClientboundPacket::CPlayerHotbar(crate::pumpkin::plugin::bedrock_packets::CPlayerHotbar {
             selected_slot: self.selected_slot.0.try_into().unwrap(),
@@ -4099,7 +4101,7 @@ pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacke
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CBlockEvent>() {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CBossEvent>() {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BBossEvent>() {
         return Some(p.to_wit());
     }
     if let Some(p) =
@@ -4117,7 +4119,7 @@ pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacke
     {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CDisconnect>() {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BDisconnect>() {
         return Some(p.to_wit());
     }
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CLevelEvent>() {
@@ -4155,8 +4157,7 @@ pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacke
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CPlayStatus>() {
         return Some(p.to_wit());
     }
-    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CPlayerHotbar>()
-    {
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar>() {
         return Some(p.to_wit());
     }
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::bedrock::packets::client::CRemoveActor>()

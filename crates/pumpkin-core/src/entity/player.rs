@@ -38,11 +38,11 @@ use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
 use pumpkin_protocol::bedrock::{
     packets::{
+        bidi::{BRespawn, BText},
         client::{
             CAddPlayer, CMovePlayer as CBedrockMovePlayer, CPlayStatus, CPlayerList,
             CSetActorMotion, CSetTime, CUpdateAbilities, CUpdateAttributes as CBedrockAttributes,
         },
-        server::{SRespawn as SBedrockRespawn, SText},
     },
     types::{
         Ability, AnimateAction, AttributeData as BedrockAttribute, MetadataValue, PlayerListEntry,
@@ -324,8 +324,8 @@ use pumpkin_protocol::IdOr;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::{
     packets::{
+        bidi::BActorEvent,
         client::{CContainerOpen, CUpdateEquip, HORSE_CONTAINER_TYPE},
-        server::SActorEvent,
     },
     types::ActorEventID,
 };
@@ -2058,7 +2058,7 @@ impl Player {
         if matches!(attack_type, AttackType::Critical) {
             let je_packet =
                 CEntityAnimation::new(victim_entity.entity_id.into(), Animation::CriticalEffect);
-            let be_packet = pumpkin_protocol::bedrock::packets::server::animate::SAnimate {
+            let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
                 action: AnimateAction::CriticalHit,
                 target_actor_runtime_id: VarULong(victim_entity.entity_id as u64),
                 data: 0.0,
@@ -3202,7 +3202,7 @@ impl Player {
 
     pub fn send_hurt_animation(&self, yaw: f32) {
         let je_packet = CHurtAnimation::new(self.entity_id().into(), yaw);
-        let be_packet = SActorEvent {
+        let be_packet = BActorEvent {
             target_runtime_id: VarULong(self.entity_id() as u64),
             event_id: ActorEventID::Hurt,
             data: VarInt(0),
@@ -6145,7 +6145,7 @@ impl Player {
 
     fn send_bedrock_respawn_state(&self, state: RespawnState) {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
-            client.try_enqueue_client_packet(&SBedrockRespawn {
+            client.try_enqueue_client_packet(&BRespawn {
                 position: self.bedrock_pos().to_f32_lossy(),
                 state,
                 player_runtime_id: VarULong(self.entity_id() as u64),
@@ -6486,7 +6486,7 @@ impl Player {
     pub fn send_combat_death(&self, death_msg: &TextComponent) {
         self.try_enqueue_packet_editioned(
             &CCombatDeath::new(self.entity_id().into(), death_msg),
-            &SActorEvent {
+            &BActorEvent {
                 target_runtime_id: VarULong(self.entity_id() as u64),
                 event_id: ActorEventID::Death,
                 data: VarInt(0),
@@ -6997,9 +6997,9 @@ impl Player {
                     .iter()
                     .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
                     .collect();
-                SText::translation(text.0.to_bedrock_translation_message(key), parameters)
+                BText::translation(text.0.to_bedrock_translation_message(key), parameters)
             }
-            _ => SText::system_message(text.0.to_bedrock_legacy(locale)),
+            _ => BText::system_message(text.0.to_bedrock_legacy(locale)),
         };
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
@@ -7535,7 +7535,7 @@ impl Player {
 
         self.try_enqueue_packet_editioned(
             &CCloseContainer::new(sync_id.into()),
-            &pumpkin_protocol::bedrock::packets::server::container_close::SContainerClose {
+            &pumpkin_protocol::bedrock::packets::bidi::BContainerClose {
                 container_id: sync_id,
                 container_type: bedrock_window_type,
                 server_initiated_close: true,
@@ -8351,7 +8351,7 @@ impl Player {
             hand == Hand::Left,
         );
 
-        let be_packet = pumpkin_protocol::bedrock::packets::server::animate::SAnimate {
+        let be_packet = pumpkin_protocol::bedrock::packets::bidi::BAnimate {
             action: AnimateAction::SwingArm,
             target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
             data: 0.0,
@@ -8964,14 +8964,14 @@ impl EntityBase for Player {
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
         let (player_list, add_player) = self.bedrock_spawn_packets();
-        let main_hand = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
+        let main_hand = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.held_item()).into(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
-        let off_hand = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
+        let off_hand = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)).into(),
             slot: 0,
@@ -10196,7 +10196,7 @@ impl InventoryPlayer for Player {
     fn enqueue_set_held_item_packet(&self, packet: &CSetSelectedSlot) {
         self.try_enqueue_packet_editioned(
             packet,
-            &pumpkin_protocol::bedrock::packets::client::CPlayerHotbar {
+            &pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar {
                 selected_slot: pumpkin_protocol::codec::var_uint::VarUInt(packet.slot as u32),
                 container_id: 0,
                 should_select_slot: true,

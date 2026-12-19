@@ -6,7 +6,7 @@ impl BedrockClient {
         &self,
         server: &Arc<Server>,
         player: &Arc<Player>,
-        packet: SText<'_>,
+        packet: BText<'_>,
     ) {
         player.update_last_action_time();
         if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
@@ -44,7 +44,7 @@ impl BedrockClient {
                         false,
                     );
 
-                    let be_packet = SText::chat_with_xuid(
+                    let be_packet = BText::chat_with_xuid(
                         message,
                         gameprofile.name.clone(),
                         packet.xuid.into_owned(),

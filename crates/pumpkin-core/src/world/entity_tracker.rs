@@ -94,8 +94,9 @@ enum BedrockUpdate {
 
 impl BedrockUpdate {
     fn overlaps(self, entity_id: i32, mut payload: &[u8]) -> bool {
-        use pumpkin_protocol::bedrock::packets::client::{
-            CMobEffect, mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
+        use pumpkin_protocol::bedrock::packets::{
+            bidi::BMobEquipment,
+            client::{CMobEffect, mob_armor_equipment::CMobArmorEquipment},
         };
         let Ok(packet) = VarUInt::read(&mut payload) else {
             return false;
@@ -120,7 +121,7 @@ impl BedrockUpdate {
             }
             // MobEquipment ends in the inventory container ID.
             Self::Hand(container) => {
-                id == CMobEquipment::PACKET_ID && payload.last() == Some(&container)
+                id == BMobEquipment::PACKET_ID && payload.last() == Some(&container)
             }
             Self::Armor => id == CMobArmorEquipment::PACKET_ID,
             Self::Effect(effect) => {
@@ -1393,10 +1394,12 @@ impl TrackedEntity {
     }
 
     fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
-        use pumpkin_protocol::bedrock::packets::client::{
-            CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
-            mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
-            set_actor_data::CSetActorData,
+        use pumpkin_protocol::bedrock::packets::{
+            bidi::BMobEquipment,
+            client::{
+                CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
+                mob_armor_equipment::CMobArmorEquipment, set_actor_data::CSetActorData,
+            },
         };
         let Ok(id) = VarUInt::read(&mut payload) else {
             return false;
@@ -1422,7 +1425,7 @@ impl TrackedEntity {
             CSetActorMotion::PACKET_ID,
             CSetActorData::PACKET_ID,
             CMobEffect::PACKET_ID,
-            CMobEquipment::PACKET_ID,
+            BMobEquipment::PACKET_ID,
             CMobArmorEquipment::PACKET_ID,
         ]
         .contains(&id)

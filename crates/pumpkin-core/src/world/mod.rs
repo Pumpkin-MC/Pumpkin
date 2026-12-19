@@ -9,9 +9,11 @@ use pumpkin_data::poi_type::PoiType;
 use pumpkin_protocol::bedrock::types::BuildPlatform;
 use pumpkin_protocol::bedrock::{
     network_item::NetworkItemDescriptor,
-    packets::client::{
-        CBiomeDefinitionList, CBlockActorData, CItemRegistry, CJigsawStructureData, CLevelEvent,
-        CVoxelShapes,
+    packets::{
+        bidi::BBlockActorData,
+        client::{
+            CBiomeDefinitionList, CItemRegistry, CJigsawStructureData, CLevelEvent, CVoxelShapes,
+        },
     },
     types::{ItemData, LevelEvent},
 };
@@ -121,11 +123,11 @@ use pumpkin_protocol::{
     BClientPacket, ClientPacket, IdOr, SoundEvent,
     bedrock::{
         packets::{
+            bidi::{BActorEvent, BText},
             client::{
                 CBlockEvent as CBedrockBlockEvent, CCreativeContent, CLevelSoundEvent, CPlayerList,
                 CRemoveActor, CUpdateAttributes,
             },
-            server::{SActorEvent, SText},
         },
         types::{
             ActorEventID, AttributeData, CreativeCategory, CreativeGroupInfoPayload,
@@ -1122,7 +1124,7 @@ impl World {
         if bedrock_status == ActorEventID::None {
             self.send_to_tracking_players_and_self(entity, &je_packet);
         } else {
-            let be_packet = SActorEvent {
+            let be_packet = BActorEvent {
                 target_runtime_id: VarULong(entity.entity_id as u64),
                 event_id: bedrock_status,
                 data: VarInt(0),
@@ -1488,7 +1490,7 @@ impl World {
         self.broadcast_editioned(&je_packet, &be_packet);
     }
 
-    fn component_to_bedrock_text(message: &TextComponent) -> SText<'static> {
+    fn component_to_bedrock_text(message: &TextComponent) -> BText<'static> {
         match &*message.0.content {
             pumpkin_util::text::TextContent::Translate {
                 translate,
@@ -1500,9 +1502,9 @@ impl World {
                     .iter()
                     .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
                     .collect();
-                SText::translation(message.0.to_bedrock_translation_message(key), parameters)
+                BText::translation(message.0.to_bedrock_translation_message(key), parameters)
             }
-            _ => SText::system_message(
+            _ => BText::system_message(
                 message
                     .0
                     .to_bedrock_legacy(pumpkin_util::translation::Locale::EnUs),
@@ -1517,7 +1519,7 @@ impl World {
         chat_type: u8,
         target_name: Option<&TextComponent>,
     ) {
-        let be_packet = SText::new(message.clone().get_text(), sender_name.clone().get_text());
+        let be_packet = BText::new(message.clone().get_text(), sender_name.clone().get_text());
         let je_packet =
             CDisguisedChatMessage::new(message, (chat_type + 1).into(), sender_name, target_name);
 
@@ -2516,7 +2518,7 @@ impl World {
                 if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
-                        &CBlockActorData::new(block_pos, data),
+                        &BBlockActorData::new(block_pos, data),
                     );
                 }
             } else {
@@ -2539,7 +2541,7 @@ impl World {
                         );
                     let actor_packet = self
                         .bedrock_block_entity_data(*block_state_id, *block_pos)
-                        .map(|data| CBlockActorData::new(*block_pos, data));
+                        .map(|data| BBlockActorData::new(*block_pos, data));
                     bedrock_packets.push((update_packet, actor_packet));
                 }
 
@@ -4747,7 +4749,7 @@ impl World {
 
                 let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
 
-                let be_mob_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
+                let be_mob_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
                     target_runtime_id: (existing_player.entity_id() as u64).into(),
                     item: (&held_item).into(),
                     slot: 0,
@@ -4899,14 +4901,14 @@ impl World {
             .collect();
         let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
 
-        let be_mob_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
+        let be_mob_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&held_item).into(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
-        let be_offhand_equipment = pumpkin_protocol::bedrock::packets::client::CMobEquipment {
+        let be_offhand_equipment = pumpkin_protocol::bedrock::packets::bidi::BMobEquipment {
             target_runtime_id: (from.entity_id() as u64).into(),
             item: (&from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
@@ -8299,7 +8301,7 @@ impl World {
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            self.broadcast_to_chunk_bedrock(chunk_pos, &BBlockActorData::new(block_pos, data));
         }
 
         self.block_entities
@@ -8457,7 +8459,7 @@ impl World {
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
         {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            self.broadcast_to_chunk_bedrock(chunk_pos, &BBlockActorData::new(block_pos, data));
         }
     }
 

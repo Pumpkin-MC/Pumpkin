@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::packets::server::block_actor_data::SBlockActorData;
+use pumpkin_protocol::bedrock::packets::bidi::BBlockActorData;
 use tracing::warn;
 
 fn parse_bedrock_sign_lines(text: &str) -> [Box<str>; 4] {
@@ -54,14 +54,14 @@ fn apply_sign_text(
 }
 
 impl BedrockClient {
-    pub fn handle_block_actor_data(&self, player: &Arc<Player>, packet: &SBlockActorData) {
+    pub fn handle_block_actor_data(&self, player: &Arc<Player>, packet: &BBlockActorData) {
         let id = packet.actor_data_tags.get_string("id").unwrap_or("");
         if id == "Sign" || id == "HangingSign" {
             Self::handle_sign_block_actor_data(player, packet);
         }
     }
 
-    fn handle_sign_block_actor_data(player: &Arc<Player>, packet: &SBlockActorData) {
+    fn handle_sign_block_actor_data(player: &Arc<Player>, packet: &BBlockActorData) {
         player.update_last_action_time();
 
         let world = player.get_entity().world.load_full();

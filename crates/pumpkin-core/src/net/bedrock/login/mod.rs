@@ -9,13 +9,14 @@ use arc_swap::ArcSwap;
 use pumpkin_auth::jwt::AuthError;
 use pumpkin_protocol::bedrock::{
     packets::{
+        bidi::{BResourcePackChunkData, BResourcePackChunkRequest, BResourcePackDataInfo},
         client::{
-            CNetworkSettings, CPlayStatus, CResourcePackChunkData, CResourcePackDataInfo,
-            CResourcePackStackPacket, CResourcePacksInfo, PackInstanceId,
+            CNetworkSettings, CPlayStatus, CResourcePackStackPacket, CResourcePacksInfo,
+            PackInstanceId,
         },
         server::{
-            ClientData, SLogin, SRequestNetworkSettings, SResourcePackChunkRequest,
-            SResourcePackClientResponse, SSubClientLogin,
+            ClientData, SLogin, SRequestNetworkSettings, SResourcePackClientResponse,
+            SSubClientLogin,
         },
     },
     types::{Experiments, PackInfoData},

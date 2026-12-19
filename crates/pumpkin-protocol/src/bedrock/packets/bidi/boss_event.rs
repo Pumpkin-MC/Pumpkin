@@ -12,7 +12,7 @@ use crate::{
 /// https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/boss-event-packet/
 #[derive(PacketWrite, PacketRead, Clone, Debug, PartialEq)]
 #[packet(74)]
-pub struct CBossEvent {
+pub struct BBossEvent {
     /// The unique ID of the boss entity that the boss event sent involves.
     pub target_actor_id: ActorUniqueID,
     /// The type of the event.
@@ -31,7 +31,7 @@ pub struct CBossEvent {
     pub overlay: BossBarOverlay,
 }
 
-impl CBossEvent {
+impl BBossEvent {
     #[must_use]
     pub fn show(
         target_actor_id: ActorUniqueID,
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn boss_event_has_no_player_id() {
-        let packet = CBossEvent::hide(ActorUniqueID(1));
+        let packet = BBossEvent::hide(ActorUniqueID(1));
         let mut bytes = Vec::new();
         packet.write(&mut bytes).unwrap();
         assert_eq!(bytes, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0]);

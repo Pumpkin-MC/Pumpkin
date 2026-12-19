@@ -14,7 +14,7 @@ use crate::{
 /// Plays animations (arm swing, critical strike particles, waking up) on an actor.
 #[derive(Debug, PacketRead, PacketWrite)]
 #[packet(44)]
-pub struct SAnimate {
+pub struct BAnimate {
     /// Type of animation to display.
     pub action: AnimateAction,
     /// Runtime entity ID of the target actor.
@@ -33,7 +33,7 @@ mod tests {
 
     #[test]
     fn animate_uses_cereal_swing_source_encoding() {
-        let packet = SAnimate {
+        let packet = BAnimate {
             action: AnimateAction::SwingArm,
             target_actor_runtime_id: VarULong(42),
             data: 0.0,
@@ -45,7 +45,7 @@ mod tests {
 
         assert_eq!(encoded, b"\x01\x2a\0\0\0\0\x01\x06attack\0");
 
-        let decoded = SAnimate::read(&mut encoded.as_slice()).unwrap();
+        let decoded = BAnimate::read(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.action, AnimateAction::SwingArm);
         assert_eq!(decoded.target_actor_runtime_id, VarULong(42));
         assert_eq!(decoded.data, 0.0);
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn animate_omits_absent_swing_source_value() {
-        let packet = SAnimate {
+        let packet = BAnimate {
             action: AnimateAction::NoAction,
             target_actor_runtime_id: VarULong(1),
             data: 0.0,

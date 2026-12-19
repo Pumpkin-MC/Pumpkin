@@ -8,7 +8,7 @@ use crate::serial::{PacketRead, PacketWrite};
 
 #[derive(Debug, Clone, Copy, PacketRead, PacketWrite)]
 #[packet(115)]
-pub struct NetworkStackLatency {
+pub struct BNetworkStackLatency {
     pub timestamp: u64,
     pub from_server: bool,
 }
@@ -21,18 +21,18 @@ mod tests {
 
     #[test]
     fn packet_id_is_ping() {
-        assert_eq!(NetworkStackLatency::PACKET_ID, 115);
+        assert_eq!(BNetworkStackLatency::PACKET_ID, 115);
     }
 
     #[test]
     fn round_trips() {
-        let packet = NetworkStackLatency {
+        let packet = BNetworkStackLatency {
             timestamp: 1_700_000_000_000_000,
             from_server: true,
         };
         let mut buf = Vec::new();
         packet.write(&mut buf).unwrap();
-        let decoded = NetworkStackLatency::read(&mut buf.as_slice()).unwrap();
+        let decoded = BNetworkStackLatency::read(&mut buf.as_slice()).unwrap();
         assert_eq!(decoded.timestamp, packet.timestamp);
         assert!(decoded.from_server);
     }

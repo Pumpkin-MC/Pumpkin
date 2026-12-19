@@ -12,7 +12,7 @@ use crate::{
 /// Transmits actor-specific animations, sounds, and state changes (such as hurt, taming, or eating).
 #[derive(Debug, PacketRead, PacketWrite)]
 #[packet(27)]
-pub struct SActorEvent {
+pub struct BActorEvent {
     /// Runtime entity ID of the actor experiencing the event.
     pub target_runtime_id: VarULong,
     /// Identifier of the specific actor event.
@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn reads_feed_event() {
-        let packet = SActorEvent::read(&mut b"\x019\x80\x80\x90\x11\0".as_slice()).unwrap();
+        let packet = BActorEvent::read(&mut b"\x019\x80\x80\x90\x11\0".as_slice()).unwrap();
 
         assert_eq!(packet.target_runtime_id, VarULong(1));
         assert_eq!(packet.event_id, ActorEventID::Feed);

@@ -11,7 +11,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::packets::client::CAddItemActor;
-use pumpkin_protocol::bedrock::{packets::server::actor_event::SActorEvent, types::ActorEventID};
+use pumpkin_protocol::bedrock::{packets::bidi::BActorEvent, types::ActorEventID};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_ulong::VarULong;
@@ -448,7 +448,7 @@ impl ItemEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item_count;
-        let packet = SActorEvent {
+        let packet = BActorEvent {
             target_runtime_id: VarULong(self.entity.entity_id as u64),
             event_id: ActorEventID::UpdateStackSize,
             data: VarInt(i32::from(count)),

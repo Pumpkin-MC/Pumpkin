@@ -2,7 +2,7 @@ use crate::entity::player::Player;
 use crate::net::ClientPlatform;
 use bitflags::bitflags;
 use pumpkin_protocol::bedrock::{
-    packets::client::boss_event::CBossEvent as BBossEvent,
+    packets::bidi::BBossEvent,
     types::{ActorUniqueID, BossBarColor as BBossBarColor, BossBarOverlay as BBossBarOverlay},
 };
 use pumpkin_protocol::java::client::play::{BosseventAction, CBossEvent};

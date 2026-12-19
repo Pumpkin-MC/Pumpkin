@@ -1,6 +1,6 @@
-use crate::serial::PacketWrite;
+use crate::serial::{PacketRead, PacketWrite};
 
-#[derive(PacketWrite)]
+#[derive(Debug, PartialEq, Eq, PacketRead, PacketWrite)]
 pub struct DisconnectPacketMessages {
     pub message: String,
     pub filtered_message: String,

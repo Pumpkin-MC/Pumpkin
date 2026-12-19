@@ -4,7 +4,7 @@ use pumpkin_protocol::bedrock::types::RespawnState;
 use super::*;
 
 impl BedrockClient {
-    pub fn handle_respawn(&self, player: &Arc<Player>, packet: &SRespawn) {
+    pub fn handle_respawn(&self, player: &Arc<Player>, packet: &BRespawn) {
         if packet.state != RespawnState::ClientReadyToSpawn
             || (!player.living_entity.dead.load(Ordering::Relaxed)
                 && player.living_entity.health.load() > 0.0)
@@ -12,7 +12,7 @@ impl BedrockClient {
             return;
         }
 
-        self.try_enqueue_client_packet(&SRespawn {
+        self.try_enqueue_client_packet(&BRespawn {
             position: player.bedrock_pos().to_f32_lossy(),
             state: RespawnState::ReadyToSpawn,
             player_runtime_id: VarULong(player.entity_id() as u64),

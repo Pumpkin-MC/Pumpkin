@@ -1,13 +1,12 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::packets::server::player_hotbar::SPlayerHotbar;
 
 impl BedrockClient {
     pub fn handle_player_hotbar(
         &self,
         server: &Arc<Server>,
         player: &Arc<Player>,
-        packet: &SPlayerHotbar,
+        packet: &BPlayerHotbar,
     ) {
         let slot = packet.selected_slot.0;
         if slot >= 9 {
@@ -27,7 +26,7 @@ mod tests {
     fn player_hotbar_decodes_selected_slot() {
         let bytes = [3u8, 0, 1];
         let mut cursor = Cursor::new(&bytes[..]);
-        let packet = SPlayerHotbar::read(&mut cursor).expect("failed to decode SPlayerHotbar");
+        let packet = BPlayerHotbar::read(&mut cursor).expect("failed to decode BPlayerHotbar");
         assert_eq!(packet.selected_slot.0, 3);
         assert_eq!(packet.container_id, 0);
         assert!(packet.should_select_slot);

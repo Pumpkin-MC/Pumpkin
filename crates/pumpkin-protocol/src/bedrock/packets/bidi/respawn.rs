@@ -12,7 +12,7 @@ use crate::{
 /// Bidirectional packet managing player respawning and client spawn readiness.
 #[derive(PacketRead, PacketWrite)]
 #[packet(45)]
-pub struct SRespawn {
+pub struct BRespawn {
     /// World coordinates where the player is to respawn.
     pub position: Vector3<f32>,
     /// Stage of the respawn lifecycle.
@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn respawn_packet_roundtrip() {
-        let packet = SRespawn {
+        let packet = BRespawn {
             position: Vector3::new(1.5, 64.0, -2.25),
             state: RespawnState::ReadyToSpawn,
             player_runtime_id: VarULong(42),
@@ -36,7 +36,7 @@ mod tests {
         let mut encoded = Vec::new();
         packet.write(&mut encoded).unwrap();
 
-        let decoded = SRespawn::read(&mut encoded.as_slice()).unwrap();
+        let decoded = BRespawn::read(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded.position, packet.position);
         assert_eq!(decoded.state, packet.state);
         assert_eq!(decoded.player_runtime_id.0, packet.player_runtime_id.0);

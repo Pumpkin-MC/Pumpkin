@@ -127,15 +127,7 @@ pub fn build_bedrock_mapping() -> String {
     );
     output.push_str("    match packet {\n");
 
-    process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
-        "",
-        &mut output,
-        "packet",
-        "BClientboundPacket",
-        "pumpkin_protocol::bedrock::packets::client",
-        MappingMode::Serialize,
-    );
+    process_bedrock_packets(&mut output, MappingMode::Serialize);
 
     output.push_str("        _ => None,\n");
     output.push_str("    }\n");
@@ -145,15 +137,7 @@ pub fn build_bedrock_mapping() -> String {
     output.push_str("pub fn deserialize_bedrock_serverbound_packet(id: i32, payload: &[u8]) -> Option<BServerboundPacket> {\n");
     output.push_str("    match id {\n");
 
-    process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/packets/server",
-        "",
-        &mut output,
-        "packet",
-        "BServerboundPacket",
-        "pumpkin_protocol::bedrock::packets::server",
-        MappingMode::Deserialize,
-    );
+    process_bedrock_packets(&mut output, MappingMode::Deserialize);
 
     output.push_str("        _ => None,\n");
     output.push_str("    }\n");
@@ -163,33 +147,36 @@ pub fn build_bedrock_mapping() -> String {
     output.push_str("    fn to_wit(&self) -> BClientboundPacket;\n");
     output.push_str("}\n\n");
 
-    process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
-        "",
-        &mut output,
-        "packet",
-        "BClientboundPacket",
-        "pumpkin_protocol::bedrock::packets::client",
-        MappingMode::ToWit,
-    );
+    process_bedrock_packets(&mut output, MappingMode::ToWit);
 
     output.push_str("#[must_use]\n");
     output.push_str(
         "pub fn clientbound_bedrock_any_to_wit(any: &dyn Any) -> Option<BClientboundPacket> {\n",
     );
-    process_packets(
-        "../../crates/pumpkin-protocol/src/bedrock/packets/client",
-        "",
-        &mut output,
-        "packet",
-        "BClientboundPacket",
-        "pumpkin_protocol::bedrock::packets::client",
-        MappingMode::Downcast,
-    );
+    process_bedrock_packets(&mut output, MappingMode::Downcast);
     output.push_str("    None\n");
     output.push_str("}\n\n");
 
     output
+}
+
+fn process_bedrock_packets(output: &mut String, mode: MappingMode) {
+    let (direction, variant) = if mode == MappingMode::Deserialize {
+        ("server", "BServerboundPacket")
+    } else {
+        ("client", "BClientboundPacket")
+    };
+    for module in [direction, "bidi"] {
+        process_packets(
+            &format!("../../crates/pumpkin-protocol/src/bedrock/packets/{module}"),
+            "",
+            output,
+            "packet",
+            variant,
+            &format!("pumpkin_protocol::bedrock::packets::{module}"),
+            mode,
+        );
+    }
 }
 
 fn narrow(mode: MappingMode) -> &'static str {
@@ -662,6 +649,21 @@ fn parse_packet_file(
     }
 }
 
+fn packet_case(name: &str, state: &str, path: &str, mode: MappingMode) -> String {
+    if path.ends_with("::bidi") {
+        let prefix = if mode == MappingMode::Deserialize {
+            'S'
+        } else {
+            'C'
+        };
+        super::bedrock_packet::directional_name(name, prefix).to_pascal_case()
+    } else if state == "play" {
+        name.to_pascal_case()
+    } else {
+        format!("{state}{name}").to_pascal_case()
+    }
+}
+
 fn process_struct(
     s: syn::ItemStruct,
     state: &str,
@@ -672,11 +674,7 @@ fn process_struct(
     mode: MappingMode,
 ) {
     let struct_name = s.ident.to_string();
-    let wit_case = if state == "play" {
-        struct_name.to_pascal_case()
-    } else {
-        format!("{}{}", state, struct_name).to_pascal_case()
-    };
+    let wit_case = packet_case(&struct_name, state, rust_path_prefix, mode);
     let struct_name_with_lt = if !s.generics.params.is_empty() {
         format!("{}<'_>", struct_name)
     } else {
@@ -886,11 +884,7 @@ fn process_enum(
         return;
     }
     let enum_name = e.ident.to_string();
-    let wit_case = if state == "play" {
-        enum_name.to_pascal_case()
-    } else {
-        format!("{}{}", state, enum_name).to_pascal_case()
-    };
+    let wit_case = packet_case(&enum_name, state, rust_path_prefix, mode);
     let enum_name_with_lt = if !e.generics.params.is_empty() {
         format!("{}<'_>", enum_name)
     } else {
@@ -901,7 +895,12 @@ fn process_enum(
     } else {
         "bedrock_packets"
     };
-    let wit_ns = format!("crate::pumpkin::plugin::{}::{}", packet_ns, enum_name);
+    let wit_name = if rust_path_prefix.ends_with("::bidi") {
+        &wit_case
+    } else {
+        &enum_name
+    };
+    let wit_ns = format!("crate::pumpkin::plugin::{packet_ns}::{wit_name}");
 
     match mode {
         MappingMode::Serialize => {

@@ -16,6 +16,7 @@ use wit_encoder::{
 enum FileCategory {
     Server,
     Client,
+    Bidi,
     HelperTypes,
 }
 
@@ -45,6 +46,10 @@ pub fn build() -> String {
             FileCategory::Client,
         ),
         (
+            Path::new("../../crates/pumpkin-protocol/src/bedrock/packets/bidi"),
+            FileCategory::Bidi,
+        ),
+        (
             Path::new("../../crates/pumpkin-protocol/src/bedrock/types"),
             FileCategory::HelperTypes,
         ),
@@ -67,6 +72,23 @@ pub fn build() -> String {
             Item::Struct(s) => has_static_packet_attr(&s.attrs) || is_valid_helper_struct(&s),
             Item::Enum(e) => has_static_packet_attr(&e.attrs) || is_valid_helper_enum(&e),
             _ => false,
+        })
+        .flat_map(|(mut item, category)| {
+            let mut category = *category;
+            let mut second = None;
+            if matches!(category, FileCategory::Bidi) {
+                let mut server = item.clone();
+                if let (Some(client_id), Some(server_id)) =
+                    (packet_ident(&mut item), packet_ident(&mut server))
+                {
+                    let name = client_id.to_string();
+                    *client_id = syn::Ident::new(&directional_name(&name, 'C'), client_id.span());
+                    *server_id = syn::Ident::new(&directional_name(&name, 'S'), server_id.span());
+                    category = FileCategory::Client;
+                    second = Some((server, FileCategory::Server));
+                }
+            }
+            std::iter::once((item, category)).chain(second)
         })
         .collect::<Vec<_>>();
 
@@ -128,6 +150,23 @@ pub fn build() -> String {
 
     package.interface(interface);
     package.to_string()
+}
+
+// The v0.2 plugin API names packet records by direction even when Rust shares a codec.
+pub(super) fn directional_name(name: &str, prefix: char) -> String {
+    format!(
+        "{prefix}{}",
+        name.strip_prefix('B')
+            .expect("Expected a B-prefixed Bedrock packet")
+    )
+}
+
+fn packet_ident(item: &mut Item) -> Option<&mut syn::Ident> {
+    match item {
+        Item::Struct(s) if has_static_packet_attr(&s.attrs) => Some(&mut s.ident),
+        Item::Enum(e) if has_static_packet_attr(&e.attrs) => Some(&mut e.ident),
+        _ => None,
+    }
 }
 
 #[inline]
@@ -197,4 +236,26 @@ fn process_enum(
         interface.type_def(def);
     }
     interface.type_def(main_def);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::packet_mapping::build_bedrock_mapping;
+
+    #[test]
+    fn bidirectional_packets_keep_directional_plugin_names() {
+        let schema = super::build();
+        assert!(schema.contains("c-player-hotbar(c-player-hotbar)"));
+        assert!(schema.contains("s-player-hotbar(s-player-hotbar)"));
+
+        let mapping = build_bedrock_mapping();
+        assert!(mapping.contains("BClientboundPacket::CPlayerHotbar(data)"));
+        assert!(mapping.contains("BServerboundPacket::SPlayerHotbar("));
+        assert!(
+            mapping.contains("packets::bidi::BPlayerHotbar as pumpkin_protocol::BServerPacket")
+        );
+        assert!(mapping.contains(
+            "ToWitClientboundBedrock for pumpkin_protocol::bedrock::packets::bidi::BPlayerHotbar"
+        ));
+    }
 }

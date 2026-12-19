@@ -17,7 +17,7 @@ impl BedrockClient {
         let mut event = PlayerItemHeldEvent::new(player.clone(), previous_slot, slot);
         event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled {
-            self.try_enqueue_client_packet(&CPlayerHotbar {
+            self.try_enqueue_client_packet(&BPlayerHotbar {
                 selected_slot: VarUInt(u32::from(previous_slot)),
                 container_id,
                 should_select_slot: true,
@@ -37,7 +37,7 @@ impl BedrockClient {
         &self,
         server: &Arc<Server>,
         player: &Arc<Player>,
-        packet: &SMobEquipment,
+        packet: &BMobEquipment,
     ) {
         self.select_hotbar_slot(server, player, packet.selected_slot, packet.container_id);
     }

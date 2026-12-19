@@ -7,7 +7,7 @@ use crate::serial::{PacketRead, PacketWrite};
 /// Sent by either client or server to close an open container inventory window.
 #[derive(Debug, PacketWrite, PacketRead)]
 #[packet(47)]
-pub struct SContainerClose {
+pub struct BContainerClose {
     /// Window ID of the container being closed.
     pub container_id: u8,
     /// Bedrock container type identifier.

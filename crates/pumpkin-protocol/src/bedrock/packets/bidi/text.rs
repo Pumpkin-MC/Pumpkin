@@ -10,7 +10,7 @@ use std::io::{Error, Read, Write};
 /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
 #[derive(Debug)]
 #[packet(9)]
-pub struct SText<'a> {
+pub struct BText<'a> {
     /// Whether translation is requested for localization strings in the message.
     pub needs_translation: bool,
     /// Formatting category and presentation target of the text.
@@ -31,7 +31,7 @@ pub struct SText<'a> {
     pub filtered_message: Option<Cow<'a, str>>,
 }
 
-impl SText<'_> {
+impl BText<'_> {
     const fn get_category(&self) -> u8 {
         match self.r#type {
             TextPacketType::Raw
@@ -48,7 +48,7 @@ impl SText<'_> {
     }
 }
 
-impl SText<'static> {
+impl BText<'static> {
     #[must_use]
     pub fn new(message: String, source_name: String) -> Self {
         Self::chat_with_xuid(message, source_name, String::new(), None)
@@ -128,7 +128,7 @@ impl SText<'static> {
     }
 }
 
-impl<'a> PacketReadSlice<'a> for SText<'a> {
+impl<'a> PacketReadSlice<'a> for BText<'a> {
     fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
         let needs_translation = bool::read_slice(buf)?;
         let _category = u8::read_slice(buf)?;
@@ -183,7 +183,7 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
     }
 }
 
-impl PacketRead for SText<'static> {
+impl PacketRead for BText<'static> {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         let needs_translation = bool::read(reader)?;
         let _category = u8::read(reader)?;
@@ -239,7 +239,7 @@ impl PacketRead for SText<'static> {
     }
 }
 
-impl PacketWrite for SText<'_> {
+impl PacketWrite for BText<'_> {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.needs_translation.write(writer)?;
 
@@ -292,13 +292,13 @@ mod tests {
     #[test]
     fn translation_text_roundtrip_includes_queue_flag() {
         let mut packet =
-            SText::translation("chat.type.text".into(), vec!["Steve".into(), "hi".into()]);
+            BText::translation("chat.type.text".into(), vec!["Steve".into(), "hi".into()]);
         packet.queue = true;
 
         let mut encoded = Vec::new();
         packet.write(&mut encoded).expect("encode text packet");
 
-        let decoded = SText::read(&mut encoded.as_slice()).expect("decode text packet");
+        let decoded = BText::read(&mut encoded.as_slice()).expect("decode text packet");
         assert!(decoded.needs_translation);
         assert_eq!(decoded.r#type, TextPacketType::Translation);
         assert_eq!(decoded.message, "chat.type.text");
@@ -309,7 +309,7 @@ mod tests {
         assert!(decoded.queue);
 
         let mut slice = encoded.as_slice();
-        let decoded_slice = SText::read_slice(&mut slice).expect("decode slice");
+        let decoded_slice = BText::read_slice(&mut slice).expect("decode slice");
         assert!(decoded_slice.queue);
         assert!(slice.is_empty());
     }

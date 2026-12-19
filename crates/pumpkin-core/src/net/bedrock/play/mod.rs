@@ -19,14 +19,15 @@ use pumpkin_protocol::{
             ContainerName, FullContainerName, NetworkItemDescriptor, NetworkItemStackDescriptor,
         },
         packets::{
-            client::{
-                CChunkRadiusUpdated, CContainerOpen, CInventoryContent, CPlayerHotbar, CUpdateBlock,
+            bidi::{
+                BActorEvent, BAnimate, BContainerClose, BEmote, BEmoteList, BMobEquipment,
+                BPlayerHotbar, BRespawn, BText,
             },
+            client::{CChunkRadiusUpdated, CContainerOpen, CInventoryContent, CUpdateBlock},
             server::{
-                SActorEvent, SAnimate, SBlockPickRequest, SCommandRequest, SContainerClose, SEmote,
-                SEmoteList, SInteract, SInventoryTransaction, SMobEquipment, SPlayerAction,
-                SPlayerAuthInput, SRequestChunkRadius, SRespawn, SSetLocalPlayerAsInitialized,
-                SText, WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY, WINDOW_ID_OFF_HAND,
+                SBlockPickRequest, SCommandRequest, SInteract, SInventoryTransaction,
+                SPlayerAction, SPlayerAuthInput, SRequestChunkRadius, SSetLocalPlayerAsInitialized,
+                WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY, WINDOW_ID_OFF_HAND,
             },
         },
         types::{

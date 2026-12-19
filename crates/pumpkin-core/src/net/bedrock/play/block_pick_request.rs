@@ -62,7 +62,7 @@ impl BedrockClient {
         // Send hotbar updates
         player.client.try_enqueue_packet_editioned(
             &CSetSelectedSlot::new(player.inventory.get_selected_slot() as i8),
-            &CPlayerHotbar {
+            &BPlayerHotbar {
                 selected_slot: VarUInt(player.inventory.get_selected_slot() as u32),
                 container_id: 0,
                 should_select_slot: true,

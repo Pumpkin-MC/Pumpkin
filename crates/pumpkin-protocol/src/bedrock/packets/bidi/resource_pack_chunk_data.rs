@@ -9,7 +9,7 @@ use crate::{
 
 /// Sent by the server to transfer a single chunk of compressed resource pack data to the client.
 #[packet(83)]
-pub struct CResourcePackChunkData {
+pub struct BResourcePackChunkData {
     /// Identifier of the pack (e.g. `UUID` or `UUID_version`).
     pub pack_id: String,
     /// 0-indexed sequential chunk number.
@@ -20,7 +20,7 @@ pub struct CResourcePackChunkData {
     pub data: Vec<u8>,
 }
 
-impl PacketWrite for CResourcePackChunkData {
+impl PacketWrite for BResourcePackChunkData {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
         self.pack_id.write(writer)?;
         self.chunk_index.write(writer)?;
@@ -30,7 +30,7 @@ impl PacketWrite for CResourcePackChunkData {
     }
 }
 
-impl PacketRead for CResourcePackChunkData {
+impl PacketRead for BResourcePackChunkData {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         let pack_id = String::read(reader)?;
         let chunk_index = u32::read(reader)?;
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let packet = CResourcePackChunkData {
+        let packet = BResourcePackChunkData {
             pack_id: "test-uuid-123_1.0.0".to_string(),
             chunk_index: 2,
             data_offset: 2097152,
@@ -69,7 +69,7 @@ mod tests {
         let mut bytes = Vec::new();
         packet.write(&mut bytes).unwrap();
 
-        let decoded = CResourcePackChunkData::read(&mut bytes.as_slice()).unwrap();
+        let decoded = BResourcePackChunkData::read(&mut bytes.as_slice()).unwrap();
         assert_eq!(decoded.pack_id, packet.pack_id);
         assert_eq!(decoded.chunk_index, packet.chunk_index);
         assert_eq!(decoded.data_offset, packet.data_offset);

@@ -20,7 +20,7 @@ mod scoreboard_tests {
     use std::time::Duration;
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_protocol::bedrock::packets::client::disconnect::CDisconnect;
+    use pumpkin_protocol::bedrock::packets::bidi::BDisconnect;
     use pumpkin_protocol::bedrock::packets::client::remove_objective::CRemoveObjective;
     use pumpkin_protocol::bedrock::packets::client::set_display_objective::CSetDisplayObjective;
     use pumpkin_protocol::bedrock::packets::client::set_score::CSetScore;
@@ -147,7 +147,7 @@ mod scoreboard_tests {
                 let mut payload = packet.data.as_ref();
                 assert_eq!(
                     VarUInt::read(&mut payload)?.0,
-                    CDisconnect::PACKET_ID as u32
+                    BDisconnect::PACKET_ID as u32
                 );
                 assert_eq!(
                     VarInt::read(&mut payload)?.0,

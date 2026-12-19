@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_protocol::bedrock::network_stack_latency::NetworkStackLatency;
+use pumpkin_protocol::bedrock::packets::bidi::BNetworkStackLatency;
 use std::time::{Duration, Instant};
 
 const LATENCY_INTERVAL: Duration = Duration::from_secs(1);
@@ -37,13 +37,13 @@ impl BedrockClient {
         pending.push_back((id, Instant::now()));
         drop(pending);
         self.last_latency_send.store(Instant::now());
-        self.try_enqueue_client_packet(&NetworkStackLatency {
+        self.try_enqueue_client_packet(&BNetworkStackLatency {
             timestamp: id,
             from_server: true,
         });
     }
 
-    pub fn handle_network_stack_latency(&self, player: &Player, packet: NetworkStackLatency) {
+    pub fn handle_network_stack_latency(&self, player: &Player, packet: BNetworkStackLatency) {
         let send_time = {
             let mut pending = self
                 .pending_latencies
