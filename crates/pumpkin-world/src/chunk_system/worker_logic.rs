@@ -119,6 +119,20 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
             // real column tops.
             let mut proto = load_proto_chunk(&chunk, level);
 
+            // Full saves do not carry proto structure maps. from_chunk_data only rebuilds
+            // them for mid-generation stages (StructureStart..Features). Without a rebuild
+            // here, the Features→Level conversion can cache empty structure spawn bounds
+            // (has_structure_data stays true when the layout did not change).
+            if proto.has_structure_data
+                && proto.structure_starts.is_empty()
+                && proto.structure_references.is_empty()
+            {
+                generator.with_structure_context(|ctx| {
+                    proto.set_structure_starts_in(ctx);
+                    proto.set_structure_references_in(ctx);
+                });
+            }
+
             // Dark, like a freshly generated chunk: the light pass fills the sky above each
             // column top, and anything it does not reach must stay unlit.
             let section_count = proto.light.sky_light.len();
