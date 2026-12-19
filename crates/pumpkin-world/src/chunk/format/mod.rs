@@ -638,14 +638,18 @@ impl ChunkData {
             )));
         };
 
-        // Only sections that store block_states define the block layout. Vanilla often
-        // writes a light-only section above the build limit; counting it would make
+        // Light-only sections (no blocks or biomes) must not inflate the block layout.
+        // Vanilla often writes one above the build limit; counting it would make
         // section.count = expected+1 and force a needless Full→Proto relight demotion.
+        // Sections that still carry biomes / noise_biomes are retained.
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
-                    if section_compound.get_compound("block_states").is_none() {
+                    let has_blocks = section_compound.get_compound("block_states").is_some();
+                    let has_biomes = section_compound.get_compound("biomes").is_some()
+                        || section_compound.get_compound("noise_biomes").is_some();
+                    if !has_blocks && !has_biomes {
                         continue;
                     }
                     let y = section_y(section_compound) as i8;
@@ -1622,6 +1626,7 @@ impl ChunkData {
         // maps; `needs_recompute` below rebuilds from blocks when lengths disagree.
         let expected_hm_longs = ChunkHeightmaps::longs_for_height((section_count * 16) as u32);
         let mut heightmaps = heightmaps;
+        let mut dropped_unusable_heightmap = false;
         for hm in [
             &mut heightmaps.world_surface,
             &mut heightmaps.motion_blocking,
@@ -1631,6 +1636,7 @@ impl ChunkData {
                 a.len() != expected_hm_longs && a.len() != ChunkHeightmaps::LONGS
             }) {
                 *hm = None;
+                dropped_unusable_heightmap = true;
             }
         }
 
@@ -1872,10 +1878,23 @@ impl ChunkData {
             NbtCompound::default()
         };
 
-        let needs_recompute = heightmaps
-            .world_surface
-            .as_ref()
-            .is_some_and(|a| a.len() != expected_hm_longs)
+        // Reject invalid geometry for every payload, not only when heightmaps recompute.
+        let span = i32::try_from(section_count * 16).ok();
+        let geometry_valid = min_y.rem_euclid(16) == 0
+            && min_y.checked_sub(1).is_some()
+            && span.is_some_and(|span| min_y.checked_add(span).is_some());
+        if !geometry_valid {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Invalid chunk geometry: min_y {min_y} with {section_count} sections"
+            )));
+        }
+
+        // Include maps dropped as unusable so a single bad WorldSurface still rebuilds.
+        let needs_recompute = dropped_unusable_heightmap
+            || heightmaps
+                .world_surface
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs)
             || heightmaps
                 .motion_blocking
                 .as_ref()
@@ -1884,20 +1903,6 @@ impl ChunkData {
                 .motion_blocking_no_leaves
                 .as_ref()
                 .is_some_and(|a| a.len() != expected_hm_longs);
-        if needs_recompute && section_count > 0 {
-            // `calculate_heightmap` offsets every height by `min_y`, so a stored value that is
-            // not section-aligned or whose section span leaves the i32 range would overflow
-            // there instead of failing cleanly.
-            let span = i32::try_from(section_count * 16).ok();
-            let valid = min_y.rem_euclid(16) == 0
-                && min_y.checked_sub(1).is_some()
-                && span.is_some_and(|span| min_y.checked_add(span).is_some());
-            if !valid {
-                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                    "Invalid chunk geometry: min_y {min_y} with {section_count} sections"
-                )));
-            }
-        }
         let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),

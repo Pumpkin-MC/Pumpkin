@@ -629,8 +629,25 @@ impl GenerationSchedule {
             to_remove.push((key, node.pos, node.stage));
         }
 
+        // Positions whose own Empty disk-read is still pending can still satisfy a Full
+        // fetch. Do not fail their listeners yet; the IO path will complete them, or
+        // check_waiting_tasks will fail generation that still cannot proceed.
+        let mut pending_disk_read_positions = HashSetType::default();
+        for key in &disk_reads_to_release {
+            if let Some(node) = self.graph.nodes.get(*key) {
+                pending_disk_read_positions.insert(node.pos);
+            }
+        }
+
         for pos in &failed_positions {
+            if pending_disk_read_positions.contains(pos) {
+                continue;
+            }
             self.listener.fail_single_chunk_listeners(*pos, error);
+            // So a later fetch fails new listeners even on priority-only ticket updates.
+            if let Some(holder) = self.chunk_map.get_mut(pos) {
+                holder.refused = true;
+            }
         }
 
         for (key, pos, stage) in to_remove {
@@ -763,6 +780,16 @@ impl GenerationSchedule {
             self.queue_dirty = true;
         }
         let Some(new_level) = new_data.0 else {
+            // Priority-only updates skip the level-change worklist, but refused holders
+            // may still have new single-chunk listeners from a second fetch.
+            for (pos, holder) in &self.chunk_map {
+                if holder.refused {
+                    self.listener.fail_single_chunk_listeners(
+                        *pos,
+                        "Chunk has an unsupported DataVersion",
+                    );
+                }
+            }
             return false;
         };
         for (pos, level) in new_level.1 {
@@ -2244,7 +2271,8 @@ impl GenerationSchedule {
                 )
             );
             let effective = holder.target_stage.max(holder.dependency_stage);
-            debug_assert!(holder.current_stage >= effective);
+            // Refused holders keep their ticket target but no longer generate.
+            debug_assert!(holder.refused || holder.current_stage >= effective);
             debug_assert!(holder.occupied.is_null());
             if holder.current_stage != StagedChunkEnum::None {
                 debug_assert_eq!(
