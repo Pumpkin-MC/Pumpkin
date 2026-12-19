@@ -5580,6 +5580,7 @@ impl World {
                 checkpoint.pitch,
                 TeleportCause::Unknown,
             ) else {
+                player.record_respawn_teleport_cancelled(checkpoint.id);
                 return FinishRespawn::Incomplete;
             };
             let Some(updated) = player.set_checkpoint_teleport_target(checkpoint.id, target) else {
@@ -5592,6 +5593,10 @@ impl World {
         };
         let target_chunk = BlockPos::floored_v(position).chunk_position();
         if target_chunk != checkpoint.destination_chunk {
+            player.retain_respawn_chunk(
+                target_chunk,
+                pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(1),
+            );
             let Some(already_delivered) =
                 player.arm_center_chunk_wait_for(&checkpoint, target_chunk)
             else {
@@ -5619,6 +5624,7 @@ impl World {
                 FinishRespawn::Complete
             }
             crate::entity::player::RespawnTeleport::Superseded => FinishRespawn::Superseded,
+            crate::entity::player::RespawnTeleport::Failed => FinishRespawn::Incomplete,
         }
     }
 
@@ -5645,6 +5651,7 @@ impl World {
             return false;
         }
         player.clear_respawn_recovery();
+        player.start_respawn_chunk_tracking();
         let attempt_death_generation = expected_death_generation;
         let last_death_location = player
             .last_death_location
@@ -5673,6 +5680,7 @@ impl World {
         };
 
         let mut skip_anchor = false;
+        let mut suppress_change_world_event = false;
         loop {
             // Get respawn position and dimension
             let (position, yaw, pitch, respawn_dimension, anchor_charge) =
@@ -5760,9 +5768,13 @@ impl World {
                 )
             };
 
+            let mut transfer_cancelled = false;
             // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
             // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
-            let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
+            let (resolved_world, position, yaw, pitch) = if suppress_change_world_event {
+                suppress_change_world_event = false;
+                (candidate_world.clone(), position, yaw, pitch)
+            } else if let Some(new_world) = candidate_world {
                 if let Some(ref s) = server {
                     let mut event = PlayerChangeWorldEvent {
                         player: player.clone(),
@@ -5776,6 +5788,7 @@ impl World {
                     event = s.plugin_manager.fire(s, event).await;
 
                     if event.cancelled {
+                        transfer_cancelled = true;
                         (None, position, yaw, pitch)
                     } else {
                         let destination = event.new_world;
@@ -5805,6 +5818,12 @@ impl World {
                     || (self.clone(), position, yaw, pitch),
                     |new_world| (new_world.clone(), position, yaw, pitch),
                 );
+
+            if transfer_cancelled && anchor_charge.is_some() {
+                skip_anchor = true;
+                suppress_change_world_event = true;
+                continue;
+            }
 
             if !target_world.can_enter_chunk(player, position).await {
                 return false;
@@ -5864,6 +5883,9 @@ impl World {
             if player.respawn_death_generation() != attempt_death_generation {
                 return false;
             }
+            if !Arc::ptr_eq(&player.world(), &target_world) {
+                return false;
+            }
             if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
                 if target_world.uuid == self.uuid {
                     return false;
@@ -5874,7 +5896,7 @@ impl World {
                 attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
             }
 
-            let (chunk_epoch, center_chunk_floor) = player.center_chunk_delivery_snapshot();
+            let (mut chunk_epoch, center_chunk_floor) = player.center_chunk_delivery_snapshot();
             // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
             player
                 .send_client_packet(&CRespawn::new(
@@ -5926,6 +5948,9 @@ impl World {
             if player.respawn_death_generation() != attempt_death_generation {
                 return false;
             }
+            if !Arc::ptr_eq(&player.world(), &target_world) {
+                return false;
+            }
             if player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch {
                 if target_world.uuid == self.uuid {
                     return false;
@@ -5934,6 +5959,7 @@ impl World {
                 yaw = player.get_entity().yaw.load();
                 pitch = player.get_entity().pitch.load();
                 attempt_chunk_epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+                chunk_epoch = attempt_chunk_epoch;
             }
 
             // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
@@ -5970,6 +5996,7 @@ impl World {
             }
             if player.respawn_death_generation() != attempt_death_generation
                 || player.chunk_send_epoch.load(Ordering::Relaxed) != attempt_chunk_epoch
+                || !Arc::ptr_eq(&player.world(), &target_world)
             {
                 player.clear_respawn_recovery();
                 return false;
@@ -7688,16 +7715,19 @@ impl World {
                 } else {
                     let old_block = Block::from_state_id(replaced_block_state_id);
                     let new_block = Block::from_state_id(block_state_id);
-                    (old_block == &Block::RESPAWN_ANCHOR || new_block == &Block::RESPAWN_ANCHOR)
-                        .then(|| {
-                            let mut revisions = self
-                                .anchor_revisions
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let revision = revisions.entry(*position).or_default();
+                    let old_is_anchor = old_block == &Block::RESPAWN_ANCHOR;
+                    let new_is_anchor = new_block == &Block::RESPAWN_ANCHOR;
+                    (old_is_anchor || new_is_anchor).then(|| {
+                        let mut revisions = self
+                            .anchor_revisions
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let revision = revisions.entry(*position).or_default();
+                        if old_is_anchor != new_is_anchor {
                             *revision = revision.wrapping_add(1);
-                            *revision
-                        })
+                        }
+                        *revision
+                    })
                 };
                 if let Some(on_write) = on_write.borrow_mut().take() {
                     on_write(anchor_revision);
