@@ -6022,10 +6022,7 @@ impl World {
             .iter()
             .filter_map(pumpkin_data::structures::StructureKeys::from_name)
             .collect();
-        self.level
-            .world_gen
-            .load()
-            .has_structure_piece_at(pos, &wanted)
+        self.level.world_gen().has_structure_piece_at(pos, &wanted)
     }
 
     /// A random living player in this world.
