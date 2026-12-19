@@ -205,7 +205,7 @@ impl NbtTag {
 
     /// Advances a reader past the payload belonging to `tag_id`.
     pub fn skip_data<'a, R: NbtReadHelper<'a>>(reader: &mut R, tag_id: u8) -> Result<(), Error> {
-        Self::skip_data_depth(reader, tag_id, 0)
+        Self::skip_data_depth(reader, tag_id, 0, crate::MAX_ARRAY_LENGTH)
     }
 
     /// Advances a reader past the payload belonging to `tag_id` with depth tracking.
@@ -213,6 +213,7 @@ impl NbtTag {
         reader: &mut R,
         tag_id: u8,
         depth: usize,
+        max_array_length: usize,
     ) -> Result<(), Error> {
         if depth > crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
@@ -232,7 +233,7 @@ impl NbtTag {
                     return Err(Error::NegativeLength(len));
                 }
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
                 reader.skip_bytes(len as i64)
@@ -249,17 +250,17 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
                 for _ in 0..len {
-                    Self::skip_data_depth(reader, tag_type_id, depth + 1)?;
+                    Self::skip_data_depth(reader, tag_type_id, depth + 1, max_array_length)?;
                 }
 
                 Ok(())
             }
-            COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth + 1),
+            COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth + 1, max_array_length),
             INT_ARRAY_ID => {
                 let len = reader.get_i32()?;
                 if len < 0 {
@@ -267,7 +268,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -284,7 +285,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -303,7 +304,7 @@ impl NbtTag {
         reader: &mut R,
         tag_id: u8,
     ) -> Result<Self, Error> {
-        Self::deserialize_data_depth(reader, tag_id, 0)
+        Self::deserialize_data_depth(reader, tag_id, 0, crate::MAX_ARRAY_LENGTH)
     }
 
     /// Deserializes a payload whose type is identified by `tag_id` with depth tracking.
@@ -312,6 +313,7 @@ impl NbtTag {
         reader: &mut R,
         tag_id: u8,
         depth: usize,
+        max_array_length: usize,
     ) -> Result<Self, Error> {
         if depth > crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
@@ -350,7 +352,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
                 Ok(Self::ByteArray(reader.get_byte_array(len)?.into()))
@@ -367,13 +369,18 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
                 let mut list = Vec::with_capacity(len.min(4096));
                 for _ in 0..len {
-                    let tag = Self::deserialize_data_depth(reader, tag_type_id, depth + 1)?;
+                    let tag = Self::deserialize_data_depth(
+                        reader,
+                        tag_type_id,
+                        depth + 1,
+                        max_array_length,
+                    )?;
                     if tag.get_type_id() != tag_type_id {
                         return Err(Error::InvalidListTag(tag.get_type_id()));
                     }
@@ -385,6 +392,7 @@ impl NbtTag {
             COMPOUND_ID => Ok(Self::Compound(NbtCompound::deserialize_content_depth(
                 reader,
                 depth + 1,
+                max_array_length,
             )?)),
             INT_ARRAY_ID => {
                 let len = reader.get_i32()?;
@@ -393,7 +401,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -406,7 +414,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > max_array_length {
                     return Err(Error::LargeLength(len));
                 }
 
