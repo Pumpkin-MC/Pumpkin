@@ -496,7 +496,9 @@ struct BlockChange {
 }
 
 fn detach_before_callbacks(block: &Block) -> bool {
-    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
+    block == &Block::CREAKING_HEART
+        || block == &Block::SCULK_SHRIEKER
+        || block == &Block::MOVING_PISTON
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -7384,6 +7386,32 @@ impl World {
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
     }
 
+    /// Replaces the moving block at `position` with the state from `final_state` and removes its
+    /// block entity in the same chunk access. If the chunk unloads first, both stay saved and
+    /// the move finishes after the reload. Returns whether the block was replaced.
+    pub(crate) fn finish_moving_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        flags: BlockFlags,
+        final_state: impl FnOnce() -> BlockStateId,
+    ) -> bool {
+        let is_moving = |id: BlockStateId| id.to_block() == &Block::MOVING_PISTON;
+        let Some(current) = self.get_block_state_id_if_loaded(position) else {
+            return false;
+        };
+        let state = is_moving(current).then(final_state);
+        // Only a broken save moves a moving block. Without a block change the write below
+        // would keep its entity.
+        if state.is_none_or(is_moving) {
+            self.remove_block_entity(position);
+        }
+        let Some(state) = state else {
+            return false;
+        };
+        self.set_block_state_if(position, state, flags, is_moving)
+            .is_some()
+    }
+
     /// Writes the state into the loaded chunk
     fn write_block_state_if(
         &self,
@@ -7416,6 +7444,7 @@ impl World {
                         }
                         // A later placement can win before the removal callback runs.
                         // Detach before a heart or shrieker callback can install a replacement.
+                        // A moving block must not be saved without its entity.
                         if detach_before_callbacks(old.to_block())
                             && old.to_block() != block_state_id.to_block()
                         {
@@ -7491,6 +7520,13 @@ impl World {
         flags: BlockFlags,
     ) -> BlockStateId {
         let replaced_block_state_id = change.previous;
+        if change
+            .outgoing_entity
+            .as_deref()
+            .is_some_and(MovingBlocks::is_moving_block)
+        {
+            self.moving_blocks.untrack(position);
+        }
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
             return block_state_id;
         }
@@ -12282,6 +12318,58 @@ mod tests {
             world.moving_blocks.tick(&world, ticking.iter().collect());
         }
         assert_ne!(world.get_block(&pos), &Block::MOVING_PISTON);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn moving_block_keeps_its_entity_when_the_chunk_unloads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::PistonBlockEntity;
+        use pumpkin_data::BlockDirection;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk_pos = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
+        let stone = Block::STONE.default_state;
+        let is_saved = || {
+            chunk
+                .pending_block_entities
+                .lock()
+                .is_ok_and(|saved| saved.contains_key(&pos))
+        };
+
+        world.level.insert_loaded_chunk(chunk_pos, chunk.clone());
+        world
+            .level
+            .set_block_state(&pos, Block::MOVING_PISTON.default_state.id);
+        let moving = PistonBlockEntity::new(pos, stone, BlockDirection::Up, true, false);
+        moving.current_progress.store(1.0);
+        world.add_block_entity(Arc::new(moving));
+
+        // The chunk unloads while the final state is worked out.
+        assert!(
+            !world.finish_moving_block(&pos, BlockFlags::NOTIFY_ALL, || {
+                world.level.loaded_chunks.remove(&chunk_pos);
+                stone.id
+            })
+        );
+        world.sync_block_entities_to_chunk(&chunk, true);
+        assert!(is_saved(), "the saved moving block lost its entity");
+
+        world.level.insert_loaded_chunk(chunk_pos, chunk.clone());
+        world.restore_moving_blocks(chunk_pos);
+        for _ in 0..3 {
+            let live = world.get_live_block_entity(&pos);
+            world.moving_blocks.tick(&world, live.iter().collect());
+        }
+        assert_eq!(world.get_block(&pos), &Block::STONE);
+        assert!(!is_saved());
+        assert!(world.get_live_block_entity(&pos).is_none());
+        assert!(world.moving_blocks.is_empty());
         world.level.shutdown().await;
         Ok(())
     }
