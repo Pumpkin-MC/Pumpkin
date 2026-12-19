@@ -3181,6 +3181,7 @@ dependencies = [
  "rand 0.10.5",
  "rayon",
  "reqwest",
+ "ringmap",
  "rsa",
  "rustc-hash",
  "rustls",
@@ -3797,6 +3798,16 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "ringmap"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8623e099243a75cf7b55996821dacebc07c3ccf0133f78880e6b745f65c05484"
+dependencies = [
+ "equivalent",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
