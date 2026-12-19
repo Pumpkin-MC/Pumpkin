@@ -1610,7 +1610,10 @@ impl GenerationSchedule {
     // to gameplay. Queue deletions on the same writer as unload saves.
     fn process_deletions(&self, level: &Level) {
         while let Some((pos, accepted)) = level.pending_deletions.pop() {
-            if self.chunk_map.contains_key(&pos) || level.is_chunk_retained(&pos) {
+            if level.regions().is_closed()
+                || self.chunk_map.contains_key(&pos)
+                || level.is_chunk_retained(&pos)
+            {
                 continue;
             }
             let (reply, result) = tokio::sync::oneshot::channel();

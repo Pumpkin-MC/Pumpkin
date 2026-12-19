@@ -1028,7 +1028,10 @@ impl Level {
     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
     /// Returns `false` if the chunk is in use, missing, or the level is shutting down.
     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) || self.cancel_token.is_cancelled() {
+        if self.regions.is_closed()
+            || self.is_chunk_loaded(&pos)
+            || self.cancel_token.is_cancelled()
+        {
             return false;
         }
         let (send, accepted) = oneshot::channel();
@@ -1059,10 +1062,21 @@ impl Level {
     /// Called by the chunk writer after earlier saves and before the next load.
     pub(crate) async fn delete_stored_chunk(&self, pos: Vector2<i32>) -> bool {
         if self.is_chunk_loaded(&pos)
-            || self.loaded_entity_chunks.contains_key(&pos)
+            || self.is_chunk_retained(&pos)
             || self.pending_entity_generations.contains_key(&pos)
         {
             return false;
+        }
+        if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
+            let chunk = entry.get();
+            // A read can leave a clean copy in the cache without activating it.
+            if chunk.live.load(Ordering::Acquire)
+                || chunk.is_dirty()
+                || Arc::strong_count(chunk) != 1
+            {
+                return false;
+            }
+            entry.remove();
         }
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
         let entity_deleted = self
@@ -2073,11 +2087,16 @@ mod tests {
         level.loaded_chunks.insert(pos, chunk);
         assert!(!level.delete_chunk(pos).await);
         level.loaded_chunks.remove(&pos);
+        let cached = level.get_entity_chunk(pos).await;
+        assert!(!level.delete_chunk(pos).await);
+        drop(cached);
         assert!(level.regions().region_at(pos).is_none());
         assert!(tokio::time::timeout(Duration::from_secs(5), level.delete_chunk(pos)).await?);
         assert!(!level.is_chunk_generated(pos).await);
         assert!(!level.delete_chunk(pos).await);
         assert!(!level.is_chunk_loaded(&pos));
+        level.regions().close_and_wait().await;
+        assert!(!level.delete_chunk(pos).await);
         level.shutdown().await;
         assert!(!level.delete_chunk(pos).await);
         Ok(())
