@@ -158,7 +158,7 @@ mod tests {
     const TOP_Y: i32 = GROUND_Y + 1;
 
     fn snowy_test_chunk() -> ProtoChunk {
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(42),
             Dimension::OVERWORLD,
         )));

@@ -117,6 +117,42 @@ pub enum LootFunctionKind {
     ApplyBonus(LootBonusFormula),
     FurnaceSmelt,
     SetStewEffect(Cow<'static, [LootStewEffect]>),
+    ExplorationMap {
+        destination: Cow<'static, str>,
+        decoration: Cow<'static, str>,
+        zoom: i8,
+        search_radius: i32,
+        skip_existing_chunks: bool,
+    },
+    DiscardWithoutMapId,
+    SetPotion(Cow<'static, str>),
+    SetDamage {
+        damage: LootNumberProvider,
+        add: bool,
+    },
+    SetOminousBottleAmplifier(LootNumberProvider),
+    SetInstrument(Cow<'static, str>),
+    SetName {
+        name: Cow<'static, str>,
+        is_translate: bool,
+        target_item_name: bool,
+    },
+    CopyState {
+        block: Cow<'static, str>,
+        properties: Cow<'static, [Cow<'static, str>]>,
+    },
+    EnchantRandomly {
+        options: Cow<'static, [Cow<'static, str>]>,
+        only_compatible: bool,
+    },
+    EnchantWithLevels {
+        levels: LootNumberProvider,
+        options: Cow<'static, [Cow<'static, str>]>,
+    },
+    SetEnchantments {
+        enchantments: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,
+        add: bool,
+    },
 }
 
 #[derive(Clone, Debug)]

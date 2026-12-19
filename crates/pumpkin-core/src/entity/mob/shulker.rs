@@ -255,9 +255,7 @@ impl ShulkerEntity {
             }
             .name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(self),
-            },
+            &GameEventContext::new(Some(self), None),
         );
         self.store_peek(amount);
     }
@@ -519,9 +517,7 @@ impl ShulkerEntity {
             world.emit_game_event_with_context(
                 GameEvent::Teleport.name(),
                 old_pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: Some(self),
-                },
+                &GameEventContext::new(Some(self), None),
             );
             let packed = old_pos.pack_difference_in_position(
                 &candidate,
@@ -1097,6 +1093,11 @@ mod tests {
                 .loaded_chunks
                 .insert(chunk, ChunkData::empty_sync(0, 0));
         }
+        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+            [Vector2::new(0, 0), Vector2::new(0, -1)]
+                .into_iter()
+                .collect(),
+        );
         let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
         let lid = BlockPos::new(0, 63, 0);
         world.set_block_state(&lid, Block::SHULKER_BOX.default_state.id, flags);

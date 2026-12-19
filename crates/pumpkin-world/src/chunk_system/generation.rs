@@ -73,13 +73,13 @@ pub fn generate_single_chunk_with_radius(
                 block_registry,
                 &LightingEngineConfig::Default,
             );
-        } else {
-            cache.advance(
-                stage,
-                generator,
-                block_registry,
-                &LightingEngineConfig::Default,
-            );
+        } else if !cache.advance(
+            stage,
+            generator,
+            block_registry,
+            &LightingEngineConfig::Default,
+        ) {
+            break;
         }
     }
 

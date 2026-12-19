@@ -71,6 +71,7 @@ pub mod status_effect;
 pub mod text;
 pub mod uuid;
 pub mod world;
+pub mod worldgen_worker;
 
 /// The plugin handed to the plugin manager for a loaded wasm plugin.
 struct WasmPluginHandle(Arc<WasmPlugin>);
@@ -1128,8 +1129,15 @@ pub async fn init_plugin(
     engine: &Engine,
     plugin_pre: PluginPre<PluginHostState>,
     legacy_sync_reentry: &LegacySyncReentry,
+    cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut store = Store::new(engine, PluginHostState::new());
+    let mut store = Store::new(
+        engine,
+        PluginHostState {
+            cache_dir: Some(cache_dir.to_owned()),
+            ..PluginHostState::new()
+        },
+    );
     store.limiter(|state| &mut state.limits);
     let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
@@ -1183,6 +1191,24 @@ mod tests {
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::version::JavaMinecraftVersion;
+
+    #[test]
+    fn rejects_missing_particle_options() {
+        use crate::pumpkin::plugin::java_packets::CParticle;
+        use pumpkin_data::particle::Particle;
+
+        let packet = ClientboundPacket::CParticle(CParticle {
+            force_spawn: false,
+            important: false,
+            position: (0.0, 0.0, 0.0),
+            offset: (0.0, 0.0, 0.0),
+            max_speed: 0.0,
+            particle_count: 1,
+            particle_id: i32::from(Particle::Trail.to_id()),
+            data: Vec::new(),
+        });
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+    }
 
     #[test]
     fn serializes_destroy_stage() {

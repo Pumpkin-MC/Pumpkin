@@ -42,17 +42,15 @@ impl NoteBlock {
             if event.cancelled {
                 return;
             }
-            world.add_synced_block_event(*pos, 0, 0);
+            world.add_synced_block_event(*pos, &Block::NOTE_BLOCK, 0, 0);
             world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::NoteBlockPlay.name(),
                 pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: source,
-                },
+                &GameEventContext::new(source, None),
             );
         }
     }
-    fn get_note_pitch(note: u16) -> f32 {
+    pub(crate) fn get_note_pitch(note: u16) -> f32 {
         ((f32::from(note) - 12.0) / 12.0).exp2()
     }
 

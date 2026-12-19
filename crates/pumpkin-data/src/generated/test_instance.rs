@@ -48,6 +48,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/brewing_returns_glass_bottle_from_dragon_breath.json"
         )),
+        "pumpkin:bubble_column_forms_under_existing_water" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_forms_under_existing_water.json"
+        )),
         "pumpkin:bubble_column_upward_and_downward" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/bubble_column_upward_and_downward.json"
         )),
@@ -462,6 +465,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:piston_pushes_west_and_east" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_pushes_west_and_east.json"
         )),
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_retracts_in_the_tick_its_repeater_turns_off.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
@@ -512,6 +518,102 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:redstone_or_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_or_gate.json"
+        )),
+        "pumpkin:redstone_parity_2to4_binary_decoder" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_2to4_binary_decoder.json"
+        )),
+        "pumpkin:redstone_parity_4bit_shift_register" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_4bit_shift_register.json"
+        )),
+        "pumpkin:redstone_parity_analog_comparator_memory_loop" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_analog_comparator_memory_loop.json"
+        )),
+        "pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_calibrated_sculk_sensor_frequency_filter.json"
+        )),
+        "pumpkin:redstone_parity_comparator_reads_through_solid_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_comparator_reads_through_solid_block.json"
+        )),
+        "pumpkin:redstone_parity_comparator_rejects_observer_pulse" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_comparator_rejects_observer_pulse.json"
+        )),
+        "pumpkin:redstone_parity_conductor_matrix" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_conductor_matrix.json"
+        )),
+        "pumpkin:redstone_parity_copper_bulb_binary_counter" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_copper_bulb_binary_counter.json"
+        )),
+        "pumpkin:redstone_parity_d_flip_flop_repeater_lock" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_d_flip_flop_repeater_lock.json"
+        )),
+        "pumpkin:redstone_parity_diode_priority_lock_beats_data" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_diode_priority_lock_beats_data.json"
+        )),
+        "pumpkin:redstone_parity_double_piston_extender" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_double_piston_extender.json"
+        )),
+        "pumpkin:redstone_parity_droppervator_item_elevator" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_droppervator_item_elevator.json"
+        )),
+        "pumpkin:redstone_parity_dust_dot_and_cross_toggle" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_dust_dot_and_cross_toggle.json"
+        )),
+        "pumpkin:redstone_parity_flying_machine" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_flying_machine.json"
+        )),
+        "pumpkin:redstone_parity_half_adder_truth_table" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_half_adder_truth_table.json"
+        )),
+        "pumpkin:redstone_parity_hex_analog_adder" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_hex_analog_adder.json"
+        )),
+        "pumpkin:redstone_parity_impulse_sv_item_sorter" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_impulse_sv_item_sorter.json"
+        )),
+        "pumpkin:redstone_parity_non_conductor_blocks_do_not_transmit_power" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_non_conductor_blocks_do_not_transmit_power.json"
+        )),
+        "pumpkin:redstone_parity_observer_pulses_when_moved_by_piston" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_observer_pulses_when_moved_by_piston.json"
+        )),
+        "pumpkin:redstone_parity_observer_sugarcane_harvester" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_observer_sugarcane_harvester.json"
+        )),
+        "pumpkin:redstone_parity_piston_12_block_push_limit" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_12_block_push_limit.json"
+        )),
+        "pumpkin:redstone_parity_piston_glazed_terracotta_push_only" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_glazed_terracotta_push_only.json"
+        )),
+        "pumpkin:redstone_parity_piston_slime_and_honey_separation" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_piston_slime_and_honey_separation.json"
+        )),
+        "pumpkin:redstone_parity_qc_dropper_and_dispenser_bud" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_qc_dropper_and_dispenser_bud.json"
+        )),
+        "pumpkin:redstone_parity_qc_piston_bud_extend_and_retract" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_qc_piston_bud_extend_and_retract.json"
+        )),
+        "pumpkin:redstone_parity_repeater_extends_short_pulse" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_repeater_extends_short_pulse.json"
+        )),
+        "pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_sculk_sensor_vibration_and_wool_occlusion.json"
+        )),
+        "pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_sticky_piston_1_tick_pulse_spits_block.json"
+        )),
+        "pumpkin:redstone_parity_t_flip_flop_dropper_hopper" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_t_flip_flop_dropper_hopper.json"
+        )),
+        "pumpkin:redstone_parity_torch_burnout" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_torch_burnout.json"
+        )),
+        "pumpkin:redstone_parity_transparent_block_one_way_dust_diode" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_transparent_block_one_way_dust_diode.json"
+        )),
+        "pumpkin:redstone_parity_zero_tick_piston_pulse" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_parity_zero_tick_piston_pulse.json"
         )),
         "pumpkin:redstone_repeater_delay" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_repeater_delay.json"
@@ -591,6 +693,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shearing_tool_loot_and_item_events" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shearing_tool_loot_and_item_events.json"
         )),
+        "pumpkin:shrieker_preserves_placed_state" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_preserves_placed_state.json"
+        )),
+        "pumpkin:shrieker_vibration_and_duration" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shrieker_vibration_and_duration.json"
+        )),
         "pumpkin:shulker_box_open_blocked" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_blocked.json"
         )),
@@ -623,6 +731,18 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:sleep_skips_daytime_thunderstorm" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleep_skips_daytime_thunderstorm.json"
+        )),
+        "pumpkin:sleeper_wakes_at_daytime" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_at_daytime.json"
+        )),
+        "pumpkin:sleeper_wakes_when_bed_is_removed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_bed_is_removed.json"
+        )),
+        "pumpkin:sleeper_wakes_when_hurt" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeper_wakes_when_hurt.json"
+        )),
+        "pumpkin:sleeping_spectator_wakes_up" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sleeping_spectator_wakes_up.json"
         )),
         "pumpkin:slime_hurts_iron_golem_on_contact" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_hurts_iron_golem_on_contact.json"
@@ -662,6 +782,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:spreadplayers_lands_under_height_limit" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_lands_under_height_limit.json"
+        )),
+        "pumpkin:spreadplayers_respects_teams" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_respects_teams.json"
         )),
         "pumpkin:stairs_inner_left_and_inner_right_shapes" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/stairs_inner_left_and_inner_right_shapes.json"
@@ -747,6 +870,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_without_johnny_name_leaves_mobs_alone.json"
         )),
+        "pumpkin:wake_up_stands_beside_bed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wake_up_stands_beside_bed.json"
+        )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
         )),
@@ -789,6 +915,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:wither_pattern_spawns" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wither_pattern_spawns.json"
         )),
+        "pumpkin:wither_summoning" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wither_summoning.json"
+        )),
         "pumpkin:wolf_armor" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wolf_armor.json"
         )),
@@ -825,6 +954,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:blast_furnace_smelts_raw_iron",
         "pumpkin:block_tuning_and_invert",
         "pumpkin:brewing_returns_glass_bottle_from_dragon_breath",
+        "pumpkin:bubble_column_forms_under_existing_water",
         "pumpkin:bubble_column_upward_and_downward",
         "pumpkin:button_breaks_when_support_removed",
         "pumpkin:button_floor_and_ceiling_power",
@@ -963,6 +1093,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_pushes_north_and_south",
         "pumpkin:piston_pushes_upward_and_retracts",
         "pumpkin:piston_pushes_west_and_east",
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:powered_rail_bidirectional_boost_from_center",
@@ -980,6 +1111,38 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_nor_gate",
         "pumpkin:redstone_observer_pulse",
         "pumpkin:redstone_or_gate",
+        "pumpkin:redstone_parity_2to4_binary_decoder",
+        "pumpkin:redstone_parity_4bit_shift_register",
+        "pumpkin:redstone_parity_analog_comparator_memory_loop",
+        "pumpkin:redstone_parity_calibrated_sculk_sensor_frequency_filter",
+        "pumpkin:redstone_parity_comparator_reads_through_solid_block",
+        "pumpkin:redstone_parity_comparator_rejects_observer_pulse",
+        "pumpkin:redstone_parity_conductor_matrix",
+        "pumpkin:redstone_parity_copper_bulb_binary_counter",
+        "pumpkin:redstone_parity_d_flip_flop_repeater_lock",
+        "pumpkin:redstone_parity_diode_priority_lock_beats_data",
+        "pumpkin:redstone_parity_double_piston_extender",
+        "pumpkin:redstone_parity_droppervator_item_elevator",
+        "pumpkin:redstone_parity_dust_dot_and_cross_toggle",
+        "pumpkin:redstone_parity_flying_machine",
+        "pumpkin:redstone_parity_half_adder_truth_table",
+        "pumpkin:redstone_parity_hex_analog_adder",
+        "pumpkin:redstone_parity_impulse_sv_item_sorter",
+        "pumpkin:redstone_parity_non_conductor_blocks_do_not_transmit_power",
+        "pumpkin:redstone_parity_observer_pulses_when_moved_by_piston",
+        "pumpkin:redstone_parity_observer_sugarcane_harvester",
+        "pumpkin:redstone_parity_piston_12_block_push_limit",
+        "pumpkin:redstone_parity_piston_glazed_terracotta_push_only",
+        "pumpkin:redstone_parity_piston_slime_and_honey_separation",
+        "pumpkin:redstone_parity_qc_dropper_and_dispenser_bud",
+        "pumpkin:redstone_parity_qc_piston_bud_extend_and_retract",
+        "pumpkin:redstone_parity_repeater_extends_short_pulse",
+        "pumpkin:redstone_parity_sculk_sensor_vibration_and_wool_occlusion",
+        "pumpkin:redstone_parity_sticky_piston_1_tick_pulse_spits_block",
+        "pumpkin:redstone_parity_t_flip_flop_dropper_hopper",
+        "pumpkin:redstone_parity_torch_burnout",
+        "pumpkin:redstone_parity_transparent_block_one_way_dust_diode",
+        "pumpkin:redstone_parity_zero_tick_piston_pulse",
         "pumpkin:redstone_repeater_delay",
         "pumpkin:redstone_repeater_delay_2_ticks",
         "pumpkin:redstone_repeater_delay_3_ticks",
@@ -1006,6 +1169,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:referenced_environment",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
+        "pumpkin:shrieker_preserves_placed_state",
+        "pumpkin:shrieker_vibration_and_duration",
         "pumpkin:shulker_box_open_blocked",
         "pumpkin:shulker_bullet_damage_and_levitation",
         "pumpkin:sign_authorization_click_commands_and_applicators",
@@ -1017,6 +1182,10 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:simulated_player_slot_change_stops_item_use",
         "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:sleeper_wakes_at_daytime",
+        "pumpkin:sleeper_wakes_when_bed_is_removed",
+        "pumpkin:sleeper_wakes_when_hurt",
+        "pumpkin:sleeping_spectator_wakes_up",
         "pumpkin:slime_hurts_iron_golem_on_contact",
         "pumpkin:slime_pushed_up_launches_entities",
         "pumpkin:slime_scales_in_place",
@@ -1030,6 +1199,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:sponge_absorbs_water",
         "pumpkin:sponge_does_not_absorb_lava",
         "pumpkin:spreadplayers_lands_under_height_limit",
+        "pumpkin:spreadplayers_respects_teams",
         "pumpkin:stairs_inner_left_and_inner_right_shapes",
         "pumpkin:stairs_outer_left_and_outer_right_shapes",
         "pumpkin:stairs_revert_to_straight_when_neighbor_removed",
@@ -1058,6 +1228,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:vindicator_ignores_dropped_items",
         "pumpkin:vindicator_johnny_attacks_non_player_mobs",
         "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
+        "pumpkin:wake_up_stands_beside_bed",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",
@@ -1072,6 +1243,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:water_lava_interactions",
         "pumpkin:waxed_copper_bulb_variants_toggle_and_remember_lit",
         "pumpkin:wither_pattern_spawns",
+        "pumpkin:wither_summoning",
         "pumpkin:wolf_armor",
         "pumpkin:wooden_pressure_plate_activates_on_item_and_clears",
         "pumpkin:world_block_use_and_break",

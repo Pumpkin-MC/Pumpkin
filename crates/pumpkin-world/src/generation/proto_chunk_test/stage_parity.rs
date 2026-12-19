@@ -743,3 +743,350 @@ fn end_stage_parity_hashes() {
         include_json!("../../../../../assets/tests/end_stage_hashes.json");
     verify_stage_parity(0, &stages);
 }
+
+fn sculk_floor() -> TestGridCache {
+    let generator = get_world_gen(
+        Seed(42),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mut grid = TestGridCache {
+        center_pos: (0, 0),
+        chunks: std::collections::HashMap::new(),
+    };
+    for x in -1..=0 {
+        for z in -1..=1 {
+            let mut chunk = ProtoChunk::new(x, z, &generator);
+            for i in 0..16 {
+                for j in 0..16 {
+                    chunk.set_block_state(i, -1, j, pumpkin_data::Block::STONE.default_state);
+                }
+            }
+            grid.chunks.insert((x, z), chunk);
+        }
+    }
+    grid
+}
+
+#[test]
+fn sculk_patch_deep_dark_keeps_spread_when_catalyst_fails() {
+    use crate::generation::feature::configured_features::CONFIGURED_FEATURES;
+    use crate::generation::proto_chunk::GenerationCache;
+    use pumpkin_data::{
+        BlockId, configured_feature::ConfiguredFeature, placed_feature::PlacedFeature,
+    };
+    use pumpkin_util::{
+        math::position::BlockPos,
+        random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
+    };
+    let mut grid = sculk_floor();
+    let center = grid.get_center_chunk();
+    let min_y = center.generation_bottom_y();
+    let height = center.generation_height();
+    let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+    let result = CONFIGURED_FEATURES[&ConfiguredFeature::SculkPatchDeepDark].generate(
+        &mut grid,
+        &TestBlockRegistry,
+        min_y,
+        height,
+        PlacedFeature::SculkPatchDeepDark,
+        &mut random,
+        BlockPos::new(0, 0, 0),
+    );
+    // Java 26.4 retains the patch even when the catalyst roll fails.
+    assert!(!result);
+    let mut sculk = 0;
+    let mut veins = 0;
+    for x in -16..16 {
+        for z in -16..16 {
+            let below = grid.get_block_state(&BlockPos::new(x, -1, z).0);
+            let above = grid.get_block_state(&BlockPos::new(x, 0, z).0);
+            sculk += i32::from(below.to_block_id() == BlockId::SCULK);
+            veins += i32::from(above.to_block_id() == BlockId::SCULK_VEIN);
+        }
+    }
+
+    assert_eq!((sculk, veins, random.next_i32()), (178, 97, -132_553_946));
+}
+
+#[test]
+fn sculk_patch_ancient_city_spreads_into_neighboring_chunks() {
+    use crate::generation::proto_chunk::GenerationCache;
+    use crate::generation::structure::{
+        piece::StructurePieceType,
+        structures::{
+            StructurePiece, StructurePiecesCollector,
+            jigsaw::{JigsawProjection, PoolElement, PoolElementKind, PoolElementStructurePiece},
+            jigsaw_placement::LiquidSettings,
+        },
+    };
+    use pumpkin_data::{
+        Block, Mirror, Rotation, block_properties::SculkShriekerLikeProperties,
+        placed_feature::PlacedFeature,
+    };
+    use pumpkin_util::{
+        math::{block_box::BlockBox, position::BlockPos},
+        random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
+    };
+
+    for origin_z in [0, 15] {
+        let mut grid = sculk_floor();
+        let mut collector = StructurePiecesCollector::new();
+        collector.add_piece(Box::new(PoolElementStructurePiece {
+            piece: StructurePiece::new(
+                StructurePieceType::Jigsaw,
+                BlockBox::new(0, 0, origin_z, 0, 0, origin_z),
+                0,
+            ),
+            element: std::sync::Arc::new(PoolElement {
+                weight: 1,
+                projection: JigsawProjection::Rigid,
+                kind: PoolElementKind::Feature(PlacedFeature::SculkPatchAncientCity),
+            }),
+            pos: BlockPos::new(0, 0, origin_z),
+            rotation: Rotation::None,
+            mirror: Mirror::None,
+            jigsaw_blocks: Vec::new(),
+            junctions: Vec::new(),
+            ground_level_delta: 0,
+            liquid_settings: LiquidSettings::ApplyWaterlog,
+            projection: JigsawProjection::Rigid,
+        }));
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(2));
+        collector.generate_in_chunk(&mut grid, &TestBlockRegistry, &mut random, 42);
+        let at = |x, z| grid.get_block_state(&BlockPos::new(x, 0, origin_z + z).0);
+        // Java 26.4 places both overlay children and a sensor from the spreader.
+        assert_eq!(at(0, 0), Block::SCULK_CATALYST.default_state.id);
+        assert_eq!(at(-3, 10), Block::SCULK_SENSOR.default_state.id);
+        let mut shrieker = SculkShriekerLikeProperties::default(&Block::SCULK_SHRIEKER);
+        shrieker.can_summon = true;
+        assert_eq!(at(-1, -2), shrieker.to_state_id(&Block::SCULK_SHRIEKER));
+        if origin_z == 0 {
+            assert_eq!(at(15, 14), Block::AIR.default_state.id);
+        } else {
+            assert_eq!(at(-3, -6), Block::AIR.default_state.id);
+        }
+        assert_eq!(random.next_i32(), 1_662_004_208);
+        for (x, z, id) in [
+            (0, 0, "minecraft:sculk_catalyst"),
+            (-1, -2, "minecraft:sculk_shrieker"),
+            (-3, 10, "minecraft:sculk_sensor"),
+        ] {
+            let z = z + origin_z;
+            let [record] = grid.chunks[&(x >> 4, z >> 4)]
+                .pending_block_entities
+                .as_slice()
+            else {
+                panic!("expected one {id} record in the owning chunk")
+            };
+            assert_eq!(record.get_string("id"), Some(id));
+            assert_eq!(
+                (
+                    record.get_int("x"),
+                    record.get_int("y"),
+                    record.get_int("z")
+                ),
+                (Some(x), Some(0), Some(z))
+            );
+        }
+        assert_eq!(
+            grid.chunks
+                .values()
+                .map(|c| c.pending_block_entities.len())
+                .sum::<usize>(),
+            3
+        );
+    }
+}
+
+#[test]
+fn sculk_patch_preserves_compatible_nbt_until_replaced() {
+    use crate::generation::feature::features::sculk::SculkLevel;
+    use pumpkin_data::Block;
+    use pumpkin_util::math::position::BlockPos;
+
+    let mut grid = sculk_floor();
+    let pos = BlockPos::new(-1, 0, -2);
+    grid.sculk_set(pos, Block::SCULK_SHRIEKER.default_state);
+    let chunk = grid.chunks.get_mut(&(-1, -1)).unwrap();
+    chunk.pending_block_entities[0].put_int("warning_level", 2);
+    chunk.sculk_set(pos, Block::SCULK_SHRIEKER.default_state);
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    assert_eq!(
+        chunk.pending_block_entities[0].get_int("warning_level"),
+        Some(2)
+    );
+    chunk.sculk_set(pos, Block::SCULK_CATALYST.default_state);
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    assert_eq!(
+        chunk.pending_block_entities[0].get_string("id"),
+        Some("minecraft:sculk_catalyst")
+    );
+    chunk.set_block_state(15, 0, 14, Block::STONE.default_state);
+    assert!(chunk.pending_block_entities.is_empty());
+}
+
+#[test]
+fn sculk_patch_rejection_skips_overlay_and_random_draws() {
+    use crate::generation::feature::placed_features::PLACED_FEATURES;
+    use crate::generation::proto_chunk::GenerationCache;
+    use pumpkin_data::{Block, placed_feature::PlacedFeature};
+    use pumpkin_util::{
+        math::position::BlockPos,
+        random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
+    };
+    let mut grid = sculk_floor();
+    let pos = BlockPos::new(0, 0, 0);
+    grid.chunks
+        .get_mut(&(0, 0))
+        .unwrap()
+        .set_block_state(0, 0, 0, Block::STONE.default_state);
+    let center = grid.get_center_chunk();
+    let min_y = center.generation_bottom_y();
+    let height = center.generation_height();
+    let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(2));
+    let city = PlacedFeature::SculkPatchAncientCity;
+    assert!(!PLACED_FEATURES[&city].generate(
+        &mut grid,
+        &TestBlockRegistry,
+        min_y,
+        height,
+        city,
+        &mut random,
+        pos
+    ));
+    assert_eq!(random.next_i32(), LegacyRand::from_seed(2).next_i32());
+}
+
+fn sculk_decoration_cache(generator: &WorldGenerator) -> crate::chunk_system::Cache {
+    use crate::chunk_system::{Cache, Chunk, StagedChunkEnum};
+
+    // Spread from the northern chunk into the one that owns the veins.
+    let mut cache = Cache::new(-1, -2, 3);
+    for x in -1..=1 {
+        for z in -2..=0 {
+            let mut chunk = ProtoChunk::new(x, z, generator);
+            chunk.stage = StagedChunkEnum::Features;
+            cache.chunks.push(Chunk::Proto(Box::new(chunk)));
+        }
+    }
+    cache
+}
+
+fn center_on_sculk_destination(cache: &mut crate::chunk_system::Cache, generator: &WorldGenerator) {
+    use crate::chunk_system::{Chunk, StagedChunkEnum};
+
+    // Slide the window south so the destination becomes the center.
+    cache.z += 1;
+    for (x, row) in (-1..=1).zip(cache.chunks.as_chunks_mut::<3>().0) {
+        row.rotate_left(1);
+        let mut south = ProtoChunk::new(x, 1, generator);
+        south.stage = StagedChunkEnum::Features;
+        row[2] = Chunk::Proto(Box::new(south));
+    }
+}
+
+#[test]
+fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
+    use crate::chunk::ChunkData;
+    use crate::chunk_system::{Chunk, ChunkPos, StagedChunkEnum};
+    use crate::generation::feature::features::sculk::{SculkLevel, vein::VeinRules};
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, block_properties::GlowLichenLikeProperties};
+    use pumpkin_util::math::position::BlockPos;
+
+    let generator = get_world_gen(
+        Seed(42),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let single = BlockPos::new(1, -48, 0);
+    let wet = BlockPos::new(4, -48, 0);
+    let replaced = BlockPos::new(7, -48, 0);
+    for encode in [
+        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
+    ] {
+        for support_removed_first in [false, true] {
+            let mut cache = sculk_decoration_cache(&generator);
+            cache.sculk_set(wet, Block::WATER.default_state);
+            cache.sculk_set(wet.down(), Block::STONE.default_state);
+            for pos in [single, wet, replaced] {
+                // A neighboring corridor can carve away the support before or after spread.
+                cache.sculk_set(pos.north(), Block::DEEPSLATE.default_state);
+                if support_removed_first {
+                    cache.sculk_set(pos.north(), Block::CAVE_AIR.default_state);
+                }
+                VeinRules::attempt_spread_vein(&mut cache, pos, None, None);
+                if !support_removed_first {
+                    assert!(VeinRules::has_face(
+                        cache.sculk_get(pos).unwrap(),
+                        pumpkin_data::BlockDirection::North
+                    ));
+                }
+            }
+            let unmarked = BlockPos::new(10, -48, 0);
+            let mut plain = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            plain.north = true;
+            let plain = plain.to_state_id(&Block::SCULK_VEIN);
+            cache.sculk_set(unmarked, plain.to_state());
+            cache.sculk_set(replaced, Block::STONE.default_state);
+            center_on_sculk_destination(&mut cache, &generator);
+            let lighting = LightingEngineConfig::Full;
+            cache.chunks[4].upgrade_to_level_chunk(&Dimension::OVERWORLD, &lighting);
+            let Chunk::Level(data) = &cache.chunks[4] else {
+                unreachable!()
+            };
+            let saved = encode(data).unwrap();
+            let resumed = ChunkData::internal_from_bytes(&saved, ChunkPos::new(0, 0)).unwrap();
+            cache.chunks[4] =
+                Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&resumed, &generator)));
+            cache.advance(
+                StagedChunkEnum::Lighting,
+                &generator,
+                &TestBlockRegistry,
+                &lighting,
+            );
+            // A feature two chunks north can still change the support after Lighting.
+            for pos in [single, wet, replaced] {
+                cache.sculk_set(pos.north(), Block::CAVE_AIR.default_state);
+            }
+            for chunk in &mut cache.chunks {
+                chunk.get_proto_chunk_mut().stage = StagedChunkEnum::Lighting;
+            }
+            cache.advance(
+                StagedChunkEnum::Spawn,
+                &generator,
+                &TestBlockRegistry,
+                &lighting,
+            );
+            assert_eq!(cache.sculk_get(unmarked), Some(plain));
+            assert_eq!(cache.sculk_get(single), Some(Block::AIR.default_state.id));
+            assert_eq!(
+                cache.sculk_get(replaced),
+                Some(Block::STONE.default_state.id)
+            );
+            let mut expected = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            // Vanilla marks each successful face placement, even at the same position.
+            let faces = if support_removed_first { 1 } else { 2 };
+            assert_eq!(
+                cache.chunks[4]
+                    .get_proto_chunk_mut()
+                    .custom_data
+                    .get_long_array(VeinRules::PENDING_VEINS),
+                Some(&[wet.as_long(); 2][..faces])
+            );
+            expected.north = !support_removed_first;
+            expected.down = true;
+            expected.waterlogged = true;
+            assert_eq!(
+                cache.sculk_get(wet),
+                Some(expected.to_state_id(&Block::SCULK_VEIN))
+            );
+        }
+    }
+}

@@ -74,6 +74,10 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
+    fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
+        None
+    }
+    fn pre_remove_side_effects(&self, _world: &Arc<World>, _state: BlockStateId) {}
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
@@ -118,6 +122,12 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Obtain NBT data for sending to the client in `ChunkData`
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         None
+    }
+
+    /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
+    /// entity without `getUpdatePacket`.
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        self.chunk_data_nbt()
     }
 
     /// Obtain block actor NBT for fields Bedrock does not include in its block state.
