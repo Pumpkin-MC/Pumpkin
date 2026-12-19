@@ -57,6 +57,10 @@ pub struct Block {
     pub piston_behavior: PistonBehavior,
     /// The ID of the block entity associated with this block, or `u16::MAX` if none.
     pub block_entity_type: u16,
+    /// Vanilla block set type, for doors, trapdoors, buttons and pressure plates.
+    pub block_set_type: Option<&'static crate::block_set_type::BlockSetType>,
+    /// Vanilla wood type, for fence gates and signs.
+    pub wood_type: Option<&'static crate::wood_type::WoodType>,
     /// State layout of each property, in vanilla order.
     pub property_slots: &'static [PropertySlot],
 }
