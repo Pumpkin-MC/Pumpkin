@@ -238,6 +238,8 @@ interface server {
         /// Checks if a world exists by name or dimension.
         has-world: func(name: string) -> bool;
 
+        /// Dispatches a command as `sender`. The server ignores this request when
+        /// regional ticking is enabled because a command can modify unrelated regions.
         execute-command: async func(command: string, sender: command-sender);
 
         /// Creates or loads a world by its name and dimension.

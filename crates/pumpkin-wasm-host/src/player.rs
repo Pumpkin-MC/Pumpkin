@@ -2357,12 +2357,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         max_distance: u32,
     ) -> wasmtime::Result<Option<crate::pumpkin::plugin::common::Position>> {
         let player = self.get(&player)?;
-        let entity = &player.living_entity.entity;
-        let world = entity.world.load_full();
-        let start = entity.get_eye_pos();
-        let end = player.target_block_endpoint(f64::from(max_distance));
+        let world = player.world();
+        let (start, end) = player.target_block_ray(f64::from(max_distance));
         crate::world::check_trace(&world, start, end)?;
-        let res = player.get_target_block(&world, f64::from(max_distance));
+        let res = player.get_target_block_on_ray(&world, start, end);
         Ok(res.map(|p| {
             let vec3 = pumpkin_util::math::vector3::Vector3::new(
                 f64::from(p.0.x),
@@ -3192,7 +3190,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             ))
         })?;
 
-        crate::commands::check_command_access(&server)?;
+        if !crate::commands::can_dispatch_command(&server) {
+            return Ok(false);
+        }
         let command_str = command.strip_prefix('/').unwrap_or(&command);
         let dispatcher = server.command_dispatcher.load();
         let source = player.get_command_source(&server);
@@ -3214,7 +3214,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
 
         if let Some(command) = message.strip_prefix('/') {
-            crate::commands::check_command_access(&server)?;
+            if !crate::commands::can_dispatch_command(&server) {
+                return Ok(());
+            }
             let dispatcher = server.command_dispatcher.load();
             let source = player.get_command_source(&server);
             dispatcher.handle_command(&source, command);

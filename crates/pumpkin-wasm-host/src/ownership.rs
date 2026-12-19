@@ -429,12 +429,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_entity_trace_at_a_region_boundary_skips_the_unloaded_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::COW,
+        ));
+        world.add_entity_silent(cow.clone());
+        world.level.maintain_regions().await?;
+        let route = world
+            .regions()
+            .published_region_for_member(cow.get_entity().region_member())
+            .ok_or("Missing cow region")?;
+        let mut state = PluginHostState::new();
+        state.server = Some(server.clone());
+        let entity: Resource<WitEntity> = state.add(cow as Arc<dyn EntityBase>)?;
+        world
+            .regions()
+            .owner(route)?
+            .run(route, |_| async {
+                let mut trace = |distance| {
+                    HostEntity::ray_trace_entity(
+                        &mut state,
+                        Resource::new_borrow(entity.rep()),
+                        distance,
+                    )
+                };
+                assert!(matches!(trace(0.0), Ok(None)));
+                assert!(trace(1.0).is_err());
+                Ok(())
+            })
+            .await?;
+        state.drop(entity)?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dismount_and_eject_require_both_regions() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::LockIgnorePoison;
+
+        let folder = tempfile::tempdir()?;
+        let server = regional_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let cow = |x| -> Arc<dyn EntityBase> {
+            CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(x, 64.0, 8.0),
+                &EntityType::COW,
+            ))
+        };
+        let passenger = cow(8.0);
+        let vehicle = cow(4104.0);
+        world.add_entity_silent(passenger.clone());
+        world.add_entity_silent(vehicle.clone());
+        world.level.maintain_regions().await?;
+        let route = |entity: &Arc<dyn EntityBase>| {
+            world
+                .regions()
+                .published_region_for_member(entity.get_entity().region_member())
+                .ok_or("Missing entity owner")
+        };
+        let rider_region = route(&passenger)?;
+        let vehicle_region = route(&vehicle)?;
+        assert_ne!(rider_region, vehicle_region);
+
+        // A rider can still belong to its old region until the next directory update.
+        *passenger.get_entity().vehicle.lock_ignore_poison() = Some(Arc::downgrade(&vehicle));
+        vehicle
+            .get_entity()
+            .passengers
+            .lock_ignore_poison()
+            .push(passenger.clone());
+        let rider_owner = world.regions().owner(rider_region)?;
+        let vehicle_owner = world.regions().owner(vehicle_region)?;
+        rider_owner
+            .run(rider_region, |_| async {
+                crate::entity::set_vehicle(passenger.clone(), None, true);
+                assert!(passenger.get_entity().get_vehicle().is_some());
+                Ok(())
+            })
+            .await?;
+        vehicle_owner
+            .run(vehicle_region, |_| async {
+                crate::entity::eject_passengers(vehicle.as_ref(), true);
+                assert!(passenger.get_entity().get_vehicle().is_some());
+                Ok(())
+            })
+            .await?;
+        pumpkin_scheduler::RegionOwner::run_group(vec![rider_owner, vehicle_owner], |_| async {
+            crate::entity::eject_passengers(vehicle.as_ref(), true);
+            assert!(passenger.get_entity().get_vehicle().is_none());
+            Ok(())
+        })
+        .await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn host_mutations_require_the_resources_owner() -> Result<(), Box<dyn std::error::Error>>
     {
         let folder = tempfile::tempdir()?;
         let server = regional_server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        assert!(crate::commands::check_command_access(&server).is_err());
+        assert!(!crate::commands::can_dispatch_command(&server));
         let a = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(8.0, 64.0, 8.0),

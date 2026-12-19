@@ -262,7 +262,7 @@ impl PluginHostState {
             .transpose()
     }
 
-    fn regional(&self) -> bool {
+    pub(crate) fn regional(&self) -> bool {
         self.server
             .as_ref()
             .is_some_and(|server| server.advanced_config.world.region_tick_scheduler)

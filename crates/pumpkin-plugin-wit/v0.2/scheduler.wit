@@ -18,9 +18,9 @@ interface scheduler {
     @since(version = 0.2.1)
     run-region-task: async func(world-ref: borrow<%world>, pos: block-pos, handler-id: u32) -> result<_, string>;
 
-    /// Acquires the regions in the horizontal rectangle from `min` to `max`
-    /// together before running the callback. A nested request that would
-    /// deadlock returns an error.
+    /// Acquires all regions covering the horizontal rectangle from `min` to `max`.
+    /// The call fails if any part of the rectangle has no region, including a gap
+    /// between two loaded areas, or if a nested request would deadlock.
     // ASYNC: Waits for all regions and the callback without keeping the plugin Store borrowed.
     @since(version = 0.2.1)
     run-area-task: async func(world-ref: borrow<%world>, min: block-pos, max: block-pos, handler-id: u32) -> result<_, string>;
@@ -43,7 +43,7 @@ interface scheduler {
     /// the returned task ID to `cancel-task` to stop future runs.
     schedule-repeating-task: func(handler-id: u32, delay-ticks: u64, period-ticks: u64) -> u32;
 
-    /// Cancels future runs of `task-id`. A callback that has already started
-    /// can continue to run after this call returns.
+    /// Cancels queued runs of `task-id`. The server takes all due tasks off the
+    /// queue together. A callback in that batch can still run after cancellation.
     cancel-task: func(task-id: u32);
 }

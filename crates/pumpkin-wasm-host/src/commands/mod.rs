@@ -47,13 +47,13 @@ pub mod executor;
 
 /// A command can start a task or run a function whose writes outlive the caller's
 /// region locks. The dispatcher cannot describe those destinations up front.
-pub(crate) fn check_command_access(server: &pumpkin_core::server::Server) -> wasmtime::Result<()> {
+pub(crate) fn can_dispatch_command(server: &pumpkin_core::server::Server) -> bool {
     if server.advanced_config.world.region_tick_scheduler {
-        return Err(wasmtime::Error::msg(
-            "Wasm plugins cannot dispatch commands while regional ticking is enabled",
-        ));
+        // A host error would trap the guest and prevent later plugin callbacks.
+        tracing::warn!("Ignoring a Wasm plugin command because regional ticking is enabled");
+        return false;
     }
-    Ok(())
+    true
 }
 
 #[pumpkin_macros::owner_access]

@@ -876,9 +876,16 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         command: String,
         sender: WasmCommandSender,
     ) -> wasmtime::Result<()> {
-        let (server, native_sender) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let request = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let server = state.require_server().cloned()?;
+            if !crate::commands::can_dispatch_command(&server) {
+                // The guest transfers the handle even when the command cannot run.
+                if let WasmCommandSender::Player(player) = sender {
+                    state.drop(player)?;
+                }
+                return Ok(None);
+            }
             let native_sender = match sender {
                 WasmCommandSender::Console => CommandSender::Console,
                 WasmCommandSender::Player(player_res) => {
@@ -886,10 +893,11 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                     CommandSender::Player(player)
                 }
             };
-            Ok((server, native_sender))
+            Ok(Some((server, native_sender)))
         })?;
-
-        crate::commands::check_command_access(&server)?;
+        let Some((server, native_sender)) = request else {
+            return Ok(());
+        };
         run_blocking(accessor, move || {
             let dispatcher = server.command_dispatcher.load();
             dispatcher.handle_command(&native_sender.into_source(&server), &command);

@@ -174,7 +174,7 @@ impl TaskScheduler {
     /// Marks a task so that [`Self::take_due_tasks`] skips its next run.
     ///
     /// The queue checks this mark when the task reaches the front. A callback
-    /// that has already started can continue running.
+    /// already removed from the queue can still run.
     pub fn cancel_task(&self, id: TaskId) {
         self.cancelled_tasks
             .lock()

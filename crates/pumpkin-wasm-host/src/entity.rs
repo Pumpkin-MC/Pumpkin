@@ -5,6 +5,7 @@ use crate::pumpkin::plugin::world::HostEntityWithStore;
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
+use pumpkin_core::entity::EntityBase;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::state::PluginHostState;
@@ -931,6 +932,86 @@ async fn teleport_entity(
     Ok(())
 }
 
+fn can_access_mount_entity(entity: &Arc<dyn EntityBase>) -> bool {
+    if let Err(error) = crate::ownership::ResourceOwner::entity(entity).validate() {
+        tracing::warn!(
+            "Ignoring a Wasm mount change because the task cannot access entity {}: {error}",
+            entity.get_entity().entity_id
+        );
+        return false;
+    }
+    true
+}
+
+// The guest only supplies the new vehicle. Mounting can also dismount the rider
+// from its previous vehicle and grant advancements to other passengers.
+fn can_change_vehicle(
+    passenger: &dyn EntityBase,
+    previous: Option<&Arc<dyn EntityBase>>,
+    vehicle: Option<&Arc<dyn EntityBase>>,
+) -> bool {
+    if previous.is_some_and(|entity| !can_access_mount_entity(entity)) {
+        return false;
+    }
+    let Some(vehicle) = vehicle else {
+        return true;
+    };
+    // A baby piglin may ride another passenger on top of the requested hoglin.
+    let target = passenger.get_mob().map_or_else(
+        || Arc::clone(vehicle),
+        |mob| mob.resolve_ride_target(Arc::clone(vehicle)),
+    );
+    if !Arc::ptr_eq(vehicle, &target) && !can_access_mount_entity(&target) {
+        return false;
+    }
+    let passengers = target.get_entity().passengers.lock_ignore_poison().clone();
+    passengers.iter().all(can_access_mount_entity)
+}
+
+fn add_passenger(vehicle: &Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>, regional: bool) {
+    if regional {
+        let previous = passenger.get_entity().get_vehicle();
+        if !can_change_vehicle(passenger.as_ref(), previous.as_ref(), Some(vehicle)) {
+            return;
+        }
+    }
+    vehicle
+        .get_entity()
+        .add_passenger(Arc::clone(vehicle), passenger);
+}
+
+pub(crate) fn set_vehicle(
+    passenger: Arc<dyn EntityBase>,
+    vehicle: Option<&Arc<dyn EntityBase>>,
+    regional: bool,
+) {
+    if let Some(previous) = passenger.get_entity().get_vehicle() {
+        if regional && !can_change_vehicle(passenger.as_ref(), Some(&previous), vehicle) {
+            return;
+        }
+        previous
+            .get_entity()
+            .remove_passenger(passenger.get_entity().entity_id);
+    }
+    if let Some(vehicle) = vehicle {
+        // Dismount listeners can change the rider or the destination's passengers.
+        add_passenger(vehicle, passenger, regional);
+    }
+}
+
+pub(crate) fn eject_passengers(vehicle: &dyn EntityBase, regional: bool) {
+    let passengers = vehicle.get_entity().passengers.lock_ignore_poison().clone();
+    // Check the whole list before ejecting anyone.
+    if regional && !passengers.iter().all(can_access_mount_entity) {
+        return;
+    }
+    for passenger in passengers {
+        vehicle
+            .get_entity()
+            .remove_passenger(passenger.get_entity().entity_id);
+    }
+}
+
 #[pumpkin_macros::owner_access]
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn teleport(
@@ -983,23 +1064,14 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         entity: Resource<Entity>,
         vehicle: Option<Resource<Entity>>,
     ) -> wasmtime::Result<()> {
-        let (entity, vehicle) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let (entity, vehicle, regional) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let entity = state.get(&entity)?.clone();
             let vehicle = vehicle.map(|vehicle| state.take(vehicle)).transpose()?;
-            Ok((entity, vehicle))
+            Ok((entity, vehicle, state.regional()))
         })?;
         run_blocking(accessor, move || {
-            if let Some(current_vehicle) = entity.get_entity().get_vehicle() {
-                current_vehicle
-                    .get_entity()
-                    .remove_passenger(entity.get_entity().entity_id);
-            }
-            if let Some(vehicle) = vehicle {
-                vehicle
-                    .get_entity()
-                    .add_passenger(Arc::clone(&vehicle), entity);
-            }
+            set_vehicle(entity, vehicle.as_ref(), regional);
         })
         .await
     }
@@ -1009,14 +1081,16 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         entity: Resource<Entity>,
         passenger: Resource<Entity>,
     ) -> wasmtime::Result<()> {
-        let (entity, passenger) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let (entity, passenger, regional) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
-            Ok((state.get(&entity)?.clone(), state.take(passenger)?))
+            Ok((
+                state.get(&entity)?.clone(),
+                state.take(passenger)?,
+                state.regional(),
+            ))
         })?;
         run_blocking(accessor, move || {
-            entity
-                .get_entity()
-                .add_passenger(Arc::clone(&entity), passenger);
+            add_passenger(&entity, passenger, regional);
         })
         .await
     }
@@ -1042,18 +1116,12 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         accessor: &Accessor<PluginHostState, Self>,
         entity: Resource<Entity>,
     ) -> wasmtime::Result<()> {
-        let entity = accessor.get_res(&entity)?;
+        let (entity, regional) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((state.get(&entity)?.clone(), state.regional()))
+        })?;
         run_blocking(accessor, move || {
-            let passenger_ids: Vec<i32> = entity
-                .get_entity()
-                .passengers
-                .lock_ignore_poison()
-                .iter()
-                .map(|passenger| passenger.get_entity().entity_id)
-                .collect();
-            for passenger_id in passenger_ids {
-                entity.get_entity().remove_passenger(passenger_id);
-            }
+            eject_passengers(entity.as_ref(), regional);
         })
         .await
     }

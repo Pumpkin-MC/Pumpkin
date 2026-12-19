@@ -420,7 +420,10 @@ interface %world {
         /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
 
+        /// Requests a teleport. A move to another region may run after this callback
+        /// returns. A plugin can cancel the move before the entity changes position.
         teleport: async func(pos: position, world-ref: %world);
+        /// Requests the same move as `teleport`, with a new yaw and pitch.
         teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
@@ -488,10 +491,15 @@ interface %world {
         get-nearby-entities: func(x: f64, y: f64, z: f64) -> list<entity>;
 
         get-vehicle: func() -> option<entity>;
+        /// In regional mode, a task changing a mount needs access to both vehicles
+        /// and the affected passengers. Otherwise the host skips the change.
         set-vehicle: async func(vehicle: option<entity>);
         get-passengers: func() -> list<entity>;
+        /// Also requires access to the passenger's current vehicle and any riders
+        /// affected by the mount.
         add-passenger: async func(passenger: entity);
         remove-passenger: async func(passenger: entity);
+        /// In regional mode, the host checks access to every rider before ejecting any.
         eject-passengers: async func();
 
         get-bounding-box: func() -> bounding-box;
@@ -954,8 +962,8 @@ interface %world {
         /// Asynchronously loads or generates the chunk at the specified chunk coordinates.
         get-chunk-at-async: async func(x: s32, z: s32) -> chunk;
 
-        /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-        /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+        /// Deletes an unloaded chunk and its saved entities. Returns `false` if the chunk
+        /// is missing, still in use, or the world shuts down before accepting the request.
         delete-chunk: async func(x: s32, z: s32) -> bool;
 
         /// Returns whether the chunk at the specified chunk coordinates is marked as force-loaded.

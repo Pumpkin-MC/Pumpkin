@@ -5628,11 +5628,20 @@ impl Player {
         world: &Arc<World>,
         max_distance: f64,
     ) -> Option<pumpkin_util::math::position::BlockPos> {
-        let eye_pos = self.living_entity.entity.get_eye_pos();
-        let end_pos = self.target_block_endpoint(max_distance);
+        let (start, end) = self.target_block_ray(max_distance);
+        self.get_target_block_on_ray(world, start, end)
+    }
+
+    /// Traces the same ray the caller used to check region access.
+    pub fn get_target_block_on_ray(
+        &self,
+        world: &Arc<World>,
+        start: Vector3<f64>,
+        end: Vector3<f64>,
+    ) -> Option<pumpkin_util::math::position::BlockPos> {
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
-            eye_pos,
-            end_pos,
+            start,
+            end,
             pumpkin_world::clip::ClipBlock::Outline,
             pumpkin_world::clip::ClipFluid::None,
         ));
@@ -5643,8 +5652,8 @@ impl Player {
         }
     }
 
-    /// End of the block selection ray, used to check which regions the query can reach.
-    pub fn target_block_endpoint(&self, max_distance: f64) -> Vector3<f64> {
+    /// Returns both ends of the selection ray from one eye position.
+    pub fn target_block_ray(&self, max_distance: f64) -> (Vector3<f64>, Vector3<f64>) {
         let (yaw, pitch) = (
             self.living_entity.entity.yaw.load(),
             self.living_entity.entity.pitch.load(),
@@ -5657,7 +5666,7 @@ impl Player {
             pitch_rad.sin(),
             pitch_rad.cos() * yaw_rad.sin(),
         );
-        eye_pos + dir * max_distance
+        (eye_pos, eye_pos + dir * max_distance)
     }
 
     pub fn get_target_entity(

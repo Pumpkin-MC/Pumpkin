@@ -133,49 +133,15 @@ fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
     internal
 }
 
-enum BorderUpdate {
-    Center(f64, f64),
-    Diameter(f64, f64, Option<i64>),
-    WarningDistance(i32),
-    WarningDelay(i32),
-    None,
-}
-
 fn update_border(
     world: &pumpkin_core::world::World,
-    change: impl FnOnce(&mut pumpkin_core::world::border::Worldborder) -> BorderUpdate,
+    change: impl FnOnce(&mut pumpkin_core::world::border::Worldborder),
 ) -> wasmtime::Result<()> {
-    use pumpkin_protocol::java::client::play::{
-        CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
-        CSetBorderWarningDistance,
-    };
+    // Core commands use the same lock through packet enqueue. Keep both
+    // paths in order so the last packet matches the current border.
     world
         .level
-        .coordinate_world_sync(|| {
-            let update = change(&mut world.worldborder.lock_ignore_poison());
-            match update {
-                BorderUpdate::Center(x, z) => {
-                    world.broadcast_packet_all(&CSetBorderCenter::new(x, z));
-                }
-                BorderUpdate::Diameter(previous, current, Some(speed)) => {
-                    world.broadcast_packet_all(&CSetBorderLerpSize::new(
-                        previous,
-                        current,
-                        speed.into(),
-                    ));
-                }
-                BorderUpdate::Diameter(_, current, None) => {
-                    world.broadcast_packet_all(&CSetBorderSize::new(current));
-                }
-                BorderUpdate::WarningDistance(distance) => {
-                    world.broadcast_packet_all(&CSetBorderWarningDistance::new(distance.into()));
-                }
-                BorderUpdate::WarningDelay(delay) => {
-                    world.broadcast_packet_all(&CSetBorderWarningDelay::new(delay.into()));
-                }
-                BorderUpdate::None => (),
-            }
-        })
+        .coordinate_world_sync(|| change(&mut world.worldborder.lock_ignore_poison()))
         .map_err(wasmtime::Error::msg)
 }
 
@@ -194,6 +160,10 @@ pub(crate) fn check_trace(
 ) -> wasmtime::Result<()> {
     if !start.is_finite() || !end.is_finite() {
         return Err(wasmtime::Error::msg("Ray endpoints must be finite"));
+    }
+    // A zero-length ray visits no blocks or entities, even at a cell boundary.
+    if start == end {
+        return Ok(());
     }
     let (min, max) = trace_bounds((start.x, start.y, start.z), (end.x, end.y, end.z));
     check_area(world, min, max)
@@ -215,6 +185,10 @@ pub(crate) fn check_area(
 }
 
 fn trace_bounds(start: WitPosition, end: WitPosition) -> (BlockPos, BlockPos) {
+    if start == end {
+        let pos = position_block(start);
+        return (pos, pos);
+    }
     (
         position_block((
             start.0.min(end.0) - 1.0,
@@ -2978,11 +2952,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         z: f64,
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
-        update_border(world, |border| {
-            border.center_x = x;
-            border.center_z = z;
-            BorderUpdate::Center(x, z)
-        })
+        update_border(world, |border| border.set_center(world, x, z))
     }
 
     fn get_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
@@ -3002,10 +2972,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
         update_border(world, |border| {
-            let previous = border.new_diameter;
-            border.old_diameter = previous;
-            border.new_diameter = diameter;
-            BorderUpdate::Diameter(previous, diameter, speed.map(|value| value as i64))
+            border.set_diameter(world, diameter, speed.map(|value| value as i64));
         })
     }
 
@@ -3044,10 +3011,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         distance: i32,
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
-        update_border(world, |border| {
-            border.warning_blocks = distance;
-            BorderUpdate::WarningDistance(distance)
-        })
+        update_border(world, |border| border.set_warning_distance(world, distance))
     }
 
     fn get_warning_delay(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<i32> {
@@ -3061,10 +3025,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         delay: i32,
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
-        update_border(world, |border| {
-            border.warning_time = delay;
-            BorderUpdate::WarningDelay(delay)
-        })
+        update_border(world, |border| border.set_warning_delay(world, delay))
     }
 
     fn get_warning_time(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<i32> {
@@ -3092,10 +3053,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         buffer: f64,
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
-        update_border(world, |border| {
-            border.buffer = buffer as f32;
-            BorderUpdate::None
-        })
+        update_border(world, |border| border.set_damage_buffer(buffer as f32))
     }
 
     fn get_damage_amount(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
@@ -3111,10 +3069,7 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
         damage: f64,
     ) -> wasmtime::Result<()> {
         let world = self.get(&border)?;
-        update_border(world, |border| {
-            border.damage_per_block = damage as f32;
-            BorderUpdate::None
-        })
+        update_border(world, |border| border.set_damage_per_block(damage as f32))
     }
 
     fn contains(
