@@ -886,6 +886,18 @@ impl Level {
                 deferred,
             ) {
                 Ok(ticks) => return ticks,
+                Err(pumpkin_scheduler::SchedulerError::QueueBytesFull { .. }) => {
+                    let speed = RegionTickScheduler::serial_sample_speed(
+                        active_chunks.len(),
+                        random_tick_speed,
+                    );
+                    warn!(
+                        "Regional tick buffers are full, collecting serially at random tick speed {speed}"
+                    );
+                    return scheduler
+                        .run_serial(|| self.get_tick_data_serial(active_chunks, speed, deferred))
+                        .unwrap_or_default();
+                }
                 Err(err) => warn!("Failed to collect region ticks before commit: {err}"),
             }
         }
@@ -902,10 +914,12 @@ impl Level {
         random_tick_speed: i64,
         deferred: &crate::region::DeferredRegions,
     ) -> TickData {
-        let mut ticks = TickData {
-            random_ticks: Vec::with_capacity(active_chunks.len() * 3),
-            ..TickData::default()
-        };
+        let mut ticks = TickData::default();
+        if random_tick_speed > 0 {
+            ticks
+                .random_ticks
+                .reserve((active_chunks.len() * 3).next_power_of_two());
+        }
         for pos in active_chunks {
             if deferred.contains_chunk(*pos) {
                 continue;
@@ -1934,6 +1948,16 @@ mod tests {
             level.region_tick_scheduler.as_ref().unwrap().region_count(),
             2
         );
+        assert!(level.get_tick_data(&active, 0).block_ticks.is_empty());
+
+        level.schedule_block_tick(
+            &Block::STONE,
+            BlockPos::new(512, 0, 0),
+            0,
+            TickPriority::Normal,
+        );
+        let fallback = level.get_tick_data(&active, i64::MAX);
+        assert_eq!(fallback.block_ticks.len(), 1);
         assert!(level.get_tick_data(&active, 0).block_ticks.is_empty());
         level.shutdown().await;
     }

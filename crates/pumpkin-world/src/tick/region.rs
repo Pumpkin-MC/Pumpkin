@@ -152,8 +152,8 @@ impl TickBytePermit {
                 used.checked_add(bytes).filter(|used| *used <= maximum)
             })
         };
-        reserve(world, WORLD_BYTES).map_err(|_| {
-            SchedulerError::Backend("world tick batch byte capacity is full".into())
+        reserve(world, WORLD_BYTES).map_err(|_| SchedulerError::QueueBytesFull {
+            domain: owner.domain(),
         })?;
         if reserve(&region, REGION_BYTES).is_err() {
             world.fetch_sub(bytes, Ordering::Release);
@@ -432,13 +432,15 @@ impl RegionTickScheduler {
                 batch.chunks.shrink_to_fit();
             }
             let cost = tick_batch_cost(&batch.chunks, speed).ok_or_else(|| {
-                SchedulerError::Backend("world tick batch byte capacity is full".into())
+                SchedulerError::QueueBytesFull {
+                    domain: cell.owner.domain(),
+                }
             })?;
             retained = retained
                 .checked_add(cost.bytes)
                 .filter(|&bytes| bytes <= WORLD_BYTES)
-                .ok_or_else(|| {
-                    SchedulerError::Backend("world tick batch byte capacity is full".into())
+                .ok_or_else(|| SchedulerError::QueueBytesFull {
+                    domain: cell.owner.domain(),
                 })?;
             if cost.bytes > REGION_BYTES {
                 return Err(SchedulerError::QueueBytesFull {
@@ -630,6 +632,16 @@ impl RegionTickScheduler {
         }
         regions.indices.clear();
         regions.membership.clear();
+    }
+
+    /// A serial collection has one buffer. Divide its capacity evenly so a
+    /// dense chunk early in the tick cannot consume every remaining sample.
+    pub(crate) fn serial_sample_speed(chunks: usize, speed: i64) -> i64 {
+        let samples = REGION_BYTES / size_of::<RandomTickSample>();
+        let sections = chunks
+            .max(1)
+            .saturating_mul(crate::chunk::MAX_CHUNK_SECTIONS);
+        speed.min((samples / sections) as i64)
     }
 
     /// Runs the serial fallback if the collection lock is available.
@@ -1355,7 +1367,7 @@ mod tests {
             scheduler
                 .tick(loaded.clone(), scheduled.clone(), &active, i64::MAX, 1)
                 .await,
-            Err(SchedulerError::Backend(_))
+            Err(SchedulerError::QueueBytesFull { .. })
         ));
         let ticks = scheduler
             .tick(loaded, scheduled, &active, 0, 1)
