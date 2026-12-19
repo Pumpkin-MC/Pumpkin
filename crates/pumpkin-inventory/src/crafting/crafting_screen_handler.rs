@@ -1146,6 +1146,7 @@ impl Slot for ResultSlot {
                 }
             }
         }
+        // Throw-all loops on the cached result, so it must follow the consumed inputs.
         self.refill_output();
         self.mark_dirty();
     }
@@ -1351,6 +1352,8 @@ mod tests {
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
 
+    const MAX_DROPPED_STACKS: usize = 1_000;
+
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         drops: Mutex<Vec<ItemStack>>,
@@ -1371,10 +1374,12 @@ mod tests {
         }
 
         fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-            self.drops
+            let mut drops = self
+                .drops
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(item);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(drops.len() < MAX_DROPPED_STACKS, "throw-all did not stop");
+            drops.push(item);
         }
 
         fn get_inventory(&self) -> Arc<PlayerInventory> {
@@ -1843,6 +1848,69 @@ mod tests {
     }
 
     #[test]
+    fn throwing_all_from_the_result_slot_stops_when_the_inputs_run_out() {
+        let (mut handler, _, player) = test_handler();
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+        let result = grid_stack(&handler, 0);
+        assert_eq!(result.item.id, Item::OAK_PLANKS.id);
+        assert_eq!(result.item_count, 4);
+
+        handler.on_slot_click(0, 1, SlotActionType::Throw, &player);
+
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 2);
+        assert!(
+            drops
+                .iter()
+                .all(|drop| drop.item.id == Item::OAK_PLANKS.id && drop.item_count == 4)
+        );
+        assert_eq!(
+            drops
+                .iter()
+                .map(|drop| usize::from(drop.item_count))
+                .sum::<usize>(),
+            8
+        );
+        drop(drops);
+        assert!(grid_stack(&handler, 1).is_empty());
+        assert!(grid_stack(&handler, 0).is_empty());
+    }
+
+    #[test]
+    fn throwing_all_with_three_wheat_stacks_stops_when_inputs_run_out() {
+        let (mut handler, _, player) = test_handler();
+        for slot in 1..=3 {
+            set_slot(&handler, slot, ItemStack::new(64, &Item::WHEAT));
+        }
+        refresh_result(&handler);
+        let result = grid_stack(&handler, 0);
+        assert_eq!(result.item.id, Item::BREAD.id);
+        assert_eq!(result.item_count, 1);
+
+        handler.on_slot_click(0, 1, SlotActionType::Throw, &player);
+
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 64);
+        assert!(
+            drops
+                .iter()
+                .all(|drop| drop.item.id == Item::BREAD.id && drop.item_count == 1)
+        );
+        drop(drops);
+        for slot in 1..=3 {
+            assert!(grid_stack(&handler, slot).is_empty());
+        }
+        assert!(grid_stack(&handler, 0).is_empty());
+    }
+
+    #[test]
     fn throwing_one_from_the_result_slot_crafts_once() {
         let (mut handler, _, player) = test_handler();
         set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
@@ -1864,6 +1932,31 @@ mod tests {
         let next_result = grid_stack(&handler, 0);
         assert_eq!(next_result.item.id, Item::OAK_PLANKS.id);
         assert_eq!(next_result.item_count, 4);
+    }
+
+    #[test]
+    fn throwing_all_from_a_recipe_with_remainders_returns_them() {
+        let (mut handler, _, player) = test_handler();
+        place_cake(&handler);
+        refresh_result(&handler);
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::CAKE.id);
+
+        handler.on_slot_click(0, 1, SlotActionType::Throw, &player);
+
+        let drops = player
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item.id, Item::CAKE.id);
+        drop(drops);
+        for slot in 1..=3 {
+            assert_eq!(grid_stack(&handler, slot).item.id, Item::BUCKET.id);
+        }
+        for slot in 4..=9 {
+            assert!(grid_stack(&handler, slot).is_empty());
+        }
+        assert!(grid_stack(&handler, 0).is_empty());
     }
 
     #[test]
